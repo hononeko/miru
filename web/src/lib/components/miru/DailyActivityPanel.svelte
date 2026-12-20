@@ -298,10 +298,10 @@
 					<button
 						type="button"
 						onclick={() => barChart?.openPointById(peakDay.date)}
-						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/70 px-2.5 py-0.5 text-xs text-accent-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent/65 hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
 						<span class="font-medium">Peak</span>
-						<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+						<span aria-hidden="true" class="text-accent-hi/60">·</span>
 						<span class="font-mono font-semibold tabular-nums">
 							{metric === 'duration'
 								? formatDurationSec(peakDay.watchDurationSec)
@@ -317,7 +317,7 @@
 						class={cn(
 							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 							byViewer
-								? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+								? 'border-accent/60 bg-accent-soft text-accent-hi'
 								: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 						)}
 					>
@@ -344,7 +344,7 @@
 								class={cn(
 									'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 									active
-										? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+										? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 										: highlightedViewer !== null
 											? 'border-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
 											: 'border-border bg-surface text-fg-primary hover:border-border-strong'
@@ -383,7 +383,7 @@
 									<Tag tone="neutral">Peak</Tag>
 								{/if}
 							</div>
-							<span class="font-mono text-xs text-cyan-hi tabular-nums">
+							<span class="font-mono text-xs text-accent-hi tabular-nums">
 								{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
 							</span>
 						</div>
@@ -401,7 +401,7 @@
 										<a
 											href={`/users/${encodeURIComponent(viewer.userId)}`}
 											onclick={close}
-											class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
+											class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-accent/60 hover:text-accent-hi"
 										>
 											{#if viewerColor}
 												<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
@@ -446,7 +446,7 @@
 												class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>
 												<div class="min-w-0">
-													<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+													<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 														{displayTitle}
 													</p>
 													<p class="truncate text-xs text-fg-muted">
@@ -479,7 +479,7 @@
 										}
 										close();
 									}}
-									class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									<span>{onInspectDay ? 'Filter in Playback Log' : 'View plays in log'}</span>
 									{#if onInspectDay}

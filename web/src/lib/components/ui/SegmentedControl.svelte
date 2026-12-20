@@ -288,7 +288,7 @@
 			data-testid="segmented-indicator"
 			data-animate={animateIndicator ? 'true' : 'false'}
 			data-direction={indicatorDirection}
-			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-cyan/60 bg-cyan-soft"
+			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/60 bg-accent-soft"
 			style:left={`${indicator.x}px`}
 			style:right={`${indicator.right}px`}
 			style:top={`${indicator.y}px`}
@@ -325,10 +325,10 @@
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active
 					? option.disabled
-						? 'border-cyan/35 bg-cyan-soft/75 font-semibold text-cyan-hi disabled:opacity-75'
+						? 'border-accent/35 bg-accent-soft/75 font-semibold text-accent-hi disabled:opacity-75'
 						: indicator
-							? 'border-transparent font-semibold text-cyan-hi'
-							: 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+							? 'border-transparent font-semibold text-accent-hi'
+							: 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-45'
 			)}
 		>

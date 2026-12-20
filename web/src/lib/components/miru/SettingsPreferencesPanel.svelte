@@ -524,7 +524,7 @@
 
 				<div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-elevated px-3.5 py-2.5">
 					<span class="text-xs font-medium text-fg-muted">Preview</span>
-					<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+					<span class="font-mono text-xs font-semibold text-accent-hi tabular-nums">
 						{previewText}
 						<span class="ml-1.5 font-medium text-fg-secondary">{previewTimeZoneLabel}</span>
 					</span>

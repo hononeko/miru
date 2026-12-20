@@ -44,7 +44,7 @@
 		class={cn('flex flex-col items-center justify-center gap-2 px-4 py-6 text-center', className)}
 	>
 		{#if Icon}
-			<div aria-hidden="true" class="flex h-9 w-9 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+			<div aria-hidden="true" class="flex h-9 w-9 items-center justify-center rounded-full bg-elevated text-accent-hi">
 				<Icon class="h-4 w-4" />
 			</div>
 		{/if}
@@ -63,7 +63,7 @@
 		)}
 	>
 		{#if Icon}
-			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-accent-hi">
 				<Icon class="h-5 w-5" />
 			</div>
 		{/if}

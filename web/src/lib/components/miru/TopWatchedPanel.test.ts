@@ -127,9 +127,9 @@ describe('TopWatchedPanel', () => {
 		// Shows share bars: 36000/36000 = 100%, 9000/36000 = 25%
 		const showBars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
 		expect(showBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
-		expect(showBars[0].className).toContain('bg-cyan-hi');
-		expect(showBars[1].className).toContain('bg-cyan');
-		expect(showBars[1].className).not.toContain('bg-cyan/55');
+		expect(showBars[0].className).toContain('bg-accent-hi');
+		expect(showBars[1].className).toContain('bg-accent');
+		expect(showBars[1].className).not.toContain('bg-accent/55');
 
 		// Switch to Movies tab
 		await fireEvent.click(moviesTab);

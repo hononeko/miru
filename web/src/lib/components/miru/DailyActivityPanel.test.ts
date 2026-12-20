@@ -377,7 +377,7 @@ describe('DailyActivityPanel', () => {
 
 		const peakBtn = screen.getByRole('button', { name: /Peak.*11 plays/ });
 		expect(peakBtn.className).toContain('rounded-full');
-		expect(peakBtn.className).toContain('border-cyan/35');
+		expect(peakBtn.className).toContain('border-accent/35');
 		await fireEvent.click(peakBtn);
 
 		expect(await screen.findByText('Severance')).toBeTruthy();

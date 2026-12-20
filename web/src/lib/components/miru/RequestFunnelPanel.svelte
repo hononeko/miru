@@ -431,7 +431,7 @@
 				</div>
 				<a
 					href="/admin#integrations"
-					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					Manage in Admin
 				</a>
@@ -933,7 +933,7 @@
 														<a
 															href={profileHref}
 															title={`View ${entry.displayName}'s watch history`}
-															class="inline-flex min-h-6 w-fit items-center rounded-sm font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-6 w-fit items-center rounded-sm font-heading text-xs font-semibold text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															{entry.displayName}
 														</a>
@@ -967,7 +967,7 @@
 															aria-label={`Inspect ${entry.displayName}'s ${entry.unwatchedCount.toLocaleString()} unwatched ${entry.unwatchedCount === 1 ? 'request' : 'requests'} in Zombie Requests`}
 															title="Open Zombie Requests filtered to this requester"
 															onclick={() => onInspectZombieRequester(entry.requesterKey, entry.displayName)}
-															class="mt-0.5 inline-flex min-h-8 w-fit cursor-pointer items-center gap-0.5 rounded-sm py-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:hidden"
+															class="mt-0.5 inline-flex min-h-8 w-fit cursor-pointer items-center gap-0.5 rounded-sm py-1 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:hidden"
 														>
 															<span class="font-mono tabular-nums">{entry.unwatchedCount.toLocaleString()}</span> unwatched<ChevronRight class="h-3 w-3" aria-hidden="true" />
 														</button>
@@ -1056,7 +1056,7 @@
 															aria-label={`Inspect ${entry.displayName}'s ${entry.unwatchedCount.toLocaleString()} unwatched ${entry.unwatchedCount === 1 ? 'request' : 'requests'} in Zombie Requests`}
 															title="Open Zombie Requests filtered to this requester"
 															onclick={() => onInspectZombieRequester(entry.requesterKey, entry.displayName)}
-															class="inline-flex min-h-6 cursor-pointer items-center justify-end gap-0.5 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-6 cursor-pointer items-center justify-end gap-0.5 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															<span class="font-mono tabular-nums">{entry.unwatchedCount.toLocaleString()}</span> unwatched<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
 														</button>

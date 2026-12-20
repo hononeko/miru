@@ -885,9 +885,9 @@ describe('Admin multi-server management (MRU-62)', () => {
 		// Healthy row stays calm with no progress bar
 		expect(within(plexRow).queryByRole('progressbar')).toBeNull();
 
-		// Initial checking row harmonizes Checking… + Connecting live in calm cyan tone
+		// Initial checking row harmonizes Checking… + Connecting live in calm accent tone
 		expect(within(siloRow).getByText('Checking…')).toBeTruthy();
-		expect(within(siloRow).getByText('Connecting live').className).toContain('bg-cyan-soft');
+		expect(within(siloRow).getByText('Connecting live').className).toContain('bg-accent-soft');
 		expect(within(siloRow).getByText('Checking connectivity…')).toBeTruthy();
 		expect(
 			within(siloRow).getByRole('progressbar', { name: 'Checking connection to Home Silo' })

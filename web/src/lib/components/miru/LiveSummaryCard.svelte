@@ -251,7 +251,7 @@
 						{#if lanPct > 0}
 							<div
 								data-testid="bandwidth-lan-segment"
-								class="h-full min-w-1 rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+								class="h-full min-w-1 rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 								style:width={statBarWidth(lanPct)}
 							></div>
 						{/if}
@@ -270,7 +270,7 @@
 								<span
 									class={cn(
 										'h-2 w-2 rounded-full',
-										lanBandwidthKbps > 0 && !stale ? 'bg-cyan' : 'bg-border-strong'
+										lanBandwidthKbps > 0 && !stale ? 'bg-accent' : 'bg-border-strong'
 									)}
 								></span>
 							</span>

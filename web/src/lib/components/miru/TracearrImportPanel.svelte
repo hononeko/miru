@@ -585,7 +585,7 @@
 				aria-valuemax={100}
 				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
 			>
-				<div class="h-full w-2/5 rounded-full bg-cyan animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
+				<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
 			</div>
 		</div>
 	{/if}
@@ -604,7 +604,7 @@
 		<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex items-center gap-2">
-					<StatusBadge tone={importReport.dryRun ? 'cyan' : 'success'}>
+					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
 					<span class="font-mono text-xs text-fg-muted">

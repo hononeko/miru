@@ -8,8 +8,8 @@
 			variant: {
 				primary:
 					'btn-sheen bg-primary text-primary-fg hover:bg-primary/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--primary)_45%,transparent)] active:translate-y-0 motion-reduce:hover:translate-y-0',
-				cyan:
-					'btn-sheen bg-cyan text-cyan-fg hover:bg-cyan/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--accent-cyan)_40%,transparent)] active:translate-y-0 motion-reduce:hover:translate-y-0',
+				accent:
+					'btn-sheen bg-accent text-accent-fg hover:bg-accent/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--accent)_40%,transparent)] active:translate-y-0 motion-reduce:hover:translate-y-0',
 				secondary:
 					'bg-elevated text-fg-primary border border-border hover:border-border-strong hover:bg-subtle/40',
 				outline: 'bg-transparent text-fg-primary border border-input-border hover:bg-elevated',

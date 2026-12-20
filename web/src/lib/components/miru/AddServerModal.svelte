@@ -1246,7 +1246,7 @@
 		aria-hidden="true"
 		class={cn(
 			'mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-150',
-			checked ? 'border-cyan bg-cyan text-cyan-fg' : 'border-input-border bg-surface'
+			checked ? 'border-accent bg-accent text-accent-fg' : 'border-input-border bg-surface'
 		)}
 	>
 		{#if checked}
@@ -1307,7 +1307,7 @@
 {#snippet libraryScanningSkeleton(heading: string, subtitle: string)}
 	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
 		<div class="flex items-center gap-2.5">
-			<Loader2 class="h-4 w-4 shrink-0 animate-spin text-cyan-hi motion-reduce:animate-none" aria-hidden="true" />
+			<Loader2 class="h-4 w-4 shrink-0 animate-spin text-accent-hi motion-reduce:animate-none" aria-hidden="true" />
 			<div class="min-w-0">
 				<p class="font-heading text-sm font-semibold text-fg-primary">{heading}</p>
 				<p class="text-xs text-fg-muted">{subtitle}</p>
@@ -1342,7 +1342,7 @@
 				{/if}
 			</div>
 			{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-				<Tag tone="cyan">
+				<Tag tone="accent">
 					<span class="font-mono tabular-nums">{probedLibraries.length}</span>
 					{pluralize(probedLibraries.length, 'library', 'libraries')}
 				</Tag>
@@ -1462,7 +1462,7 @@
 						class={cn(
 							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'plex'
-								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
@@ -1471,7 +1471,7 @@
 								<svg
 									viewBox="0 0 16 16"
 									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'plex' ? 'text-cyan-hi' : 'text-fg-secondary')}
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'plex' ? 'text-accent-hi' : 'text-fg-secondary')}
 								>
 									<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
 								</svg>
@@ -1494,7 +1494,7 @@
 						class={cn(
 							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'jellyfin'
-								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
@@ -1503,7 +1503,7 @@
 								<svg
 									viewBox="0 0 16 16"
 									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'jellyfin' ? 'text-cyan-hi' : 'text-fg-secondary')}
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'jellyfin' ? 'text-accent-hi' : 'text-fg-secondary')}
 								>
 									<path
 										d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
@@ -1530,7 +1530,7 @@
 						class={cn(
 							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'silo'
-								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
@@ -1539,7 +1539,7 @@
 								<svg
 									viewBox="0 0 16 16"
 									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'silo' ? 'text-cyan-hi' : 'text-fg-secondary')}
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'silo' ? 'text-accent-hi' : 'text-fg-secondary')}
 								>
 									<path
 										d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
@@ -1571,16 +1571,16 @@
 							class={cn(
 								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'oauth'
-									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<span class="flex min-w-0 items-start gap-2.5">
-								<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'oauth' ? 'text-cyan-hi' : 'text-fg-secondary')} />
+								<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'oauth' ? 'text-accent-hi' : 'text-fg-secondary')} />
 								<span class="min-w-0">
 									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 										Plex OAuth
-										<Tag tone="cyan">Recommended</Tag>
+										<Tag tone="accent">Recommended</Tag>
 									</span>
 									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
 										Sign in with plex.tv and choose from every Plex Media Server on your account.
@@ -1600,16 +1600,16 @@
 							class={cn(
 								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'quick-connect'
-									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<span class="flex min-w-0 items-start gap-2.5">
-								<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'quick-connect' ? 'text-cyan-hi' : 'text-fg-secondary')} />
+								<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'quick-connect' ? 'text-accent-hi' : 'text-fg-secondary')} />
 								<span class="min-w-0">
 									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 										Quick Connect
-										<Tag tone="cyan">Recommended</Tag>
+										<Tag tone="accent">Recommended</Tag>
 									</span>
 									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
 										Pair with a one-time code approved by a Jellyfin administrator account.
@@ -1630,12 +1630,12 @@
 						class={cn(
 							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedMethod === 'manual'
-								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
 						<span class="flex min-w-0 items-start gap-2.5">
-							<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'manual' ? 'text-cyan-hi' : 'text-fg-secondary')} />
+							<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'manual' ? 'text-accent-hi' : 'text-fg-secondary')} />
 							<span class="min-w-0">
 								<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 									{selectedProvider === 'plex'
@@ -1644,7 +1644,7 @@
 											? 'API Key Connect'
 											: 'Manual API Key Connect'}
 									{#if selectedProvider === 'silo'}
-										<Tag tone="cyan">Recommended</Tag>
+										<Tag tone="accent">Recommended</Tag>
 									{/if}
 								</span>
 								<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
@@ -1700,10 +1700,10 @@
 			<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
 				<div class="flex items-center justify-between gap-2">
 					<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-						<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi motion-reduce:animate-none" />
+						<Loader2 class="h-3.5 w-3.5 animate-spin text-accent-hi motion-reduce:animate-none" />
 						Waiting for Plex authorization…
 					</span>
-					<Tag tone="cyan" mono>{remainingPlexCountdown}</Tag>
+					<Tag tone="accent" mono>{remainingPlexCountdown}</Tag>
 				</div>
 				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
 					Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device.
@@ -1759,7 +1759,7 @@
 						{#if availableDiscoveredServers.length === 0}
 							<div
 								role="note"
-								class="rounded-xl border border-cyan/35 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary"
+								class="rounded-xl border border-accent/35 bg-accent-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary"
 							>
 								Every Plex server on this account is already connected to Miru. Use Reconnect on an existing server row to rotate credentials, or try another Plex account.
 							</div>
@@ -1780,7 +1780,7 @@
 										alreadyConnected
 											? 'cursor-not-allowed border-border/60 bg-elevated/45 opacity-60'
 											: active
-												? 'cursor-pointer border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+												? 'cursor-pointer border-accent bg-accent-soft/75 ring-1 ring-accent'
 												: 'cursor-pointer border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 									)}
 								>
@@ -1789,7 +1789,7 @@
 											<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
 											<span class="flex flex-wrap items-center gap-1">
 												{#if alreadyConnected}
-													<Tag tone="cyan">Already connected</Tag>
+													<Tag tone="accent">Already connected</Tag>
 												{/if}
 												{#if srv.owned}
 													<Tag tone="neutral">Owned</Tag>
@@ -1822,7 +1822,7 @@
 									<label
 										class={cn(
 											'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs transition-colors',
-											checked ? 'border-cyan bg-cyan-soft/50' : 'border-transparent bg-elevated hover:border-border-strong'
+											checked ? 'border-accent bg-accent-soft/50' : 'border-transparent bg-elevated hover:border-border-strong'
 										)}
 									>
 										<div class="flex min-w-0 items-center gap-2.5">
@@ -1832,12 +1832,12 @@
 												value={conn.uri}
 												{checked}
 												onchange={() => (selectedConnectionUri = conn.uri)}
-												class="shrink-0 accent-cyan"
+												class="shrink-0 accent-accent"
 											/>
 											<span class="truncate font-mono text-xs text-fg-primary" title={conn.uri}>{conn.uri}</span>
 										</div>
 										<div class="flex shrink-0 items-center gap-1">
-											<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'}>
+											<Tag tone={conn.local ? 'accent' : conn.relay ? 'warning' : 'neutral'}>
 												{connectionLabel(conn)}
 											</Tag>
 											<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
@@ -2018,18 +2018,18 @@
 							{/if}
 						</p>
 						<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
-							<Loader2 class="h-3 w-3 animate-spin text-cyan-hi motion-reduce:animate-none" />
+							<Loader2 class="h-3 w-3 animate-spin text-accent-hi motion-reduce:animate-none" />
 							Waiting for administrator approval…
 						</span>
 					</div>
-					<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
+					<Tag tone="accent" mono>{remainingJellyfinCountdown}</Tag>
 				</div>
 
 				<div class="flex flex-col items-center gap-2.5 rounded-xl border border-border bg-canvas px-4 py-5 text-center">
 					<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
 					<p
 						data-testid="jellyfin-qc-code"
-						class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-cyan-hi sm:text-4xl"
+						class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-accent-hi sm:text-4xl"
 					>
 						{jellyfinCode}
 					</p>

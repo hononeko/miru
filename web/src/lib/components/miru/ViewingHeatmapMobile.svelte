@@ -308,10 +308,10 @@
 				<button
 					type="button"
 					onclick={openPeakBlock}
-					class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+					class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/70 px-2.5 py-0.5 text-xs text-accent-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent/65 hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 				>
 					<span class="font-medium">Peak</span>
-					<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+					<span aria-hidden="true" class="text-accent-hi/60">·</span>
 					<span class="font-mono font-semibold tabular-nums">
 						{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)}
 					</span>
@@ -530,7 +530,7 @@
 						class={cn(
 							'flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							isSelected
-								? 'border-cyan/70 bg-cyan-soft text-cyan-hi'
+								? 'border-accent/70 bg-accent-soft text-accent-hi'
 								: 'border-border bg-elevated text-fg-primary hover:border-border-strong'
 						)}
 					>
@@ -579,7 +579,7 @@
 							<button
 								type="button"
 								onclick={() => void cellPlaysQuery.refetch()}
-								class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 							>
 								Retry
 							</button>
@@ -632,7 +632,7 @@
 								closeSheet();
 								onInspectHour(window);
 							}}
-							class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
 							{#if onInspectHour}

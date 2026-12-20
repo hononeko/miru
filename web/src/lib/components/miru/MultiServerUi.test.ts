@@ -127,7 +127,7 @@ describe('Multi-server UI components', () => {
 		});
 		const jfBadge = screen.getByText('JELLYFIN · Studio Jellyfin').closest('[data-badge="tag"]')!;
 		expect(jfBadge.className).toContain('bg-elevated');
-		expect(jfBadge.className).not.toContain('bg-cyan-soft');
+		expect(jfBadge.className).not.toContain('bg-accent-soft');
 		expect(jfRender.container.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
 		cleanup();
 

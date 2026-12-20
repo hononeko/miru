@@ -359,13 +359,13 @@
 								player: takeaway.player,
 								platform: takeaway.platform
 							})}
-						class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-cyan-soft/70 px-3 py-2 text-left text-xs text-fg-primary transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+						class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-accent-soft/70 px-3 py-2 text-left text-xs text-fg-primary transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-accent-soft active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 					>
 						<span class="flex min-w-0 items-center gap-2">
-							<Info class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+							<Info class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							<span class="text-pretty">{takeaway.text}</span>
 						</span>
-						<span class="inline-flex shrink-0 items-center gap-1 font-heading font-semibold text-cyan-hi">
+						<span class="inline-flex shrink-0 items-center gap-1 font-heading font-semibold text-accent-hi">
 							<span>Filter log</span>
 							<ArrowRight class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" />
 						</span>
@@ -411,7 +411,7 @@
 							class={cn(
 								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 								active
-									? 'border-cyan/50 bg-cyan-soft/60 hover:bg-cyan-soft/80'
+									? 'border-accent/50 bg-accent-soft/60 hover:bg-accent-soft/80'
 									: 'border-transparent bg-elevated/55 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
@@ -426,8 +426,8 @@
 									></span>
 									<span
 										class={cn(
-											'truncate font-medium transition-colors group-hover:text-cyan-hi',
-											active ? 'text-cyan-hi' : 'text-fg-primary'
+											'truncate font-medium transition-colors group-hover:text-accent-hi',
+											active ? 'text-accent-hi' : 'text-fg-primary'
 										)}
 									>
 										{item.label}
@@ -452,7 +452,7 @@
 										{#if active}
 											<span
 												aria-hidden="true"
-												class="inline-flex items-center gap-0.5 rounded bg-cyan/20 px-1.5 py-0.5 font-heading text-xs font-semibold text-cyan-hi"
+												class="inline-flex items-center gap-0.5 rounded bg-accent/20 px-1.5 py-0.5 font-heading text-xs font-semibold text-accent-hi"
 											>
 												<X class="h-3 w-3" />
 												<span class="hidden sm:inline">Clear</span>
@@ -460,7 +460,7 @@
 										{:else}
 											<ArrowDown
 												aria-hidden="true"
-												class="h-3.5 w-3.5 text-fg-muted opacity-55 transition-all group-hover:translate-y-0.5 group-hover:text-cyan-hi group-hover:opacity-100 group-focus-visible:text-cyan-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
+												class="h-3.5 w-3.5 text-fg-muted opacity-55 transition-all group-hover:translate-y-0.5 group-hover:text-accent-hi group-hover:opacity-100 group-focus-visible:text-accent-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
 											/>
 										{/if}
 									{/if}
@@ -535,15 +535,15 @@
 									class={cn(
 										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-[background-color,border-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 										active
-											? 'border-cyan/50 bg-cyan-soft/60 hover:bg-cyan-soft/80'
+											? 'border-accent/50 bg-accent-soft/60 hover:bg-accent-soft/80'
 											: 'border-transparent hover:border-border-strong hover:bg-elevated'
 									)}
 								>
 									<div class="min-w-0">
 										<p
 											class={cn(
-												'truncate font-medium transition-colors group-hover:text-cyan-hi',
-												active ? 'text-cyan-hi' : 'text-fg-primary'
+												'truncate font-medium transition-colors group-hover:text-accent-hi',
+												active ? 'text-accent-hi' : 'text-fg-primary'
 											)}
 										>
 											{cc.player}
@@ -561,11 +561,11 @@
 										</span>
 										{#if onInspectCause}
 											{#if active}
-												<X aria-hidden="true" class="h-3.5 w-3.5 text-cyan-hi" />
+												<X aria-hidden="true" class="h-3.5 w-3.5 text-accent-hi" />
 											{:else}
 												<ArrowDown
 													aria-hidden="true"
-													class="h-3.5 w-3.5 text-fg-muted opacity-45 transition-all group-hover:translate-y-0.5 group-hover:text-cyan-hi group-hover:opacity-100 group-focus-visible:text-cyan-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
+													class="h-3.5 w-3.5 text-fg-muted opacity-45 transition-all group-hover:translate-y-0.5 group-hover:text-accent-hi group-hover:opacity-100 group-focus-visible:text-accent-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
 												/>
 											{/if}
 										{/if}

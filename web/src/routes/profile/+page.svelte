@@ -687,7 +687,7 @@
 							{/if}
 						</span>
 						<span
-							class="truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi motion-reduce:transition-none"
+							class="truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-accent-hi motion-reduce:transition-none"
 						>
 							{lastPlayTitle.primary}
 						</span>
@@ -726,7 +726,7 @@
 						</span>
 					{:else}
 						<span
-							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"
 						>
 							<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
 						</span>
@@ -1061,7 +1061,7 @@
 			>
 				<div class="flex items-start gap-3.5">
 					<span
-						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"
 					>
 						<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
 					</span>
@@ -1132,7 +1132,7 @@
 				class="group flex min-w-0 items-center gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-elevated/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:p-5 dark:shadow-none"
 			>
 				<span
-					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"
 				>
 					<History aria-hidden="true" class="h-4.5 w-4.5" />
 				</span>

@@ -1050,7 +1050,7 @@
 											<Tag tone="neutral">No-auth</Tag>
 										{:else}
 											<Tag tone="neutral">@{target.username}</Tag>
-											<Tag tone={target.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
+											<Tag tone={target.authProvider === 'OIDC' ? 'accent' : 'neutral'}>
 												{formatAuthProviderLabel(target.authProvider)}
 											</Tag>
 											<Tag tone={target.role === 'ADMIN' ? 'primary' : 'neutral'}>
@@ -1236,7 +1236,7 @@
 											class={cn(
 												'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
 												avatarDragOver
-													? 'border-cyan bg-cyan-soft/40'
+													? 'border-accent bg-accent-soft/40'
 													: 'border-border-strong bg-canvas'
 											)}
 										>
@@ -1373,9 +1373,9 @@
 										{@const preselected = mediaUsers.find((mu) => mu.id === preselectMediaUserId)}
 										{#if preselected}
 											<div
-												class="flex items-start gap-2.5 animate-fade-in rounded-xl border border-cyan/35 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-primary"
+												class="flex items-start gap-2.5 animate-fade-in rounded-xl border border-accent/35 bg-accent-soft/50 px-3.5 py-2.5 text-xs text-fg-primary"
 											>
-												<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+												<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
 												<p class="text-pretty">
 													Pre-selected <strong>{preselected.displayName || preselected.username}</strong> — click <strong>{isUnclaimed ? 'Save Profile Changes' : 'Save Account Changes'}</strong> below to confirm the link.
 												</p>

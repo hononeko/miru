@@ -285,7 +285,7 @@ describe('ClientsCodecsPanel', () => {
 		expect(screen.queryByText('0')).toBeNull();
 	});
 
-	it('uses WCAG-compliant full-opacity bar tokens instead of translucent bg-cyan/55', () => {
+	it('uses WCAG-compliant full-opacity bar tokens instead of translucent bg-accent/55', () => {
 		const clientStats: ClientStatsResponse = {
 			range: '30d',
 			fromMs: 1_700_000_000_000,
@@ -304,9 +304,9 @@ describe('ClientsCodecsPanel', () => {
 
 		const { container } = render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
 		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-breakdown-bar]'));
-		expect(bars[0].className).toContain('bg-cyan-hi');
-		expect(bars[1].className).toContain('bg-cyan');
-		expect(bars[1].className).not.toContain('bg-cyan/55');
+		expect(bars[0].className).toContain('bg-accent-hi');
+		expect(bars[1].className).toContain('bg-accent');
+		expect(bars[1].className).not.toContain('bg-accent/55');
 	});
 
 	it('renders an inline alert with Retry when client stats fail to load', async () => {

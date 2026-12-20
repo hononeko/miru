@@ -242,7 +242,7 @@
 			<div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
 				{#if unavailable.canViewRecordedStats}
 					<Button variant="secondary" size="sm" onclick={viewRecordedStats} class="px-2.5">
-						<BarChart3 class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+						<BarChart3 class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
 						View Recorded Stats
 					</Button>
 				{/if}
@@ -253,7 +253,7 @@
 						onclick={() => mediaDetailsModal.dismissUnavailable()}
 						class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'px-2.5')}
 					>
-						<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+						<History class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
 						Filter in History
 					</a>
 				{/if}

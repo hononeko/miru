@@ -18,7 +18,7 @@ describe('SegmentedControl', () => {
 		const group = screen.getByRole('radiogroup', { name: 'Time range' });
 		const radios = Array.from(group.querySelectorAll('[role="radio"]'));
 		expect(radios.map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false', 'false']);
-		expect(screen.getByRole('radio', { name: '30d' }).className).toContain('bg-cyan-soft');
+		expect(screen.getByRole('radio', { name: '30d' }).className).toContain('bg-accent-soft');
 	});
 
 	it('is one tab stop, on the selected option, or the first when none is selected', () => {
@@ -121,7 +121,7 @@ describe('SegmentedControl', () => {
 		expect(adminRadio.disabled).toBe(true);
 		expect(adminRadio.getAttribute('aria-checked')).toBe('true');
 		expect(userRadio.getAttribute('aria-checked')).toBe('false');
-		expect(adminRadio.className).toContain('bg-cyan-soft/75');
+		expect(adminRadio.className).toContain('bg-accent-soft/75');
 		expect(adminRadio.className).toContain('disabled:opacity-75');
 		expect(userRadio.className).toContain('disabled:opacity-45');
 	});

@@ -176,7 +176,7 @@
 	class={cn(
 		'inline-flex h-11 max-w-full items-center rounded-md border text-xs transition-colors sm:h-8',
 		hasSelection
-			? 'border-cyan/35 bg-cyan-soft/70'
+			? 'border-accent/35 bg-accent-soft/70'
 			: 'border-border-strong bg-surface'
 	)}
 >
@@ -188,7 +188,7 @@
 	>
 		{label}
 	</span>
-	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-cyan/25' : 'bg-border')}></span>
+	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-accent/25' : 'bg-border')}></span>
 
 	{#if isSearchable}
 		<Popover.Root {open} onOpenChange={handleOpenChange}>
@@ -205,7 +205,7 @@
 						class={cn(
 							'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
 							hasSelection
-								? 'font-semibold text-cyan-hi hover:bg-cyan/15'
+								? 'font-semibold text-accent-hi hover:bg-accent/15'
 								: 'font-medium text-fg-muted hover:bg-elevated',
 							mono && 'font-mono tabular-nums'
 						)}
@@ -215,7 +215,7 @@
 						</span>
 						{#if selectedLabels.length > 1}
 							<span
-								class="inline-flex h-5 shrink-0 items-center rounded bg-cyan/20 px-1 font-mono text-xs font-semibold leading-none text-cyan-hi tabular-nums"
+								class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
 							>
 								+{selectedLabels.length - 1}
 							</span>
@@ -224,7 +224,7 @@
 							aria-hidden="true"
 							class={cn(
 								'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								hasSelection ? 'text-cyan-hi/80' : 'text-fg-muted',
+								hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
 								open && 'rotate-180'
 							)}
 						/>
@@ -312,7 +312,7 @@
 									class={cn(
 										'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
 										idx === activeIndex && 'bg-elevated',
-										selected && 'font-medium text-cyan-hi',
+										selected && 'font-medium text-accent-hi',
 										mono && 'font-mono tabular-nums'
 									)}
 								>
@@ -341,7 +341,7 @@
 				class={cn(
 					'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
 					hasSelection
-						? 'font-semibold text-cyan-hi hover:bg-cyan/15'
+						? 'font-semibold text-accent-hi hover:bg-accent/15'
 						: 'font-medium text-fg-muted hover:bg-elevated',
 					mono && 'font-mono tabular-nums'
 				)}
@@ -351,7 +351,7 @@
 				</span>
 				{#if selectedLabels.length > 1}
 					<span
-						class="inline-flex h-5 shrink-0 items-center rounded bg-cyan/20 px-1 font-mono text-xs font-semibold leading-none text-cyan-hi tabular-nums"
+						class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
 					>
 						+{selectedLabels.length - 1}
 					</span>
@@ -360,7 +360,7 @@
 					aria-hidden="true"
 					class={cn(
 						'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						hasSelection ? 'text-cyan-hi/80' : 'text-fg-muted',
+						hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
 						open && 'rotate-180'
 					)}
 				/>
@@ -385,7 +385,7 @@
 									label={option.label}
 									disabled={option.disabled}
 									class={cn(
-										'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-cyan-hi',
+										'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
 										mono && 'font-mono tabular-nums'
 									)}
 								>
@@ -402,7 +402,7 @@
 		</BitsSelect.Root>
 	{/if}
 
-	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-cyan/25' : 'bg-border')}></span>
+	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-accent/25' : 'bg-border')}></span>
 	<button
 		type="button"
 		onclick={onremove}
@@ -410,7 +410,7 @@
 		class={cn(
 			'inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7',
 			hasSelection
-				? 'text-cyan-hi/80 hover:bg-cyan/20 hover:text-cyan-hi'
+				? 'text-accent-hi/80 hover:bg-accent/20 hover:text-accent-hi'
 				: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 		)}
 	>

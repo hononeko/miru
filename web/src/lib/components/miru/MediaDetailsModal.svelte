@@ -824,7 +824,7 @@
 											<a
 												href={primaryHref}
 												onclick={() => mediaDetailsModal.close()}
-												class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>{primarySeerrRequest.requesterDisplayName}</a>
 										{:else}
 											<span class="font-medium text-fg-primary">{primarySeerrRequest.requesterDisplayName}</span>
@@ -839,7 +839,7 @@
 										>{primaryDate.label}</time>
 									{/if}
 									{#if primarySeerrRequest.is4k}
-										<Tag tone="cyan" mono>4K</Tag>
+										<Tag tone="accent" mono>4K</Tag>
 									{/if}
 									{#if extraSeerrRequests.length > 0}
 										<button
@@ -847,7 +847,7 @@
 											aria-expanded={showAllSeerrRequests}
 											aria-controls="media-details-seerr-extra-requests"
 											onclick={() => (showAllSeerrRequests = !showAllSeerrRequests)}
-											class="inline-flex min-h-6 cursor-pointer items-center rounded-md px-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-6 cursor-pointer items-center rounded-md px-0.5 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
 											{showAllSeerrRequests ? 'Show less' : `+${extraSeerrRequests.length} more`}
 										</button>
@@ -870,7 +870,7 @@
 													<a
 														href={reqHref}
 														onclick={() => mediaDetailsModal.close()}
-														class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+														class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 													>{req.requesterDisplayName}</a>
 												{:else}
 													<span class="inline-flex min-h-6 items-center font-medium text-fg-primary">{req.requesterDisplayName}</span>
@@ -884,7 +884,7 @@
 													>{reqDate.label}</time>
 												{/if}
 												{#if req.is4k}
-													<Tag tone="cyan" mono>4K</Tag>
+													<Tag tone="accent" mono>4K</Tag>
 												{/if}
 											</li>
 										{/each}
@@ -955,7 +955,7 @@
 													);
 												}
 											}}
-											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
 											View Series
 											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1018,7 +1018,7 @@
 													);
 												}
 											}}
-											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
 											View Season
 											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1045,7 +1045,7 @@
 										</div>
 										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 											<div
-												class="h-full rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+												class="h-full rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 												style:width={`${seasonProgressPercent}%`}
 											></div>
 										</div>
@@ -1153,7 +1153,7 @@
 												type="button"
 												onclick={() => (showAllSubtitles = !showAllSubtitles)}
 												aria-expanded={showAllSubtitles}
-												class="inline-flex min-h-7 cursor-pointer items-center rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												class="inline-flex min-h-7 cursor-pointer items-center rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>
 												{showAllSubtitles ? 'Show less' : `+${hiddenSubtitleCount} more`}
 											</button>
@@ -1272,7 +1272,7 @@
 									href={historyHref}
 									data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
 									onclick={() => mediaDetailsModal.close()}
-									class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									View all in History
 									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1491,7 +1491,7 @@
 														<a
 															href={`/users/${encodeURIComponent(play.userId)}`}
 															onclick={() => mediaDetailsModal.close()}
-															class="inline-flex min-h-7 items-center gap-1 rounded-md px-1 -ml-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-7 items-center gap-1 rounded-md px-1 -ml-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															View {viewerLabel}
 															<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1507,7 +1507,7 @@
 																	sid ? { serverId: sid } : undefined
 																);
 															}}
-															class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															View {playIsTrack ? 'track' : 'episode'}
 															<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1536,7 +1536,7 @@
 					'px-2.5 sm:h-9 sm:px-3.5'
 				)}
 			>
-				<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+				<History class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
 				Filter in History
 			</a>
 			{#if safeExternalUrl}
@@ -1549,7 +1549,7 @@
 						'px-2.5 sm:h-9 sm:px-3.5'
 					)}
 				>
-					<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+					<ExternalLink class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
 					{openExternalLabel}
 				</a>
 			{/if}
@@ -1563,7 +1563,7 @@
 						'px-2.5 sm:h-9 sm:px-3.5'
 					)}
 				>
-					<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+					<ExternalLink class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
 					Open in Seerr
 				</a>
 			{/if}

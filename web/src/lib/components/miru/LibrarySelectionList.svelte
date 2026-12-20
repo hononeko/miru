@@ -408,7 +408,7 @@
 													<Tag tone="neutral">Excluded</Tag>
 												{/if}
 												{#if lib.bundleName}
-													<Tag tone="cyan">
+													<Tag tone="accent">
 														<span class="inline-flex items-center gap-1">
 															<Layers class="h-3 w-3" aria-hidden="true" />
 															{lib.bundleName}

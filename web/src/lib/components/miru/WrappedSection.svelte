@@ -264,7 +264,7 @@
 <section use:smoothResize class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div class="flex items-center gap-2.5">
-			<div class="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi">
+			<div class="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent-hi">
 				<Sparkles class="h-4 w-4" aria-hidden="true" />
 			</div>
 			<div>
@@ -375,7 +375,7 @@
 				<span class="font-heading text-xs font-semibold text-fg-muted">
 					{isMusicOnlyYear ? 'Streak & Completion' : 'Binge & Completion'}
 				</span>
-				<p class="mt-1 font-mono text-base font-bold text-cyan-hi tabular-nums">
+				<p class="mt-1 font-mono text-base font-bold text-accent-hi tabular-nums">
 					{wrapped.longestBingeStreakDays}d streak · {formatStatPercent(wrapped.averageCompletionPercent, 0)}
 				</p>
 				<p class="text-xs text-fg-secondary">
@@ -424,7 +424,7 @@
 					>
 						<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 							<Tag tone="primary">Standout Pick</Tag>
-							<span class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+							<span class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 								{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
 							</span>
 							<Tag tone="neutral" class="whitespace-normal leading-snug">
@@ -432,7 +432,7 @@
 							</Tag>
 						</div>
 						<ChevronRight
-							class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+							class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 							aria-hidden="true"
 						/>
 					</button>
@@ -499,7 +499,7 @@
 								? 'Total Play Time'
 								: 'Total Watch Time'}
 					</span>
-					<p class="mt-1 font-mono text-lg font-bold text-cyan-hi tabular-nums">
+					<p class="mt-1 font-mono text-lg font-bold text-accent-hi tabular-nums">
 						{formatDurationSec(wrapped.totalWatchDurationSec)}
 					</p>
 					<p class="text-xs text-fg-secondary">{formatCount(wrapped.totalPlays, 'play', 'plays')}</p>
@@ -553,14 +553,14 @@
 						class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 					>
 						<div class="min-w-0">
-							<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+							<p class="truncate font-medium text-fg-primary group-hover:text-accent-hi">
 								{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
 							</p>
 							<p class="font-mono text-xs text-fg-muted tabular-nums">
 								{formatDurationSec(standoutPick.watchDurationSec)} · {formatStatPercent(standoutPick.completionPercent, 0)} completed
 							</p>
 						</div>
-						<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+						<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 					</button>
 				</div>
 			{/if}
@@ -604,14 +604,14 @@
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<div class="min-w-0">
-								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+								<p class="truncate font-medium text-fg-primary group-hover:text-accent-hi">
 									{#if topMoviesMode !== 'longest'}<span class="font-mono tabular-nums">{idx + 1}.</span> {/if}{movieLabel}
 								</p>
 								<p class="font-mono text-xs text-fg-muted tabular-nums">
 									{formatTopMovieMeta(movie, topMoviesMode)}
 								</p>
 							</div>
-							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 						</button>
 					{/each}
 				</div>
@@ -633,14 +633,14 @@
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<div class="min-w-0">
-								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+								<p class="truncate font-medium text-fg-primary group-hover:text-accent-hi">
 									<span class="font-mono tabular-nums">{idx + 1}.</span> {showLabel}
 								</p>
 								<p class="font-mono text-xs text-fg-muted tabular-nums">
 									{formatTopShowMeta(show)}
 								</p>
 							</div>
-							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 						</button>
 					{/each}
 				</div>
@@ -658,7 +658,7 @@
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<div class="min-w-0">
-								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+								<p class="truncate font-medium text-fg-primary group-hover:text-accent-hi">
 									{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 								</p>
 								<p class="font-mono text-xs text-fg-muted tabular-nums">
@@ -667,7 +667,7 @@
 							</div>
 							<span class="flex shrink-0 items-center gap-1.5">
 								<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}
@@ -699,7 +699,7 @@
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<div class="min-w-0">
-								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+								<p class="truncate font-medium text-fg-primary group-hover:text-accent-hi">
 									{formatTopTrackTitle(track)}
 								</p>
 								<p class="font-mono text-xs text-fg-muted tabular-nums">
@@ -708,7 +708,7 @@
 							</div>
 							<span class="flex shrink-0 items-center gap-1.5">
 								<Tag tone="neutral" mono>{formatTopTrackBadge(track, analyticsMetric)}</Tag>
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}

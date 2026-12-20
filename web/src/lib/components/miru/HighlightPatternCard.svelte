@@ -131,7 +131,7 @@
 				<ChevronRight
 					aria-hidden="true"
 					class={cn(
-						'shrink-0 text-fg-secondary transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0',
+						'shrink-0 text-fg-secondary transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0',
 						compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
 					)}
 				/>
@@ -141,7 +141,7 @@
 			class={cn(
 				'block font-heading font-semibold text-fg-primary',
 				compact ? 'truncate text-xs leading-snug' : 'text-sm leading-snug',
-				isInteractive && 'transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none'
+				isInteractive && 'transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none'
 			)}
 		>
 			{headline}
@@ -169,7 +169,7 @@
 		{#if detailTargetTitle}
 			<span
 				data-testid="pattern-detail-target"
-				class="mt-0.5 flex items-center gap-1 truncate text-xs font-medium text-fg-muted transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none"
+				class="mt-0.5 flex items-center gap-1 truncate text-xs font-medium text-fg-muted transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none"
 			>
 				<span class="sr-only">View details for </span>
 				<span class="truncate">{detailTargetTitle}</span>

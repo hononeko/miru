@@ -51,7 +51,7 @@
 		</h2>
 		<a
 			href={analyticsHref}
-			class="-mr-2 inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+			class="-mr-2 inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
 		>
 			Analytics & History →
 		</a>

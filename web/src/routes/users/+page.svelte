@@ -887,7 +887,7 @@
 						<article
 							data-testid="user-card"
 							class={cn(
-								'group relative miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs transition-[border-color,box-shadow,transform,translate,scale] has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus-ring hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
+								'group relative miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs transition-[border-color,box-shadow,transform,translate,scale] has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus-ring hover:border-accent hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
 								isLiveStreaming && streamBadge.tone !== 'neutral' ? 'border-border-strong' : 'border-border'
 							)}
 						>
@@ -903,7 +903,7 @@
 										class="h-10 w-10 shrink-0 text-sm"
 									/>
 									<div class="min-w-0 flex-1">
-										<h2 class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-cyan-hi sm:text-base">
+										<h2 class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-accent-hi sm:text-base">
 											<a
 												href={`/users/${encodeURIComponent(user.id)}`}
 												class="after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none"
@@ -1000,7 +1000,7 @@
 											Connect
 										</Button>
 									{:else}
-										<span class="pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi">
+										<span class="pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-accent-hi">
 											View
 											<span
 												aria-hidden="true"
@@ -1066,7 +1066,7 @@
 
 							<div class="flex flex-wrap items-center gap-1.5">
 								{#if !unclaimed}
-									<Tag tone={account.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
+									<Tag tone={account.authProvider === 'OIDC' ? 'accent' : 'neutral'}>
 										{formatAuthProviderLabel(account.authProvider)}
 									</Tag>
 								{/if}

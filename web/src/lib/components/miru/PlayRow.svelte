@@ -173,7 +173,7 @@
 					type="button"
 					onclick={onopen}
 					title={`View play details for ${titles.primary}`}
-					class="-my-1.5 inline-flex min-h-11 cursor-pointer items-center rounded-sm px-1.5 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1"
+					class="-my-1.5 inline-flex min-h-11 cursor-pointer items-center rounded-sm px-1.5 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1"
 				>
 					<span>Details</span><span class="sr-only"> for {titles.primary}</span>
 				</button>
@@ -195,7 +195,7 @@
 			(selected
 				? 'border-primary bg-primary-soft/60'
 				: highlighted
-					? 'border-cyan/60 bg-cyan-soft/45'
+					? 'border-accent/60 bg-accent-soft/45'
 					: 'border-border bg-surface'),
 		onopen && !inset && !selected && 'cursor-pointer hover:border-border-strong hover:bg-elevated/40',
 		className
@@ -217,7 +217,7 @@
 				<button
 					type="button"
 					onclick={openMedia}
-					class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 				</button>
@@ -227,7 +227,7 @@
 				title={`${Math.round(play.completionPercent)}% watched`}
 				class={cn(
 					'shrink-0 font-mono text-xs font-bold tabular-nums',
-					play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
+					play.isWatched ? 'text-accent-hi' : 'text-fg-muted'
 				)}
 			>
 				{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>

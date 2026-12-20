@@ -205,12 +205,12 @@
 
 	function resolveQualityLabel(item: Pick<ZombieRequestItemResponse, 'is4k' | 'videoResolution'>): {
 		label: string;
-		tone: 'cyan' | 'neutral';
+		tone: 'accent' | 'neutral';
 	} | null {
-		if (item.is4k) return { label: '4K', tone: 'cyan' };
+		if (item.is4k) return { label: '4K', tone: 'accent' };
 		const formatted = formatResolutionLabel(item.videoResolution);
 		if (!formatted) return null;
-		return { label: formatted, tone: formatted === '4K' ? 'cyan' : 'neutral' };
+		return { label: formatted, tone: formatted === '4K' ? 'accent' : 'neutral' };
 	}
 
 	const showServerColumn = $derived.by(() => {
@@ -529,7 +529,7 @@
 				</div>
 				<a
 					href="/admin#integrations"
-					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					Manage in Admin
 				</a>
@@ -620,7 +620,7 @@
 							<button
 								type="button"
 								onclick={() => setRequesterFilter(null)}
-								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<X class="h-3 w-3" aria-hidden="true" />
 								Show all requesters
@@ -638,7 +638,7 @@
 									class={cn(
 										'inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 										active
-											? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+											? 'border-accent/60 bg-accent-soft text-accent-hi'
 											: 'border-border bg-elevated/60 text-fg-primary hover:border-border-strong hover:bg-elevated'
 									)}
 								>
@@ -647,9 +647,9 @@
 									</span>
 									<span
 										aria-hidden="true"
-										class={cn('h-3.5 w-px shrink-0', active ? 'bg-cyan/40' : 'bg-border-strong/70')}
+										class={cn('h-3.5 w-px shrink-0', active ? 'bg-accent/40' : 'bg-border-strong/70')}
 									></span>
-									<span class={cn('font-mono text-xs tabular-nums', active ? 'text-cyan-hi' : 'text-fg-muted')}>
+									<span class={cn('font-mono text-xs tabular-nums', active ? 'text-accent-hi' : 'text-fg-muted')}>
 										{entry.zombieCount.toLocaleString()} · {formatBytes(entry.totalReclaimableBytes)}
 									</span>
 								</button>
@@ -868,7 +868,7 @@
 															<button
 																type="button"
 																onclick={() => openMediaDetails(item)}
-																class="inline-flex min-h-6 cursor-pointer items-center rounded-sm text-left font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																class="inline-flex min-h-6 cursor-pointer items-center rounded-sm text-left font-heading text-xs font-semibold text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 															>
 																{item.title}
 															</button>
@@ -892,7 +892,7 @@
 																	href={seerrUrl}
 																	target="_blank"
 																	rel="noopener noreferrer"
-																	class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																	class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 																>
 																	<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
 																	<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -919,7 +919,7 @@
 														{#if profileHref}
 															<a
 																href={profileHref}
-																class="inline-flex min-h-6 items-center rounded-sm font-heading text-xs font-medium text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																class="inline-flex min-h-6 items-center rounded-sm font-heading text-xs font-medium text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 															>
 																{item.requesterDisplayName}
 															</a>
@@ -1009,7 +1009,7 @@
 											<button
 												type="button"
 												onclick={() => openMediaDetails(item)}
-												class="min-w-0 cursor-pointer truncate rounded-sm text-left font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring after:absolute after:inset-0 after:rounded-2xl"
+												class="min-w-0 cursor-pointer truncate rounded-sm text-left font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring after:absolute after:inset-0 after:rounded-2xl"
 											>
 												{item.title}
 											</button>
@@ -1056,7 +1056,7 @@
 														href={seerrUrl}
 														target="_blank"
 														rel="noopener noreferrer"
-														class="relative z-10 inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+														class="relative z-10 inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 													>
 														<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
 														<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />

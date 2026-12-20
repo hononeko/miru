@@ -99,7 +99,7 @@
 				class={cn(
 					'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 					isOpen
-						? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+						? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 						: 'border-transparent text-fg-secondary hover:border-border hover:bg-elevated hover:text-fg-primary',
 					isDimmed && !isOpen && 'opacity-55'
 				)}
@@ -154,7 +154,7 @@
 							<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', openSegment.colorClass)}></span>
 							{openSegment.name}
 						</span>
-						<span class="font-mono font-semibold text-cyan-hi tabular-nums">
+						<span class="font-mono font-semibold text-accent-hi tabular-nums">
 							{formatStatPercent(openSegment.percent)}
 						</span>
 					</div>

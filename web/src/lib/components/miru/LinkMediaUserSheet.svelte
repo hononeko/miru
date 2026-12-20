@@ -297,7 +297,7 @@
 													/>
 													<div class="min-w-0">
 														<p
-															class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
+															class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-accent-hi"
 														>
 															{label}
 														</p>
@@ -333,7 +333,7 @@
 													{/if}
 													<Link2
 														aria-hidden="true"
-														class="h-3.5 w-3.5 text-fg-muted transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
+														class="h-3.5 w-3.5 text-fg-muted transition-colors motion-reduce:transition-none group-hover:text-accent-hi"
 													/>
 												</div>
 											</button>

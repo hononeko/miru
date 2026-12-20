@@ -444,7 +444,7 @@
 						'inline-flex h-11 shrink-0 justify-center sm:h-9',
 						compactLabel ? 'px-2.5' : 'w-11 sm:w-9',
 						value
-							? 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+							? 'border-accent/50 bg-accent-soft/35 hover:border-accent/70'
 							: 'border-input-border hover:border-border-strong'
 					)
 				: cn(
@@ -492,7 +492,7 @@
 				compact
 					? cn(
 							'h-full w-full gap-1.5 rounded-[7px] text-sm font-medium focus-visible:outline-offset-2',
-							value ? 'text-cyan-hi' : 'text-fg-primary hover:text-fg-primary'
+							value ? 'text-accent-hi' : 'text-fg-primary hover:text-fg-primary'
 						)
 					: 'mr-1 h-9 w-9 rounded-sm text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1 sm:h-7 sm:w-7'
 			)}
@@ -602,7 +602,7 @@
 										cell.isSelected
 											? 'bg-primary font-semibold text-primary-fg hover:bg-primary/90'
 											: cell.isToday
-												? 'border border-cyan/60 bg-cyan-soft/45 font-semibold text-cyan-hi hover:bg-cyan-soft/75'
+												? 'border border-accent/60 bg-accent-soft/45 font-semibold text-accent-hi hover:bg-accent-soft/75'
 												: cell.inMonth
 													? 'text-fg-primary hover:bg-elevated'
 													: 'text-fg-muted/65 hover:bg-elevated/60 hover:text-fg-secondary'
@@ -622,7 +622,7 @@
 					type="button"
 					disabled={!canPickToday}
 					onclick={selectToday}
-					class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
+					class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
 				>
 					Today
 				</button>

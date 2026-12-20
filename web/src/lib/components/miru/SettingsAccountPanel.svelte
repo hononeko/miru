@@ -491,7 +491,7 @@
 								'mt-4 flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none',
 								!avatarBusy && 'cursor-pointer',
 								avatarDragOver
-									? 'border-cyan bg-cyan-soft/40'
+									? 'border-accent bg-accent-soft/40'
 									: 'border-border-strong bg-canvas'
 							)}
 						>

@@ -383,7 +383,7 @@
 					<button
 						type="button"
 						onclick={onOpenTasks}
-						class="ml-1 cursor-pointer font-heading font-semibold text-cyan-hi underline decoration-cyan-hi/50 underline-offset-2 transition-colors hover:decoration-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+						class="ml-1 cursor-pointer font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
 					>
 						Manage schedule in Tasks
 					</button>

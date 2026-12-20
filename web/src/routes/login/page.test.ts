@@ -97,7 +97,7 @@ describe('Login page OIDC click handling', () => {
 			expect(submitBtn.className).toContain('btn-sheen');
 			expect(submitBtn.className).toContain('bg-primary');
 			expect(ssoLink.className).toContain('bg-transparent');
-			expect(ssoLink.className).not.toContain('bg-cyan');
+			expect(ssoLink.className).not.toContain('bg-accent');
 
 			await fireEvent.input(usernameInput, { target: { value: 'admin' } });
 			await fireEvent.input(passwordInput, { target: { value: 'wrong' } });

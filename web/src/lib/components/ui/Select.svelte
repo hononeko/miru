@@ -343,12 +343,12 @@
 									ITEM_SIZE_CLASSES[size],
 									mono && 'font-mono',
 									idx === activeIndex && 'bg-elevated',
-									selected && 'font-medium text-cyan-hi'
+									selected && 'font-medium text-accent-hi'
 								)}
 							>
 								<span class="truncate">{option.label}</span>
 								{#if selected}
-									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
 								{/if}
 							</button>
 						{/each}
@@ -422,7 +422,7 @@
 						label={option.label}
 						disabled={option.disabled}
 						class={cn(
-							'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-cyan-hi',
+							'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
 							ITEM_SIZE_CLASSES[size],
 							mono && 'font-mono'
 						)}
@@ -430,7 +430,7 @@
 						{#snippet children({ selected })}
 							<span class="truncate">{option.label}</span>
 							{#if selected}
-								<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+								<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
 							{/if}
 						{/snippet}
 					</BitsSelect.Item>

@@ -245,7 +245,7 @@
 										selected
 											? otherOwner
 												? 'border-warning bg-surface text-fg-primary shadow-xs ring-1 ring-warning/30 dark:bg-warning-soft/45 dark:ring-warning/40'
-												: 'border-cyan bg-surface text-fg-primary shadow-xs ring-1 ring-cyan/25 dark:bg-cyan-soft dark:ring-cyan/40'
+												: 'border-accent bg-surface text-fg-primary shadow-xs ring-1 ring-accent/25 dark:bg-accent-soft dark:ring-accent/40'
 											: 'border-border-strong/75 bg-transparent text-fg-secondary hover:border-border-strong hover:bg-surface/80 hover:text-fg-primary dark:border-border/90 dark:bg-surface/75 dark:hover:bg-surface'
 									)}
 								>
@@ -303,8 +303,8 @@
 											selected
 												? otherOwner
 													? 'scale-100 text-warning opacity-100'
-													: 'scale-100 text-cyan-hi opacity-100'
-												: 'scale-75 text-cyan-hi opacity-0'
+													: 'scale-100 text-accent-hi opacity-100'
+												: 'scale-75 text-accent-hi opacity-0'
 										)}
 									/>
 								</button>

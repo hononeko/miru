@@ -1180,7 +1180,7 @@
 	}
 
 	function websocketReadinessBadge(server: AdminServerStatusDto): {
-		tone: 'success' | 'warning' | 'danger' | 'cyan' | 'neutral';
+		tone: 'success' | 'warning' | 'danger' | 'accent' | 'neutral';
 		label: string;
 	} | null {
 		if (!server.configured) return null;
@@ -1193,7 +1193,7 @@
 				(!server.reachable && server.lastCheckedAtMs == null) ||
 				(server.reachable && st === 'CONNECTING');
 			return {
-				tone: isInitialOrHealthyHandshake ? 'cyan' : 'warning',
+				tone: isInitialOrHealthyHandshake ? 'accent' : 'warning',
 				label: st === 'CONNECTING' ? 'Connecting live' : 'Reconnecting live'
 			};
 		}
@@ -1202,11 +1202,11 @@
 	}
 
 	function serverConnectionBadge(server: AdminServerStatusDto): {
-		tone: 'success' | 'warning' | 'cyan' | 'neutral';
+		tone: 'success' | 'warning' | 'accent' | 'neutral';
 		label: string;
 	} {
 		if (server.reachable) return { tone: 'success', label: 'Connected' };
-		if (server.configured && server.lastCheckedAtMs == null) return { tone: 'cyan', label: 'Checking…' };
+		if (server.configured && server.lastCheckedAtMs == null) return { tone: 'accent', label: 'Checking…' };
 		if (server.configured) return { tone: 'warning', label: 'Unreachable' };
 		if (server.id !== null && server.id !== undefined) return { tone: 'neutral', label: 'Disconnected' };
 		return { tone: 'neutral', label: 'Not configured' };
@@ -1215,14 +1215,14 @@
 	function serverConnectingState(server: AdminServerStatusDto): {
 		label: string;
 		ariaLabel: string;
-		barTone: 'cyan' | 'warning';
+		barTone: 'accent' | 'warning';
 	} | null {
 		if (!server.configured) return null;
 		if (!server.reachable && server.lastCheckedAtMs == null) {
 			return {
 				label: server.statusMessage?.trim() || 'Checking connectivity…',
 				ariaLabel: `Checking connection to ${server.name}`,
-				barTone: 'cyan'
+				barTone: 'accent'
 			};
 		}
 		const ws = server.websocketState.toUpperCase();
@@ -1238,7 +1238,7 @@
 				ariaLabel: server.reachable
 					? `Connecting live updates for ${server.name}`
 					: `Reconnecting to ${server.name}`,
-				barTone: server.reachable ? 'cyan' : 'warning'
+				barTone: server.reachable ? 'accent' : 'warning'
 			};
 		}
 		return null;
@@ -1687,10 +1687,10 @@
 					{/if}
 
 					{#if envManagedServers.length > 0}
-						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
-							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
+						<div class="flex items-start gap-2.5 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
+							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-accent-hi" />
 							<div>
-								<p class="font-heading font-semibold text-cyan-hi">Environment-managed server configuration active (MEDIA_SERVER_*)</p>
+								<p class="font-heading font-semibold text-accent-hi">Environment-managed server configuration active (MEDIA_SERVER_*)</p>
 								<p class="mt-0.5 text-xs text-pretty">
 									Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are managed by config. Monitoring policies (such as excluded libraries) can still be configured in the Admin UI.
 								</p>
@@ -1744,7 +1744,7 @@
 											<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
 										{/if}
 										{#if envManaged}
-											<Tag tone="cyan">
+											<Tag tone="accent">
 												{srv.envKey ? `Managed by config · ${srv.envKey}` : 'Managed by config'}
 											</Tag>
 										{:else}
@@ -1813,7 +1813,7 @@
 											<button
 												type="button"
 												onclick={() => openManageLibrariesModal(srv)}
-												class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												class="cursor-pointer font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>
 												Manage
 											</button>
@@ -1835,7 +1835,7 @@
 												<div
 													class={cn(
 														'h-full w-2/5 rounded-full animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65',
-														connectingState.barTone === 'warning' ? 'bg-warning' : 'bg-cyan'
+														connectingState.barTone === 'warning' ? 'bg-warning' : 'bg-accent'
 													)}
 												></div>
 											</div>
@@ -1848,7 +1848,7 @@
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if envManaged}
-										<Tag tone="cyan">Environment</Tag>
+										<Tag tone="accent">Environment</Tag>
 									{:else if srv.serverType === 'plex' || srv.serverType === 'jellyfin' || srv.serverType === 'silo'}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
@@ -1946,7 +1946,7 @@
 							class="relative h-0.5 w-full overflow-hidden bg-elevated"
 						>
 							<div
-								class="h-full w-2/5 rounded-full bg-cyan/80 animate-indeterminate motion-reduce:w-full motion-reduce:opacity-55"
+								class="h-full w-2/5 rounded-full bg-accent/80 animate-indeterminate motion-reduce:w-full motion-reduce:opacity-55"
 							></div>
 						</div>
 						<div class="divide-y divide-border" aria-hidden="true">
@@ -2021,7 +2021,7 @@
 					<div class="flex flex-wrap items-center gap-2">
 						<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
 						{#if health?.version}
-							<Tag tone="cyan" mono>v{health.version}</Tag>
+							<Tag tone="accent" mono>v{health.version}</Tag>
 						{/if}
 						{#if latestRelease}
 							<button
@@ -2491,7 +2491,7 @@
 														onclick={() => {
 															if (editRuleTarget) editRuleMessage = editRuleTarget.defaultMessage;
 														}}
-														class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+														class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 													>
 														Reset to default
 													</button>
@@ -2647,7 +2647,7 @@
 											{entry.actorName}
 										</span>
 										<span class="text-fg-muted">→</span>
-										<span class="font-heading font-semibold text-cyan-hi">
+										<span class="font-heading font-semibold text-accent-hi">
 											{entry.targetUsername || entry.targetUserId || 'Unknown user'}
 										</span>
 										<span class="text-fg-secondary">· {entry.mediaTitle}</span>
@@ -3415,7 +3415,7 @@
 				href={span.href}
 				target="_blank"
 				rel="noopener noreferrer"
-				class="text-primary-text underline decoration-primary/40 underline-offset-2 hover:text-cyan-hi"
+				class="text-primary-text underline decoration-primary/40 underline-offset-2 hover:text-accent-hi"
 			>
 				{span.label}
 			</a>

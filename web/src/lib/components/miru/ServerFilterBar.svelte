@@ -351,7 +351,7 @@
 			<span class="shrink-0 font-heading text-xs font-medium text-fg-secondary">
 				{selectedServer.serverType.toUpperCase()}
 			</span>
-			<span class="truncate font-heading text-xs font-semibold text-cyan-hi">
+			<span class="truncate font-heading text-xs font-semibold text-accent-hi">
 				{formatDisambiguatedServerName(selectedServer, serversStore.servers)}
 			</span>
 			{#if !selectedServer.configured}
@@ -420,7 +420,7 @@
 			<button
 				type="button"
 				onclick={() => (searchQuery = '')}
-				class="cursor-pointer rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-cyan-hi hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="cursor-pointer rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
 				Clear filter
 			</button>
@@ -444,13 +444,13 @@
 					class={cn(
 						'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
 						isMobile.current ? 'min-h-12 py-2.5' : 'min-h-10 py-2',
-						allActive ? 'bg-cyan-soft text-cyan-hi' : 'text-fg-primary hover:bg-elevated'
+						allActive ? 'bg-accent-soft text-accent-hi' : 'text-fg-primary hover:bg-elevated'
 					)}
 				>
 					<span class="flex min-w-0 items-center gap-2.5">
 						<Server
 							aria-hidden="true"
-							class={cn('h-4 w-4 shrink-0', allActive ? 'text-cyan-hi' : 'text-fg-muted')}
+							class={cn('h-4 w-4 shrink-0', allActive ? 'text-accent-hi' : 'text-fg-muted')}
 						/>
 						<span class="font-heading text-xs font-semibold">All Servers</span>
 					</span>
@@ -458,13 +458,13 @@
 						<span
 							class={cn(
 								'font-mono text-xs tabular-nums',
-								allActive ? 'text-cyan-hi' : 'text-fg-muted'
+								allActive ? 'text-accent-hi' : 'text-fg-muted'
 							)}
 						>
 							{allServersStatusSummary}
 						</span>
 						{#if allActive}
-							<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-cyan-hi" />
+							<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-accent-hi" />
 						{/if}
 					</span>
 				</button>
@@ -487,7 +487,7 @@
 					class={cn(
 						'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
 						isMobile.current ? 'min-h-12 py-2.5' : 'min-h-10 py-2',
-						active ? 'bg-cyan-soft text-cyan-hi' : 'text-fg-primary hover:bg-elevated'
+						active ? 'bg-accent-soft text-accent-hi' : 'text-fg-primary hover:bg-elevated'
 					)}
 				>
 					<span class="flex min-w-0 items-start gap-2.5">
@@ -504,7 +504,7 @@
 							<span
 								class={cn(
 									'font-heading text-xs font-semibold break-words',
-									active ? 'text-cyan-hi' : 'text-fg-primary'
+									active ? 'text-accent-hi' : 'text-fg-primary'
 								)}
 							>
 								{server.name}
@@ -534,7 +534,7 @@
 						</span>
 					</span>
 					{#if active}
-						<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-cyan-hi" />
+						<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-accent-hi" />
 					{/if}
 				</button>
 			{/each}
@@ -560,8 +560,8 @@
 						class={cn(
 							'flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 							selectedServer
-								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
-								: 'border-input-border bg-surface hover:border-cyan'
+								? 'border-accent/60 bg-accent-soft/75 hover:border-accent'
+								: 'border-input-border bg-surface hover:border-accent'
 						)}
 					>
 						{@render triggerBody()}
@@ -573,7 +573,7 @@
 							aria-label="Clear server filter"
 							title="Show all servers"
 							data-testid="server-filter-clear"
-							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-cyan/60 bg-cyan-soft/75 text-fg-secondary shadow-xs transition-[border-color,background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-accent/60 bg-accent-soft/75 text-fg-secondary shadow-xs transition-[border-color,background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 						>
 							<X class="h-4 w-4" aria-hidden="true" />
 						</button>
@@ -598,7 +598,7 @@
 						class={cn(
 							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
 							selectedServer
-								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
+								? 'border-accent/60 bg-accent-soft/75 hover:border-accent'
 								: 'border-border bg-surface hover:border-border-strong'
 						)}
 					>
@@ -640,7 +640,7 @@
 						data-testid="server-filter-indicator"
 						data-animate={animateIndicator ? 'true' : 'false'}
 						data-direction={indicatorDirection}
-						class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-cyan/60 bg-cyan-soft"
+						class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/60 bg-accent-soft"
 						style:left={`${indicator.x}px`}
 						style:right={`${indicator.right}px`}
 						style:top={`${indicator.y}px`}
@@ -660,8 +660,8 @@
 							: 'transition-[color,background-color,border-color,scale]',
 						selectedServerId === null
 							? indicator
-								? 'border-transparent text-cyan-hi'
-								: 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+								? 'border-transparent text-accent-hi'
+								: 'border-accent/60 bg-accent-soft text-accent-hi'
 							: 'border-transparent text-fg-secondary hover:text-fg-primary'
 					)}
 				>
@@ -685,8 +685,8 @@
 								: 'transition-[color,background-color,border-color,scale]',
 							active
 								? indicator
-									? 'border-transparent text-cyan-hi'
-									: 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+									? 'border-transparent text-accent-hi'
+									: 'border-accent/60 bg-accent-soft text-accent-hi'
 								: 'border-transparent text-fg-secondary hover:text-fg-primary'
 						)}
 					>

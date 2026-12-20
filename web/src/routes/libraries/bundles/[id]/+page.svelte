@@ -155,7 +155,7 @@
 			<PageHeader title={bundle.name} subtitle={bundleSubtitle}>
 				{#snippet badges()}
 					<div class="flex flex-wrap items-center gap-1.5">
-						<span class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-cyan-soft text-cyan-hi" aria-hidden="true">
+						<span class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-accent-soft text-accent-hi" aria-hidden="true">
 							<Layers class="h-3.5 w-3.5" />
 						</span>
 						{#each bundle.members as member (`${member.serverId}:${member.sectionKey}`)}

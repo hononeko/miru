@@ -193,7 +193,7 @@ Miru is a member of the Hononeko family (hononeko.app, sshx, doppel, koshin). It
 
 A two-colour brand (tabby orange and pine green) set on neutral stone or spruce, with a separate palette reserved for stream status.
 
-In code the pine family is still named `--accent-cyan` / `cyan`; it is pine green, not cyan.
+In code the secondary accent family is named `--accent` (`--accent-hi`, `--accent-soft`, `--accent-fg`; Tailwind `*-accent*`), and in the default Hononeko palette it maps to pine green.
 
 ### Primary
 - **Tabby Orange** (`tabby-orange`, `tabby-orange-dusk` in dark): the brand accent and the colour of "act here". Primary buttons, the live-stream glow and the progress of a playing stream. Fills only; text in this hue uses Tabby Ink.
@@ -202,7 +202,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 
 ### Secondary
 - **Pine Green** (`pine-green`; `pine-mist` in dark): the quieter brand colour for fills, focus rings (`--focus-ring`), borders and light-theme toggles. In dark it lightens to Pine Mist (`4.0:1` on spruce cards, `4.7:1` behind white Pine button text), and toggle switches step lighter again (`--switch-on`, dark knob) so "on" reads at a glance.
-- **Pine Ink** (`pine-ink`, `pine-ink-dusk` in dark; `--accent-cyan-hi` in code): pine text and icons (links, active segments, highlighted metrics) that pass 4.5:1 in both themes (`12.2:1` on `pine-wash`, `9.6:1` on `pine-wash-dusk`).
+- **Pine Ink** (`pine-ink`, `pine-ink-dusk` in dark; `--accent-hi` in code): pine text and icons (links, active segments, highlighted metrics) that pass 4.5:1 in both themes (`12.2:1` on `pine-wash`, `9.6:1` on `pine-wash-dusk`).
 - **Pine Wash** (`pine-wash`, `pine-wash-dusk` in dark): the background of active segments and pine badges.
 
 ### Status (semantic, never decorative)

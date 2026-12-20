@@ -46,7 +46,7 @@ describe('getServerStatus', () => {
 		expect(labels).toEqual(['Live', 'Polling', 'Reconnecting', 'Offline']);
 		expect(servers.map((server) => getServerStatus(server).tone)).toEqual([
 			'success',
-			'cyan',
+			'accent',
 			'warning',
 			'danger'
 		]);
@@ -78,7 +78,7 @@ describe('getServerStatus', () => {
 		});
 		expect(status.kind).toBe('polling');
 		expect(status.label).toBe('Polling');
-		expect(status.tone).toBe('cyan');
+		expect(status.tone).toBe('accent');
 		expect(status.dotClass).not.toContain('direct-stream');
 		expect(status.description).toContain('does not support real-time updates');
 		expect(status.description).not.toContain('WebSocket is off');

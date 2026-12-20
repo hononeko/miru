@@ -305,7 +305,7 @@ describe('Multi-server UI components', () => {
 		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
 		expect(backdrop?.getAttribute('src')).toBe('/api/v1/media/jf-show-1/art?serverId=srv-jf&w=960');
 		expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
-		expect(screen.getByRole('link', { name: 'Filter in History' }).getAttribute('href')).toBe(
+		expect(screen.getByRole('link', { name: 'Filter series in History' }).getAttribute('href')).toBe(
 			'/history?q=Andor&serverId=srv-jf'
 		);
 	});

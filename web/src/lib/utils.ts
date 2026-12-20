@@ -980,11 +980,12 @@ export function formatSubtitleDecision(
 ): string | null {
 	const raw = decision?.trim().toLowerCase();
 	const codecLabel = codec?.trim().toUpperCase() || null;
-	if (!raw) return codecLabel;
-	let decisionLabel = raw;
+	if (!raw || raw === 'none' || raw === 'ignore') return codecLabel;
+	let decisionLabel: string;
 	if (raw === 'burn') decisionLabel = 'Burn-in';
 	else if (raw === 'transcode') decisionLabel = 'Transcode';
 	else if (raw === 'copy') decisionLabel = 'Copy';
+	else decisionLabel = raw.charAt(0).toUpperCase() + raw.slice(1);
 	return codecLabel ? `${decisionLabel} (${codecLabel})` : decisionLabel;
 }
 

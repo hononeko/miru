@@ -114,7 +114,7 @@
 	});
 
 	$effect(() => {
-		if (mediaDetailsModal.isOpen && !MediaDetailsModalComponent) {
+		if ((mediaDetailsModal.isOpen || mediaDetailsModal.loading) && !MediaDetailsModalComponent) {
 			void import('$components/miru/MediaDetailsModal.svelte').then((mod) => {
 				cachedMediaDetailsModal = mod.default;
 				MediaDetailsModalComponent = mod.default;

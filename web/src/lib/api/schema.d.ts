@@ -4325,6 +4325,21 @@ export interface components {
             directStream: number;
             /** Format: int64 */
             transcode: number;
+            /**
+             * Format: int64
+             * @description Hardware-accelerated video transcodes included in `transcode`
+             */
+            hwTranscode?: number;
+            /**
+             * Format: int64
+             * @description Software video transcodes included in `transcode`
+             */
+            swTranscode?: number;
+            /**
+             * Format: int64
+             * @description Audio-only transcodes (video direct) included in `transcode`
+             */
+            audioTranscode?: number;
             /** Format: int64 */
             totalWatchDurationSec: number;
         };

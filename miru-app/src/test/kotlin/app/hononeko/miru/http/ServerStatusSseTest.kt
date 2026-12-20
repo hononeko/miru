@@ -74,6 +74,7 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -445,7 +446,10 @@ class ServerStatusSseTest :
 
                             // Live admin health check updates sidebar state via SSE without skewing webhook reconcileHealth
                             val webhookSignals = mutableListOf<Boolean>()
-                            val webhookCollector = launch { h.registry.reconcileHealth.collect { webhookSignals += it.reachable } }
+                            val webhookCollector =
+                                launch(start = CoroutineStart.UNDISPATCHED) {
+                                    h.registry.reconcileHealth.collect { webhookSignals += it.reachable }
+                                }
                             h.jfOnline.set(false)
                             h.statusService.listAdminServers()
                             delay(50.milliseconds)
@@ -559,8 +563,10 @@ class ServerStatusSseTest :
 
                 // Jellyfin WS drop + HTTP down triggers immediate DISCONNECT reconcile well before 60s poll,
                 // emitting raw reconcileHealth=false while hysteresis keeps public reachability true on a single failure.
-                val disconnectFailure = async { jfRuntime.reconcileHealth.first { !it.reachable } }
-                val statusChange = async { registry.serverStatusChanges.first() }
+                val disconnectFailure =
+                    async(start = CoroutineStart.UNDISPATCHED) { jfRuntime.reconcileHealth.first { !it.reachable } }
+                val statusChange =
+                    async(start = CoroutineStart.UNDISPATCHED) { registry.serverStatusChanges.first() }
                 jfHttpOnline.set(false)
                 jfDropSocket.complete(Unit)
                 withTimeout(5.seconds) {
@@ -581,7 +587,8 @@ class ServerStatusSseTest :
                 }
 
                 // Plex starts offline -> bringing HTTP + WS up triggers initial WS connect reconcile and flips reachable=true
-                val plexInitialReconcile = async { plexRuntime.reconcileHealth.first { it.reachable } }
+                val plexInitialReconcile =
+                    async(start = CoroutineStart.UNDISPATCHED) { plexRuntime.reconcileHealth.first { it.reachable } }
                 plexHttpOnline.set(true)
                 plexWsEnabled.set(true)
                 plexRuntime.recordHealthCheck(Either.Right(ServerIdentity("plex-rt-mid", "Restart Plex", "1.40")))

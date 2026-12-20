@@ -134,8 +134,8 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 
 		await severanceGroup.click();
 		await expect(mediaDialog).toBeVisible();
-		await expect(mediaDialog.getByRole('heading', { name: 'Series Overview' })).toBeVisible();
-		await expect(mediaDialog.getByRole('heading', { name: 'Season Details' })).toBeVisible();
+		await expect(mediaDialog.getByTestId('media-details-series-context')).toBeVisible();
+		await expect(mediaDialog.getByRole('button', { name: 'View Series' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Severance');
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 

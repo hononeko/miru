@@ -1,9 +1,12 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
+	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import Film from '@lucide/svelte/icons/film';
 	import Music from '@lucide/svelte/icons/music';
 	import Tv from '@lucide/svelte/icons/tv';
-	import Layers from '@lucide/svelte/icons/layers';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Calendar from '@lucide/svelte/icons/calendar';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -27,7 +30,7 @@
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import {
 		BACKDROP_SRCSET_BUCKETS,
 		DEFAULT_BACKDROP_WIDTH,
@@ -54,6 +57,7 @@
 		formatIsoDateInTimeZone,
 		formatPlayerNetwork,
 		formatPlayerPlatformApp,
+		formatResolutionLabel,
 		formatStatPercent,
 		formatSubtitleDecision,
 		formatVideoStreamSummary,
@@ -76,6 +80,9 @@
 	let showAllSeerrRequests = $state(false);
 	let expandedPlayId = $state<string | null>(null);
 	let recentPlayTransitionCount = $state(0);
+	let bodyScrolled = $state(false);
+	let statusAnnouncement = $state('');
+	let dismissAnimating = false;
 	let lastResetItemKey: string | null = null;
 	let stopRecentPlayScrollFollow: (() => void) | null = null;
 
@@ -173,6 +180,7 @@
 	);
 	const isArchived = $derived(Boolean(data?.removedFromServer));
 	const isErrorOnly = $derived(Boolean(mediaDetailsModal.error && !data));
+	const isColdLoading = $derived(Boolean(mediaDetailsModal.loading && !data));
 
 	$effect(() => {
 		const el = dialogEl;
@@ -192,20 +200,44 @@
 			showAllSeerrRequests = false;
 			expandedPlayId = null;
 			recentPlayTransitionCount = 0;
+			bodyScrolled = false;
+			statusAnnouncement = '';
 			stopRecentPlayScrollFollow?.();
 			return;
 		}
 		const itemKey = data ? `${data.serverId ?? ''}:${data.ratingKey}` : null;
 		if (!itemKey || itemKey === lastResetItemKey) return;
+		const hadPreviousItem = lastResetItemKey !== null;
 		lastResetItemKey = itemKey;
 		failedBackdrops = [];
 		showAllSubtitles = false;
 		showAllSeerrRequests = false;
 		expandedPlayId = null;
 		recentPlayTransitionCount = 0;
+		bodyScrolled = false;
 		stopRecentPlayScrollFollow?.();
 		if (modalBodyEl) {
 			modalBodyEl.scrollTop = 0;
+		}
+		if (data) {
+			statusAnnouncement = `${data.title}, ${formatMediaTypeLabel(data.mediaType)}`;
+			if (hadPreviousItem) {
+				void tick().then(() => {
+					dialogEl?.focus({ preventScroll: true });
+				});
+			}
+		}
+	});
+
+	$effect(() => {
+		if (!mediaDetailsModal.isOpen) return;
+		if (mediaDetailsModal.refreshing) {
+			statusAnnouncement = 'Loading media details…';
+		} else if (isErrorOnly) {
+			statusAnnouncement = 'Unable to load media details.';
+			void tick().then(() => {
+				dialogEl?.focus({ preventScroll: true });
+			});
 		}
 	});
 
@@ -213,6 +245,35 @@
 		if (mediaDetailsModal.isOpen) {
 			mediaDetailsModal.close();
 		}
+	}
+
+	function handleSwipeDismiss() {
+		const el = dialogEl;
+		if (!el || dismissAnimating || prefersReducedMotion() || typeof el.animate !== 'function') {
+			mediaDetailsModal.close();
+			return;
+		}
+		const rawY = el.style.getPropertyValue('--sheet-drag-y').trim();
+		const rawDur = el.style.getPropertyValue('--sheet-exit-duration').trim();
+		const startY = Number.parseFloat(rawY) || 0;
+		const duration = Math.min(260, Math.max(120, Number.parseFloat(rawDur) || 180));
+		dismissAnimating = true;
+		const anim = el.animate(
+			[
+				{ transform: `translate3d(0, ${startY}px, 0)`, opacity: 1 },
+				{ transform: 'translate3d(0, 100%, 0)', opacity: 0.7 }
+			],
+			{ duration, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+		);
+		const finish = () => {
+			dismissAnimating = false;
+			anim.cancel();
+			mediaDetailsModal.close();
+		};
+		anim.onfinish = finish;
+		anim.oncancel = () => {
+			dismissAnimating = false;
+		};
 	}
 
 	function formatMediaTypeLabel(rawType: string): string {
@@ -331,7 +392,7 @@
 				.join(' · ');
 		}
 		if (normalizedMediaType === 'album') {
-			return [data.parentTitle ?? data.grandparentTitle, data.year, data.studio]
+			return [data.grandparentTitle ?? data.parentTitle, data.year, data.studio]
 				.filter(Boolean)
 				.join(' · ');
 		}
@@ -350,7 +411,8 @@
 		const cur = data?.season?.currentEpisodeIndex;
 		const total = data?.season?.episodeCount;
 		if (cur == null || total == null || total <= 0) return null;
-		return Math.min(100, Math.max(4, (cur / total) * 100));
+		if (cur <= 0) return 0;
+		return Math.min(100, (cur / total) * 100);
 	});
 
 	const seasonSubtitle = $derived.by(() => {
@@ -426,11 +488,73 @@
 		return 'Open on server';
 	});
 
+	const isSeriesHistoryQuery = $derived(
+		Boolean(
+			data &&
+				!isMusicMedia &&
+				normalizedMediaType !== 'show' &&
+				(data.series?.title || data.grandparentTitle)
+		)
+	);
+
+	const hasAnyRecordedPlays = $derived(
+		Boolean(
+			data && (data.playSummary.totalPlays > 0 || (data.seriesPlaySummary?.totalPlays ?? 0) > 0)
+		)
+	);
+
+	const historyLinkLabel = $derived(
+		isSeriesHistoryQuery ? 'Filter series in History' : 'Filter in History'
+	);
+
+	const formattedHeroResolution = $derived(
+		formatResolutionLabel(data?.technical?.videoResolution)
+	);
+
+	const errorDisplay = $derived.by(() => {
+		const status = mediaDetailsModal.errorStatus;
+		const raw = mediaDetailsModal.error?.trim() || 'Unable to load media details.';
+		if (status === 403) {
+			return {
+				heading: 'Library access restricted',
+				body: "You don't have access to this library section. Ask your server administrator if this library should be shared with your account.",
+				detail: raw
+			};
+		}
+		if (status === 401) {
+			return {
+				heading: 'Session expired',
+				body: 'Sign in again to view media details.',
+				detail: null
+			};
+		}
+		if (status != null && (status >= 500 || status === 408)) {
+			return {
+				heading: 'Media server unreachable',
+				body: 'Live metadata could not be loaded right now. You can retry or view Miru’s recorded playback stats instead.',
+				detail: raw
+			};
+		}
+		if (status === 429) {
+			return {
+				heading: 'Too many requests',
+				body: 'Wait a moment and try again.',
+				detail: raw
+			};
+		}
+		return {
+			heading: 'Unable to load media details',
+			body: raw,
+			detail: null
+		};
+	});
+
 	const technicalItems = $derived.by(() => {
 		const tech = data?.technical;
 		if (!tech) return [];
+		const resLabel = formatResolutionLabel(tech.videoResolution);
 		const videoValue = [
-			tech.videoResolution?.toUpperCase(),
+			resLabel,
 			tech.videoCodec?.toUpperCase(),
 			tech.videoProfile ? `(${tech.videoProfile})` : null
 		]
@@ -481,21 +605,38 @@
 	const deliveryTags = $derived.by(() => {
 		const summary = data?.playSummary;
 		if (!summary || summary.totalPlays <= 0) return [];
-		const items: { tone: 'direct-play' | 'direct-stream' | 'hw-transcode'; count: number; label: string }[] = [
+		const items: {
+			tone: 'direct-play' | 'direct-stream' | 'hw-transcode' | 'sw-transcode' | 'neutral';
+			count: number;
+			label: string;
+		}[] = [
 			{ tone: 'direct-play', count: summary.directPlay, label: 'Direct Play' },
-			{ tone: 'direct-stream', count: summary.directStream, label: 'Direct Stream' },
-			{
-				tone: isMusicMedia ? 'direct-stream' : 'hw-transcode',
+			{ tone: 'direct-stream', count: summary.directStream, label: 'Direct Stream' }
+		];
+
+		const hw = summary.hwTranscode ?? 0;
+		const sw = summary.swTranscode ?? 0;
+		const audio = summary.audioTranscode ?? 0;
+		const hasBreakdown = hw > 0 || sw > 0 || audio > 0;
+
+		if (hasBreakdown) {
+			if (audio > 0) items.push({ tone: 'direct-stream', count: audio, label: 'Audio Transcode' });
+			if (hw > 0) items.push({ tone: 'hw-transcode', count: hw, label: 'HW Transcode' });
+			if (sw > 0) items.push({ tone: 'sw-transcode', count: sw, label: 'SW Transcode' });
+		} else if (summary.transcode > 0) {
+			items.push({
+				tone: isMusicMedia ? 'direct-stream' : 'neutral',
 				count: summary.transcode,
 				label: isMusicMedia ? 'Audio Transcode' : 'Transcode'
-			}
-		];
+			});
+		}
+
 		return items.filter((item) => item.count > 0);
 	});
 
 	const modalHeading = $derived.by(() => {
 		if (data) return data.title;
-		if (mediaDetailsModal.loading) return 'Loading media details';
+		if (mediaDetailsModal.loading) return mediaDetailsModal.pendingTitle || 'Loading media details';
 		return 'Media Details';
 	});
 
@@ -521,11 +662,11 @@
 	aria-labelledby={titleId}
 	onclose={handleNativeClose}
 	use:modalDialog
-	use:sheetDrag={{ onDismiss: () => mediaDetailsModal.close() }}
+	use:sheetDrag={{ onDismiss: handleSwipeDismiss }}
 	class={cn(
-		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:rounded-2xl md:border',
+		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:rounded-2xl md:border',
 		isErrorOnly ? 'md:max-w-lg' : 'md:max-w-3xl',
-		mediaDetailsModal.loading && !data && 'h-[90dvh] md:h-fit md:min-h-[28rem]'
+		isColdLoading && 'h-[90dvh] md:h-fit md:min-h-[28rem]'
 	)}
 >
 	{#if mediaDetailsModal.isOpen}
@@ -533,7 +674,11 @@
 		use:smoothResize={{ duration: 240, enabled: !isMobile.current && recentPlayTransitionCount === 0 }}
 		class="relative flex min-h-0 flex-auto flex-col overflow-hidden"
 	>
-	{#if mediaDetailsModal.loading && !data}
+	<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+		{statusAnnouncement}
+	</div>
+
+	{#if isColdLoading}
 		<div class="flex min-h-0 flex-auto flex-col overflow-hidden" aria-busy="true">
 			<!-- Skeleton hero matching the loaded sheet proportions so height never jumps when data arrives -->
 			<div class="relative border-b border-border bg-elevated">
@@ -541,21 +686,30 @@
 					data-sheet-drag-handle
 					class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
 				>
-					<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+					<div class="h-1 w-10 rounded-full bg-input-border"></div>
 				</div>
 				<button
 					type="button"
 					onclick={() => mediaDetailsModal.close()}
 					aria-label="Close media details"
-					class="absolute top-2.5 right-2.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+					class="absolute top-2 right-2 z-20 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:top-2.5 sm:right-2.5 sm:h-8 sm:w-8"
 				>
 					<X class="h-4 w-4" aria-hidden="true" />
 				</button>
-				<h2 id={titleId} class="sr-only">{modalHeading}</h2>
 				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
 					<Skeleton rounded="lg" class="h-[114px] w-[76px] shrink-0 sm:h-[152px] sm:w-[102px]" />
-					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-9">
-						<Skeleton rounded="lg" class="h-7 w-2/3 max-w-xs" />
+					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-11">
+						{#if mediaDetailsModal.pendingTitle}
+							<h2
+								id={titleId}
+								class="font-display text-xl font-bold leading-tight tracking-wide text-balance wrap-anywhere text-fg-primary sm:text-[1.75rem]"
+							>
+								{mediaDetailsModal.pendingTitle}
+							</h2>
+						{:else}
+							<h2 id={titleId} class="sr-only">{modalHeading}</h2>
+							<Skeleton rounded="lg" class="h-7 w-2/3 max-w-xs" />
+						{/if}
 						<Skeleton rounded="md" class="h-4 w-1/2 max-w-[14rem] opacity-80" />
 						<div class="flex flex-wrap gap-1.5 pt-0.5">
 							<Skeleton rounded="md" class="h-6 w-16" />
@@ -600,7 +754,7 @@
 			</div>
 
 			<footer class="flex shrink-0 items-center justify-end border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
-				<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
+				<Button variant="ghost" size="sm" class="h-11 sm:h-9" onclick={() => mediaDetailsModal.close()}>Close</Button>
 			</footer>
 		</div>
 	{:else if isErrorOnly}
@@ -609,39 +763,79 @@
 				data-sheet-drag-handle
 				class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
 			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+				<div class="h-1 w-10 rounded-full bg-input-border"></div>
 			</div>
-			<h2 id={titleId} class="font-heading text-base font-semibold text-fg-primary">
-				{modalHeading}
-			</h2>
+			<div class="flex min-w-0 items-center gap-2">
+				{#if mediaDetailsModal.canGoBack}
+					<button
+						type="button"
+						onclick={() => void mediaDetailsModal.back()}
+						class="inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface px-2.5 font-heading text-xs font-semibold text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+					>
+						<ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
+						Back
+					</button>
+				{/if}
+				<h2 id={titleId} class="truncate font-heading text-base font-semibold text-fg-primary">
+					{errorDisplay.heading}
+				</h2>
+			</div>
 			<button
 				type="button"
 				onclick={() => mediaDetailsModal.close()}
 				aria-label="Close media details"
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+				class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>
 		</div>
-		<div class="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 py-10 text-center safe-pb sm:py-12">
+		<div
+			role="alert"
+			class="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 py-10 text-center safe-pb sm:py-12"
+		>
 			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-danger-soft text-danger">
 				<AlertCircle class="h-5 w-5" aria-hidden="true" />
 			</div>
 			<div class="max-w-md">
-				<p class="font-heading text-sm font-semibold text-fg-primary">Unable to load media details</p>
-				<p class="mt-1.5 text-xs leading-relaxed text-fg-secondary">{mediaDetailsModal.error}</p>
+				<p class="font-heading text-sm font-semibold text-fg-primary">{errorDisplay.heading}</p>
+				<p class="mt-1.5 text-xs leading-relaxed text-fg-secondary">{errorDisplay.body}</p>
+				{#if errorDisplay.detail && errorDisplay.detail !== errorDisplay.body}
+					<p class="mt-1 text-xs text-fg-muted">{errorDisplay.detail}</p>
+				{/if}
 			</div>
-			<div class="flex items-center gap-2 pt-1">
-				{#if mediaDetailsModal.ratingKey && mediaDetailsModal.errorRetryable}
+			<div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+				{#if mediaDetailsModal.ratingKey && mediaDetailsModal.errorCanViewRecordedStats}
 					<Button
 						variant="secondary"
 						size="sm"
+						class="h-11 sm:h-9"
+						onclick={() => {
+							if (mediaDetailsModal.ratingKey) {
+								const sid = mediaDetailsModal.serverId?.trim();
+								void mediaDetailsModal.open(mediaDetailsModal.ratingKey, {
+									...(sid ? { serverId: sid } : {}),
+									forceFetch: true,
+									archivedOnly: true,
+									skipHistoryPush: true
+								});
+							}
+						}}
+					>
+						<BarChart3 class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
+						View Recorded Stats
+					</Button>
+				{/if}
+				{#if mediaDetailsModal.ratingKey && mediaDetailsModal.errorRetryable}
+					<Button
+						variant={mediaDetailsModal.errorCanViewRecordedStats ? 'outline' : 'secondary'}
+						size="sm"
+						class="h-11 sm:h-9"
 						onclick={() => {
 							if (mediaDetailsModal.ratingKey) {
 								const sid = mediaDetailsModal.serverId?.trim();
 								void mediaDetailsModal.open(
 									mediaDetailsModal.ratingKey,
-									sid ? { serverId: sid } : undefined
+									sid ? { serverId: sid, skipHistoryPush: true } : { skipHistoryPush: true }
 								);
 							}
 						}}
@@ -652,6 +846,7 @@
 				<Button
 					variant={mediaDetailsModal.errorRetryable ? 'ghost' : 'secondary'}
 					size="sm"
+					class="h-11 sm:h-9"
 					onclick={() => mediaDetailsModal.close()}
 				>
 					Close
@@ -659,42 +854,91 @@
 			</div>
 		</div>
 	{:else if data}
-		{#if mediaDetailsModal.refreshing}
+		<!-- Persistent top chrome: stays pinned above scroll so mobile drag pill, Back button, scrolled title, and Close X never scroll off-screen -->
+		<div
+			data-testid="media-details-top-bar"
+			class={cn(
+				'pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col transition-[background-color,border-color] duration-150 motion-reduce:transition-none',
+				(bodyScrolled || mediaDetailsModal.refreshing) &&
+					'pointer-events-auto border-b border-border bg-surface/95 backdrop-blur-md'
+			)}
+		>
+			{#if mediaDetailsModal.refreshing}
+				<div
+					class="pointer-events-none h-0.5 w-full overflow-hidden bg-subtle/60"
+					aria-hidden="true"
+				>
+					<div class="h-full w-2/5 rounded-full bg-primary animate-indeterminate motion-reduce:hidden"></div>
+				</div>
+			{/if}
 			<div
-				class="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-subtle/60"
-				aria-hidden="true"
+				data-sheet-drag-handle
+				class="pointer-events-auto flex cursor-grab touch-none justify-center pt-2 pb-1 active:cursor-grabbing md:hidden"
 			>
-				<div class="h-full w-2/5 rounded-full bg-primary animate-indeterminate motion-reduce:animate-none"></div>
+				<div class="h-1 w-10 rounded-full bg-input-border"></div>
 			</div>
-		{/if}
+			<div class="flex items-center justify-between gap-2 px-2.5 pb-1.5 md:pt-2.5 md:pb-2">
+				<div class="flex min-w-0 items-center gap-2">
+					{#if mediaDetailsModal.canGoBack}
+						<button
+							type="button"
+							data-testid="media-details-back"
+							onclick={() => void mediaDetailsModal.back()}
+							title={mediaDetailsModal.previousItem ? `Back to ${mediaDetailsModal.previousItem.title}` : 'Back'}
+							class="pointer-events-auto inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface/90 px-2.5 font-heading text-xs font-semibold text-fg-primary backdrop-blur-sm transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-8"
+						>
+							<ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Back</span>
+							{#if mediaDetailsModal.previousItem}
+								<span class="sr-only"> to {mediaDetailsModal.previousItem.title}</span>
+							{/if}
+						</button>
+					{/if}
+					{#if bodyScrolled}
+						<span
+							data-testid="media-details-sticky-title"
+							class="truncate font-heading text-sm font-semibold text-fg-primary"
+						>
+							{data.title}
+						</span>
+					{/if}
+				</div>
+				<div class="flex shrink-0 items-center gap-2">
+					{#if mediaDetailsModal.refreshing}
+						<span
+							role="status"
+							data-testid="media-details-refreshing-badge"
+							class="pointer-events-auto inline-flex items-center rounded-md border border-border-strong bg-surface px-2 py-1 font-heading text-xs font-semibold text-fg-primary"
+						>
+							Loading…
+						</span>
+					{/if}
+					<button
+						type="button"
+						onclick={() => mediaDetailsModal.close()}
+						aria-label="Close media details"
+						class="pointer-events-auto inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
+					>
+						<X class="h-4 w-4" aria-hidden="true" />
+					</button>
+				</div>
+			</div>
+		</div>
+
 		<!-- Scrollable body: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
 		auto-height dialog and collapses the modal -->
 		<div
 			bind:this={modalBodyEl}
 			data-modal-body
 			aria-busy={mediaDetailsModal.refreshing || undefined}
-			class={cn(
-				'media-details-body min-h-0 flex-auto overflow-y-auto overscroll-contain transition-opacity duration-150 motion-reduce:transition-none',
-				mediaDetailsModal.refreshing && 'opacity-65'
-			)}
+			inert={mediaDetailsModal.refreshing || undefined}
+			onscroll={(e) => {
+				bodyScrolled = (e.currentTarget as HTMLDivElement).scrollTop > 48;
+			}}
+			class="media-details-body min-h-0 flex-auto overflow-y-auto overscroll-contain"
 		>
 			<!-- Hero Banner -->
 			<div class="relative overflow-hidden border-b border-border bg-elevated">
-				<!-- Mobile drag indicator sits inside the hero so art reaches the top edge without floating over scrolled content -->
-				<div
-					data-sheet-drag-handle
-					class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
-				>
-					<div class="h-1 w-10 rounded-full bg-border-strong"></div>
-				</div>
-				<button
-					type="button"
-					onclick={() => mediaDetailsModal.close()}
-					aria-label="Close media details"
-					class="absolute top-2.5 right-2.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-				>
-					<X class="h-4 w-4" aria-hidden="true" />
-				</button>
 				{#if heroBackdropSrc && heroBackdrop}
 					{@const currentBackdrop = heroBackdrop}
 					{@const currentSrc = heroBackdropSrc}
@@ -721,15 +965,20 @@
 						class={cn(
 							'pointer-events-none absolute inset-0 h-full w-full transform-gpu object-cover blur-[1px]',
 							!backdropCached && 'transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-							backdropReady ? 'opacity-25' : 'opacity-0'
+							backdropReady ? 'opacity-15' : 'opacity-0'
 						)}
 					/>
 				{/if}
 				<div
-					class="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface via-surface/85 to-surface/40"
+					class="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface via-surface/92 to-surface/75"
 				></div>
 
-				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
+				<div
+					class={cn(
+						'relative flex flex-row items-start gap-3.5 p-4 sm:items-end sm:gap-5 sm:p-6',
+						mediaDetailsModal.canGoBack ? 'pt-14 sm:pt-12' : 'pt-9 sm:pt-7 md:pt-6'
+					)}
+				>
 					{#if !isArchived}
 						<ProxiedImage
 							src={heroPosterSrc}
@@ -744,7 +993,7 @@
 							eager
 							fetchpriority="high"
 							class={cn(
-								'shrink-0 shadow-sm',
+								'shrink-0',
 								isMusicMedia
 									? 'h-[96px] w-[96px] sm:h-[136px] sm:w-[136px]'
 									: 'h-[114px] w-[76px] sm:h-[152px] sm:w-[102px]'
@@ -755,13 +1004,13 @@
 					<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 						<h2
 							id={titleId}
-							class="pr-10 font-display text-xl font-bold leading-tight text-balance text-fg-primary sm:text-[1.75rem]"
+							class="pr-11 font-display text-xl font-bold leading-tight tracking-wide text-balance wrap-anywhere text-fg-primary sm:text-[1.75rem]"
 						>
 							{data.title}
 						</h2>
 
 						{#if heroSubtitle}
-							<p class="text-xs font-medium text-fg-secondary sm:text-sm">{heroSubtitle}</p>
+							<p class="text-xs font-medium wrap-anywhere text-fg-secondary sm:text-sm">{heroSubtitle}</p>
 						{/if}
 
 						<div class="flex flex-wrap items-center gap-1.5 pt-1">
@@ -795,8 +1044,8 @@
 							{#if data.contentRating ?? data.series?.contentRating}
 								<Tag tone="neutral">{data.contentRating ?? data.series?.contentRating}</Tag>
 							{/if}
-							{#if data.technical?.videoResolution}
-								<Tag tone="neutral" mono>{data.technical.videoResolution.toUpperCase()}</Tag>
+							{#if formattedHeroResolution}
+								<Tag tone="neutral" mono>{formattedHeroResolution}</Tag>
 							{:else if isMusicMedia && data.technical?.audioCodec}
 								<Tag tone="neutral" mono>{data.technical.audioCodec.toUpperCase()}</Tag>
 							{/if}
@@ -815,7 +1064,7 @@
 								data-testid="media-details-seerr-provenance"
 								class="flex flex-col gap-1.5 pt-0.5 text-xs text-fg-secondary"
 							>
-								<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+								<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 									<span class="inline-flex items-center gap-1">
 										<span>Requested by</span>
 										{#if !authStore.isAdmin}
@@ -823,8 +1072,8 @@
 										{:else if primaryHref}
 											<a
 												href={primaryHref}
-												onclick={() => mediaDetailsModal.close()}
-												class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												onclick={() => mediaDetailsModal.close({ restoreFocus: false })}
+												class="inline-flex min-h-9 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
 											>{primarySeerrRequest.requesterDisplayName}</a>
 										{:else}
 											<span class="font-medium text-fg-primary">{primarySeerrRequest.requesterDisplayName}</span>
@@ -847,9 +1096,13 @@
 											aria-expanded={showAllSeerrRequests}
 											aria-controls="media-details-seerr-extra-requests"
 											onclick={() => (showAllSeerrRequests = !showAllSeerrRequests)}
-											class="inline-flex min-h-6 cursor-pointer items-center rounded-md px-0.5 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-9 cursor-pointer items-center rounded-md px-1 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
 										>
-											{showAllSeerrRequests ? 'Show less' : `+${extraSeerrRequests.length} more`}
+											{#if showAllSeerrRequests}
+												Show less<span class="sr-only"> requests</span>
+											{:else}
+												+{extraSeerrRequests.length} more<span class="sr-only"> requests</span>
+											{/if}
 										</button>
 									{/if}
 								</div>
@@ -863,17 +1116,17 @@
 										{#each extraSeerrRequests as req (req.requestId)}
 											{@const reqDate = formatSeerrRequestDate(req.requestedAtMs)}
 											{@const reqHref = seerrRequesterHref(req)}
-											<li class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+											<li class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
 												{#if !authStore.isAdmin}
-													<span class="inline-flex min-h-6 items-center font-medium text-fg-primary">You</span>
+													<span class="inline-flex min-h-7 items-center font-medium text-fg-primary">You</span>
 												{:else if reqHref}
 													<a
 														href={reqHref}
-														onclick={() => mediaDetailsModal.close()}
-														class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+														onclick={() => mediaDetailsModal.close({ restoreFocus: false })}
+														class="inline-flex min-h-9 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
 													>{req.requesterDisplayName}</a>
 												{:else}
-													<span class="inline-flex min-h-6 items-center font-medium text-fg-primary">{req.requesterDisplayName}</span>
+													<span class="inline-flex min-h-7 items-center font-medium text-fg-primary">{req.requesterDisplayName}</span>
 												{/if}
 												{#if reqDate}
 													<span class="text-fg-muted" aria-hidden="true">·</span>
@@ -896,7 +1149,7 @@
 				</div>
 			</div>
 
-			<!-- Main Details Content -->
+			<!-- Main Details Content (catalog-first, compact Series/Season context, full provenance) -->
 			<div class="flex flex-col gap-4 p-4 sm:gap-5 sm:p-6">
 				{#if isArchived}
 					<div
@@ -917,7 +1170,7 @@
 				{:else if data.summary || !isMusicMedia}
 					<!-- Synopsis -->
 					<section class="flex flex-col gap-1.5">
-						<h3 class="font-heading text-xs font-semibold text-fg-muted">
+						<h3 class="font-heading text-sm font-semibold text-fg-primary">
 							Synopsis
 						</h3>
 						<p
@@ -931,185 +1184,176 @@
 					</section>
 				{/if}
 
-				<!-- Dedicated Series Overview + Season Details Cards -->
+				<!-- Compact Series & Season Context Bar (replaces two tall summary cards) -->
 				{#if !isArchived && (data.series || data.season)}
-					<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-						{#if data.series}
-							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-								<div class="flex items-center justify-between gap-2">
-									<div class="flex items-center gap-2">
-										<Tv class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-										<h3 class="font-heading text-xs font-semibold text-fg-primary">
-											Series Overview
-										</h3>
-									</div>
-									{#if data.series.ratingKey && data.series.ratingKey !== data.ratingKey}
-										<button
-											type="button"
-											onclick={() => {
-												if (data.series?.ratingKey) {
-													const sid = data.serverId?.trim();
-													void mediaDetailsModal.open(
-														data.series.ratingKey,
-														sid ? { serverId: sid } : undefined
-													);
-												}
-											}}
-											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-										>
-											View Series
-											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-										</button>
-									{/if}
-								</div>
-
-								<div>
-									<p class="font-heading text-sm font-bold text-fg-primary">{data.series.title}</p>
-									{#if data.series.year || data.series.studio || data.series.contentRating}
-										<p class="mt-0.5 text-xs text-fg-secondary">
-											{[data.series.year, data.series.studio, data.series.contentRating]
+					<section
+						data-testid="media-details-series-context"
+						aria-label="Series and season context"
+						class="flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3"
+					>
+						<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+							<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+								<Tv class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+								{#if data.series}
+									<span class="font-heading text-sm font-semibold wrap-anywhere text-fg-primary">
+										{data.series.title}
+									</span>
+									{#if data.series.seasonCount != null || data.series.episodeCount != null}
+										<span class="font-mono text-fg-muted tabular-nums">
+											{[
+												data.series.seasonCount != null
+													? formatCount(data.series.seasonCount, 'season', 'seasons')
+													: null,
+												data.series.episodeCount != null
+													? formatCount(data.series.episodeCount, 'episode', 'episodes')
+													: null
+											]
 												.filter(Boolean)
 												.join(' · ')}
-										</p>
+										</span>
 									{/if}
-								</div>
-
-								<dl class="grid grid-cols-2 divide-x divide-border border-y border-border/80 py-2.5">
-									<div class="pr-3">
-										<dt class="text-xs font-medium text-fg-muted">Seasons</dt>
-										<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-											{data.series.seasonCount != null ? data.series.seasonCount : '—'}
-										</dd>
-									</div>
-									<div class="pl-3">
-										<dt class="text-xs font-medium text-fg-muted">Total Episodes</dt>
-										<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-											{data.series.episodeCount != null ? data.series.episodeCount : '—'}
-										</dd>
-									</div>
-								</dl>
-
-								{#if data.series.summary}
-									<p class="line-clamp-4 text-xs leading-relaxed text-fg-secondary">
-										{data.series.summary}
-									</p>
 								{/if}
-							</section>
-						{/if}
-
-						{#if data.season}
-							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-								<div class="flex items-center justify-between gap-2">
-									<div class="flex items-center gap-2">
-										<Layers class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-										<h3 class="font-heading text-xs font-semibold text-fg-primary">
-											Season Details
-										</h3>
-									</div>
-									{#if data.season.ratingKey && data.season.ratingKey !== data.ratingKey}
-										<button
-											type="button"
-											onclick={() => {
-												if (data.season?.ratingKey) {
-													const sid = data.serverId?.trim();
-													void mediaDetailsModal.open(
-														data.season.ratingKey,
-														sid ? { serverId: sid } : undefined
-													);
-												}
-											}}
-											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-										>
-											View Season
-											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-										</button>
-									{/if}
-								</div>
-
-								<div>
-									<p class="font-heading text-sm font-bold text-fg-primary">{data.season.title}</p>
+								{#if data.series && data.season}
+									<span class="text-fg-muted" aria-hidden="true">·</span>
+								{/if}
+								{#if data.season}
+									<span class="font-heading font-semibold wrap-anywhere text-fg-primary">
+										{data.season.title}
+									</span>
 									{#if seasonSubtitle}
-										<p class="mt-0.5 text-xs text-fg-secondary">{seasonSubtitle}</p>
+										<span class="text-fg-muted">{seasonSubtitle}</span>
 									{/if}
-								</div>
-
-								{#if seasonProgressPercent !== null}
-									<div class="flex flex-col gap-1.5 border-y border-border/80 py-2.5">
-										<div class="flex items-center justify-between text-xs">
-											<span class="font-medium text-fg-secondary">
-												Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
-											</span>
-											<span class="font-mono text-fg-muted tabular-nums">
-												{data.season.currentEpisodeIndex}/{data.season.episodeCount}
-											</span>
-										</div>
-										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-											<div
-												class="h-full rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-												style:width={`${seasonProgressPercent}%`}
-											></div>
-										</div>
-									</div>
-								{:else if data.season.currentEpisodeIndex != null}
-									<p class="border-y border-border/80 py-2.5 text-xs font-medium text-fg-secondary">
-										Episode {data.season.currentEpisodeIndex}
-									</p>
+									{#if data.season.currentEpisodeIndex != null && data.season.episodeCount != null}
+										<span class="text-fg-secondary">
+											Episode <span class="font-mono font-medium text-fg-primary tabular-nums">{data.season.currentEpisodeIndex}</span> of <span class="font-mono font-medium text-fg-primary tabular-nums">{data.season.episodeCount}</span> in season
+										</span>
+									{:else if data.season.currentEpisodeIndex != null}
+										<span class="text-fg-secondary">
+											Episode <span class="font-mono font-medium text-fg-primary tabular-nums">{data.season.currentEpisodeIndex}</span>
+										</span>
+									{/if}
 								{/if}
+							</div>
 
-								{#if data.season.summary}
-									<p class="line-clamp-4 text-xs leading-relaxed text-fg-secondary">
-										{data.season.summary}
-									</p>
+							<div class="flex shrink-0 flex-wrap items-center gap-3">
+								{#if data.series?.ratingKey && data.series.ratingKey !== data.ratingKey}
+									<button
+										type="button"
+										onclick={() => {
+											if (data.series?.ratingKey) {
+												const sid = data.serverId?.trim();
+												void mediaDetailsModal.open(
+													data.series.ratingKey,
+													sid ? { serverId: sid } : undefined
+												);
+											}
+										}}
+										class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
+									>
+										View Series
+										<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+									</button>
 								{/if}
-							</section>
+								{#if data.season?.ratingKey && data.season.ratingKey !== data.ratingKey}
+									<button
+										type="button"
+										onclick={() => {
+											if (data.season?.ratingKey) {
+												const sid = data.serverId?.trim();
+												void mediaDetailsModal.open(
+													data.season.ratingKey,
+													sid ? { serverId: sid } : undefined
+												);
+											}
+										}}
+										class="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
+									>
+										View Season
+										<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+									</button>
+								{/if}
+							</div>
+						</div>
+
+						{#if seasonProgressPercent !== null}
+							<div aria-hidden="true" class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+								<div
+									class="h-full rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+									style:width={`${seasonProgressPercent}%`}
+								></div>
+							</div>
 						{/if}
-					</div>
-				{:else if !isArchived}
-					<!-- Credits & Library strip for standalone movies / items -->
-					<section class="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
-						<div class="min-w-0">
-							{#if isMusicMedia}
-								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-									<Music class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Artist
-								</span>
-								<p class="mt-1 break-words text-xs font-medium text-fg-primary">
-									{normalizedMediaType === 'artist'
-										? data.title
-										: (data.grandparentTitle || data.parentTitle || '—')}
-								</p>
-							{:else}
-								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-									<Film class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Director
-								</span>
-								<p class="mt-1 break-words text-xs font-medium text-fg-primary">
-									{data.directors.length > 0 ? data.directors.join(', ') : '—'}
-								</p>
+					</section>
+				{/if}
+
+				<!-- Credits & Library provenance strip (shown for movies, episodes, seasons, shows, and music) -->
+				{#if !isArchived}
+					<section aria-label="Metadata and library provenance" class="rounded-xl bg-elevated p-4">
+						<dl class="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+							{#if isMusicMedia && normalizedMediaType === 'track'}
+								<div class="min-w-0">
+									<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+										<Music class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Artist
+									</dt>
+									<dd class="mt-1 break-words text-xs font-medium text-fg-primary">
+										{data.grandparentTitle || '—'}
+									</dd>
+								</div>
+								<div class="min-w-0">
+									<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+										<Disc3 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Album
+									</dt>
+									<dd class="mt-1 break-words text-xs font-medium text-fg-primary">
+										{data.parentTitle || '—'}
+									</dd>
+								</div>
+							{:else if isMusicMedia && normalizedMediaType === 'album'}
+								<div class="min-w-0">
+									<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+										<Music class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Artist
+									</dt>
+									<dd class="mt-1 break-words text-xs font-medium text-fg-primary">
+										{data.grandparentTitle || data.parentTitle || '—'}
+									</dd>
+								</div>
+							{:else if !isMusicMedia}
+								<div class="min-w-0">
+									<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+										<Film class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Director
+									</dt>
+									<dd class="mt-1 break-words text-xs font-medium text-fg-primary">
+										{data.directors.length > 0 ? data.directors.join(', ') : '—'}
+									</dd>
+								</div>
 							{/if}
-						</div>
-						<div class="min-w-0">
-							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-								<Calendar class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Released
-							</span>
-							<p class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
-								{releaseDateDisplay}
-							</p>
-						</div>
-						<div class="min-w-0">
-							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-								<FolderOpen class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Library
-							</span>
-							<p class="mt-1 break-words text-xs font-medium text-fg-primary">
-								{data.librarySectionTitle || '—'}
-							</p>
-						</div>
-						<div class="min-w-0">
-							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-								<Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Added
-							</span>
-							<p class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
-								<Timestamp at={data.addedAtMs} />
-							</p>
-						</div>
+							{#if !(isMusicMedia && normalizedMediaType === 'track')}
+								<div class="min-w-0">
+									<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+										<Calendar class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+										{normalizedMediaType === 'episode' ? 'Aired' : 'Released'}
+									</dt>
+									<dd class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
+										{releaseDateDisplay}
+									</dd>
+								</div>
+							{/if}
+							<div class="min-w-0">
+								<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+									<FolderOpen class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Library
+								</dt>
+								<dd class="mt-1 break-words text-xs font-medium text-fg-primary">
+									{data.librarySectionTitle || '—'}
+								</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+									<Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Added
+								</dt>
+								<dd class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
+									<Timestamp at={data.addedAtMs} />
+								</dd>
+							</div>
+						</dl>
 					</section>
 				{/if}
 
@@ -1119,7 +1363,7 @@
 						<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 							<div class="flex items-center gap-2">
 								<HardDrive class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-								<h3 class="font-heading text-xs font-semibold text-fg-primary">
+								<h3 class="font-heading text-sm font-semibold text-fg-primary">
 									Technical Specs
 								</h3>
 							</div>
@@ -1153,13 +1397,18 @@
 												type="button"
 												onclick={() => (showAllSubtitles = !showAllSubtitles)}
 												aria-expanded={showAllSubtitles}
-												class="inline-flex min-h-7 cursor-pointer items-center rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												aria-controls="media-details-subtitle-list"
+												class="inline-flex min-h-9 cursor-pointer items-center rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
 											>
-												{showAllSubtitles ? 'Show less' : `+${hiddenSubtitleCount} more`}
+												{#if showAllSubtitles}
+													Show less<span class="sr-only"> subtitle languages</span>
+												{:else}
+													+{hiddenSubtitleCount} more<span class="sr-only"> subtitle languages</span>
+												{/if}
 											</button>
 										{/if}
 									</div>
-									<div class="mt-2 flex flex-wrap gap-1.5">
+									<div id="media-details-subtitle-list" class="mt-2 flex flex-wrap gap-1.5">
 										{#each visibleSubtitles as lang, idx (`${lang}-${idx}`)}
 											<Tag tone="neutral">{lang}</Tag>
 										{/each}
@@ -1178,30 +1427,39 @@
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
 								<Play class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-								<h3 class="font-heading text-xs font-semibold text-fg-primary">
+								<h3 class="font-heading text-sm font-semibold text-fg-primary">
 									Miru Play Summary
 								</h3>
 							</div>
 							{#if data.playSummary.averageCompletionPercent != null}
-								<Tag tone="neutral" class="tabular-nums">
-									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} avg completion
+								<Tag tone="neutral">
+									<span class="font-mono tabular-nums">
+										{formatStatPercent(data.playSummary.averageCompletionPercent, 0)}
+									</span> avg completion
 								</Tag>
 							{/if}
 						</div>
 
-						<dl class="grid grid-cols-3 divide-x divide-border border-y border-border/80 py-2.5">
+						<dl
+							class={cn(
+								'grid divide-x divide-border border-y border-border/80 py-2.5',
+								authStore.isAdmin ? 'grid-cols-3' : 'grid-cols-2'
+							)}
+						>
 							<div class="pr-2.5">
 								<dt class="text-xs font-medium text-fg-muted">Plays</dt>
 								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{data.playSummary.totalPlays}
 								</dd>
 							</div>
-							<div class="px-2.5">
-								<dt class="text-xs font-medium text-fg-muted">Users</dt>
-								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-									{data.playSummary.uniqueUsers}
-								</dd>
-							</div>
+							{#if authStore.isAdmin}
+								<div class="px-2.5">
+									<dt class="text-xs font-medium text-fg-muted">Users</dt>
+									<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
+										{data.playSummary.uniqueUsers}
+									</dd>
+								</div>
+							{/if}
 							<div class="pl-2.5">
 								<dt class="text-xs font-medium text-fg-muted">{isMusicMedia ? 'Listen Time' : 'Watch Time'}</dt>
 								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
@@ -1223,7 +1481,7 @@
 						<div class="text-xs text-fg-secondary">
 							{#if data.playSummary.lastWatchedAtMs}
 								{isMusicMedia ? 'Last played' : 'Last watched'} <Timestamp at={data.playSummary.lastWatchedAtMs} />
-								{#if data.playSummary.lastWatchedUsername}
+								{#if authStore.isAdmin && data.playSummary.lastWatchedUsername}
 									by <span class="font-semibold text-fg-primary">{data.playSummary.lastWatchedUsername}</span>
 								{/if}
 							{:else}
@@ -1231,14 +1489,16 @@
 							{/if}
 						</div>
 
-						{#if data.seriesPlaySummary && data.seriesPlaySummary.totalPlays > 0 && data.mediaType !== 'movie' && data.mediaType !== 'show'}
+						{#if data.seriesPlaySummary && data.seriesPlaySummary.totalPlays > 0 && normalizedMediaType !== 'movie' && normalizedMediaType !== 'show'}
 							<div class="border-t border-border/80 pt-2.5 text-xs text-fg-secondary">
 								<span class="font-heading font-semibold text-fg-primary">Series Total:</span>
 								<span class="font-mono font-medium text-fg-primary tabular-nums">{data.seriesPlaySummary.totalPlays}</span>
 								{data.seriesPlaySummary.totalPlays === 1 ? 'play' : 'plays'}
-								<span class="mx-1 text-fg-muted" aria-hidden="true">·</span>
-								<span class="font-mono font-medium text-fg-primary tabular-nums">{data.seriesPlaySummary.uniqueUsers}</span>
-								{data.seriesPlaySummary.uniqueUsers === 1 ? 'user' : 'users'}
+								{#if authStore.isAdmin}
+									<span class="mx-1 text-fg-muted" aria-hidden="true">·</span>
+									<span class="font-mono font-medium text-fg-primary tabular-nums">{data.seriesPlaySummary.uniqueUsers}</span>
+									{data.seriesPlaySummary.uniqueUsers === 1 ? 'user' : 'users'}
+								{/if}
 								<span class="mx-1 text-fg-muted" aria-hidden="true">·</span>
 								<span class="font-mono font-medium text-fg-primary tabular-nums">
 									{formatDurationSec(data.seriesPlaySummary.totalWatchDurationSec)}
@@ -1249,7 +1509,7 @@
 					</section>
 				</div>
 
-				<!-- Recent Plays -->
+				<!-- Recent Plays (flattened hairline-divided rows directly in bg-elevated card, no nested bordered box) -->
 				{#if recentPlays.length > 0}
 					<section
 						data-testid="media-details-recent-plays"
@@ -1258,7 +1518,7 @@
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-2">
 								<History class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-								<h3 class="font-heading text-xs font-semibold text-fg-primary">
+								<h3 class="font-heading text-sm font-semibold text-fg-primary">
 									Recent Plays
 								</h3>
 								{#if hasMoreRecentPlays}
@@ -1267,20 +1527,9 @@
 									</span>
 								{/if}
 							</div>
-							{#if hasMoreRecentPlays}
-								<a
-									href={historyHref}
-									data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
-									onclick={() => mediaDetailsModal.close()}
-									class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-								>
-									View all in History
-									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-								</a>
-							{/if}
 						</div>
 
-						<ul class="flex flex-col divide-y divide-border/80 overflow-hidden rounded-lg border border-border/80 bg-surface/60">
+						<ul class="-mx-1 flex flex-col divide-y divide-border/80 border-t border-border/80">
 							{#each recentPlays as play (play.id)}
 								{@const isExpanded = expandedPlayId === play.id}
 								{@const panelId = `media-recent-play-panel-${play.id}`}
@@ -1307,6 +1556,7 @@
 									play.streamTech.transcodeContainer
 								)}
 								{@const subtitleSummary = formatSubtitleDecision(play.streamTech.subtitleDecision)}
+								{@const isVideoTranscode = decision.kind === 'hw_transcode' || decision.kind === 'sw_transcode'}
 								{@const showViewerLink = authStore.isAdmin && !play.userDeactivated}
 								{@const showChildLink =
 									isContainerMedia && Boolean(play.ratingKey) && play.ratingKey !== data.ratingKey}
@@ -1316,11 +1566,11 @@
 										aria-expanded={isExpanded}
 										aria-controls={panelId}
 										onclick={() => toggleRecentPlay(play.id)}
-										class="flex w-full cursor-pointer flex-col gap-2 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-subtle/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+										class="flex w-full cursor-pointer flex-col gap-2 rounded-lg px-2 py-2.5 text-left transition-colors duration-150 hover:bg-surface/75 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 									>
 										<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 											{#if childLabel}
-												<span class="truncate text-xs font-semibold text-fg-primary">
+												<span title={childLabel} class="truncate text-xs font-semibold text-fg-primary">
 													{childLabel}
 												</span>
 											{/if}
@@ -1330,7 +1580,7 @@
 														class={cn(
 															'truncate',
 															play.userDeactivated
-																? 'text-fg-muted'
+																? 'text-fg-secondary'
 																: 'font-medium text-fg-primary'
 														)}
 													>
@@ -1338,7 +1588,7 @@
 													</span>
 													<span class="text-fg-muted" aria-hidden="true">·</span>
 												{/if}
-												<span class="text-fg-muted">
+												<span class="text-fg-secondary">
 													<Timestamp at={play.stoppedAtMs} />
 												</span>
 											</div>
@@ -1370,8 +1620,13 @@
 											onintroend={onRecentPlayIntroEnd}
 											onoutrostart={onRecentPlayOutroStart}
 											onoutroend={onRecentPlayOutroEnd}
-											class="flex flex-col gap-3 border-t border-border/70 bg-elevated/80 px-3.5 py-3 text-xs"
+											class="mb-2 flex flex-col gap-3 rounded-lg bg-surface/75 px-3 py-3 text-xs"
 										>
+											{#if childLabel}
+												<p class="font-heading text-xs font-semibold wrap-anywhere text-fg-primary">
+													{childLabel}
+												</p>
+											{/if}
 											<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 												<div class="flex min-w-0 flex-col gap-1.5">
 													<h4 class="font-heading text-xs font-semibold text-fg-primary">
@@ -1400,11 +1655,11 @@
 																<dd class="min-w-0 text-right font-medium break-words text-fg-primary">{subtitleSummary}</dd>
 															</div>
 														{/if}
-														{#if !playIsTrack || decision.kind === 'hw_transcode'}
+														{#if isVideoTranscode}
 															<div class="flex items-baseline justify-between gap-2">
 																<dt class="shrink-0 text-fg-secondary">Hardware Accel</dt>
 																<dd class="min-w-0 text-right font-medium text-fg-primary">
-																	{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
+																	{decision.kind === 'hw_transcode' ? 'Enabled' : 'Software only'}
 																</dd>
 															</div>
 														{/if}
@@ -1490,8 +1745,8 @@
 													{#if showViewerLink}
 														<a
 															href={`/users/${encodeURIComponent(play.userId)}`}
-															onclick={() => mediaDetailsModal.close()}
-															class="inline-flex min-h-7 items-center gap-1 rounded-md px-1 -ml-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															onclick={() => mediaDetailsModal.close({ restoreFocus: false })}
+															class="inline-flex min-h-9 items-center gap-1 rounded-md px-1 -ml-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
 														>
 															View {viewerLabel}
 															<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1507,7 +1762,7 @@
 																	sid ? { serverId: sid } : undefined
 																);
 															}}
-															class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
 														>
 															View {playIsTrack ? 'track' : 'episode'}
 															<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1525,20 +1780,11 @@
 			</div>
 		</div>
 
-		<!-- Footer -->
-		<footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
-			<a
-				href={historyHref}
-				data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
-				onclick={() => mediaDetailsModal.close()}
-				class={cn(
-					buttonVariants({ variant: 'secondary', size: 'sm' }),
-					'px-2.5 sm:h-9 sm:px-3.5'
-				)}
-			>
-				<History class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
-				Filter in History
-			</a>
+		<!-- Footer: primary external server action is secondary; secondary internal/Seerr links are outline/ghost; 44px mobile touch targets -->
+		<footer
+			inert={mediaDetailsModal.refreshing || undefined}
+			class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5"
+		>
 			{#if safeExternalUrl}
 				<a
 					href={safeExternalUrl}
@@ -1546,11 +1792,25 @@
 					rel="noopener noreferrer"
 					class={cn(
 						buttonVariants({ variant: 'secondary', size: 'sm' }),
-						'px-2.5 sm:h-9 sm:px-3.5'
+						'h-11 px-3 sm:h-9 sm:px-3.5'
 					)}
 				>
 					<ExternalLink class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
-					{openExternalLabel}
+					{openExternalLabel}<span class="sr-only"> (opens in a new tab)</span>
+				</a>
+			{/if}
+			{#if hasAnyRecordedPlays}
+				<a
+					href={historyHref}
+					data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
+					onclick={() => mediaDetailsModal.close({ restoreFocus: false })}
+					class={cn(
+						buttonVariants({ variant: safeExternalUrl ? 'outline' : 'secondary', size: 'sm' }),
+						'h-11 px-3 sm:h-9 sm:px-3.5'
+					)}
+				>
+					<History class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
+					{historyLinkLabel}
 				</a>
 			{/if}
 			{#if safeSeerrUrl}
@@ -1559,18 +1819,18 @@
 					target="_blank"
 					rel="noopener noreferrer"
 					class={cn(
-						buttonVariants({ variant: 'secondary', size: 'sm' }),
-						'px-2.5 sm:h-9 sm:px-3.5'
+						buttonVariants({ variant: 'ghost', size: 'sm' }),
+						'h-11 px-3 sm:h-9 sm:px-3.5'
 					)}
 				>
-					<ExternalLink class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
-					Open in Seerr
+					<ExternalLink class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
+					Open in Seerr<span class="sr-only"> (opens in a new tab)</span>
 				</a>
 			{/if}
 			<Button
 				variant="ghost"
 				size="sm"
-				class="ml-auto sm:h-9 sm:px-3.5"
+				class="ml-auto h-11 px-3 sm:h-9 sm:px-3.5"
 				onclick={() => mediaDetailsModal.close()}
 			>
 				Close

@@ -252,6 +252,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         livePlayResumeMergeAndRecoveryTests { ctx }
         playbackHistorySummaryTests { ctx }
         mediaPlaySummaryTests { ctx }
+        mediaPlaySummaryTranscodeBreakdownTests { ctx }
         mediaRecentPlayTests { ctx }
         playbackHistorySortTieTests { ctx }
         playbackHistorySortAndStatsTests { ctx }
@@ -1702,6 +1703,79 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
     }
 }
 
+private fun FunSpecRootScope.mediaPlaySummaryTranscodeBreakdownTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository transcode breakdown summaries") {
+        test("separates HW, SW, Direct Stream, and Audio transcode counts in MediaPlaySummary") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(
+                sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice"),
+            ).shouldBeRight()
+            ctx.users.upsert(
+                sampleUser(id = "u-2", serverId = "srv-1", externalUserId = "2", username = "bob"),
+            ).shouldBeRight()
+
+            val hwPlay =
+                contractMediaPlay(
+                    "mix-hw", "u-1", "mov-mix-tc", "movie", "Dune", 10_000L, 11_000L, 600, 100.0, "transcode",
+                ).let {
+                    it.copy(streamTech = it.streamTech.copy(videoDecision = "transcode", hwTranscode = true))
+                }
+            val swPlay =
+                contractMediaPlay(
+                    "mix-sw", "u-1", "mov-mix-tc", "movie", "Dune", 12_000L, 13_000L, 600, 100.0, "transcode",
+                ).let {
+                    it.copy(streamTech = it.streamTech.copy(videoDecision = "transcode", hwTranscode = false))
+                }
+            val copyAudioPlay =
+                contractMediaPlay(
+                    "mix-ds", "u-2", "mov-mix-tc", "movie", "Dune", 14_000L, 15_000L, 600, 100.0, "transcode",
+                ).let {
+                    it.copy(
+                        streamTech =
+                            it.streamTech.copy(
+                                videoDecision = "copy",
+                                audioDecision = "transcode",
+                                hwTranscode = false,
+                            ),
+                    )
+                }
+            val audioTrackPlay =
+                contractMediaPlay(
+                    "mix-aud", "u-2", "trk-aud-tc", "track", "Feather", 16_000L, 17_000L, 240, 100.0, "transcode",
+                ).let {
+                    it.copy(
+                        streamTech =
+                            it.streamTech.copy(
+                                videoDecision = null,
+                                audioDecision = "transcode",
+                                hwTranscode = false,
+                            ),
+                    )
+                }
+            ctx.history.insert(hwPlay).shouldBeRight()
+            ctx.history.insert(swPlay).shouldBeRight()
+            ctx.history.insert(copyAudioPlay).shouldBeRight()
+            ctx.history.insert(audioTrackPlay).shouldBeRight()
+
+            val mixedSummary = ctx.history.summarizeByRatingKey("mov-mix-tc").shouldBeRight()
+            mixedSummary.totalPlays shouldBe 3L
+            mixedSummary.directStreamCount shouldBe 1L
+            mixedSummary.transcodeCount shouldBe 2L
+            mixedSummary.hwTranscodeCount shouldBe 1L
+            mixedSummary.swTranscodeCount shouldBe 1L
+            mixedSummary.audioTranscodeCount shouldBe 0L
+
+            val trackSummary = ctx.history.summarizeByRatingKey("trk-aud-tc").shouldBeRight()
+            trackSummary.totalPlays shouldBe 1L
+            trackSummary.transcodeCount shouldBe 1L
+            trackSummary.hwTranscodeCount shouldBe 0L
+            trackSummary.swTranscodeCount shouldBe 0L
+            trackSummary.audioTranscodeCount shouldBe 1L
+        }
+    }
+}
+
 private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractContext) {
     context("PlaybackHistoryRepository media & series summaries") {
         test("summarizes playback by ratingKey and series title with RBAC scoping") {
@@ -1741,6 +1815,9 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             byRatingAll.directPlayCount shouldBe 1L
             byRatingAll.directStreamCount shouldBe 0L
             byRatingAll.transcodeCount shouldBe 1L
+            byRatingAll.hwTranscodeCount shouldBe 0L
+            byRatingAll.swTranscodeCount shouldBe 1L
+            byRatingAll.audioTranscodeCount shouldBe 0L
             byRatingAll.totalWatchDurationSec shouldBe 3_600L
 
             val byRatingScoped = ctx.history.summarizeByRatingKey("ep-54321", allowedUserIds = setOf("u-1")).shouldBeRight()

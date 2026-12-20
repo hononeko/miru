@@ -84,6 +84,9 @@ data class MediaPlaySummaryDto(
     val directPlay: Long,
     val directStream: Long,
     val transcode: Long,
+    val hwTranscode: Long = 0L,
+    val swTranscode: Long = 0L,
+    val audioTranscode: Long = 0L,
     val totalWatchDurationSec: Long,
 )
 
@@ -224,6 +227,9 @@ fun MediaPlaySummary.toDto(): MediaPlaySummaryDto =
         directPlay = directPlayCount,
         directStream = directStreamCount,
         transcode = transcodeCount,
+        hwTranscode = hwTranscodeCount,
+        swTranscode = swTranscodeCount,
+        audioTranscode = audioTranscodeCount,
         totalWatchDurationSec = totalWatchDurationSec,
     )
 

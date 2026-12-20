@@ -138,7 +138,7 @@ describe('MediaDetailsModal', () => {
 
 		const { container } = render(MediaDetailsModal);
 
-		expect(screen.getByText('<1% avg completion')).toBeTruthy();
+		expect(screen.getByText('<1%').parentElement?.textContent).toContain('<1% avg completion');
 
 		const backdrop = () => container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54000/art?w=960');
@@ -187,7 +187,7 @@ describe('MediaDetailsModal', () => {
 		});
 
 		render(MediaDetailsModal);
-		const plexLink = screen.getByRole('link', { name: 'Open in Plex' });
+		const plexLink = screen.getByRole('link', { name: /Open in Plex/i });
 		expect(plexLink.getAttribute('href')).toBe(
 			'https://app.plex.tv/desktop/#!/server/mach-1/details?key=%2Flibrary%2Fmetadata%2F54321'
 		);
@@ -200,7 +200,7 @@ describe('MediaDetailsModal', () => {
 			externalUrl: 'https://media.example.com/jellyfin/web/#/details?id=54321&serverId=jf-1'
 		});
 		render(MediaDetailsModal);
-		const jfLink = screen.getByRole('link', { name: 'Open in Jellyfin' });
+		const jfLink = screen.getByRole('link', { name: /Open in Jellyfin/i });
 		expect(jfLink.getAttribute('href')).toBe(
 			'https://media.example.com/jellyfin/web/#/details?id=54321&serverId=jf-1'
 		);
@@ -213,7 +213,7 @@ describe('MediaDetailsModal', () => {
 			externalUrl: 'https://media.example.com/item/54321'
 		});
 		render(MediaDetailsModal);
-		expect(screen.getByRole('link', { name: 'Open on server' })).toBeTruthy();
+		expect(screen.getByRole('link', { name: /Open on server/i })).toBeTruthy();
 
 		for (const unsafeUrl of [null, undefined, '', 'javascript:alert(1)', 'ftp://media.example.com', 'https://user:pass@media.example.com']) {
 			cleanup();
@@ -291,7 +291,7 @@ describe('MediaDetailsModal', () => {
 		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 		expect(container.querySelector('img')).toBeNull();
 
-		const historyLink = screen.getByRole('link', { name: /Filter in History/i });
+		const historyLink = screen.getByRole('link', { name: /Filter series in History/i });
 		expect(historyLink.getAttribute('href')).toContain('q=Archived+Show');
 	});
 
@@ -301,19 +301,27 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.ratingKey = '54321';
 		mediaDetailsModal.error = 'Plex server is temporarily unreachable';
 		mediaDetailsModal.errorRetryable = true;
+		mediaDetailsModal.errorStatus = 503;
+		mediaDetailsModal.errorCanViewRecordedStats = true;
 		mediaDetailsModal.data = null;
 
 		render(MediaDetailsModal);
-		expect(screen.getByText('Unable to load media details')).toBeTruthy();
+		expect(screen.getByRole('alert')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Media server unreachable' })).toBeTruthy();
 		expect(screen.getByText('Plex server is temporarily unreachable')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /View Recorded Stats/i })).toBeTruthy();
 
 		cleanup();
 		mediaDetailsModal.error = "Access to media '1003' is forbidden";
 		mediaDetailsModal.errorRetryable = false;
+		mediaDetailsModal.errorStatus = 403;
+		mediaDetailsModal.errorCanViewRecordedStats = false;
 		render(MediaDetailsModal);
+		expect(screen.getByRole('heading', { name: 'Library access restricted' })).toBeTruthy();
 		expect(screen.getByText("Access to media '1003' is forbidden")).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /View Recorded Stats/i })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
 	});
 
@@ -350,7 +358,7 @@ describe('MediaDetailsModal', () => {
 		);
 		expect(backdrop.className).toContain('opacity-0');
 		await fireEvent.load(backdrop);
-		expect(backdrop.className).toContain('opacity-25');
+		expect(backdrop.className).toContain('opacity-15');
 	});
 
 	it('does not reset failed backdrop fallback or scroll position when same-item data revalidates', async () => {
@@ -430,13 +438,14 @@ describe('MediaDetailsModal', () => {
 		render(MediaDetailsModal);
 		expect(screen.getByText('English')).toBeTruthy();
 		expect(screen.queryByText('Dutch')).toBeNull();
-		const expandBtn = screen.getByRole('button', { name: '+2 more' });
+		const expandBtn = screen.getByRole('button', { name: /\+2 more subtitle languages/i });
 		expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+		expect(expandBtn.getAttribute('aria-controls')).toBe('media-details-subtitle-list');
 
 		await fireEvent.click(expandBtn);
 		expect(screen.getByText('Dutch')).toBeTruthy();
 		expect(screen.getByText('Swedish')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByRole('button', { name: /Show less subtitle languages/i }).getAttribute('aria-expanded')).toBe('true');
 
 		mediaDetailsModal.data = makeDetails({
 			ratingKey: 'movie-subs-2',
@@ -453,7 +462,7 @@ describe('MediaDetailsModal', () => {
 		await tick();
 
 		expect(screen.queryByText('Japanese')).toBeNull();
-		expect(screen.getByRole('button', { name: '+1 more' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /\+1 more subtitle languages/i })).toBeTruthy();
 	});
 
 	it('omits zero-count stream decision tags and respects user dateFormat for movie release dates', () => {
@@ -608,8 +617,9 @@ describe('MediaDetailsModal', () => {
 		const section = screen.getByTestId('media-details-recent-plays');
 		expect(section.textContent).toContain('Recent Plays');
 		expect(section.textContent).toContain('Latest 2 of 12');
-		const viewAllLink = screen.getByRole('link', { name: /View all in History/i });
-		expect(viewAllLink.getAttribute('href')).toBe('/history?q=Dune');
+		expect(screen.queryByRole('link', { name: /View all in History/i })).toBeNull();
+		const historyLink = screen.getByRole('link', { name: 'Filter in History' });
+		expect(historyLink.getAttribute('href')).toBe('/history?q=Dune');
 
 		const rowButtons = Array.from(section.querySelectorAll('li > button[aria-expanded]'));
 		expect(rowButtons).toHaveLength(2);
@@ -631,21 +641,22 @@ describe('MediaDetailsModal', () => {
 		expect(detailPanel.textContent).toContain('EAC3 · Direct Stream');
 		expect(detailPanel.textContent).toContain('MKV → MP4');
 		expect(detailPanel.textContent).toContain('Burn-in');
-		expect(detailPanel.textContent).toContain('Enabled (HW)');
+		expect(detailPanel.textContent).toContain('Enabled');
 		expect(detailPanel.textContent).toContain('Living Room Apple TV');
 		expect(detailPanel.textContent).toContain('LAN · 192.168.1.42');
 
 		const viewerLink = screen.getByRole('link', { name: /View Alice/i });
 		expect(viewerLink.getAttribute('href')).toBe('/users/u-alice');
 
-		// Expanding the deactivated user's row omits the profile link
+		// Expanding the deactivated user's row omits the profile link and omits Hardware Accel on Direct Play
 		await fireEvent.click(rowButtons[1]);
 		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-play-active')).toBeNull());
 		const deactivatedDetail = screen.getByTestId('media-recent-play-detail-play-deactivated');
 		expect(deactivatedDetail.querySelector('a[href^="/users/"]')).toBeNull();
+		expect(deactivatedDetail.textContent).not.toContain('Hardware Accel');
 
-		await fireEvent.click(viewAllLink);
-		expect(closeSpy).toHaveBeenCalled();
+		await fireEvent.click(historyLink);
+		expect(closeSpy).toHaveBeenCalledWith({ restoreFocus: false });
 		closeSpy.mockRestore();
 	});
 
@@ -810,7 +821,7 @@ describe('MediaDetailsModal', () => {
 		render(MediaDetailsModal);
 
 		// Footer link
-		const seerrLink = screen.getByRole('link', { name: 'Open in Seerr' });
+		const seerrLink = screen.getByRole('link', { name: /Open in Seerr/i });
 		expect(seerrLink.getAttribute('href')).toBe('https://requests.example.com/tv/1396');
 		expect(seerrLink.getAttribute('target')).toBe('_blank');
 		expect(seerrLink.getAttribute('rel')).toBe('noopener noreferrer');
@@ -823,12 +834,12 @@ describe('MediaDetailsModal', () => {
 		expect(aliceLink.getAttribute('href')).toBe('/users/acc-alice');
 
 		expect(screen.queryByTestId('media-details-seerr-extra-requests')).toBeNull();
-		const moreBtn = screen.getByRole('button', { name: '+1 more' });
+		const moreBtn = screen.getByRole('button', { name: /\+1 more requests/i });
 		await fireEvent.click(moreBtn);
 
 		const extraList = screen.getByTestId('media-details-seerr-extra-requests');
 		expect(extraList.textContent).toContain('Guest Bob');
-		expect(screen.getByRole('button', { name: 'Show less' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Show less requests/i })).toBeTruthy();
 
 		// Navigating to another item resets expanded provenance state
 		mediaDetailsModal.data = makeDetails({
@@ -887,8 +898,8 @@ describe('MediaDetailsModal', () => {
 		expect(provenance.querySelector('a')).toBeNull();
 
 		// Archived items hide Open in Plex but still show Open in Seerr when server provides it
-		expect(screen.queryByRole('link', { name: 'Open in Plex' })).toBeNull();
-		const seerrLink = screen.getByRole('link', { name: 'Open in Seerr' });
+		expect(screen.queryByRole('link', { name: /Open in Plex/i })).toBeNull();
+		const seerrLink = screen.getByRole('link', { name: /Open in Seerr/i });
 		expect(seerrLink.getAttribute('href')).toBe('https://requests.example.com/tv/1396');
 	});
 
@@ -942,5 +953,178 @@ describe('MediaDetailsModal', () => {
 		for (const col of Array.from(grid?.children ?? [])) {
 			expect(col.className).toContain('min-w-0');
 		}
+	});
+
+	it('renders compact Series & Season context bar, Back navigation, and moves focus on drill-down', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.history = [{ ratingKey: '54000', serverId: 'srv-1', title: 'Breaking Bad', archivedOnly: false }];
+		mediaDetailsModal.data = makeDetails({
+			season: {
+				ratingKey: '54300',
+				title: 'Season 5',
+				seasonIndex: 5,
+				currentEpisodeIndex: 14,
+				episodeCount: 16,
+				thumbUrl: '/api/v1/media/54300/thumb'
+			}
+		});
+
+		const backSpy = vi.spyOn(mediaDetailsModal, 'back').mockResolvedValue();
+		const { container } = render(MediaDetailsModal);
+		const dialog = container.querySelector<HTMLDialogElement>('dialog.media-details-dialog')!;
+
+		// Persistent top bar sits outside [data-modal-body] and renders Back button
+		const topBar = screen.getByTestId('media-details-top-bar');
+		const modalBody = container.querySelector('[data-modal-body]')!;
+		expect(modalBody.contains(topBar)).toBe(false);
+
+		const backBtn = screen.getByTestId('media-details-back');
+		await fireEvent.click(backBtn);
+		expect(backSpy).toHaveBeenCalledTimes(1);
+
+		// Compact Series & Season bar replaces separate Series Overview + Season Details cards
+		const contextBar = screen.getByTestId('media-details-series-context');
+		expect(contextBar.textContent).toContain('Breaking Bad');
+		expect(contextBar.textContent).toContain('Season 5');
+		expect(contextBar.textContent).toContain('Episode 14 of 16');
+		expect(screen.queryByRole('heading', { name: 'Series Overview' })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Season Details' })).toBeNull();
+
+		// Switching items moves focus back to the dialog container so focus is not stranded
+		const viewSeriesBtn = screen.getByRole('button', { name: 'View Series' });
+		viewSeriesBtn.focus();
+		expect(document.activeElement).toBe(viewSeriesBtn);
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: '54000',
+			mediaType: 'show',
+			title: 'Breaking Bad',
+			series: null,
+			season: null
+		});
+		await waitFor(() => expect(document.activeElement).toBe(dialog));
+
+		backSpy.mockRestore();
+	});
+
+	it('splits HW, SW, and Audio Transcode tags in Miru Play Summary and hides History link when 0 plays', () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'alice',
+			role: 'USER',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: ['u-alice']
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'mov-tc',
+			mediaType: 'movie',
+			title: 'Interstellar',
+			series: null,
+			season: null,
+			playSummary: {
+				totalPlays: 5,
+				uniqueUsers: 1,
+				averageCompletionPercent: 91,
+				directPlay: 1,
+				directStream: 1,
+				transcode: 3,
+				hwTranscode: 1,
+				swTranscode: 1,
+				audioTranscode: 1,
+				totalWatchDurationSec: 25_000,
+				lastWatchedUsername: 'Alice'
+			}
+		});
+
+		const { container } = render(MediaDetailsModal);
+		expect(screen.getByText('1 Direct Play')).toBeTruthy();
+		expect(screen.getByText('1 Direct Stream')).toBeTruthy();
+		expect(screen.getByText('1 Audio Transcode')).toBeTruthy();
+		expect(screen.getByText('1 HW Transcode')).toBeTruthy();
+		expect(screen.getByText('1 SW Transcode')).toBeTruthy();
+		// Non-admin USER omits Users column and lastWatchedUsername
+		expect(screen.queryByText('Users')).toBeNull();
+		expect(container.textContent).not.toContain('Alice');
+
+		// 0 plays across item & series hides History link
+		cleanup();
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'mov-unwatched',
+			mediaType: 'movie',
+			title: 'Unwatched Film',
+			series: null,
+			season: null,
+			playSummary: {
+				totalPlays: 0,
+				uniqueUsers: 0,
+				directPlay: 0,
+				directStream: 0,
+				transcode: 0,
+				totalWatchDurationSec: 0
+			}
+		});
+		render(MediaDetailsModal);
+		expect(screen.queryByRole('link', { name: /Filter( series)? in History/i })).toBeNull();
+	});
+
+	it('renders high-contrast refreshing badge + inert body without dimming opacity while switching items', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = true;
+		mediaDetailsModal.refreshing = true;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails();
+
+		const { container } = render(MediaDetailsModal);
+		expect(screen.getByTestId('media-details-refreshing-badge')).toBeTruthy();
+		const body = container.querySelector<HTMLElement>('[data-modal-body]')!;
+		expect(body.className).not.toContain('opacity-65');
+		expect(body.hasAttribute('inert')).toBe(true);
+	});
+
+	it('renders Credits & Library metadata strip on episodes and music tracks with clean resolution labels', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			mediaType: 'episode',
+			originallyAvailableAt: '2013-09-15',
+			librarySectionTitle: 'TV Shows',
+			directors: ['Rian Johnson'],
+			technical: {
+				videoResolution: '2160',
+				videoCodec: 'hevc',
+				audioCodec: 'eac3',
+				audioChannels: 6,
+				container: 'mkv',
+				subtitleLanguages: []
+			}
+		});
+
+		const { container } = render(MediaDetailsModal);
+		expect(container.textContent).toContain('Aired');
+		expect(container.textContent).toContain('Rian Johnson');
+		expect(container.textContent).toContain('4K HEVC');
+
+		cleanup();
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'trk-1',
+			mediaType: 'track',
+			title: 'Feather',
+			grandparentTitle: 'Nujabes',
+			parentTitle: 'Modal Soul',
+			series: null,
+			season: null,
+			librarySectionTitle: 'Music',
+			directors: []
+		});
+		render(MediaDetailsModal);
+		expect(screen.getByText('Artist')).toBeTruthy();
+		expect(screen.getByText('Nujabes')).toBeTruthy();
+		expect(screen.getByText('Album')).toBeTruthy();
+		expect(screen.getByText('Modal Soul')).toBeTruthy();
 	});
 });

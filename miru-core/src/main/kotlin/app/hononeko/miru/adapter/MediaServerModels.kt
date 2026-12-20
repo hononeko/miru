@@ -336,3 +336,35 @@ sealed interface MediaServerEvent {
         val progress: Double? = null,
     ) : MediaServerEvent
 }
+
+/**
+ * Single historical play (or skipped timestamp-less played item) returned by
+ * [MediaServerAdapter.fetchPlaybackHistory].
+ */
+data class MediaServerHistoryEntry(
+    val sourcePlayId: String? = null,
+    val userExternalId: String,
+    val userName: String? = null,
+    val media: StreamMedia,
+    val player: StreamPlayer? = null,
+    val technical: StreamTechnicalInfo? = null,
+    val startedAtMs: Long? = null,
+    val stoppedAtMs: Long? = null,
+    val viewOffsetMs: Long = 0L,
+    val watchedDurationSec: Int? = null,
+    val pausedDurationSec: Int = 0,
+    val reportedCompletionPercent: Double? = null,
+    val reportedWatched: Boolean? = null,
+    val missingTimestamp: Boolean = false,
+)
+
+/**
+ * One page of historical plays returned by [MediaServerAdapter.fetchPlaybackHistory].
+ */
+data class MediaServerHistoryPage(
+    val items: List<MediaServerHistoryEntry>,
+    val nextCursor: String? = null,
+    val totalEstimated: Int? = null,
+    val skippedExcludedLibrary: Int = 0,
+    val skippedUnsupportedMedia: Int = 0,
+)

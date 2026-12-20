@@ -125,5 +125,26 @@ interface MediaServerAdapter {
         reason: String,
     ): Either<MiruError, Unit>
 
+    /**
+     * Fetches one page of historical playback records from the media server when
+     * [MediaServerCapabilities.historyExportMode] is not [HistoryExportMode.NONE].
+     */
+    suspend fun fetchPlaybackHistory(
+        cursor: String? = null,
+        pageSize: Int = DEFAULT_HISTORY_PAGE_SIZE,
+        sinceMs: Long? = null,
+        excludedSectionKeys: Set<String> = emptySet(),
+    ): Either<MiruError, MediaServerHistoryPage> =
+        Either.Left(
+            MiruError.UpstreamUnavailable(
+                provider = serverType,
+                message = "This media server does not support native watch-history export",
+            ),
+        )
+
     fun events(): Flow<MediaServerEvent> = emptyFlow()
+
+    companion object {
+        const val DEFAULT_HISTORY_PAGE_SIZE = 200
+    }
 }

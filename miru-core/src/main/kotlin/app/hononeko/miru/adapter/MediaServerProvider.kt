@@ -115,6 +115,19 @@ fun interface SecretDecryptor {
 }
 
 /**
+ * Granularity of native historical watch-history export exposed by a [MediaServerAdapter].
+ *
+ * - [NONE]: provider does not support native watch-history export.
+ * - [PER_PLAY_LOG]: provider exposes a timestamped log of individual plays (e.g., Plex, Silo).
+ * - [LAST_PLAYED_ONLY]: provider exposes only the single most-recent play date per item (e.g., stock Jellyfin).
+ */
+enum class HistoryExportMode {
+    NONE,
+    PER_PLAY_LOG,
+    LAST_PLAYED_ONLY,
+}
+
+/**
  * Declares which optional features and media types a [MediaServerProvider] supports so runtime
  * orchestration, sync workers, guardrails, access checks, and the frontend UI can adapt cleanly
  * without provider-specific switches or noisy errors for unsupported operations.
@@ -127,6 +140,7 @@ data class MediaServerCapabilities(
     val supportsRealtime: Boolean = true,
     val supportsDeepLinks: Boolean = true,
     val supportsMediaChildren: Boolean = true,
+    val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
 ) {
     companion object {

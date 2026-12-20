@@ -18,6 +18,7 @@ import app.hononeko.miru.importer.tracearr.TracearrImporterService
 import app.hononeko.miru.importer.tracearr.TracearrPublicApiClient
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -83,6 +84,7 @@ internal fun createImportRuntime(
         personalHighlightsSnapshotRepository = persistenceRuntime.personalHighlightsSnapshotRepository,
         webhookEmitter = webhookEmitter,
         onAccountProfileChanged = onAccountProfileChanged,
+        historyReadRepository = persistenceRuntime.historyReadRepository,
     )
 
 @Suppress("LongParameterList")
@@ -98,6 +100,7 @@ internal fun createImportRuntime(
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
     webhookEmitter: WebhookEmitter,
     onAccountProfileChanged: (String) -> Unit,
+    historyReadRepository: HistoryReadRepository? = null,
 ): ImportRuntime {
     val onHistoryOptimized: suspend () -> Unit = {
         databaseHandle.optimizeQueryPlanner().fold(
@@ -122,6 +125,7 @@ internal fun createImportRuntime(
             authAccountRepository = authAccountRepository,
             onAccountProfileChanged = onAccountProfileChanged,
             onHistoryImported = onHistoryImported,
+            historyReadRepository = historyReadRepository,
         )
     val tautulliImporterService =
         TautulliImporterService(

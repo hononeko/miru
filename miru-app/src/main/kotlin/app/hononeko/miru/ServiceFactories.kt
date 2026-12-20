@@ -224,6 +224,7 @@ internal fun createTautulliImporterService(
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
     onHistoryOptimized: suspend () -> Unit = {},
+    historyReadRepository: HistoryReadRepository? = null,
     onAccountProfileChanged: (String) -> Unit,
 ): TautulliImporterService =
     TautulliImporterService(
@@ -241,6 +242,7 @@ internal fun createTautulliImporterService(
                         onHistoryOptimized = onHistoryOptimized,
                         logger = serviceFactoryLogger,
                     ),
+                historyReadRepository = historyReadRepository,
             ),
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
     )
@@ -257,6 +259,7 @@ internal fun createAdminImportRuntime(
     wrappedSnapshotRepository: WrappedSnapshotRepository,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
     webhookEmitter: WebhookEmitter,
+    historyReadRepository: HistoryReadRepository? = null,
     onAccountProfileChanged: (String) -> Unit,
 ): AdminImportRuntime =
     createImportRuntime(
@@ -271,4 +274,5 @@ internal fun createAdminImportRuntime(
         personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
         webhookEmitter = webhookEmitter,
         onAccountProfileChanged = onAccountProfileChanged,
+        historyReadRepository = historyReadRepository,
     ).adminImportRuntime

@@ -2,6 +2,7 @@
 
 package app.hononeko.miru.importer.core
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -82,6 +83,9 @@ sealed interface CanonicalImportRecord {
         val reportedWatched: Boolean? = null,
         /** Source watched-status hint used for track offset/completion fallback (e.g. Tautulli `watched_status >= 1`). */
         val trackWatchedHint: Boolean = false,
+        /** True when the upstream source marked an item played without a valid play timestamp (e.g. Jellyfin stock). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val missingTimestamp: Boolean = false,
         val startedAtMs: Long,
         val stoppedAtMs: Long,
     ) : CanonicalImportRecord
@@ -202,6 +206,21 @@ data class CanonicalExistingUserHint(
     val isAdmin: Boolean,
 )
 
+/** Per-user breakdown returned by [CanonicalImportResult] for dry-run and final import verification. */
+data class CanonicalImportUserSummary(
+    val userId: String,
+    val externalUserId: String,
+    val username: String,
+    val linkedAccountId: String? = null,
+    val playsRead: Int = 0,
+    val playsImported: Int = 0,
+    val playsSkippedExactDuplicate: Int = 0,
+    val playsSkippedSemanticDuplicate: Int = 0,
+    val playsSkippedMissingTimestamp: Int = 0,
+    val playsSkippedExcludedLibrary: Int = 0,
+    val malformedPlays: Int = 0,
+)
+
 /** Execution options for [CanonicalHistoryImportPort]. */
 data class CanonicalImportOptions(
     val serverId: String,
@@ -209,6 +228,14 @@ data class CanonicalImportOptions(
     val watchedThresholdPercent: Int = DEFAULT_CANONICAL_WATCHED_THRESHOLD_PERCENT,
     val batchSize: Int = DEFAULT_CANONICAL_BATCH_SIZE,
     val legacyKeyResolver: LegacyImportKeyResolver? = null,
+    /** Whether to enable Tier-2 semantic cross-server and live-play deduplication (ADR-004). */
+    val deduplicateCrossServer: Boolean = false,
+    /** Time-window tolerance in milliseconds for Tier-2 semantic deduplication. */
+    val semanticDedupToleranceMs: Long = DEFAULT_SEMANTIC_DEDUP_TOLERANCE_MS,
+    /** Optional lower bound (epoch ms) narrowing preloaded existing plays for semantic deduplication. */
+    val semanticDedupSinceMs: Long? = null,
+    /** Library section keys to exclude from import (matching `server_excluded_libraries`). */
+    val excludedSectionKeys: Set<String> = emptySet(),
     /** Whether the port should trigger post-import invalidation when plays are committed. */
     val invalidateAfterImport: Boolean = true,
     /** Optional per-batch flush callback for progress tracking and logging. */
@@ -227,4 +254,9 @@ data class CanonicalImportResult(
     val playsSkippedDuplicate: Int,
     val malformedPlays: Int,
     val warnings: List<String>,
+    val playsSkippedExactDuplicate: Int = playsSkippedDuplicate,
+    val playsSkippedSemanticDuplicate: Int = 0,
+    val playsSkippedMissingTimestamp: Int = 0,
+    val playsSkippedExcludedLibrary: Int = 0,
+    val userSummaries: List<CanonicalImportUserSummary> = emptyList(),
 )

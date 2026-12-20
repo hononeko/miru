@@ -122,6 +122,21 @@ class DelegatingMediaServerAdapter(
     ): Either<MiruError, Unit> =
         withDelegate { it.terminateSession(sessionId, reason) }
 
+    override suspend fun fetchPlaybackHistory(
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, MediaServerHistoryPage> =
+        withDelegate {
+            it.fetchPlaybackHistory(
+                cursor = cursor,
+                pageSize = pageSize,
+                sinceMs = sinceMs,
+                excludedSectionKeys = excludedSectionKeys,
+            )
+        }
+
     override fun events(): Flow<MediaServerEvent> = _events.asSharedFlow()
 
     private inline fun <T> withDelegate(block: (MediaServerAdapter) -> Either<MiruError, T>): Either<MiruError, T> {

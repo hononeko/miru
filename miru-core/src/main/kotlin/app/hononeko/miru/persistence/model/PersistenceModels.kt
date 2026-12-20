@@ -1039,3 +1039,35 @@ data class CanonicalMediaGuidMatchRecord(
     val guids: List<String>,
     val targets: List<CanonicalMediaGuidTargetRecord>,
 )
+
+/**
+ * Compact play window and canonical media identity row loaded for Tier-2 semantic cross-server
+ * playback deduplication (ADR-004).
+ */
+data class SemanticDedupPlayRecord(
+    val userId: String,
+    val mediaEntityId: Long,
+    val mediaType: String,
+    val title: String,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+)
+
+/**
+ * Input descriptor for non-mutating canonical `media_entity_id` lookup matching
+ * `history_media_dim.media_entity_id` semantics (movie -> movie entity, episode -> show entity,
+ * track -> track entity).
+ */
+data class CanonicalMediaEntityLookupInput(
+    val serverId: String,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val grandparentTitle: String? = null,
+    val year: Int? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
+)

@@ -12,6 +12,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.HistoryCursor
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
@@ -26,6 +27,7 @@ import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.MediaUserWatchStatRecord
 import app.hononeko.miru.persistence.model.MediaWatchWindowStatRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.SemanticDedupPlayRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.classify
@@ -119,6 +121,70 @@ class ExposedHistoryReadRepository(
                 .where { (PlaybackHistoryTable.userId eq userId) and (PlaybackHistoryTable.deviceDimId inList deviceIds) }
                 .limit(1)
                 .any()
+        }
+    }
+
+    override suspend fun listSemanticDedupPlays(
+        userIds: Set<String>,
+        minStoppedAtMs: Long?,
+    ): Either<MiruError.PersistenceError, List<SemanticDedupPlayRecord>> {
+        if (userIds.isEmpty()) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("playback_history_list_semantic_dedup_plays") {
+            val jdbc = connection.connection as Connection
+            val results = ArrayList<SemanticDedupPlayRecord>()
+            val sortedUsers = userIds.sorted()
+            for (chunk in sortedUsers.chunked(QUERY_KEY_CHUNK_SIZE)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val minClause = if (minStoppedAtMs != null) " AND ph.stopped_at_ms >= ?" else ""
+                val sql =
+                    """
+                    SELECT ph.user_id,
+                           m.media_entity_id,
+                           m.media_type,
+                           m.title,
+                           m.parent_index,
+                           m.media_index,
+                           ph.started_at_ms,
+                           ph.stopped_at_ms
+                    FROM playback_history ph
+                    JOIN history_media_dim m ON m.id = ph.media_dim_id
+                    WHERE ph.user_id IN ($placeholders)
+                      AND m.media_entity_id IS NOT NULL$minClause
+                    """.trimIndent()
+                jdbc.prepareStatement(sql).use { stmt ->
+                    stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+                    chunk.forEachIndexed { idx, userId -> stmt.setString(idx + 1, userId) }
+                    if (minStoppedAtMs != null) {
+                        stmt.setLong(chunk.size + 1, minStoppedAtMs)
+                    }
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            results +=
+                                SemanticDedupPlayRecord(
+                                    userId = rs.getString(1),
+                                    mediaEntityId = rs.getLong(2),
+                                    mediaType = rs.getString(3),
+                                    title = rs.getString(4),
+                                    parentIndex = rs.getNullableInt(5),
+                                    mediaIndex = rs.getNullableInt(6),
+                                    startedAtMs = rs.getLong(7),
+                                    stoppedAtMs = rs.getLong(8),
+                                )
+                        }
+                    }
+                }
+            }
+            results
+        }
+    }
+
+    override suspend fun resolveExistingMediaEntityIds(
+        inputs: List<CanonicalMediaEntityLookupInput>,
+    ): Either<MiruError.PersistenceError, Map<Int, Long>> {
+        if (inputs.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("playback_history_resolve_existing_media_entity_ids") {
+            val jdbc = connection.connection as Connection
+            MediaGraphQueries.resolveExistingHistoryMediaEntityIds(jdbc, inputs)
         }
     }
 

@@ -745,7 +745,7 @@
 		{#if suppressEmptySetupPanels}
 			<EmptyState
 				icon={Server}
-				title="Connect your first media server"
+				title="Connect your Media Server"
 				description="Add Plex, Jellyfin, or Silo in Admin to monitor live streams, bandwidth, and playback history."
 				action={{ label: 'Connect in Admin', href: '/admin', variant: 'primary' }}
 				class="py-12"

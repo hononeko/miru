@@ -80,7 +80,7 @@ describe('RecentlyWatchedPanel', () => {
 		expect(screen.getByText('Akira')).toBeTruthy();
 		expect(container.querySelector('.xl\\:grid-cols-2')).toBeTruthy();
 		const firstRow = screen.getAllByTestId('play-row')[0];
-		expect(firstRow.tagName).toBe('ARTICLE');
+		expect(firstRow.tagName).toBe('DIV');
 		expect(firstRow.className).toContain('border-border');
 		expect(firstRow.className).toContain('bg-surface');
 		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1&w=160"]')).toBeTruthy();

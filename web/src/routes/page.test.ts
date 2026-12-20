@@ -700,7 +700,7 @@ describe('Live Activity page', () => {
 		expect(await screen.findByRole('heading', { name: 'Recently Played' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
 		const recentTrackTitleBtn = screen.getByRole('button', { name: 'Luv(sic.) pt3' });
-		const recentTrackCard = recentTrackTitleBtn.closest('article');
+		const recentTrackCard = recentTrackTitleBtn.closest('[data-testid="play-row"]');
 		expect(recentTrackCard?.textContent).toContain('Nujabes · Modal Soul');
 		await fireEvent.click(recentTrackTitleBtn);
 		expect(openSpy).toHaveBeenCalledWith('trk-302', expect.objectContaining({ serverId: 'srv-1' }));
@@ -793,7 +793,7 @@ describe('Live Activity page', () => {
 		expect(badge.textContent?.trim()).toBe('No servers');
 		expect(badge.querySelector('.animate-ping-ring')).toBeNull();
 		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('bg-elevated');
-		expect(screen.getByTestId('empty-state').textContent).toContain('Connect your first media server');
+		expect(screen.getByTestId('empty-state').textContent).toContain('Connect your Media Server');
 		expect(screen.getByRole('link', { name: 'Connect in Admin' }).getAttribute('href')).toBe('/admin');
 		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
 		expect(screen.queryByTestId('live-refresh-button')).toBeNull();

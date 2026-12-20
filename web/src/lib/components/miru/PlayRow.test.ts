@@ -46,7 +46,7 @@ describe('PlayRow', () => {
 		render(PlayRow, { props: { play, showUser: false, inset: true } });
 
 		const row = screen.getByTestId('play-row');
-		expect(row.tagName).toBe('ARTICLE');
+		expect(row.tagName).toBe('DIV');
 		expect(row.textContent).not.toContain('Alex');
 		expect(row.className).toContain('bg-elevated');
 		expect(row.className).not.toContain('border-border');
@@ -108,7 +108,7 @@ describe('PlayRow', () => {
 		});
 
 		const row = screen.getByTestId('play-row');
-		expect(row.tagName).toBe('ARTICLE');
+		expect(row.tagName).toBe('DIV');
 		await fireEvent.click(screen.getByRole('button', { name: 'Severance' }));
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Details for Severance' }));

@@ -77,7 +77,6 @@
 		class: className = ''
 	}: Props = $props();
 
-	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(play));
 	const isTrack = $derived(play.mediaType.trim().toLowerCase() === 'track');
 	const decision = $derived(
@@ -172,8 +171,7 @@
 	</div>
 {/snippet}
 
-<article
-	aria-labelledby={titleId}
+<div
 	data-testid="play-row"
 	class={cn(
 		'flex h-full w-full text-left transition-colors',
@@ -201,7 +199,7 @@
 					onclick={openMedia}
 					class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
-					<span id={titleId} class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+					<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 				</button>
 				{@render playSubtitleAndAttribution()}
 			</div>
@@ -217,4 +215,4 @@
 		</div>
 		{@render rowMetaAndFooter()}
 	</div>
-</article>
+</div>

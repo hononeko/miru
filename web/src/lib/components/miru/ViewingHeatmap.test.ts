@@ -165,14 +165,41 @@ describe('ViewingHeatmap', () => {
 		expect(readout()).toBe('');
 		cleanup();
 
-		// A failed request says nothing about playback either
-		renderHeatmap('7d', { heatmap: null });
-		expect(screen.getByText('No plays in this range')).toBeTruthy();
+		// A failed request shows an alert with Retry instead of "No plays in this range"
+		const onRetry = vi.fn();
+		renderHeatmap('7d', {
+			heatmap: null,
+			error: 'Couldn’t load viewing heatmap.',
+			onRetry
+		});
+		expect(screen.getByRole('alert').textContent).toContain('Couldn’t load viewing heatmap.');
+		expect(screen.queryByText('No plays in this range')).toBeNull();
 		expect(readout()).toBe('');
+		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(onRetry).toHaveBeenCalledTimes(1);
 		cleanup();
 
 		renderHeatmap('7d', { heatmap: { ...buildSampleHeatmap('7d'), totalPlays: 0 } });
 		expect(readout()).toBe('No plays in this range');
+	});
+
+	it('renders an inline alert with Retry on mobile viewports when heatmap loading fails', async () => {
+		mockCompactViewport(true);
+		const onRetry = vi.fn();
+		try {
+			renderHeatmap('7d', {
+				heatmap: null,
+				error: 'Couldn’t load viewing heatmap.',
+				onRetry
+			});
+			expect(screen.getByTestId('viewing-heatmap-mobile')).toBeTruthy();
+			expect(screen.getByRole('alert').textContent).toContain('Couldn’t load viewing heatmap.');
+			expect(screen.queryByText('No plays in this range')).toBeNull();
+			await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+			expect(onRetry).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 
 	it('previews the hovered cell without moving the selection or the tab stop', async () => {

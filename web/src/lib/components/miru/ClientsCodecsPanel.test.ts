@@ -284,4 +284,82 @@ describe('ClientsCodecsPanel', () => {
 		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
 		expect(screen.queryByText('0')).toBeNull();
 	});
+
+	it('uses WCAG-compliant full-opacity bar tokens instead of translucent bg-cyan/55', () => {
+		const clientStats: ClientStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 20,
+			totalWatchDurationSec: 54_000,
+			transcodeOrRemuxPlays: 0,
+			players: [
+				{ name: 'Infuse', playCount: 14, watchDurationSec: 40_000, percent: 70 },
+				{ name: 'Plex Web', playCount: 6, watchDurationSec: 14_000, percent: 30 }
+			],
+			platforms: [],
+			videoCodecs: [],
+			audioCodecs: [],
+			transcodeReasons: []
+		};
+
+		const { container } = render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
+		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-breakdown-bar]'));
+		expect(bars[0].className).toContain('bg-cyan-hi');
+		expect(bars[1].className).toContain('bg-cyan');
+		expect(bars[1].className).not.toContain('bg-cyan/55');
+	});
+
+	it('renders an inline alert with Retry when client stats fail to load', async () => {
+		const onRetry = vi.fn();
+		render(ClientsCodecsPanel, {
+			props: {
+				clientStats: null,
+				loading: false,
+				error: 'Couldn’t load client and codec stats.',
+				onRetry
+			}
+		});
+
+		const alert = screen.getByRole('alert');
+		expect(alert.textContent).toContain('Couldn’t load client and codec stats.');
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(onRetry).toHaveBeenCalledTimes(1);
+	});
+
+	it('sets descriptive aria-labels and restores focus on Escape for both row and segmented-bar popovers', async () => {
+		const clientStats: ClientStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 20,
+			totalWatchDurationSec: 54_000,
+			transcodeOrRemuxPlays: 0,
+			players: [{ name: 'Infuse', playCount: 20, watchDurationSec: 54_000, percent: 100 }],
+			platforms: [],
+			videoCodecs: [{ name: 'HEVC', playCount: 20, watchDurationSec: 54_000, percent: 100 }],
+			audioCodecs: [],
+			transcodeReasons: []
+		};
+
+		render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
+
+		// 1. Row breakdown popover
+		const rowBtn = screen.getByRole('button', { name: /Infuse/ });
+		rowBtn.focus();
+		await fireEvent.click(rowBtn);
+		const rowPopoverContent = (await screen.findByTestId('breakdown-row-popover')).closest('[aria-label]');
+		expect(rowPopoverContent?.getAttribute('aria-label')).toBe('Infuse playback breakdown');
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByTestId('breakdown-row-popover')).toBeNull());
+		expect(document.activeElement).toBe(rowBtn);
+
+		// 2. SegmentedBar popover
+		const codecBtn = screen.getByRole('button', { name: 'HEVC 100%' });
+		codecBtn.focus();
+		await fireEvent.click(codecBtn);
+		const segPopoverContent = (await screen.findByTestId('segmented-bar-popover')).closest('[aria-label]');
+		expect(segPopoverContent?.getAttribute('aria-label')).toBe('HEVC share details');
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByTestId('segmented-bar-popover')).toBeNull());
+		expect(document.activeElement).toBe(codecBtn);
+	});
 });

@@ -57,7 +57,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 
 		// On mobile (< md), desktop table is hidden and compact cards + Details button are visible
 		await expect(page.locator('table')).toBeHidden();
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 		// The cards have no column headers, so sorting stays available as a menu
 		await page.getByLabel('Sort by').click();
 		await page.getByRole('option', { name: 'Sort: Media' }).click();

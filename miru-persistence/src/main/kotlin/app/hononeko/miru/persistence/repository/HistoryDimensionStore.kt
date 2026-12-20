@@ -1,9 +1,11 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.persistence.model.classify
-import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
+import app.hononeko.miru.domain.classifyStreamDecision
+import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -1010,6 +1012,22 @@ private fun matchesStreamDecisionFilter(
                     (videoDecLower == null && mediaTypeLower == "track")
             key.streamDecision == "transcode" && notVideoCopyAudioOnly
         }
+        "hw_transcode" ->
+            classifyStreamDecision(
+                streamDecision = key.streamDecision,
+                videoDecision = key.videoDecision,
+                audioDecision = key.audioDecision,
+                hwTranscode = key.hwTranscode,
+                mediaType = key.mediaType,
+            ) == EffectiveStreamDecision.HW_TRANSCODE
+        "sw_transcode" ->
+            classifyStreamDecision(
+                streamDecision = key.streamDecision,
+                videoDecision = key.videoDecision,
+                audioDecision = key.audioDecision,
+                hwTranscode = key.hwTranscode,
+                mediaType = key.mediaType,
+            ) == EffectiveStreamDecision.SW_TRANSCODE
         else -> key.streamDecision == decision
     }
 }

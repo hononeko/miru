@@ -55,11 +55,12 @@
 
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
-	import { DropdownMenu } from 'bits-ui';
+	import { DropdownMenu, Popover } from 'bits-ui';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import Check from '@lucide/svelte/icons/check';
+	import CircleHelp from '@lucide/svelte/icons/circle-help';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Cpu from '@lucide/svelte/icons/cpu';
 	import Film from '@lucide/svelte/icons/film';
@@ -71,6 +72,7 @@
 	import User from '@lucide/svelte/icons/user';
 	import X from '@lucide/svelte/icons/x';
 	import type { UserSummaryDto } from '$api/types';
+	import type { UnrecognizedSearchToken } from '$lib/historySearchShorthand';
 	import Button from '$components/ui/Button.svelte';
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
@@ -92,6 +94,8 @@
 	const DECISION_OPTIONS: ReadonlyArray<SelectOption<Exclude<DecisionFilter, ''>>> = [
 		{ value: 'direct_play', label: 'Direct Play' },
 		{ value: 'direct_stream', label: 'Direct Stream' },
+		{ value: 'hw_transcode', label: 'HW Transcode' },
+		{ value: 'sw_transcode', label: 'SW Transcode' },
 		{ value: 'transcode', label: 'Transcode' },
 		{ value: 'audio_transcode', label: 'Audio Transcode' }
 	];
@@ -154,6 +158,7 @@
 		onSortChange: (field: SortField) => void;
 		canClearFilters: boolean;
 		onClearFilters: () => void;
+		unrecognizedSearchTokens?: ReadonlyArray<UnrecognizedSearchToken>;
 	};
 
 	let {
@@ -190,10 +195,13 @@
 		sortDir,
 		onSortChange,
 		canClearFilters,
-		onClearFilters
+		onClearFilters,
+		unrecognizedSearchTokens = []
 	}: Props = $props();
 
 	let menuOpen = $state(false);
+	let helpOpen = $state(false);
+	let helpTriggerEl = $state<HTMLButtonElement | null>(null);
 	let pendingFacet = $state<FacetKey | null>(null);
 	let openFacet = $state<FacetKey | null>(null);
 	let suppressMenuCloseFocus = false;
@@ -405,33 +413,118 @@
 				}}
 				placeholder={isNarrow.current
 					? 'Search title, show, artist…'
-					: 'Search title, show, artist… or decision:transcode'}
+					: 'Search title, show, artist… or decision:sw'}
 				aria-label="Search playback history"
 				aria-keyshortcuts="/"
-				title={`Press / to focus · Shorthand: ${showUserFilter ? 'user:, ' : ''}type:, decision:, cause:, player:, platform:`}
 				class={cn(
 					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-					searchInput ? 'pr-9' : 'pr-3 sm:pr-10'
+					searchInput ? 'pr-16' : 'pr-10 sm:pr-16'
 				)}
 			/>
-			{#if searchInput}
-				<button
-					type="button"
-					onclick={onClearSearch}
-					aria-label="Clear search"
-					title="Clear search"
-					class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-				>
-					<X class="h-3.5 w-3.5" aria-hidden="true" />
-				</button>
-			{:else}
-				<kbd
-					aria-hidden="true"
-					class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
-				>
-					/
-				</kbd>
-			{/if}
+			<div class="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+				{#if searchInput}
+					<button
+						type="button"
+						onclick={onClearSearch}
+						aria-label="Clear search"
+						title="Clear search"
+						class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					>
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				{:else}
+					<kbd
+						aria-hidden="true"
+						class="pointer-events-none mr-1 hidden items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+					>
+						/
+					</kbd>
+				{/if}
+
+				<Popover.Root bind:open={helpOpen}>
+					<Popover.Trigger
+						bind:ref={helpTriggerEl}
+						type="button"
+						aria-label="Search shorthand syntax help"
+						title="Search shorthand syntax"
+						data-testid="history-search-help-trigger"
+						class={cn(
+							'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							helpOpen
+								? 'bg-cyan-soft text-cyan-hi'
+								: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+						)}
+					>
+						<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
+					</Popover.Trigger>
+					<Popover.Portal>
+						<Popover.Content
+							align="end"
+							side="bottom"
+							sideOffset={8}
+							collisionPadding={12}
+							aria-label="Search shorthand syntax"
+							data-testid="history-search-help-popover"
+							onCloseAutoFocus={(e) => {
+								e.preventDefault();
+								helpTriggerEl?.focus();
+							}}
+							class="miru-popover z-[60] w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-xs text-fg-primary shadow-xl outline-none"
+						>
+							<Popover.Arrow class="text-border-strong" width={10} height={5} />
+							<div class="flex flex-col gap-2.5">
+								<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+									<span class="font-heading text-xs font-semibold text-fg-primary">
+										Search Shorthand
+									</span>
+									<span class="font-mono text-xs text-fg-muted">key:value</span>
+								</div>
+								<dl class="flex flex-col gap-1.5">
+									<div class="flex items-baseline justify-between gap-2">
+										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">decision: / is:</dt>
+										<dd class="text-right font-mono text-fg-secondary">
+											dp, ds, hw, sw, tc, audio
+										</dd>
+									</div>
+									<div class="flex items-baseline justify-between gap-2">
+										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">type: / media:</dt>
+										<dd class="text-right font-mono text-fg-secondary">
+											movie, episode, track, live_tv
+										</dd>
+									</div>
+									<div class="flex items-baseline justify-between gap-2">
+										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">cause:</dt>
+										<dd class="text-right font-mono text-fg-secondary">
+											burn_in, hdr, resolution, video, remux
+										</dd>
+									</div>
+									<div class="flex items-baseline justify-between gap-2">
+										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">player:</dt>
+										<dd class="text-right font-mono text-fg-secondary">
+											"Apple TV", infuse, roku
+										</dd>
+									</div>
+									<div class="flex items-baseline justify-between gap-2">
+										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">platform:</dt>
+										<dd class="text-right font-mono text-fg-secondary">
+											tvos, ios, android, chrome
+										</dd>
+									</div>
+									{#if showUserFilter}
+										<div class="flex items-baseline justify-between gap-2">
+											<dt class="shrink-0 font-mono font-semibold text-cyan-hi">user:</dt>
+											<dd class="text-right text-fg-secondary">username or display name</dd>
+										</div>
+									{/if}
+								</dl>
+								<p class="border-t border-border pt-2 text-fg-muted">
+									Combine values with commas (<span class="font-mono text-fg-secondary">is:hw,sw</span>) and quote spaces (<span class="font-mono text-fg-secondary">player:"Apple TV"</span>). Press Space or Enter to turn tokens into pills.
+								</p>
+							</div>
+						</Popover.Content>
+					</Popover.Portal>
+				</Popover.Root>
+			</div>
 		</div>
 
 		<div class="flex flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-2">
@@ -832,6 +925,20 @@
 					testid="history-platform-facet"
 				/>
 			{/if}
+		</div>
+	{/if}
+
+	{#if unrecognizedSearchTokens.length > 0}
+		<div
+			role="status"
+			data-testid="history-search-token-hint"
+			class="mt-2 flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"
+		>
+			{#each unrecognizedSearchTokens as item (item.token)}
+				<p>
+					Unrecognized filter <span class="font-mono font-semibold">{item.token}</span> — {item.hint}.
+				</p>
+			{/each}
 		</div>
 	{/if}
 </div>

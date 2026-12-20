@@ -35,7 +35,8 @@ private const val MAX_LIVE_PARENT_FILTER_VALUES = 5
 private const val MAX_EXPANDED_RATING_KEYS = 5_000
 private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
-private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "audio_transcode", "transcode")
+private val VALID_DECISIONS =
+    setOf("direct_play", "direct_stream", "audio_transcode", "transcode", "hw_transcode", "sw_transcode")
 
 data class HistoryQueryParams(
     val serverId: String? = null,

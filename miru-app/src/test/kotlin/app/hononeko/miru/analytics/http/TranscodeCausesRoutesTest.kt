@@ -297,6 +297,25 @@ class TranscodeCausesRoutesTest :
                         }.status shouldBe HttpStatusCode.BadRequest
 
                     // 5b. Multi-value repeated query params (OR within facet, AND across facets, RBAC & count caps)
+                    val hwDecisionRes =
+                        client.get("/api/v1/history?decision=hw_transcode") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }
+                    hwDecisionRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString<HistoryListResponse>(hwDecisionRes.bodyAsText())
+                        .items
+                        .map { it.id } shouldContainExactly listOf("h-burn")
+
+                    val swDecisionRes =
+                        client.get("/api/v1/history?decision=sw_transcode") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }
+                    swDecisionRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString<HistoryListResponse>(swDecisionRes.bodyAsText())
+                        .items shouldHaveSize 0
+
                     val multiDecisionRes =
                         client.get("/api/v1/history?decision=direct_stream&decision=transcode") {
                             cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)

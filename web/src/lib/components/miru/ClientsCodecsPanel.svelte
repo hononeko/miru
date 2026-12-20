@@ -5,6 +5,7 @@
 		ClientBreakdownItemDto,
 		ClientStatsResponse
 	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
@@ -17,9 +18,19 @@
 		clientStats: ClientStatsResponse | null;
 		metric?: AnalyticsMetricPreference;
 		loading?: boolean;
+		refreshing?: boolean;
+		error?: string | null;
+		onRetry?: () => void;
 	};
 
-	let { clientStats, metric = 'plays', loading = false }: Props = $props();
+	let {
+		clientStats,
+		metric = 'plays',
+		loading = false,
+		refreshing = false,
+		error = null,
+		onRetry
+	}: Props = $props();
 
 	type BreakdownTab = 'players' | 'platforms' | 'codecs';
 
@@ -53,6 +64,7 @@
 	let openRow = $state<{ groupId: BreakdownTab; item: ClientBreakdownItemDto } | null>(null);
 	let rowAnchor = $state<PopoverAnchorTarget | null>(null);
 	let rowTriggerEl: HTMLElement | null = null;
+	let refocusAnchor: HTMLElement | null = null;
 
 	$effect(() => {
 		void clientStats;
@@ -245,7 +257,7 @@
 											data-breakdown-bar={item.name}
 											class={cn(
 												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												idx === 0 ? 'bg-cyan' : 'bg-cyan/55',
+												idx === 0 ? 'bg-cyan-hi' : 'bg-cyan',
 												item.percent > 0 && 'min-w-0.5'
 											)}
 											style:width={statBarWidth(item.percent)}
@@ -261,12 +273,44 @@
 	{/if}
 {/snippet}
 
-{#if isMobile.current}
+{#if error && !clientStats}
 	<div
 		use:smoothResize
+		data-testid="clients-codecs-error"
 		class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+	>
+		<h3 class="font-heading text-sm font-semibold text-fg-primary">Players, Platforms & Codecs</h3>
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+		>
+			<span>{error}</span>
+			{#if onRetry}
+				<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+			{/if}
+		</div>
+	</div>
+{:else if isMobile.current}
+	<div
+		use:smoothResize
+		class={cn(
+			'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+			refreshing && clientStats && 'opacity-65'
+		)}
 		data-testid="clients-codecs-mobile"
 	>
+		{#if error}
+			<div
+				role="alert"
+				data-testid="clients-codecs-error"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+			>
+				<span>{error}</span>
+				{#if onRetry}
+					<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+				{/if}
+			</div>
+		{/if}
 		<SegmentedControl
 			options={tabOptions}
 			value={activeTab}
@@ -313,34 +357,53 @@
 		{/key}
 	</div>
 {:else}
-	<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-		{#each groups as group (group.id)}
+	<div
+		class={cn(
+			'flex flex-col gap-3 transition-opacity duration-150 motion-reduce:transition-none',
+			refreshing && clientStats && 'opacity-65'
+		)}
+	>
+		{#if error}
 			<div
-				use:smoothResize
-				class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+				role="alert"
+				data-testid="clients-codecs-error"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
 			>
-				<div class="flex items-start justify-between gap-2">
-					<div>
-						<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
-						{#if group.subtitle}
-							<p class="mt-0.5 text-xs text-fg-muted">{group.subtitle}</p>
+				<span>{error}</span>
+				{#if onRetry}
+					<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+				{/if}
+			</div>
+		{/if}
+		<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+			{#each groups as group (group.id)}
+				<div
+					use:smoothResize
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+				>
+					<div class="flex items-start justify-between gap-2">
+						<div>
+							<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
+							{#if group.subtitle}
+								<p class="mt-0.5 text-xs text-fg-muted">{group.subtitle}</p>
+							{/if}
+						</div>
+						{#if loading && !clientStats}
+							<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
+						{:else}
+							<span
+								title={formatCount(group.total, group.unit[0], group.unit[1])}
+								class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
+							>
+								{!group.stacked && group.total > MAX_ROWS ? `Top ${MAX_ROWS} of ${group.total}` : group.total}
+							</span>
 						{/if}
 					</div>
-					{#if loading && !clientStats}
-						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
-					{:else}
-						<span
-							title={formatCount(group.total, group.unit[0], group.unit[1])}
-							class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
-						>
-							{!group.stacked && group.total > MAX_ROWS ? `Top ${MAX_ROWS} of ${group.total}` : group.total}
-						</span>
-					{/if}
-				</div>
 
-				{@render groupBody(group)}
-			</div>
-		{/each}
+					{@render groupBody(group)}
+				</div>
+			{/each}
+		</div>
 	</div>
 {/if}
 
@@ -360,10 +423,17 @@
 			side="top"
 			sideOffset={6}
 			collisionPadding={12}
+			aria-label={openRow ? `${openRow.item.name} playback breakdown` : undefined}
 			onInteractOutside={(e) => {
 				if (rowTriggerEl && e.target instanceof Node && rowTriggerEl.contains(e.target)) {
 					e.preventDefault();
 				}
+			}}
+			onEscapeKeydown={() => (refocusAnchor = rowTriggerEl)}
+			onCloseAutoFocus={(e) => {
+				e.preventDefault();
+				refocusAnchor?.focus();
+				refocusAnchor = null;
 			}}
 			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>

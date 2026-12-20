@@ -12044,7 +12044,7 @@ export interface operations {
                 mediaType?: ("movie" | "episode" | "track" | "clip" | "live_tv") | ("movie" | "episode" | "track" | "clip" | "live_tv")[];
                 libraryId?: string;
                 /** @description Effective stream decision filter (may be repeated up to 50 times, matched with OR) */
-                decision?: ("direct_play" | "direct_stream" | "audio_transcode" | "transcode") | ("direct_play" | "direct_stream" | "audio_transcode" | "transcode")[];
+                decision?: ("direct_play" | "direct_stream" | "audio_transcode" | "transcode" | "hw_transcode" | "sw_transcode") | ("direct_play" | "direct_stream" | "audio_transcode" | "transcode" | "hw_transcode" | "sw_transcode")[];
                 /** @description Inclusive ISO-8601 UTC start timestamp */
                 from?: string;
                 /** @description Inclusive ISO-8601 UTC end timestamp */

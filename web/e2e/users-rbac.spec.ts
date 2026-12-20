@@ -155,7 +155,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 
 		// History is scoped exclusively to Alice's 17 plays and hides the user filter dropdown & User column
 		await nav.getByRole('link', { name: 'History' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('17 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('17 plays');
 		await expect(page.getByLabel('Filter by user')).toHaveCount(0);
 		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
@@ -200,7 +200,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);
 
 		await nav.getByRole('link', { name: 'History' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('0 plays');
+		await expect(page.getByTestId('page-header')).toContainText('Playback History');
 		await expect(page.getByText('No media user linked to your account')).toBeVisible();
 
 		await nav.getByRole('link', { name: 'Libraries' }).click();

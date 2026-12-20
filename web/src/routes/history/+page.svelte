@@ -7,11 +7,14 @@
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		HeatmapRange,
 		HistoryDetailResponse,
 		HistoryFilterOptionsResponse,
 		HistoryItemDto,
+		StatsRange,
 		TranscodeCauseCode,
 		UserSummaryDto
 	} from '$api/types';
@@ -37,7 +40,10 @@
 		type DecisionValue,
 		type MediaTypeValue
 	} from '$lib/historySearchShorthand';
-	import type { TranscodeCauseDrilldown } from '$components/miru/TranscodeCausesPanel.svelte';
+	import type {
+		TranscodeCauseDrilldown,
+		TranscodeDecisionDrilldown
+	} from '$components/miru/TranscodeCausesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
@@ -116,8 +122,63 @@
 		'direct_play',
 		'direct_stream',
 		'audio_transcode',
-		'transcode'
+		'transcode',
+		'hw_transcode',
+		'sw_transcode'
 	]);
+	const VALID_LOG_RANGE_PRESETS = new Set<Exclude<PlaybackLogRangePreset, 'all' | 'custom'>>([
+		'7d',
+		'30d',
+		'90d',
+		'365d'
+	]);
+	const VALID_SORT_FIELDS = new Set<SortField>([
+		'stopped_at',
+		'title',
+		'watched_duration',
+		'completion_percent'
+	]);
+	const VALID_SORT_DIRS = new Set<SortDirection>(['asc', 'desc']);
+	const VALID_OVERVIEW_RANGES = new Set<StatsRange>(['7d', '30d', '90d']);
+	const VALID_HEATMAP_RANGES = new Set<HeatmapRange>(['7d', '30d']);
+	const MANAGED_URL_PARAMS = [
+		'q',
+		'serverId',
+		'userId',
+		'mediaType',
+		'decision',
+		'transcodeCause',
+		'player',
+		'platform',
+		'range',
+		'from',
+		'to',
+		'sortBy',
+		'sortDir',
+		'page',
+		'overviewRange',
+		'heatmapRange'
+	] as const;
+
+	function normalizeOverviewRange(r: StatsRange): StatsRange {
+		return r === 'all' ? '30d' : r;
+	}
+
+	function canonicalizeSearchParams(params: Pick<URLSearchParams, 'entries'>): string {
+		const grouped = new Map<string, string[]>();
+		for (const [key, value] of params.entries()) {
+			const list = grouped.get(key);
+			if (list) {
+				list.push(value);
+			} else {
+				grouped.set(key, [value]);
+			}
+		}
+		return [...grouped.keys()]
+			.sort()
+			.map((key) => `${key}=${grouped.get(key)!.join('\u0000')}`)
+			.join('&');
+	}
 
 	function toQueryParam<T extends string>(values: ReadonlyArray<T>): T | T[] | undefined {
 		if (values.length === 0) return undefined;
@@ -151,6 +212,20 @@
 	let pageNum = $state(1);
 	let pageSize = $state(25);
 	let jumpError = $state<string | null>(null);
+
+	let lastDefaultOverviewRange = normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange);
+	let overviewRange = $state<StatsRange>(lastDefaultOverviewRange);
+	let heatmapRange = $state<HeatmapRange>('7d');
+
+	const defaultOverviewRange = $derived(normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange));
+
+	$effect(() => {
+		const nextDefault = defaultOverviewRange;
+		if (nextDefault !== lastDefaultOverviewRange) {
+			lastDefaultOverviewRange = nextDefault;
+			overviewRange = nextDefault;
+		}
+	});
 
 	let searchInput = $state('');
 	let q = $state('');
@@ -381,7 +456,6 @@
 		jumpingToDate = false;
 		searchInput = '';
 		q = '';
-		selectedServerId = null;
 		userIds = [];
 		mediaTypes = [];
 		decisions = [];
@@ -394,6 +468,13 @@
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
+		pageNum = 1;
+	}
+
+	function clearServerScope() {
+		selectedServerId = null;
+		userIds = [];
+		jumpStatus = null;
 		pageNum = 1;
 	}
 
@@ -475,6 +556,36 @@
 			rawPlatform && (!nextPlayer || rawPlatform.toLowerCase() !== nextPlayer.toLowerCase())
 				? [rawPlatform]
 				: [];
+
+		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
+		toIso = null;
+		if (target.fromMs != null && target.range && target.range !== 'all' && target.range !== '1d') {
+			rangePreset = target.range;
+		} else if (target.fromMs != null) {
+			rangePreset = 'custom';
+		} else {
+			rangePreset = 'all';
+		}
+
+		pageNum = 1;
+		scrollToPlaybackLogAfterFilter();
+	}
+
+	function applyTranscodeDecisionDrilldown(target: TranscodeDecisionDrilldown) {
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		searchInput = '';
+		q = '';
+		userIds = [];
+		mediaTypes = [];
+		decisions = [target.decision];
+		transcodeCauses = [];
+		playerFilters = [];
+		platformFilters = [];
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
 
 		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
 		toIso = null;
@@ -732,124 +843,223 @@
 
 	const isCompactLog = useMediaQuery('(max-width: 1279px)');
 
-	let lastUrlQ: string | null = null;
-	let lastUrlUserIds: string | null = null;
-	let lastUrlMediaTypes: string | null = null;
-	let lastUrlDecisions: string | null = null;
-	let lastUrlServerId: string | null = null;
-	let lastUrlWindow: string | null = null;
-	let lastUrlTranscodeCauses: string | null = null;
-	let lastUrlPlayers: string | null = null;
-	let lastUrlPlatforms: string | null = null;
+	let urlHydrated = false;
+	let lastHydratedKey: string | null = null;
+	let lastSyncedCanonical: string | null = null;
+
+	function buildManagedSearchParams(baseSearch: string): URLSearchParams {
+		const nextParams = new URLSearchParams(baseSearch);
+		for (const key of MANAGED_URL_PARAMS) {
+			nextParams.delete(key);
+		}
+		if (q) nextParams.set('q', q);
+		if (selectedServerId) nextParams.set('serverId', selectedServerId);
+		if (authStore.isAdmin) {
+			for (const id of userIds) nextParams.append('userId', id);
+		}
+		for (const type of mediaTypes) nextParams.append('mediaType', type);
+		for (const dec of decisions) nextParams.append('decision', dec);
+		for (const cause of transcodeCauses) nextParams.append('transcodeCause', cause);
+		for (const player of playerFilters) nextParams.append('player', player);
+		for (const platform of platformFilters) nextParams.append('platform', platform);
+		if (rangePreset !== 'all' && rangePreset !== 'custom') {
+			nextParams.set('range', rangePreset);
+		} else if (rangePreset === 'custom') {
+			if (fromIso) nextParams.set('from', fromIso);
+			if (toIso) nextParams.set('to', toIso);
+		}
+		if (sortBy !== 'stopped_at') {
+			nextParams.set('sortBy', sortBy);
+			nextParams.set('sortDir', sortDir);
+		} else if (sortDir !== 'desc') {
+			nextParams.set('sortDir', sortDir);
+		}
+		if (pageNum > 1) {
+			nextParams.set('page', String(pageNum));
+		}
+		if (overviewRange !== defaultOverviewRange) {
+			nextParams.set('overviewRange', overviewRange);
+		}
+		if (heatmapRange !== '7d') {
+			nextParams.set('heatmapRange', heatmapRange);
+		}
+		return nextParams;
+	}
+
 	$effect(() => {
+		const searchParams = page.url.searchParams;
+		const incomingCanonical = canonicalizeSearchParams(searchParams);
+		const isAdmin = authStore.isAdmin;
+		const hydrationKey = `${incomingCanonical}|${isAdmin ? '1' : '0'}`;
+
+		if (urlHydrated && (hydrationKey === lastHydratedKey || incomingCanonical === lastSyncedCanonical)) {
+			lastHydratedKey = hydrationKey;
+			return;
+		}
+		const isSubsequentNavigation = urlHydrated;
+		urlHydrated = true;
+		lastHydratedKey = hydrationKey;
+		lastSyncedCanonical = incomingCanonical;
+
+		let jumpToLog = false;
+
 		const paramFrom = isoParam('from');
 		const paramTo = isoParam('to');
-		const windowKey = `${paramFrom ?? ''}/${paramTo ?? ''}`;
-		let jumpToLog = false;
-		if (windowKey !== lastUrlWindow) {
-			lastUrlWindow = windowKey;
-			if (paramFrom || paramTo) {
-				rangePreset = 'custom';
-				fromIso = paramFrom;
-				toIso = paramTo;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+		const rawRange = searchParams.get('range')?.trim().toLowerCase() ?? '';
+		const paramRange = VALID_LOG_RANGE_PRESETS.has(
+			rawRange as Exclude<PlaybackLogRangePreset, 'all' | 'custom'>
+		)
+			? (rawRange as Exclude<PlaybackLogRangePreset, 'all' | 'custom'>)
+			: null;
+		if (paramFrom || paramTo) {
+			rangePreset = 'custom';
+			fromIso = paramFrom;
+			toIso = paramTo;
+			jumpToLog = true;
+		} else if (paramRange) {
+			rangePreset = paramRange;
+			fromIso = new Date(Date.now() - RANGE_PRESET_DAYS[paramRange] * 86_400_000).toISOString();
+			toIso = null;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			rangePreset = 'all';
+			fromIso = null;
+			toIso = null;
 		}
-		const paramQ = page.url.searchParams.get('q')?.trim() ?? '';
-		if (paramQ !== lastUrlQ) {
-			lastUrlQ = paramQ;
-			if (paramQ) {
-				searchInput = paramQ;
-				q = paramQ;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+
+		const paramQ = searchParams.get('q')?.trim() ?? '';
+		if (paramQ) {
+			searchInput = paramQ;
+			q = paramQ;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			searchInput = '';
+			q = '';
 		}
-		const paramUserIds = normalizeDistinctStrings(page.url.searchParams.getAll('userId'));
-		const userIdsKey = paramUserIds.join('\u0000');
-		if (userIdsKey !== lastUrlUserIds) {
-			lastUrlUserIds = userIdsKey;
-			if (paramUserIds.length > 0 && authStore.isAdmin) {
-				userIds = paramUserIds;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+
+		const paramUserIds = normalizeDistinctStrings(searchParams.getAll('userId'));
+		if (paramUserIds.length > 0 && isAdmin) {
+			userIds = paramUserIds;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			userIds = [];
 		}
+
 		const paramMediaTypes = normalizeDistinctStrings(
-			page.url.searchParams.getAll('mediaType').map((v) => v.trim().toLowerCase())
+			searchParams.getAll('mediaType').map((v) => v.trim().toLowerCase())
 		).filter((v): v is MediaTypeValue => VALID_MEDIA_TYPES.has(v as MediaTypeValue));
-		const mediaTypesKey = paramMediaTypes.join('\u0000');
-		if (mediaTypesKey !== lastUrlMediaTypes) {
-			lastUrlMediaTypes = mediaTypesKey;
-			if (paramMediaTypes.length > 0) {
-				mediaTypes = paramMediaTypes;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+		if (paramMediaTypes.length > 0) {
+			mediaTypes = paramMediaTypes;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			mediaTypes = [];
 		}
+
 		const paramDecisions = normalizeDistinctStrings(
-			page.url.searchParams.getAll('decision').map((v) => v.trim().toLowerCase())
+			searchParams.getAll('decision').map((v) => v.trim().toLowerCase())
 		).filter((v): v is DecisionValue => VALID_DECISIONS.has(v as DecisionValue));
-		const decisionsKey = paramDecisions.join('\u0000');
-		if (decisionsKey !== lastUrlDecisions) {
-			lastUrlDecisions = decisionsKey;
-			if (paramDecisions.length > 0) {
-				decisions = paramDecisions;
-				transcodeCauses = transcodeCauses.filter((cause) =>
-					isCauseCompatibleWithDecisions(cause, paramDecisions)
-				);
-				pageNum = 1;
-				jumpToLog = true;
-			}
+		let nextDecisions: DecisionValue[] = isSubsequentNavigation ? [] : decisions;
+		if (paramDecisions.length > 0) {
+			nextDecisions = paramDecisions;
+			jumpToLog = true;
 		}
-		const paramServerId = page.url.searchParams.get('serverId')?.trim() || null;
-		if (paramServerId !== lastUrlServerId) {
-			lastUrlServerId = paramServerId;
-			if (paramServerId) {
-				selectedServerId = paramServerId;
-				pageNum = 1;
-			}
-		}
+
 		const paramCauses = normalizeDistinctStrings(
-			page.url.searchParams.getAll('transcodeCause').map((v) => v.trim().toLowerCase())
+			searchParams.getAll('transcodeCause').map((v) => v.trim().toLowerCase())
 		).filter((v): v is TranscodeCauseCode => v in TRANSCODE_CAUSE_LABELS);
-		const causesKey = paramCauses.join('\u0000');
-		if (causesKey !== lastUrlTranscodeCauses) {
-			lastUrlTranscodeCauses = causesKey;
-			if (paramCauses.length > 0) {
-				transcodeCauses = paramCauses;
-				decisions = reconcileDecisionsForCauses(paramCauses, decisions);
-				pageNum = 1;
-				jumpToLog = true;
+		if (paramCauses.length > 0) {
+			transcodeCauses = paramCauses;
+			nextDecisions = reconcileDecisionsForCauses(paramCauses, nextDecisions);
+			jumpToLog = true;
+		} else {
+			if (isSubsequentNavigation) {
+				transcodeCauses = [];
+			} else if (paramDecisions.length > 0) {
+				transcodeCauses = transcodeCauses.filter((cause) =>
+					isCauseCompatibleWithDecisions(cause, nextDecisions)
+				);
 			}
 		}
-		const paramPlayers = normalizeDistinctStrings(page.url.searchParams.getAll('player'), true);
-		const playersKey = paramPlayers.join('\u0000');
-		if (playersKey !== lastUrlPlayers) {
-			lastUrlPlayers = playersKey;
-			if (paramPlayers.length > 0) {
-				playerFilters = paramPlayers;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+		decisions = nextDecisions;
+
+		const paramServerId = searchParams.get('serverId')?.trim() || null;
+		if (paramServerId) {
+			selectedServerId = paramServerId;
+		} else if (isSubsequentNavigation) {
+			selectedServerId = null;
 		}
-		const paramPlatforms = normalizeDistinctStrings(
-			page.url.searchParams.getAll('platform'),
-			true
-		);
-		const platformsKey = paramPlatforms.join('\u0000');
-		if (platformsKey !== lastUrlPlatforms) {
-			lastUrlPlatforms = platformsKey;
-			if (paramPlatforms.length > 0) {
-				platformFilters = paramPlatforms;
-				pageNum = 1;
-				jumpToLog = true;
-			}
+
+		const paramPlayers = normalizeDistinctStrings(searchParams.getAll('player'), true);
+		if (paramPlayers.length > 0) {
+			playerFilters = paramPlayers;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			playerFilters = [];
 		}
+
+		const paramPlatforms = normalizeDistinctStrings(searchParams.getAll('platform'), true);
+		if (paramPlatforms.length > 0) {
+			platformFilters = paramPlatforms;
+			jumpToLog = true;
+		} else if (isSubsequentNavigation) {
+			platformFilters = [];
+		}
+
+		const rawSortBy = searchParams.get('sortBy')?.trim().toLowerCase() ?? '';
+		const parsedSortBy = VALID_SORT_FIELDS.has(rawSortBy as SortField)
+			? (rawSortBy as SortField)
+			: null;
+		const rawSortDir = searchParams.get('sortDir')?.trim().toLowerCase() ?? '';
+		const parsedSortDir = VALID_SORT_DIRS.has(rawSortDir as SortDirection)
+			? (rawSortDir as SortDirection)
+			: null;
+		if (parsedSortBy) {
+			sortBy = parsedSortBy;
+			sortDir = parsedSortDir ?? INITIAL_SORT_DIR[parsedSortBy];
+		} else if (parsedSortDir) {
+			sortBy = 'stopped_at';
+			sortDir = parsedSortDir;
+		} else if (isSubsequentNavigation) {
+			sortBy = 'stopped_at';
+			sortDir = 'desc';
+		}
+
+		const rawPage = searchParams.get('page')?.trim() ?? '';
+		const parsedPage = /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : NaN;
+		if (Number.isFinite(parsedPage) && parsedPage >= 1) {
+			pageNum = parsedPage;
+		} else {
+			pageNum = 1;
+		}
+
+		const rawOverviewRange = searchParams.get('overviewRange')?.trim().toLowerCase() ?? '';
+		if (VALID_OVERVIEW_RANGES.has(rawOverviewRange as StatsRange)) {
+			overviewRange = rawOverviewRange as StatsRange;
+		} else if (isSubsequentNavigation) {
+			overviewRange = defaultOverviewRange;
+		}
+
+		const rawHeatmapRange = searchParams.get('heatmapRange')?.trim().toLowerCase() ?? '';
+		if (VALID_HEATMAP_RANGES.has(rawHeatmapRange as HeatmapRange)) {
+			heatmapRange = rawHeatmapRange as HeatmapRange;
+		} else if (isSubsequentNavigation) {
+			heatmapRange = '7d';
+		}
+
 		if (jumpToLog && playbackLogEl) {
 			scrollToPlaybackLogAfterFilter();
 		}
+	});
+
+	$effect(() => {
+		if (!urlHydrated || authStore.loading) return;
+		const nextParams = buildManagedSearchParams(page.url.search);
+		const nextCanonical = canonicalizeSearchParams(nextParams);
+		if (nextCanonical === lastSyncedCanonical) return;
+		lastSyncedCanonical = nextCanonical;
+		const qs = nextParams.toString();
+		const targetPath = `${page.url.pathname}${qs ? `?${qs}` : ''}${page.url.hash}`;
+		void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
 	});
 
 	let handledUrlMedia: string | null = null;
@@ -1132,7 +1342,6 @@
 		Boolean(
 			searchInput ||
 				q ||
-				selectedServerId ||
 				userIds.length > 0 ||
 				mediaTypes.length > 0 ||
 				decisions.length > 0 ||
@@ -1144,6 +1353,9 @@
 		)
 	);
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
+	const activeServerLabel = $derived(
+		selectedServerId ? (serversStore.byId(selectedServerId)?.name ?? selectedServerId) : null
+	);
 	const activeTranscodeFilter = $derived(
 		transcodeCauses.length === 1
 			? {
@@ -1154,6 +1366,14 @@
 				}
 			: null
 	);
+	const activeDecisionFilter = $derived<'hw_transcode' | 'sw_transcode' | null>(
+		transcodeCauses.length === 0 &&
+			decisions.length === 1 &&
+			(decisions[0] === 'hw_transcode' || decisions[0] === 'sw_transcode')
+			? decisions[0]
+			: null
+	);
+	const primaryUnrecognizedToken = $derived(liveSearchParsed.unrecognizedTokens[0] ?? null);
 	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
 </script>
 
@@ -1162,14 +1382,11 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<!-- The count belongs to the subtitle: the right-hand slot is for what acts on the page -->
 	<PageHeader
 		title="Playback History"
-		subtitle={`${hasLoaded ? `${formatCount(totalCount, 'play', 'plays')} · ` : ''}${
-			authStore.isAdmin
-				? 'Activity analytics and playback log across all users'
-				: 'Your playback analytics and watch history'
-		}`}
+		subtitle={authStore.isAdmin
+			? 'Activity analytics and playback log across all users'
+			: 'Your playback analytics and watch history'}
 	>
 		{#snippet actions()}
 			{#if !authStore.isUnlinkedUser}
@@ -1200,9 +1417,15 @@
 
 	<HistoryAnalyticsSection
 		{selectedServerId}
+		{overviewRange}
+		onOverviewRangeChange={(next) => (overviewRange = next)}
+		{heatmapRange}
+		onHeatmapRangeChange={(next) => (heatmapRange = next)}
 		{activeTranscodeFilter}
+		{activeDecisionFilter}
 		onInspectHour={applyHeatmapWindow}
 		onInspectTranscodeCause={applyTranscodeCauseDrilldown}
+		onInspectTranscodeDecision={applyTranscodeDecisionDrilldown}
 	/>
 
 	<section
@@ -1211,10 +1434,34 @@
 		aria-label="Playback log"
 		class="mt-2 flex scroll-mt-20 flex-col gap-4 border-t border-border pt-6 sm:pt-7 md:scroll-mt-4"
 	>
-		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<h2 class="font-heading text-base font-semibold text-fg-primary">Playback Log</h2>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="font-heading text-base font-semibold text-fg-primary">Playback Log</h2>
+				{#if selectedServerId && activeServerLabel}
+					<span
+						data-testid="playback-log-server-scope"
+						class="inline-flex h-7 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs"
+					>
+						<span class="shrink-0 select-none pl-2.5 pr-1.5 font-medium text-fg-secondary">Server</span>
+						<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
+						<span class="max-w-44 truncate px-2 font-heading font-semibold text-cyan-hi">
+							{activeServerLabel}
+						</span>
+						<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
+						<button
+							type="button"
+							onclick={clearServerScope}
+							aria-label={`Clear server filter (${activeServerLabel})`}
+							title="Show all servers"
+							class="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<X class="h-3 w-3" aria-hidden="true" />
+						</button>
+					</span>
+				{/if}
+			</div>
 			{#if hasLoaded}
-				<span class="font-mono text-xs text-fg-muted tabular-nums">
+				<span data-testid="playback-log-count" class="font-mono text-xs text-fg-muted tabular-nums">
 					{formatCount(totalCount, 'play', 'plays')}
 				</span>
 			{/if}
@@ -1263,6 +1510,7 @@
 		onSortChange={sortByField}
 		{canClearFilters}
 		onClearFilters={clearFilters}
+		unrecognizedSearchTokens={liveSearchParsed.unrecognizedTokens}
 	/>
 
 	{#if jumpStatus}
@@ -1383,12 +1631,28 @@
 					{:else if !error && items.length === 0}
 						<tr>
 							<td colspan={visibleColumns.length}>
-								{#if hasActiveFilters}
+								{#if primaryUnrecognizedToken}
+									<EmptyState
+										compact
+										title="Unrecognized search filter"
+										description={`${primaryUnrecognizedToken.token} didn’t match any known value. ${primaryUnrecognizedToken.hint}.`}
+										action={{ label: 'Clear search', onclick: clearSearch }}
+										class="py-12"
+									/>
+								{:else if hasActiveFilters}
 									<EmptyState
 										compact
 										title="No plays match these filters"
 										description="Try widening the time range or removing a filter above."
 										action={{ label: 'Clear filters', onclick: clearFilters }}
+										class="py-12"
+									/>
+								{:else if selectedServerId && activeServerLabel}
+									<EmptyState
+										compact
+										title={`No playback history for ${activeServerLabel}`}
+										description="Completed playback sessions on this server appear here automatically."
+										action={{ label: 'Show all servers', onclick: clearServerScope }}
 										class="py-12"
 									/>
 								{:else}
@@ -1529,11 +1793,23 @@
 				{/each}
 			</div>
 		{:else if !error && items.length === 0}
-			{#if hasActiveFilters}
+			{#if primaryUnrecognizedToken}
+				<EmptyState
+					title="Unrecognized search filter"
+					description={`${primaryUnrecognizedToken.token} didn’t match any known value. ${primaryUnrecognizedToken.hint}.`}
+					action={{ label: 'Clear search', onclick: clearSearch }}
+				/>
+			{:else if hasActiveFilters}
 				<EmptyState
 					title="No plays match these filters"
 					description="Try widening the time range or removing a filter above."
 					action={{ label: 'Clear filters', onclick: clearFilters }}
+				/>
+			{:else if selectedServerId && activeServerLabel}
+				<EmptyState
+					title={`No playback history for ${activeServerLabel}`}
+					description="Completed playback sessions on this server appear here automatically."
+					action={{ label: 'Show all servers', onclick: clearServerScope }}
 				/>
 			{:else}
 				<EmptyState title="No playback history yet" description="Completed playback sessions appear here automatically." />

@@ -207,6 +207,41 @@ describe('extractHistorySearchTokens', () => {
 		const movieTitle = extractHistorySearchTokens('Star Wars: Episode IV', opts);
 		expect(movieTitle.hasPromotion).toBe(false);
 		expect(movieTitle.impossibleMatch).toBe(false);
+		expect(movieTitle.unrecognizedTokens).toEqual([]);
 		expect(movieTitle.remainingText).toBe('Star Wars: Episode IV');
+	});
+
+	it('supports hw_transcode and sw_transcode decision aliases and reports unrecognized closed-set tokens', () => {
+		const hwSw = extractHistorySearchTokens('decision:hw,sw is:hw_transcode,sw_transcode', BASE_OPTIONS);
+		expect(hwSw.hasPromotion).toBe(true);
+		expect(hwSw.promoted.decisions).toEqual(['hw_transcode', 'sw_transcode']);
+		expect(hwSw.unrecognizedTokens).toEqual([]);
+		expect(hwSw.remainingText).toBe('');
+
+		const bogus = extractHistorySearchTokens('decision:bogus user:nobody', {
+			...BASE_OPTIONS,
+			mode: 'live'
+		});
+		expect(bogus.hasPromotion).toBe(false);
+		expect(bogus.impossibleMatch).toBe(true);
+		expect(bogus.unrecognizedTokens).toEqual([
+			expect.objectContaining({
+				token: 'decision:bogus',
+				key: 'decision',
+				values: ['bogus']
+			}),
+			expect.objectContaining({
+				token: 'user:nobody',
+				key: 'user',
+				values: ['nobody']
+			})
+		]);
+		expect(bogus.unrecognizedTokens[0].hint).toContain('hw_transcode');
+		expect(bogus.unrecognizedTokens[0].hint).toContain('sw_transcode');
+
+		// 1-char incomplete values are pending, not unrecognized
+		const shortVal = extractHistorySearchTokens('decision:z', { ...BASE_OPTIONS, mode: 'live' });
+		expect(shortVal.impossibleMatch).toBe(false);
+		expect(shortVal.unrecognizedTokens).toEqual([]);
 	});
 });

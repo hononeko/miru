@@ -167,7 +167,7 @@
 										data-share-bar
 										class={cn(
 											'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-											idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
+											idx === 0 ? 'bg-cyan-hi' : 'bg-cyan'
 										)}
 										style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
 									></div>

@@ -32,22 +32,35 @@
 	import TopWatchedPanel from './TopWatchedPanel.svelte';
 	import TranscodeCausesPanel, {
 		type ActiveTranscodeFilter,
-		type TranscodeCauseDrilldown
+		type TranscodeCauseDrilldown,
+		type TranscodeDecisionDrilldown
 	} from './TranscodeCausesPanel.svelte';
 	import ViewingHeatmap from './ViewingHeatmap.svelte';
 
 	type Props = {
 		selectedServerId: string | null;
+		overviewRange?: StatsRange;
+		onOverviewRangeChange?: (range: StatsRange) => void;
+		heatmapRange?: HeatmapRange;
+		onHeatmapRangeChange?: (range: HeatmapRange) => void;
 		activeTranscodeFilter?: ActiveTranscodeFilter | null;
+		activeDecisionFilter?: 'hw_transcode' | 'sw_transcode' | null;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
+		onInspectTranscodeDecision?: (target: TranscodeDecisionDrilldown) => void;
 	};
 
 	let {
 		selectedServerId,
+		overviewRange: controlledOverviewRange,
+		onOverviewRangeChange,
+		heatmapRange: controlledHeatmapRange,
+		onHeatmapRangeChange,
 		activeTranscodeFilter = null,
+		activeDecisionFilter = null,
 		onInspectHour,
-		onInspectTranscodeCause
+		onInspectTranscodeCause,
+		onInspectTranscodeDecision
 	}: Props = $props();
 
 	function normalizeRange(r: StatsRange): StatsRange {
@@ -55,15 +68,36 @@
 	}
 
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
-	let range = $state<StatsRange>(lastDefaultRange);
-	let heatmapRange = $state<HeatmapRange>('7d');
+	let localRange = $state<StatsRange>(lastDefaultRange);
+	let localHeatmapRange = $state<HeatmapRange>('7d');
 	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
+
+	const range = $derived<StatsRange>(controlledOverviewRange ?? localRange);
+	const heatmapRange = $derived<HeatmapRange>(controlledHeatmapRange ?? localHeatmapRange);
+
+	function setOverviewRange(next: StatsRange) {
+		if (onOverviewRangeChange) {
+			onOverviewRangeChange(next);
+		} else {
+			localRange = next;
+		}
+	}
+
+	function setHeatmapRange(next: HeatmapRange) {
+		if (onHeatmapRangeChange) {
+			onHeatmapRangeChange(next);
+		} else {
+			localHeatmapRange = next;
+		}
+	}
 
 	$effect(() => {
 		const nextDefault = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 		if (nextDefault !== lastDefaultRange) {
 			lastDefaultRange = nextDefault;
-			range = nextDefault;
+			if (!controlledOverviewRange) {
+				localRange = nextDefault;
+			}
 		}
 	});
 
@@ -178,12 +212,15 @@
 	const clientStats = $derived(clientsQuery.data);
 	const transcodeCauses = $derived(transcodeCausesQuery.data);
 	const heatmap = $derived(heatmapQuery.data);
-	const loadingStats = $derived(overviewQuery.loading || clientsQuery.loading);
-	const refreshingStats = $derived(overviewQuery.refreshing || clientsQuery.refreshing);
+	const loadingOverview = $derived(overviewQuery.loading);
+	const refreshingOverview = $derived(overviewQuery.refreshing);
+	const loadingClients = $derived(clientsQuery.loading);
+	const refreshingClients = $derived(clientsQuery.refreshing);
 	const loadingTranscodeCauses = $derived(transcodeCausesQuery.loading);
 	const refreshingTranscodeCauses = $derived(transcodeCausesQuery.refreshing);
 	const loadingHeatmap = $derived(heatmapQuery.loading);
-	const statsError = $derived(overviewQuery.error ?? clientsQuery.error);
+	const overviewError = $derived(overviewQuery.error);
+	const clientsError = $derived(clientsQuery.error);
 
 	const decisionSegments = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
@@ -222,23 +259,17 @@
 <section aria-label="Activity overview" class="flex flex-col gap-4">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h2 class="font-heading text-base font-semibold text-fg-primary">Activity Overview</h2>
-		<RangeTabs value={range} includeAll={false} onchange={(r) => (range = r)} />
+		<RangeTabs value={range} includeAll={false} onchange={setOverviewRange} />
 	</div>
 
-	{#if statsError}
+	{#if overviewError}
 		<div
 			role="alert"
+			data-testid="overview-error"
 			class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
 		>
-			<span>{statsError}</span>
-			<Button
-				variant="outline"
-				size="sm"
-				onclick={() => {
-					void overviewQuery.refetch();
-					void clientsQuery.refetch();
-				}}
-			>
+			<span>{overviewError}</span>
+			<Button variant="outline" size="sm" onclick={() => void overviewQuery.refetch()}>
 				Retry
 			</Button>
 		</div>
@@ -248,7 +279,7 @@
 			aria-label="Overview metrics"
 			class={cn(
 				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
-				refreshingStats && overview && 'opacity-65'
+				refreshingOverview && overview && 'opacity-65'
 			)}
 		>
 			<div class="flex flex-col justify-between gap-2 px-4 py-3">
@@ -256,7 +287,7 @@
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						Direct Play ({range})
 					</span>
-					{#if loadingStats && !overview}
+					{#if loadingOverview && !overview}
 						<Skeleton inline class="h-6 w-16" />
 					{:else}
 						<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
@@ -268,7 +299,7 @@
 						</span>
 					{/if}
 				</div>
-				{#if loadingStats && !overview}
+				{#if loadingOverview && !overview}
 					<div role="status" aria-busy="true" class="flex flex-col gap-2">
 						<span class="sr-only">Loading…</span>
 						<Skeleton rounded="full" class="h-1.5 w-full" />
@@ -303,7 +334,7 @@
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						Watch Time ({range})
 					</span>
-					{#if loadingStats && !overview}
+					{#if loadingOverview && !overview}
 						<Skeleton inline class="h-6 w-20" />
 					{:else}
 						<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
@@ -311,7 +342,7 @@
 						</span>
 					{/if}
 				</div>
-				{#if loadingStats && !overview}
+				{#if loadingOverview && !overview}
 					<div role="status" aria-busy="true">
 						<span class="sr-only">Loading…</span>
 						<Skeleton tone="muted" class="h-3.5 w-40 max-w-full" />
@@ -333,7 +364,7 @@
 		<section
 			class={cn(
 				'grid grid-cols-1 gap-4 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-5 xl:grid-cols-3',
-				refreshingStats && overview && 'opacity-65'
+				refreshingOverview && overview && 'opacity-65'
 			)}
 		>
 			<DailyActivityPanel
@@ -343,7 +374,7 @@
 				granularity={overview?.granularity ?? 'day'}
 				{selectedServerId}
 				timeZone={overview?.timeZone ?? effectiveTimeZone}
-				loading={loadingStats && !overview}
+				loading={loadingOverview && !overview}
 				class="lg:col-span-3 xl:col-span-2"
 			/>
 
@@ -353,7 +384,7 @@
 				{range}
 				metric={analyticsMetric}
 				hasAnyPlays={Boolean(overview && overview.totalPlays > 0)}
-				loading={loadingStats && !overview}
+				loading={loadingOverview && !overview}
 				onselect={(item, anchorEl) => {
 					const sid = item.serverId?.trim() || selectedServerId || null;
 					void mediaDetailsModal.open(item.ratingKey, {
@@ -368,30 +399,41 @@
 				class="lg:col-span-2 xl:col-span-1"
 			/>
 		</section>
-
-		<section class="flex flex-col gap-4" aria-label="Watch analytics">
-			<ClientsCodecsPanel {clientStats} metric={analyticsMetric} loading={loadingStats && !clientStats} />
-			<TranscodeCausesPanel
-				stats={transcodeCauses}
-				scope={transcodeCausesScope}
-				metric={analyticsMetric}
-				loading={loadingTranscodeCauses && !transcodeCauses}
-				refreshing={refreshingTranscodeCauses}
-				error={transcodeCausesQuery.error}
-				onRetry={() => void transcodeCausesQuery.refetch()}
-				activeFilter={activeTranscodeFilter}
-				onchangeScope={(next) => (transcodeCausesScope = next)}
-				onInspectCause={onInspectTranscodeCause}
-			/>
-			<ViewingHeatmap
-				{heatmap}
-				range={heatmapRange}
-				metric={analyticsMetric}
-				loading={loadingHeatmap && !heatmap}
-				serverId={selectedServerId}
-				onchangeRange={(next) => (heatmapRange = next)}
-				{onInspectHour}
-			/>
-		</section>
 	{/if}
+
+	<section class="flex flex-col gap-4" aria-label="Watch analytics">
+		<ClientsCodecsPanel
+			{clientStats}
+			metric={analyticsMetric}
+			loading={loadingClients && !clientStats}
+			refreshing={refreshingClients}
+			error={clientsError}
+			onRetry={() => void clientsQuery.refetch()}
+		/>
+		<TranscodeCausesPanel
+			stats={transcodeCauses}
+			scope={transcodeCausesScope}
+			metric={analyticsMetric}
+			loading={loadingTranscodeCauses && !transcodeCauses}
+			refreshing={refreshingTranscodeCauses}
+			error={transcodeCausesQuery.error}
+			onRetry={() => void transcodeCausesQuery.refetch()}
+			activeFilter={activeTranscodeFilter}
+			{activeDecisionFilter}
+			onchangeScope={(next) => (transcodeCausesScope = next)}
+			onInspectCause={onInspectTranscodeCause}
+			onInspectDecision={onInspectTranscodeDecision}
+		/>
+		<ViewingHeatmap
+			{heatmap}
+			range={heatmapRange}
+			metric={analyticsMetric}
+			loading={loadingHeatmap && !heatmap}
+			error={heatmapQuery.error}
+			onRetry={() => void heatmapQuery.refetch()}
+			serverId={selectedServerId}
+			onchangeRange={setHeatmapRange}
+			{onInspectHour}
+		/>
+	</section>
 </section>

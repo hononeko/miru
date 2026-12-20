@@ -1,7 +1,15 @@
+import {
+	DEFAULT_PALETTE,
+	normalizePaletteId,
+	PALETTE_BY_ID,
+	type PaletteId
+} from '$lib/theme/palettes';
+
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
 const STORAGE_KEY = 'miru-theme';
+const PALETTE_STORAGE_KEY = 'miru-palette';
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
 function hasDom(): boolean {
@@ -38,14 +46,31 @@ function detectInitialTheme(): ThemeMode {
 	return 'system';
 }
 
+function detectInitialPalette(): PaletteId {
+	const storage = getStorage();
+	if (!storage) return DEFAULT_PALETTE;
+	try {
+		return normalizePaletteId(storage.getItem(PALETTE_STORAGE_KEY));
+	} catch {
+		// Ignore storage access errors in restricted webviews
+	}
+	return DEFAULT_PALETTE;
+}
+
 function resolveTheme(mode: ThemeMode, systemTheme: ResolvedTheme): ResolvedTheme {
 	return mode === 'system' ? systemTheme : mode;
 }
 
-function applyThemeToDom(mode: ThemeMode, systemTheme: ResolvedTheme) {
+function applyThemeToDom(mode: ThemeMode, systemTheme: ResolvedTheme, palette: PaletteId) {
 	if (!hasDom()) return;
 	const resolved = resolveTheme(mode, systemTheme);
 	document.documentElement.classList.toggle('dark', resolved === 'dark');
+
+	if (palette === DEFAULT_PALETTE) {
+		delete document.documentElement.dataset.palette;
+	} else {
+		document.documentElement.dataset.palette = palette;
+	}
 
 	const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
 	if (colorSchemeMeta) {
@@ -54,13 +79,15 @@ function applyThemeToDom(mode: ThemeMode, systemTheme: ResolvedTheme) {
 
 	const themeColorMeta = document.querySelector('meta[name="theme-color"]');
 	if (themeColorMeta) {
-		themeColorMeta.setAttribute('content', resolved === 'dark' ? '#030705' : '#F5F7F5');
+		const paletteDef = PALETTE_BY_ID[palette] ?? PALETTE_BY_ID[DEFAULT_PALETTE];
+		themeColorMeta.setAttribute('content', paletteDef.themeColor[resolved]);
 	}
 }
 
 export class ThemeStore {
 	mode = $state<ThemeMode>(detectInitialTheme());
 	systemTheme = $state<ResolvedTheme>(detectSystemTheme());
+	palette = $state<PaletteId>(detectInitialPalette());
 	resolved = $derived<ResolvedTheme>(resolveTheme(this.mode, this.systemTheme));
 
 	private mediaQuery: MediaQueryList | null = null;
@@ -68,7 +95,7 @@ export class ThemeStore {
 	private storageListener: ((e: StorageEvent) => void) | null = null;
 
 	constructor() {
-		applyThemeToDom(this.mode, this.systemTheme);
+		applyThemeToDom(this.mode, this.systemTheme, this.palette);
 		this.attachListeners();
 	}
 
@@ -82,7 +109,7 @@ export class ThemeStore {
 				this.mediaListener = (e: MediaQueryListEvent) => {
 					this.systemTheme = e.matches ? 'dark' : 'light';
 					if (this.mode === 'system') {
-						applyThemeToDom(this.mode, this.systemTheme);
+						applyThemeToDom(this.mode, this.systemTheme, this.palette);
 					}
 				};
 				if (typeof mql.addEventListener === 'function') {
@@ -94,20 +121,24 @@ export class ThemeStore {
 		}
 
 		this.storageListener = (e: StorageEvent) => {
-			if (e.key !== STORAGE_KEY) return;
-			const next: ThemeMode =
-				e.newValue === 'dark' || e.newValue === 'light' || e.newValue === 'system'
-					? e.newValue
-					: 'system';
-			this.mode = next;
-			applyThemeToDom(this.mode, this.systemTheme);
+			if (e.key === STORAGE_KEY) {
+				const next: ThemeMode =
+					e.newValue === 'dark' || e.newValue === 'light' || e.newValue === 'system'
+						? e.newValue
+						: 'system';
+				this.mode = next;
+				applyThemeToDom(this.mode, this.systemTheme, this.palette);
+			} else if (e.key === PALETTE_STORAGE_KEY) {
+				this.palette = normalizePaletteId(e.newValue);
+				applyThemeToDom(this.mode, this.systemTheme, this.palette);
+			}
 		};
 		window.addEventListener('storage', this.storageListener);
 	}
 
 	set(mode: ThemeMode) {
 		this.mode = mode;
-		applyThemeToDom(this.mode, this.systemTheme);
+		applyThemeToDom(this.mode, this.systemTheme, this.palette);
 		const storage = getStorage();
 		if (storage) {
 			try {
@@ -115,6 +146,24 @@ export class ThemeStore {
 					storage.removeItem(STORAGE_KEY);
 				} else {
 					storage.setItem(STORAGE_KEY, mode);
+				}
+			} catch {
+				// Ignore storage access errors in restricted webviews
+			}
+		}
+	}
+
+	setPalette(next: string) {
+		const normalized = normalizePaletteId(next);
+		this.palette = normalized;
+		applyThemeToDom(this.mode, this.systemTheme, this.palette);
+		const storage = getStorage();
+		if (storage) {
+			try {
+				if (normalized === DEFAULT_PALETTE) {
+					storage.removeItem(PALETTE_STORAGE_KEY);
+				} else {
+					storage.setItem(PALETTE_STORAGE_KEY, normalized);
 				}
 			} catch {
 				// Ignore storage access errors in restricted webviews

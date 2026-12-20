@@ -49,7 +49,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | `web/src/lib/stores/streams.svelte.ts` | `EventSource` client for `/api/v1/streams/events` with stall detection, backoff, live `streams` state & `server_status` listener dispatch |
 | `web/src/lib/stores/servers.svelte.ts` | Live SSE `server_status` updates (`applyServers`) + 30s visibility-aware `/api/v1/servers` fallback poll; tracks `configuredServers` & `hasMultipleServers` |
 | `web/src/lib/stores/preferences.svelte.ts` | Syncs user preferences (`/api/v1/auth/me/preferences`) with `localStorage` cache, optimistic instant-save (`updateImmediate`) for Appearance & Motion, and drives `themeStore` |
-| `web/src/lib/stores/theme.svelte.ts` | `system`/`dark`/`light` resolution synced to DOM + inline anti-FOUC script in `web/src/app.html` |
+| `web/src/lib/stores/theme.svelte.ts` | `system`/`dark`/`light` mode + 7-preset `palette` resolution (`web/src/lib/theme/palettes.ts`, `web/src/lib/styles/palettes.css`) synced to DOM (`data-palette`, `meta[name="theme-color"]`) + inline anti-FOUC script in `web/src/app.html` |
 | `web/src/lib/stores/mediaDetails.svelte.ts` | Global modal & removed-media popover controller fetching `/api/v1/media/{ratingKey}` with proactive availability suppression and in-session 404 caching |
 | `web/src/lib/stores/terminations.svelte.ts` | `TerminationTracker` tracking accepted stream terminations until stopped or overdue |
 | `web/src/lib/stores/clock.svelte.ts` | Shared ref-counted 30s clock driving relative `<Timestamp>` updates without per-component timers |

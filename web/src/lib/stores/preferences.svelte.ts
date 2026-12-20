@@ -3,6 +3,7 @@ import type {
 	AnalyticsMetricPreference,
 	DateFormatPreference,
 	MotionPreference,
+	PalettePreference,
 	StatsRange,
 	ThemePreference,
 	TimeFormatPreference,
@@ -10,10 +11,12 @@ import type {
 	UserPreferencesResponse
 } from '$api/types';
 import { applyMotionPreference } from '$lib/motion';
+import { DEFAULT_PALETTE, normalizePaletteId } from '$lib/theme/palettes';
 import { themeStore, type ResolvedTheme } from './theme.svelte';
 
 export interface ThemeSyncTarget {
 	set: (mode: ThemePreference) => void;
+	setPalette?: (palette: PalettePreference) => void;
 	readonly resolved?: ResolvedTheme;
 }
 
@@ -29,6 +32,7 @@ const ALLOWED_MOTION_PREFERENCES = new Set<MotionPreference>(['system', 'full', 
 
 export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 	theme: 'system',
+	palette: DEFAULT_PALETTE,
 	timeFormat: '24h',
 	dateFormat: 'iso',
 	defaultStatsRange: '30d',
@@ -44,6 +48,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 export function normalizePreferences(raw: Partial<UserPreferencesResponse> | null | undefined): UserPreferencesResponse {
 	return {
 		theme: raw?.theme && ALLOWED_THEMES.has(raw.theme) ? raw.theme : DEFAULT_USER_PREFERENCES.theme,
+		palette: normalizePaletteId(raw?.palette),
 		timeFormat:
 			raw?.timeFormat && ALLOWED_TIME_FORMATS.has(raw.timeFormat)
 				? raw.timeFormat
@@ -126,6 +131,7 @@ function clearCachedPreferences(): void {
 
 export type ImmediatePreferenceKey =
 	| 'theme'
+	| 'palette'
 	| 'timeFormat'
 	| 'dateFormat'
 	| 'defaultStatsRange'
@@ -159,10 +165,16 @@ export class PreferencesStore {
 		if (cached) {
 			this.prefs = cached;
 			this.theme.set(cached.theme);
+			this.theme.setPalette?.(cached.palette);
 			applyMotionPreference(cached.motionPreference);
 		}
 	}
 
+	/**
+	 * Clears account-scoped cached preferences on sign-out or account switch while intentionally
+	 * preserving device-local visual mode/palette (`miru-theme`, `miru-palette`) so `/login` and
+	 * `/setup` keep the last-used appearance with zero flash until another account signs in.
+	 */
 	clearLoadedAccount(): void {
 		this.changeSeq++;
 		this.prefs = { ...DEFAULT_USER_PREFERENCES };
@@ -178,7 +190,6 @@ export class PreferencesStore {
 		this.error = null;
 		this.loadFailed = false;
 		clearCachedPreferences();
-		this.theme.set(DEFAULT_USER_PREFERENCES.theme);
 		applyMotionPreference(DEFAULT_USER_PREFERENCES.motionPreference);
 	}
 
@@ -219,10 +230,14 @@ export class PreferencesStore {
 				writeCachedPreferences(merged);
 				if (this.changeSeq === startSeq) {
 					this.theme.set(merged.theme);
+					this.theme.setPalette?.(merged.palette);
 					applyMotionPreference(merged.motionPreference);
 				} else {
 					if (this.pendingImmediatePatch.theme === undefined) {
 						this.theme.set(merged.theme);
+					}
+					if (this.pendingImmediatePatch.palette === undefined) {
+						this.theme.setPalette?.(merged.palette);
 					}
 					if (this.pendingImmediatePatch.motionPreference === undefined) {
 						applyMotionPreference(merged.motionPreference);
@@ -266,6 +281,9 @@ export class PreferencesStore {
 		}
 		const seq = ++this.changeSeq;
 		const normalizedPatch: ImmediatePreferencesPatch = { ...patch };
+		if ('palette' in patch && patch.palette !== undefined) {
+			normalizedPatch.palette = normalizePaletteId(patch.palette);
+		}
 		if ('timeZone' in patch) {
 			normalizedPatch.timeZone =
 				typeof patch.timeZone === 'string' && patch.timeZone.trim().length > 0
@@ -292,6 +310,9 @@ export class PreferencesStore {
 		if (normalizedPatch.theme !== undefined) {
 			this.theme.set(optimistic.theme);
 		}
+		if (normalizedPatch.palette !== undefined) {
+			this.theme.setPalette?.(optimistic.palette);
+		}
 		if (normalizedPatch.motionPreference !== undefined) {
 			applyMotionPreference(optimistic.motionPreference);
 		}
@@ -317,6 +338,9 @@ export class PreferencesStore {
 				if (rollbackPatch.theme !== undefined) {
 					this.theme.set(rolledBack.theme);
 				}
+				if (rollbackPatch.palette !== undefined) {
+					this.theme.setPalette?.(rolledBack.palette);
+				}
 				if (rollbackPatch.motionPreference !== undefined) {
 					applyMotionPreference(rolledBack.motionPreference);
 				}
@@ -329,6 +353,7 @@ export class PreferencesStore {
 					this.prefs.timeZone === null && 'timeZone' in this.pendingImmediatePatch;
 				const body: UpdateUserPreferencesRequest = {
 					theme: this.prefs.theme,
+					palette: this.prefs.palette,
 					timeFormat: this.prefs.timeFormat,
 					dateFormat: this.prefs.dateFormat,
 					defaultStatsRange: this.prefs.defaultStatsRange,
@@ -360,6 +385,7 @@ export class PreferencesStore {
 					this.prefs = normalized;
 					writeCachedPreferences(normalized);
 					this.theme.set(normalized.theme);
+					this.theme.setPalette?.(normalized.palette);
 					applyMotionPreference(normalized.motionPreference);
 				}
 				return normalized;
@@ -377,6 +403,9 @@ export class PreferencesStore {
 					writeCachedPreferences(rolledBack);
 					if (rollbackPatch.theme !== undefined) {
 						this.theme.set(rolledBack.theme);
+					}
+					if (rollbackPatch.palette !== undefined) {
+						this.theme.setPalette?.(rolledBack.palette);
 					}
 					if (rollbackPatch.motionPreference !== undefined) {
 						applyMotionPreference(rolledBack.motionPreference);
@@ -423,6 +452,7 @@ export class PreferencesStore {
 			try {
 				const body: UpdateUserPreferencesRequest = {
 					theme: input.theme,
+					...(input.palette !== undefined ? { palette: input.palette } : {}),
 					timeFormat: input.timeFormat,
 					dateFormat: input.dateFormat,
 					defaultStatsRange: input.defaultStatsRange,
@@ -447,6 +477,7 @@ export class PreferencesStore {
 					this.prefs = normalized;
 					writeCachedPreferences(normalized);
 					this.theme.set(normalized.theme);
+					this.theme.setPalette?.(normalized.palette);
 					applyMotionPreference(normalized.motionPreference);
 				}
 				return normalized;

@@ -158,4 +158,56 @@ test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 		await page.keyboard.press('Enter');
 		await expect(page.locator('main#main-content')).toBeFocused();
 	});
+
+	for (const colorScheme of ['light', 'dark'] as const) {
+		test(`all alternate preset palettes pass WCAG 2.2 AA in ${colorScheme} mode`, async ({
+			browser,
+			a11yEnv
+		}) => {
+			test.setTimeout(120_000);
+			const { miru, adminCookie } = a11yEnv;
+			const altPalettes = ['monochrome', 'oled-cobalt', 'catppuccin', 'nord', 'gruvbox', 'rose-pine'] as const;
+			const context = await browser.newContext({
+				colorScheme,
+				reducedMotion: 'reduce',
+				viewport: { width: 1280, height: 800 }
+			});
+			await context.addCookies([{ ...adminCookie, url: miru.baseUrl }]);
+			const page = await context.newPage();
+			const found: Record<string, unknown> = {};
+
+			try {
+				let activePalette: (typeof altPalettes)[number] = altPalettes[0];
+				await page.route('**/api/v1/auth/me/preferences', async (route) => {
+					const response = await route.fetch();
+					const json = (await response.json()) as Record<string, unknown>;
+					await route.fulfill({
+						response,
+						json: { ...json, theme: colorScheme, palette: activePalette }
+					});
+				});
+
+				for (const palette of altPalettes) {
+					activePalette = palette;
+					for (const target of [
+						{ path: '/', ready: (p: Page) => p.getByText('Spirited Away').first().waitFor({ state: 'visible' }) },
+						{
+							path: '/settings',
+							ready: (p: Page) => p.getByRole('heading', { name: 'Appearance & Motion' }).waitFor({ state: 'visible' })
+						}
+					]) {
+						await page.goto(`${miru.baseUrl}${target.path}`);
+						await target.ready(page);
+						await expect(page.locator('html')).toHaveAttribute('data-palette', palette);
+						const violations = await wcagViolations(page);
+						if (violations.length > 0) found[`${palette}:${target.path}`] = violations;
+					}
+				}
+			} finally {
+				await context.close();
+			}
+
+			expect(found).toEqual({});
+		});
+	}
 });

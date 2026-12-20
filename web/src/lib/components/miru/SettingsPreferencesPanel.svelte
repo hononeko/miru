@@ -4,22 +4,33 @@
 	import Check from '@lucide/svelte/icons/check';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import Moon from '@lucide/svelte/icons/moon';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import Sun from '@lucide/svelte/icons/sun';
 	import { MiruApiError } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
 		DateFormatPreference,
 		MotionPreference,
+		PalettePreference,
 		StatsRange,
 		ThemePreference,
 		TimeFormatPreference
 	} from '$api/types';
+	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import {
+		DEFAULT_PALETTE,
+		PALETTE_BY_ID,
+		PALETTES,
+		type PaletteDefinition,
+		type PaletteId
+	} from '$lib/theme/palettes';
 	import { cn, formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/utils';
 	import { useMediaQuery } from '$lib/viewport';
 	import {
@@ -40,6 +51,9 @@
 		{ value: 'dark', label: 'Dark', icon: Moon },
 		{ value: 'light', label: 'Light', icon: Sun }
 	];
+
+	const MIRU_PALETTES = PALETTES.filter((p) => p.group === 'miru');
+	const COMMUNITY_PALETTES = PALETTES.filter((p) => p.group === 'community');
 
 	const MOTION_OPTIONS: { value: MotionPreference; label: string }[] = [
 		{ value: 'system', label: 'System' },
@@ -77,8 +91,11 @@
 	let appearanceStatus = $state<'idle' | 'saved'>('idle');
 	let appearanceSavedPulse = $state(0);
 	let appearanceError = $state<string | null>(null);
+	let paletteUndoFrom = $state<PaletteId | null>(null);
+	let failedPaletteRetry = $state<PaletteId | null>(null);
 	let appearanceSeq = 0;
 	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
+	const paletteButtonRefs = new Map<PaletteId, HTMLButtonElement>();
 
 	// Display & Analytics (instant-save with live preview)
 	let displayStatus = $state<'idle' | 'saved'>('idle');
@@ -87,6 +104,17 @@
 	let displaySeq = 0;
 	let displaySavedTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewSampleMs = $state(Date.now());
+
+	function registerPaletteButton(node: HTMLButtonElement, id: PaletteId) {
+		paletteButtonRefs.set(id, node);
+		return {
+			destroy() {
+				if (paletteButtonRefs.get(id) === node) {
+					paletteButtonRefs.delete(id);
+				}
+			}
+		};
+	}
 
 	function clearSavedTimer(which: 'appearance' | 'display') {
 		if (which === 'appearance' && appearanceSavedTimer !== null) {
@@ -105,33 +133,96 @@
 	});
 
 	async function updateAppearancePref(
-		patch: Partial<Pick<typeof preferencesStore.prefs, 'theme' | 'motionPreference' | 'smoothLiveProgress'>>
+		patch: Partial<
+			Pick<
+				typeof preferencesStore.prefs,
+				'theme' | 'palette' | 'motionPreference' | 'smoothLiveProgress'
+			>
+		>,
+		options?: { offerUndoFrom?: PaletteId | null }
 	) {
 		const seq = ++appearanceSeq;
+		const previousPalette = preferencesStore.prefs.palette;
 		clearSavedTimer('appearance');
 		appearanceError = null;
+		failedPaletteRetry = null;
+		const nextUndoFrom =
+			patch.palette !== undefined
+				? options?.offerUndoFrom === undefined
+					? previousPalette !== patch.palette
+						? previousPalette
+						: null
+					: options.offerUndoFrom
+				: null;
+
 		try {
 			await preferencesStore.updateImmediate(patch);
 			if (seq !== appearanceSeq) return;
+			paletteUndoFrom = nextUndoFrom;
 			appearanceSavedPulse = appearanceStatus === 'saved' ? appearanceSavedPulse + 1 : 1;
 			appearanceStatus = 'saved';
-			appearanceSavedTimer = setTimeout(() => {
-				if (seq === appearanceSeq) {
-					appearanceStatus = 'idle';
-					appearanceSavedPulse = 0;
-				}
-			}, 2500);
+			appearanceSavedTimer = setTimeout(
+				() => {
+					if (seq === appearanceSeq) {
+						appearanceStatus = 'idle';
+						appearanceSavedPulse = 0;
+						paletteUndoFrom = null;
+					}
+				},
+				nextUndoFrom ? 5000 : 2500
+			);
 		} catch (err) {
 			if (seq !== appearanceSeq) return;
 			appearanceStatus = 'idle';
 			appearanceSavedPulse = 0;
-			appearanceError =
+			paletteUndoFrom = null;
+			const detail =
 				err instanceof MiruApiError
 					? err.detail
 					: err instanceof Error
 						? err.message
 						: 'Failed to save appearance preference.';
+			if (patch.palette !== undefined) {
+				const revertedName = PALETTE_BY_ID[preferencesStore.prefs.palette]?.name ?? 'Hononeko';
+				failedPaletteRetry = patch.palette;
+				appearanceError = `Couldn't save palette — reverted to ${revertedName}. (${detail})`;
+			} else {
+				appearanceError = detail;
+			}
 		}
+	}
+
+	function selectPalette(next: PalettePreference) {
+		if (next === preferencesStore.prefs.palette && failedPaletteRetry === null) return;
+		void updateAppearancePref({ palette: next });
+	}
+
+	function handlePaletteKeydown(event: KeyboardEvent, currentId: PaletteId) {
+		const currentIndex = PALETTES.findIndex((p) => p.id === currentId);
+		if (currentIndex === -1) return;
+		let targetIndex: number | null = null;
+		switch (event.key) {
+			case 'ArrowRight':
+			case 'ArrowDown':
+				targetIndex = (currentIndex + 1) % PALETTES.length;
+				break;
+			case 'ArrowLeft':
+			case 'ArrowUp':
+				targetIndex = (currentIndex - 1 + PALETTES.length) % PALETTES.length;
+				break;
+			case 'Home':
+				targetIndex = 0;
+				break;
+			case 'End':
+				targetIndex = PALETTES.length - 1;
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		const target = PALETTES[targetIndex];
+		paletteButtonRefs.get(target.id)?.focus();
+		selectPalette(target.id);
 	}
 
 	async function updateDisplayPref(patch: ImmediatePreferencesPatch) {
@@ -226,11 +317,94 @@
 		reducedMotionActive && preferencesStore.prefs.smoothLiveProgress
 	);
 
+	const activePalette = $derived(
+		PALETTE_BY_ID[preferencesStore.prefs.palette] ?? PALETTE_BY_ID[DEFAULT_PALETTE]
+	);
+	const activePaletteVariantSummary = $derived(
+		`${activePalette.name} · ${activePalette.variantLabel[themeStore.resolved]} (${themeStore.resolved})`
+	);
+	const isNonDefaultPalette = $derived(preferencesStore.prefs.palette !== DEFAULT_PALETTE);
+
 	const previewTimeZoneLabel = $derived(
 		formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, previewSampleMs)
 	);
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
+
+{#snippet paletteTile(palette: PaletteDefinition)}
+	{@const selected = preferencesStore.prefs.palette === palette.id}
+	{@const swatch = palette.swatches[themeStore.resolved]}
+	<button
+		type="button"
+		role="radio"
+		aria-checked={selected}
+		tabindex={selected ? 0 : -1}
+		data-palette-option={palette.id}
+		use:registerPaletteButton={palette.id}
+		onclick={() => selectPalette(palette.id)}
+		onkeydown={(e) => handlePaletteKeydown(e, palette.id)}
+		class={cn(
+			'group flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+			selected
+				? 'border-accent bg-accent-soft/75 shadow-xs dark:shadow-none'
+				: 'border-border bg-canvas/60 hover:border-border-strong hover:bg-elevated/70'
+		)}
+	>
+		<!-- 3-zone surface + accent miniature chip (Canvas -> Card -> Primary & Accent) -->
+		<span
+			aria-hidden="true"
+			class="relative flex h-7 w-9 shrink-0 items-center justify-center rounded-md border border-border-strong/60 p-1"
+			style:background-color={swatch.canvas}
+		>
+			<span
+				class="flex h-full w-full items-center justify-center gap-1 rounded-[3px] border border-black/10 px-1 dark:border-white/10"
+				style:background-color={swatch.card}
+			>
+				<span
+					class="h-2.5 w-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/15"
+					style:background-color={swatch.primary}
+				></span>
+				<span
+					class="h-2.5 w-2 rounded-xs ring-1 ring-black/15 dark:ring-white/15"
+					style:background-color={swatch.accent}
+				></span>
+			</span>
+		</span>
+
+		<span class="min-w-0 flex-1">
+			<span class="flex items-center gap-1.5">
+				<span
+					class={cn(
+						'truncate font-heading text-xs font-semibold',
+						selected ? 'text-accent-hi' : 'text-fg-primary'
+					)}
+				>
+					{palette.name}
+				</span>
+				{#if palette.id === DEFAULT_PALETTE}
+					<span class="rounded bg-elevated px-1.5 py-0.5 text-xs leading-none font-medium text-fg-muted">
+						Default
+					</span>
+				{/if}
+			</span>
+			<span class="block truncate text-xs text-fg-muted">
+				{palette.variantLabel[themeStore.resolved]}
+			</span>
+		</span>
+
+		<span
+			aria-hidden="true"
+			class={cn(
+				'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+				selected
+					? 'border-accent bg-accent text-accent-fg'
+					: 'border-border-strong/70 bg-transparent text-transparent'
+			)}
+		>
+			<Check class="h-2.5 w-2.5" strokeWidth={3} />
+		</span>
+	</button>
+{/snippet}
 
 <div class="@container">
 	{#if showInitialLoading}
@@ -246,6 +420,7 @@
 					<Skeleton class="h-3 w-56" />
 				</div>
 				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-36 w-full rounded-lg" />
 				<Skeleton class="h-9 w-full rounded-lg" />
 			</div>
 			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none">
@@ -290,7 +465,7 @@
 					Changes apply and save immediately.
 				</p>
 			</div>
-			<div class="flex min-h-6 shrink-0 items-center" aria-live="polite" aria-atomic="true">
+			<div class="flex min-h-6 shrink-0 items-center gap-1.5" aria-live="polite" aria-atomic="true">
 				{#if appearanceStatus === 'saved'}
 					{#key appearanceSavedPulse}
 						<span
@@ -305,19 +480,45 @@
 							Saved
 						</span>
 					{/key}
+					{#if paletteUndoFrom}
+						{@const undoTarget = paletteUndoFrom}
+						<button
+							type="button"
+							onclick={() =>
+								void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
+							class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-border bg-elevated px-2 py-0.5 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+						>
+							<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
+							Undo
+						</button>
+					{/if}
 				{/if}
 			</div>
 		</div>
 
 		{#if appearanceError}
-			<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-				{appearanceError}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
+			>
+				<span class="min-w-0 flex-1">{appearanceError}</span>
+				{#if failedPaletteRetry}
+					{@const retryTarget = failedPaletteRetry}
+					<button
+						type="button"
+						onclick={() => void updateAppearancePref({ palette: retryTarget })}
+						class="inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-md border border-danger/40 bg-surface px-2.5 py-1 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					>
+						Retry
+					</button>
+				{/if}
 			</div>
 		{/if}
 
+		<!-- Appearance Mode -->
 		<div class="flex flex-col gap-2">
 			<div class="flex items-center justify-between gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Color theme</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Mode</span>
 				{#if preferencesStore.prefs.theme === 'system'}
 					<span class="text-xs text-fg-muted">
 						System ({themeStore.systemTheme})
@@ -328,11 +529,93 @@
 				options={THEME_OPTIONS}
 				value={preferencesStore.prefs.theme}
 				onchange={(next) => void updateAppearancePref({ theme: next })}
-				label="Color theme"
+				label="Mode"
 				size="md"
 				surface="canvas"
 				fullWidth
 			/>
+		</div>
+
+		<!-- Color Palette -->
+		<div class="flex flex-col gap-2.5 border-t border-border pt-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex min-w-0 items-baseline gap-2">
+					<span id="settings-palette-label" class="font-heading text-xs font-semibold text-fg-primary">
+						Color palette
+					</span>
+					<span class="truncate text-xs text-fg-muted" data-testid="active-palette-summary">
+						{activePaletteVariantSummary}
+					</span>
+				</div>
+				{#if isNonDefaultPalette}
+					<button
+						type="button"
+						onclick={() => selectPalette(DEFAULT_PALETTE)}
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-accent-soft/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					>
+						<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
+						Reset to default
+					</button>
+				{/if}
+			</div>
+			<p id="settings-palette-help" class="text-xs text-fg-muted text-pretty">
+				Adapts automatically to Light and Dark mode. Stream status colors stay consistent across palettes.
+			</p>
+
+			<div
+				role="radiogroup"
+				aria-labelledby="settings-palette-label"
+				aria-describedby="settings-palette-help"
+				class="flex flex-col gap-3"
+			>
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-fg-muted">Miru Originals</span>
+					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+						{#each MIRU_PALETTES as palette (palette.id)}
+							{@render paletteTile(palette)}
+						{/each}
+					</div>
+				</div>
+
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-fg-muted">Community</span>
+					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+						{#each COMMUNITY_PALETTES as palette (palette.id)}
+							{@render paletteTile(palette)}
+						{/each}
+					</div>
+				</div>
+			</div>
+
+			<!-- Inline Telemetry Preview Strip -->
+			<div
+				data-testid="palette-telemetry-preview"
+				class="stream-card-shell stream-card-live mt-1 flex flex-col gap-2.5 rounded-lg border bg-canvas p-3"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-2">
+						<MiruLogo size={20} />
+						<span class="font-heading text-xs font-semibold text-fg-primary">
+							Telemetry preview
+						</span>
+					</div>
+					<div class="flex items-center gap-1.5">
+						<span class="inline-flex items-center rounded-md bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg">
+							Primary
+						</span>
+						<span class="inline-flex items-center rounded-md bg-accent-soft px-2 py-0.5 font-heading text-xs font-semibold text-accent-hi">
+							Accent
+						</span>
+					</div>
+				</div>
+				<div class="flex flex-wrap items-center gap-1.5">
+					<StatusBadge tone="direct-play">Direct Play</StatusBadge>
+					<StatusBadge tone="direct-stream">Direct Stream</StatusBadge>
+					<StatusBadge tone="hw-transcode">HW</StatusBadge>
+					<StatusBadge tone="sw-transcode">SW</StatusBadge>
+					<StatusBadge tone="danger">Offline</StatusBadge>
+				</div>
+			</div>
 		</div>
 
 		<div class="flex flex-col gap-3 border-t border-border pt-4">

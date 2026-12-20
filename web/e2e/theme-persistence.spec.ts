@@ -45,11 +45,11 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 			await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
-			// Navigate to /settings via sidebar Settings link -> Light is selected under Color Theme
+			// Navigate to /settings via sidebar Settings link -> Light is selected under Mode
 			await page.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
 			await expect(page).toHaveURL(/\/settings(?:$|\?|#)/);
 			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
-			const colorThemeGroup = page.getByRole('radiogroup', { name: 'Color theme' });
+			const colorThemeGroup = page.getByRole('radiogroup', { name: 'Mode' });
 			await expect(colorThemeGroup.getByRole('radio', { name: 'Light' })).toBeChecked();
 			await page.getByRole('link', { name: 'Profile' }).first().click();
 			await expect(page).toHaveURL(/\/profile(?:$|\?|#)/);
@@ -71,14 +71,78 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			const saveDark = freshPage.waitForResponse(
 				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
 			);
-			await freshPage.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Dark' }).click();
+			await freshPage.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Dark' }).click();
 			await saveDark;
 			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
 
 			await freshPage.reload();
 			await expect(freshPage.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
-			await expect(freshPage.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Dark' })).toBeChecked();
+			await expect(freshPage.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Dark' })).toBeChecked();
 			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
+		} finally {
+			await freshContext.close();
+		}
+	});
+
+	test('persists Color palette across reloads, fresh sign-in, and retains device-local palette on /login after sign-out', async ({
+		browser
+	}) => {
+		const context = await browser.newContext({ colorScheme: 'light' });
+		const page = await context.newPage();
+
+		try {
+			await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await page.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
+
+			// Pick Dark mode (under light OS scheme) to confirm @custom-variant dark follows .dark
+			const saveDark = page.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await page.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Dark' }).click();
+			await saveDark;
+			await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+
+			// Pick OLED Cobalt via the Color palette radiogroup
+			const saveCobalt = page.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await page.locator('[data-palette-option="oled-cobalt"]').click();
+			await saveCobalt;
+			await expect(page.locator('html')).toHaveAttribute('data-palette', 'oled-cobalt');
+
+			// Reload keeps OLED Cobalt with zero flash
+			await page.reload();
+			await expect(page.locator('html')).toHaveAttribute('data-palette', 'oled-cobalt');
+			await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+
+			// Sign out -> /login retains the device's last-used OLED Cobalt + dark mode
+			await page.getByRole('tab', { name: 'Security' }).click();
+			await page.getByRole('tabpanel', { name: 'Security' }).getByRole('button', { name: 'Sign out' }).click();
+			await page.getByRole('group', { name: 'Sign out of Miru?' }).getByRole('button', { name: 'Sign out' }).click();
+			await expect(page).toHaveURL(/\/login/);
+			await expect(page.locator('html')).toHaveAttribute('data-palette', 'oled-cobalt');
+			await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+		} finally {
+			await context.close();
+		}
+
+		// Fresh browser context (empty localStorage) -> server preference loads OLED Cobalt on sign-in
+		const freshContext = await browser.newContext({ colorScheme: 'light' });
+		const freshPage = await freshContext.newPage();
+
+		try {
+			await loginViaUi(freshPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await expect(freshPage.locator('html')).toHaveAttribute('data-palette', 'oled-cobalt');
+
+			// Reset back to Hononeko default via Settings "Reset to default"
+			await freshPage.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			const saveReset = freshPage.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await freshPage.getByRole('button', { name: 'Reset to default' }).click();
+			await saveReset;
+			await expect(freshPage.locator('html')).not.toHaveAttribute('data-palette');
 		} finally {
 			await freshContext.close();
 		}

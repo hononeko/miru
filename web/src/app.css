@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './lib/styles/palettes.css';
 
 /* Map Tailwind v4 dark: utilities to Miru's explicit .dark class instead of OS prefers-color-scheme. */
 @custom-variant dark (&:where(.dark, .dark *));

@@ -386,7 +386,7 @@
 					{/if}
 				</div>
 				<div class="flex flex-col gap-1.5" data-testid="transcode-causes-list">
-					{#each causes as item, idx (item.cause)}
+					{#each causes as item, idx (idx)}
 						{@const active = isCauseRowActive(item.cause)}
 						{@const segmentName =
 							idx < CAUSE_COLORS.length
@@ -470,7 +470,7 @@
 							<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 								<div
 									class={cn(
-										'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										'h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 										CAUSE_COLORS[idx] ?? REMAINING_COLOR
 									)}
 									style:transform={statBarScale(item.percent)}

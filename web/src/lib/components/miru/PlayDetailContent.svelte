@@ -21,7 +21,8 @@
 		formatTranscodeCauseLabel,
 		formatVideoStreamSummary,
 		getDecisionMeta,
-		mediaUserLabel
+		mediaUserLabel,
+		statBarScale
 	} from '$lib/utils';
 
 	type OpenMediaMeta = {
@@ -148,8 +149,9 @@
 		</div>
 		<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 			<div
-				class="h-full rounded-full bg-accent"
-				style:width={`${pct}%`}
+				data-testid="completion-progress-bar"
+				class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+				style:transform={statBarScale(pct)}
 			></div>
 		</div>
 	</div>

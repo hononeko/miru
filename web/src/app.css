@@ -353,7 +353,6 @@
 	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
 	--animate-slide-from-left: miru-slide-from-left 180ms var(--ease-out-quart) both;
 	--animate-slide-from-right: miru-slide-from-right 180ms var(--ease-out-quart) both;
-	--animate-segments-reveal: miru-segments-reveal 260ms var(--ease-out-quart) both;
 	--animate-shake: miru-shake 340ms var(--ease-out-quart);
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
@@ -611,17 +610,6 @@
 	to {
 		opacity: 1;
 		transform: translateX(0);
-	}
-}
-
-@keyframes miru-segments-reveal {
-	from {
-		opacity: 0.35;
-		clip-path: inset(100% 0 0 0);
-	}
-	to {
-		opacity: 1;
-		clip-path: inset(0 0 0 0);
 	}
 }
 
@@ -1531,7 +1519,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 :root[data-motion='reduced'] [class*='animate-popover-'],
 :root[data-motion='reduced'] [class*='animate-panel-'],
 :root[data-motion='reduced'] [class*='animate-slide-from-'],
-:root[data-motion='reduced'] [class*='animate-segments-'],
 :root[data-motion='reduced'] [class*='animate-shake'],
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
 :root[data-motion='reduced'] [class*='animate-logo-breathe'],
@@ -1561,10 +1548,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 :root[data-motion='reduced'] .miru-collapse[data-open='true'] > .miru-collapse-inner {
 	transform: none !important;
 	transition: opacity 100ms ease-out !important;
-}
-
-:root[data-motion='reduced'] [class*='animate-segments-'] {
-	animation: miru-fade-in 120ms ease-out both !important;
 }
 
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
@@ -1637,7 +1620,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	:root:not([data-motion='full']) [class*='animate-popover-'],
 	:root:not([data-motion='full']) [class*='animate-panel-'],
 	:root:not([data-motion='full']) [class*='animate-slide-from-'],
-	:root:not([data-motion='full']) [class*='animate-segments-'],
 	:root:not([data-motion='full']) [class*='animate-shake'],
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
@@ -1667,10 +1649,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	:root:not([data-motion='full']) .miru-collapse[data-open='true'] > .miru-collapse-inner {
 		transform: none !important;
 		transition: opacity 100ms ease-out !important;
-	}
-
-	:root:not([data-motion='full']) [class*='animate-segments-'] {
-		animation: miru-fade-in 120ms ease-out both !important;
 	}
 
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],

@@ -62,7 +62,8 @@
 		formatVideoStreamSummary,
 		getDecisionMeta,
 		mediaUserLabel,
-		safeHttpUrl
+		safeHttpUrl,
+		statBarScale
 	} from '$lib/utils';
 
 	const titleId = 'media-details-modal-title';
@@ -1255,8 +1256,8 @@
 						{#if seasonProgressPercent !== null}
 							<div aria-hidden="true" class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 								<div
-									class="h-full rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-									style:width={`${seasonProgressPercent}%`}
+									class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+									style:transform={statBarScale(seasonProgressPercent)}
 								></div>
 							</div>
 						{/if}

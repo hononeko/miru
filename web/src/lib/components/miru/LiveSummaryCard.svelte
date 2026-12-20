@@ -251,14 +251,14 @@
 						{#if lanPct > 0}
 							<div
 								data-testid="bandwidth-lan-segment"
-								class="h-full min-w-1 rounded-full bg-accent transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+								class="h-full min-w-1 rounded-full bg-accent transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 								style:width={statBarWidth(lanPct)}
 							></div>
 						{/if}
 						{#if wanPct > 0}
 							<div
 								data-testid="bandwidth-wan-segment"
-								class="h-full min-w-1 rounded-full bg-chart-1 transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+								class="h-full min-w-1 rounded-full bg-chart-1 transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 								style:width={statBarWidth(wanPct)}
 							></div>
 						{/if}
@@ -335,7 +335,7 @@
 				{#each activeBreakdown as row (row.label)}
 					<div
 						class={cn(
-							'h-full min-w-1 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							'h-full min-w-1 rounded-full transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 							row.barClass
 						)}
 						style:width={statBarWidth(row.pct)}

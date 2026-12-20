@@ -13,7 +13,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
 
 	export type ClientBreakdownDrilldown = {
 		name: string;
@@ -71,7 +71,6 @@
 
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	let activeTab = $state<BreakdownTab>('players');
-	let animateTabPanel = $state(false);
 	let openRow = $state<{ groupId: BreakdownTab; item: ClientBreakdownItemDto } | null>(null);
 	let rowAnchor = $state<PopoverAnchorTarget | null>(null);
 	let rowTriggerEl: HTMLElement | null = null;
@@ -276,7 +275,7 @@
 						<SegmentedBar segments={codecSegments(list.items)} monoLabels />
 					{:else}
 						<div class="flex flex-col gap-1">
-							{#each list.items as item, idx (item.name)}
+							{#each list.items as item, idx (idx)}
 								{@const isOpen = openRow?.groupId === group.id && openRow.item.name === item.name}
 								<button
 									type="button"
@@ -300,11 +299,10 @@
 										<div
 											data-breakdown-bar={item.name}
 											class={cn(
-												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												idx === 0 ? 'bg-accent-hi' : 'bg-accent',
-												item.percent > 0 && 'min-w-0.5'
+												'h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+												idx === 0 ? 'bg-accent-hi' : 'bg-accent'
 											)}
-											style:width={statBarWidth(item.percent)}
+											style:transform={statBarScale(item.percent)}
 										></div>
 									</div>
 								</button>
@@ -359,7 +357,6 @@
 			options={tabOptions}
 			value={activeTab}
 			onchange={(next) => {
-				animateTabPanel = true;
 				activeTab = next;
 			}}
 			label="Playback breakdown"
@@ -368,32 +365,30 @@
 			fullWidth
 		/>
 
-		{#key activeGroup.id}
-			<div
-				role="tabpanel"
-				id={`breakdown-panel-${activeGroup.id}`}
-				aria-labelledby={`breakdown-tab-${activeGroup.id}`}
-				class={cn('flex flex-col gap-3', animateTabPanel && 'animate-panel-in')}
-			>
-				<div class="flex items-start justify-between gap-2">
-					<div>
-						<h3 class="font-heading text-sm font-semibold text-fg-primary">{activeGroup.title}</h3>
-						{#if activeGroup.subtitle}
-							<p class="mt-0.5 text-xs text-fg-muted">{activeGroup.subtitle}</p>
-						{/if}
-					</div>
-					{#if loading && !clientStats}
-						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-14 shrink-0" />
-					{:else}
-						<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
-							{formatGroupCount(activeGroup)}
-						</span>
+		<div
+			role="tabpanel"
+			id={`breakdown-panel-${activeGroup.id}`}
+			aria-labelledby={`breakdown-tab-${activeGroup.id}`}
+			class="flex flex-col gap-3"
+		>
+			<div class="flex items-start justify-between gap-2">
+				<div>
+					<h3 class="font-heading text-sm font-semibold text-fg-primary">{activeGroup.title}</h3>
+					{#if activeGroup.subtitle}
+						<p class="mt-0.5 text-xs text-fg-muted">{activeGroup.subtitle}</p>
 					{/if}
 				</div>
-
-				{@render groupBody(activeGroup)}
+				{#if loading && !clientStats}
+					<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-14 shrink-0" />
+				{:else}
+					<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+						{formatGroupCount(activeGroup)}
+					</span>
+				{/if}
 			</div>
-		{/key}
+
+			{@render groupBody(activeGroup)}
+		</div>
 	</div>
 {:else}
 	<div

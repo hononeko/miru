@@ -49,7 +49,8 @@
 		formatCount,
 		formatDurationSec,
 		formatStatPercent,
-		pluralize
+		pluralize,
+		statBarWidth
 	} from '$lib/utils';
 
 	type DetailTab = 'overview' | 'hygiene';
@@ -588,11 +589,15 @@
 								{formatRoiActivePercent(roi.activePercent)}
 							</p>
 							{#if activitySlices.length > 0}
-								<div aria-hidden="true" class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+								<div aria-hidden="true" class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
 									{#each activitySlices as slice (slice.key)}
 										<div
-											class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
-											style:width={`${Math.max(slice.percent, 1)}%`}
+											class={cn(
+												'h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+												slice.colorClass,
+												slice.percent > 0 && 'min-w-0.5'
+											)}
+											style:width={statBarWidth(slice.percent)}
 											title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
 										></div>
 									{/each}

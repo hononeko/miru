@@ -424,7 +424,7 @@
 									: ''
 						)}
 					>
-						{#each visibleDays as day, dayIdx (day.date)}
+						{#each visibleDays as day (day.date)}
 							{@const val = dayValue(day)}
 							{@const isSelected = selectedDay?.date === day.date}
 							{@const isPeak = !byViewer && peakDay?.date === day.date && val > 0}
@@ -443,39 +443,33 @@
 								)}
 							>
 								<div class="relative w-full flex-1">
-									{#if segments.length > 0}
-										<div
-											class="animate-segments-reveal absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-											style:animation-delay={`${dayIdx * 16}ms`}
-											style:height={`${barHeightPct(val)}%`}
-										>
-											{#each segments as seg, segIdx (seg.id || `${seg.label}:${segIdx}`)}
-												{@const segPct = val > 0 ? (seg.value / val) * 100 : 0}
-												{@const isDimmed =
-													highlightedViewer !== null && seg.id !== highlightedViewer && seg.label !== highlightedViewer}
-												<div
-													class={cn(
-														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-														seg.colorClass,
-														isDimmed && 'opacity-20'
-													)}
-													style:height={`${segPct}%`}
-												></div>
-											{/each}
-										</div>
-									{:else}
-										<div
-											class={cn(
-												'absolute inset-x-0.5 bottom-0 rounded-t-sm transition-[height,background-color] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												val <= 0
+									<div
+										class={cn(
+											'absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											segments.length > 0
+												? ''
+												: val <= 0
 													? 'bg-border-strong/55'
 													: isPeak
 														? 'bg-chart-1'
 														: 'bg-accent'
-											)}
-											style:height={`${barHeightPct(val)}%`}
-										></div>
-									{/if}
+										)}
+										style:height={`${barHeightPct(val)}%`}
+									>
+										{#each segments as seg, segIdx (seg.id || `${seg.label}:${segIdx}`)}
+											{@const segPct = val > 0 ? (seg.value / val) * 100 : 0}
+											{@const isDimmed =
+												highlightedViewer !== null && seg.id !== highlightedViewer && seg.label !== highlightedViewer}
+											<div
+												class={cn(
+													'min-h-[2px] w-full transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+													seg.colorClass,
+													isDimmed && 'opacity-20'
+												)}
+												style:height={`${segPct}%`}
+											></div>
+										{/each}
+									</div>
 
 									<div
 										class={cn(

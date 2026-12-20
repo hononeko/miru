@@ -376,4 +376,26 @@ describe('PlayDetailContent', () => {
 		expect(networkValue.textContent?.trim()).toBe(`LAN · ${linkLocal}`);
 		expect(networkValue.className).toContain('wrap-anywhere');
 	});
+
+	it('renders the completion bar with GPU-composited scaleX and transitions smoothly when switching plays', async () => {
+		const { rerender } = render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({ completionPercent: 25 }),
+				onopenMedia: () => {}
+			}
+		});
+
+		const bar = screen.getByTestId('completion-progress-bar');
+		expect(bar.className).toContain('transition-transform');
+		expect(bar.className).toContain('duration-300');
+		expect(bar.style.transform).toBe('scaleX(0.25)');
+
+		await rerender({
+			detail: makeDetail({ completionPercent: 80 }),
+			onopenMedia: () => {}
+		});
+
+		expect(screen.getByTestId('completion-progress-bar')).toBe(bar);
+		expect(bar.style.transform).toBe('scaleX(0.8)');
+	});
 });

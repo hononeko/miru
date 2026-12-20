@@ -10,6 +10,7 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { cn } from '$lib/utils';
+	import { authStore } from '$stores/auth.svelte';
 
 	type ServerGroup = {
 		serverId: string;
@@ -96,7 +97,19 @@
 
 <div class="flex flex-col gap-3">
 	{#if mediaUsers.length === 0}
-		<p class="rounded-xl bg-elevated px-4 py-3.5 text-xs text-fg-muted">{emptyMessage}</p>
+		<div
+			class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-elevated px-4 py-3.5 text-xs text-fg-secondary"
+		>
+			<p>{emptyMessage}</p>
+			{#if authStore.isAdmin}
+				<a
+					href="/admin#servers"
+					class="inline-flex shrink-0 items-center gap-1 font-heading text-xs font-semibold text-primary-text underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					Go to Admin → Servers
+				</a>
+			{/if}
+		</div>
 	{:else}
 		{#if mediaUsers.length > 6}
 			<div class="relative">

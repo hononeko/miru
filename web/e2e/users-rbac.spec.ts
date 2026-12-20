@@ -160,12 +160,21 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 		await expect(page.locator('table tbody')).not.toContainText(/\bbob\b/);
-		// Scoped USER can visit /profile (Personal Hub with linked server chip & year-round Year in Review) and /settings
+		// Scoped USER can visit /profile (Personal Hub with linked server chip & seasonal Year in Review) and /settings
 		await page.goto(`${miru.baseUrl}/profile`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 		await expect(page.getByTestId('page-header')).toContainText('@scoped_alice');
 		await expect(page.getByRole('list', { name: 'Linked media server profiles' })).toContainText('Alice Admin');
-		await expect(page.getByRole('region', { name: 'Explore your activity' }).getByRole('link', { name: /Year in Review/ })).toHaveAttribute('href', '/wrapped');
+		const exploreRegion = page.getByRole('region', { name: 'Explore your activity' });
+		await expect(exploreRegion.getByRole('link', { name: /Playback History/ })).toHaveAttribute('href', '/history');
+		const now = new Date();
+		const inWrappedSeason = now.getMonth() === 11 || (now.getMonth() === 0 && now.getDate() <= 7);
+		if (inWrappedSeason) {
+			await expect(exploreRegion.getByRole('link', { name: /Year in Review/ })).toHaveAttribute('href', '/wrapped');
+		} else {
+			await expect(exploreRegion.getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
+			await expect(exploreRegion).toContainText('Year in Review returns December 1');
+		}
 		await page.getByTestId('page-header').getByRole('link', { name: 'Settings' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
 		await expect(page.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeVisible();

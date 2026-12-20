@@ -1316,7 +1316,7 @@
 				<a
 					href="/users"
 					onclick={() => handleClose(false)}
-					class="font-medium text-fg-primary underline decoration-border-strong underline-offset-2 hover:text-accent-hi"
+					class="rounded-xs font-medium text-fg-primary underline decoration-border-strong underline-offset-2 transition-colors hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>People</a>
 				before importing {serverName}.
 			{:else}

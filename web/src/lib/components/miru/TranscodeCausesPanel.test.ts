@@ -307,4 +307,37 @@ describe('TranscodeCausesPanel', () => {
 		const formats = screen.getByTestId('transcode-affected-formats');
 		expect(formats.querySelector('.border-dashed')).toBeTruthy();
 	});
+
+	it('reuses ranked cause bar elements in place when causes reorder across range or scope changes', async () => {
+		const base = makeStats();
+		const { rerender } = render(TranscodeCausesPanel, {
+			props: {
+				stats: base,
+				scope: 'video_transcode',
+				onchangeScope: vi.fn(),
+				onInspectCause: vi.fn()
+			}
+		});
+
+		const list = screen.getByTestId('transcode-causes-list');
+		const initialBars = Array.from(list.querySelectorAll<HTMLElement>('.origin-left'));
+		expect(initialBars.length).toBeGreaterThanOrEqual(2);
+
+		await rerender({
+			stats: {
+				...base,
+				causes: [...base.causes].reverse().map((c, idx) => ({
+					...c,
+					percent: idx === 0 ? 80 : 20
+				}))
+			},
+			scope: 'all_conversions',
+			onchangeScope: vi.fn(),
+			onInspectCause: vi.fn()
+		});
+
+		const updatedBars = Array.from(screen.getByTestId('transcode-causes-list').querySelectorAll<HTMLElement>('.origin-left'));
+		expect(updatedBars).toEqual(initialBars);
+		expect(updatedBars[0].style.transform).toBe('scaleX(0.8)');
+	});
 });

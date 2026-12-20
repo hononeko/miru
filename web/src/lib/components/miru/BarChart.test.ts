@@ -443,4 +443,35 @@ describe('BarChart', () => {
 		const popover = document.querySelector('[aria-label="Mar details"]');
 		expect(popover).not.toBeNull();
 	});
+
+	it('reuses the upper bar element in place when toggling stacked segments on and off', async () => {
+		const solidPoints: BarPoint[] = [{ id: 'd1', label: '01', value: 10, ariaLabel: 'Day 1: 10 plays' }];
+		const stackedPoints: BarPoint[] = [
+			{
+				id: 'd1',
+				label: '01',
+				value: 10,
+				ariaLabel: 'Day 1: 10 plays',
+				segments: [
+					{ id: 'u1', label: 'Alice', value: 6, colorClass: 'bg-chart-1' },
+					{ id: 'u2', label: 'Bob', value: 4, colorClass: 'bg-chart-2' }
+				]
+			}
+		];
+
+		const { container, rerender } = render(BarChart, { props: { points: solidPoints } });
+		const initialBar = container.querySelector<HTMLElement>('.rounded-t-sm:not([data-testid])')!;
+		expect(initialBar.style.height).toBe('100%');
+
+		await rerender({ points: stackedPoints });
+		const stackedBar = container.querySelector<HTMLElement>('.rounded-t-sm:not([data-testid])')!;
+		expect(stackedBar).toBe(initialBar);
+		expect(stackedBar.className).not.toContain('animate-segments-reveal');
+		expect(stackedBar.style.height).toBe('100%');
+
+		await rerender({ points: solidPoints });
+		const restoredBar = container.querySelector<HTMLElement>('.rounded-t-sm:not([data-testid])')!;
+		expect(restoredBar).toBe(initialBar);
+		expect(restoredBar.style.height).toBe('100%');
+	});
 });

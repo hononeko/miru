@@ -82,7 +82,8 @@
 		formatCount,
 		formatStatPercent,
 		pluralize,
-		statBarScale
+		statBarScale,
+		statBarWidth
 	} from '$lib/utils';
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
@@ -1534,7 +1535,7 @@
 				</div>
 
 				{#if storageFootprint.segments.length > 0}
-					<div class="animate-panel-in flex flex-col gap-2 border-t border-border px-3.5 py-3 sm:px-4">
+					<div class="flex flex-col gap-2 border-t border-border px-3.5 py-3 sm:px-4">
 						<span class="font-heading text-xs font-semibold text-fg-secondary">
 							Storage Footprint
 						</span>
@@ -1699,12 +1700,16 @@
 									{#if overviewActivitySlices.length > 0}
 										<div
 											aria-hidden="true"
-											class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+											class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
 										>
 											{#each overviewActivitySlices as slice (slice.key)}
 												<div
-													class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
-													style:width={`${Math.max(slice.percent, 1)}%`}
+													class={cn(
+														'h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+														slice.colorClass,
+														slice.percent > 0 && 'min-w-0.5'
+													)}
+													style:width={statBarWidth(slice.percent)}
 													title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
 												></div>
 											{/each}

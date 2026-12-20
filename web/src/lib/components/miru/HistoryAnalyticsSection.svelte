@@ -371,13 +371,13 @@
 					{#if overview?.decisionBreakdown && overview.totalPlays > 0}
 						<div
 							data-testid="decision-breakdown-bar"
-							class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
+							class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
 						>
 							{#each decisionSegments as segment (segment.key)}
 								<div
 									data-decision-segment={segment.key}
 									class={cn(
-										'h-full min-w-0.5 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										'h-full min-w-0.5 rounded-full transition-[width] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 										segment.colorClass
 									)}
 									style:width={statBarWidth(segment.percent)}

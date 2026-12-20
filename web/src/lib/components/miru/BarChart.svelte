@@ -472,10 +472,18 @@
 							)}
 						>
 							<div class="relative w-full flex-1">
-								{#if activeSegments.length > 0}
+								{#if activeSegments.length > 0 || hasUpperBar}
 									<div
-										class="animate-segments-reveal absolute inset-x-0 flex min-h-[3px] flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-										style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
+										class={cn(
+											'absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											activeSegments.length > 0
+												? 'min-h-[3px]'
+												: point.value <= 0
+													? 'min-h-[2px] bg-border-strong/55 group-hover:bg-border-strong'
+													: isPeak
+														? 'min-h-[3px] bg-chart-1 group-hover:bg-chart-1/85'
+														: 'min-h-[3px] bg-accent group-hover:bg-accent-hi'
+										)}
 										style:bottom={`${baselinePct}%`}
 										style:height={`${barHeightPct(point.value)}%`}
 									>
@@ -485,7 +493,7 @@
 												highlightSegment !== null && (seg.id ?? seg.label) !== highlightSegment && seg.label !== highlightSegment}
 											<div
 												class={cn(
-													'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+													'min-h-[2px] w-full transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 													seg.colorClass,
 													isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
 												)}
@@ -493,19 +501,6 @@
 											></div>
 										{/each}
 									</div>
-								{:else if hasUpperBar}
-									<div
-										class={cn(
-											'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-											point.value <= 0
-												? 'min-h-[2px] bg-border-strong/55 group-hover:bg-border-strong'
-												: isPeak
-													? 'min-h-[3px] bg-chart-1 group-hover:bg-chart-1/85'
-													: 'min-h-[3px] bg-accent group-hover:bg-accent-hi'
-										)}
-										style:bottom={`${baselinePct}%`}
-										style:height={`${barHeightPct(point.value)}%`}
-									></div>
 								{/if}
 								{#if maxNegative > 0}
 									<div

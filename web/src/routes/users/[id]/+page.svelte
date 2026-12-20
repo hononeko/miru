@@ -1037,7 +1037,7 @@
 							{#if topPlayerPlatforms.length === 0}
 								<EmptyState compact title="No plays in this range" />
 							{:else}
-								{#each topPlayerPlatforms.slice(0, 4) as entry, idx (`${entry.player}:${entry.platform ?? ''}:${idx}`)}
+								{#each topPlayerPlatforms.slice(0, 4) as entry, idx (idx)}
 									{@const label = formatPlayerPlatformRow(entry)}
 									<div class="flex flex-col gap-1">
 										<div class="flex items-center justify-between gap-2 text-xs">
@@ -1053,7 +1053,7 @@
 										</div>
 										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 											<div
-												class={`h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
+												class={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
 												style:transform={statBarScale(entry.percent)}
 											></div>
 										</div>

@@ -146,8 +146,10 @@ describe('ClientsCodecsPanel', () => {
 
 		expect(screen.getByText('43 · 4.3%')).toBeTruthy();
 		expect(screen.getByText('1 · <1%')).toBeTruthy();
-		const widths = [...container.querySelectorAll<HTMLElement>('[data-breakdown-bar]')].map((bar) => bar.style.width);
-		expect(widths).toEqual(['4.3%', '0.1%']);
+		const transforms = [...container.querySelectorAll<HTMLElement>('[data-breakdown-bar]')].map(
+			(bar) => bar.style.transform
+		);
+		expect(transforms).toEqual(['scaleX(0.043)', 'scaleX(0.012)']);
 
 		await fireEvent.click(screen.getByRole('button', { name: /Plex Web/ }));
 		const popover = await screen.findByTestId('breakdown-row-popover');
@@ -209,11 +211,18 @@ describe('ClientsCodecsPanel', () => {
 		render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
 
 		expect(screen.getByTestId('clients-codecs-mobile')).toBeTruthy();
+		const initialPanel = screen.getByRole('tabpanel');
+		const initialBars = [...initialPanel.querySelectorAll<HTMLElement>('[data-breakdown-bar]')];
+		expect(initialPanel.className).not.toContain('animate-panel-in');
 		expect(screen.getByRole('heading', { name: 'Top Players & Apps' })).toBeTruthy();
 		expect(screen.getByText('Infuse')).toBeTruthy();
 		expect(screen.queryByText('tvOS')).toBeNull();
 
 		await fireEvent.click(screen.getByRole('tab', { name: 'Platforms' }));
+		const platformsPanel = screen.getByRole('tabpanel');
+		expect(platformsPanel).toBe(initialPanel);
+		expect(platformsPanel.className).not.toContain('animate-panel-in');
+		expect([...platformsPanel.querySelectorAll<HTMLElement>('[data-breakdown-bar]')]).toEqual(initialBars);
 		expect(screen.getByRole('heading', { name: 'Platforms & OS' })).toBeTruthy();
 		expect(screen.getByText('tvOS')).toBeTruthy();
 

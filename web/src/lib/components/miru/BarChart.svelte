@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Popover } from 'bits-ui';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { prefersReducedMotion } from '$lib/motion';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
@@ -123,6 +124,25 @@
 		)
 	);
 	const hasSubLabels = $derived(points.some((p) => Boolean(p.subLabel)));
+	const hasHorizontalOverflow = $derived(canScrollLeft || canScrollRight);
+	const axisBottomPadClass = $derived(
+		hasHorizontalOverflow
+			? hasSubLabels
+				? 'pb-[2.875rem]'
+				: 'pb-8'
+			: hasSubLabels
+				? 'pb-9'
+				: 'pb-[1.375rem]'
+	);
+	const gridBottomOffsetClass = $derived(
+		hasHorizontalOverflow
+			? hasSubLabels
+				? 'bottom-[2.875rem]'
+				: 'bottom-8'
+			: hasSubLabels
+				? 'bottom-9'
+				: 'bottom-[1.375rem]'
+	);
 	const showYAxis = $derived(Boolean(formatTick) && maxNegative === 0 && maxValue > 0);
 	const midTickValue = $derived.by(() => {
 		if (!showYAxis || maxValue < 2) return null;
@@ -344,7 +364,7 @@
 				data-testid="bar-chart-y-axis"
 				class={cn(
 					'flex shrink-0 flex-col justify-between pt-1 text-right font-mono text-[length:var(--text-chart-tick)] leading-none text-fg-muted tabular-nums select-none',
-					hasSubLabels ? 'pb-9' : 'pb-[1.375rem]'
+					axisBottomPadClass
 				)}
 			>
 				<span>{maxTickLabel}</span>
@@ -361,7 +381,7 @@
 					aria-hidden="true"
 					class={cn(
 						'pointer-events-none absolute inset-x-1 top-1',
-						hasSubLabels ? 'bottom-9' : 'bottom-[1.375rem]'
+						gridBottomOffsetClass
 					)}
 				>
 					<div class="absolute inset-x-0 top-0 border-t border-dashed border-border-strong/65"></div>
@@ -400,7 +420,11 @@
 			<div
 				bind:this={scrollEl}
 				onscroll={updateScrollCue}
-				class={cn('relative z-[1] flex w-full flex-1 overflow-x-auto p-1', className)}
+				class={cn(
+					'miru-overlay-scroll relative z-[1] flex w-full flex-1 overflow-x-auto p-1',
+					hasHorizontalOverflow && 'pb-3.5',
+					className
+				)}
 			>
 				<div
 					role="group"
@@ -543,6 +567,7 @@
 					{/each}
 				</div>
 			</div>
+			<OverlayScrollbar target={scrollEl} orientation="horizontal" alwaysVisible />
 		</div>
 	</div>
 

@@ -368,11 +368,13 @@ describe('BarChart', () => {
 	it('clears horizontal scroll cue cleanly when transitioning from a scrollable series through empty back to a compact series', async () => {
 		const { container, rerender } = render(BarChart, { props: { points: makeSeries(90) } });
 		const scrollContainer = container.querySelector<HTMLDivElement>('.overflow-x-auto')!;
+		expect(scrollContainer.className).toContain('miru-overlay-scroll');
 
 		Object.defineProperty(scrollContainer, 'scrollWidth', { configurable: true, value: 2400 });
 		Object.defineProperty(scrollContainer, 'clientWidth', { configurable: true, value: 800 });
 		await fireEvent.scroll(scrollContainer);
 		expect(screen.getByTestId('bar-chart-scroll-cue')).toBeTruthy();
+		expect(scrollContainer.className).toContain('pb-3.5');
 
 		// Switch to an empty series (unmounts scrollEl)
 		await rerender({ points: [] });

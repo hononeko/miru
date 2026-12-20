@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WrappedStatsResponse } from '$api/types';
 import {
 	buildDuplicateTitleSet,
+	buildWrappedHistoryHref,
 	formatMediaTitleWithYear,
 	formatMusicRecapSummary,
 	formatPeakActivitySubtitle,
@@ -12,6 +13,7 @@ import {
 	formatTopTrackBadge,
 	formatTopTrackMeta,
 	formatTopTrackTitle,
+	formatWrappedRecapSummary,
 	resolveTopMoviesRankingMode,
 	rewatchBadgeCount,
 	showsHaveViewerReach,
@@ -117,27 +119,18 @@ describe('wrappedRanking helpers', () => {
 		expect(formatMediaTitleWithYear(items[2], duplicates, resolver)).toBe('Severance (Home Plex)');
 		expect(formatMediaTitleWithYear(items[3], duplicates, resolver)).toBe('Severance (Studio Jellyfin)');
 		expect(formatMediaTitleWithYear(items[4], duplicates, resolver)).toBe('Arrival');
-
-		expect(
-			formatPeakActivitySubtitle(
-				baseWrapped({
-					topMoviesRankingMode: 'watches',
-					topMovies: [
-						{ ratingKey: 'm-1', title: 'Dune', year: 2021, serverId: 'srv-plex', playCount: 4, completedPlayCount: 4, watchDurationSec: 36_000 },
-						{ ratingKey: 'm-2', title: 'Dune', year: 2021, serverId: 'srv-jf', playCount: 2, completedPlayCount: 2, watchDurationSec: 18_000 }
-					]
-				}),
-				resolver
-			)
-		).toBe('Top movie: Dune (2021 · Home Plex)');
 	});
 
 	it('formats movie headings, captions, and row metadata per ranking mode', () => {
 		expect(topMoviesCardHeading(2026, 'longest')).toBe('Longest Films (2026)');
 		expect(topMoviesCardHeading(2026, 'viewers')).toBe('Top Movies (2026)');
 		expect(topMoviesCardHeading(2026, 'watches')).toBe('Top Movies (2026)');
+		expect(topMoviesCardHeading(null, 'longest')).toBe('Longest Films');
+		expect(topMoviesCardHeading(null, 'viewers')).toBe('Top Movies');
+		expect(topMoviesCardHeading(null, 'watches')).toBe('Top Movies');
 
 		expect(topMoviesModeCaption('longest')).toBe('No movies rewatched this year');
+		expect(topMoviesModeCaption('longest', { concise: true })).toBe('By runtime');
 		expect(topMoviesModeCaption('viewers')).toBe('By viewers');
 		expect(topMoviesModeCaption('watches')).toBe('By watches');
 
@@ -222,66 +215,73 @@ describe('wrappedRanking helpers', () => {
 		expect(formatRewatchViewersLabel(3)).toBe('3 viewers rewatched');
 
 		expect(formatRewatchedMeta(personalItem)).toBe('4 watches · 8h 0m');
+		expect(formatRewatchedMeta(personalItem, { omitBadgeCount: true })).toBe('8h 0m');
 		expect(formatRewatchedMeta(serverMultiItem)).toBe('3 viewers rewatched · 4 rewatches · 8h 0m');
+		expect(formatRewatchedMeta(serverMultiItem, { omitBadgeCount: true })).toBe(
+			'3 viewers rewatched · 4 rewatches · 8h 0m'
+		);
 		expect(formatRewatchedMeta(serverSingleItem)).toBe('1 viewer · 2 rewatches · 8h 0m');
 		expect(formatRewatchedMeta(legacyItem)).toBe('3 plays · 6h 0m');
+		expect(formatRewatchedMeta(legacyItem, { omitBadgeCount: true })).toBe('6h 0m');
 	});
 
-	it('formats Peak Activity subtitle honestly without crowning a 1-watch movie', () => {
+	it('formats Peak Activity subtitle around monthly and weekday cadence without unrelated top titles (F11, F16)', () => {
 		expect(
 			formatPeakActivitySubtitle(
 				baseWrapped({
-					topMoviesRankingMode: 'longest',
-					topMovies: [{ ratingKey: 'm-1', title: 'Three Hour Epic', playCount: 1, completedPlayCount: 1, watchDurationSec: 10_800 }],
-					topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 9, completedPlayCount: 9, watchDurationSec: 32_400 }]
+					peakMonth: 'Oct',
+					peakDayOfWeek: 'Sun',
+					playsByMonth: [
+						{ month: 9, monthName: 'Sep', playCount: 24, watchDurationSec: 30_000 },
+						{ month: 10, monthName: 'Oct', playCount: 68, watchDurationSec: 90_000 }
+					],
+					topMovies: [{ ratingKey: 'm-1', title: 'Dune', playCount: 5, watchDurationSec: 36_000 }]
 				})
 			)
-		).toBe('Top show: Severance');
+		).toBe('68 plays in Oct · Sundays busiest');
 
 		expect(
 			formatPeakActivitySubtitle(
 				baseWrapped({
-					topMoviesRankingMode: 'longest',
-					topMovies: [{ ratingKey: 'm-1', title: 'Three Hour Epic', playCount: 1, completedPlayCount: 1, watchDurationSec: 10_800 }],
-					topShows: []
+					peakMonth: 'Nov',
+					peakDayOfWeek: 'Saturday',
+					playsByMonth: [{ month: 11, monthName: 'Nov', playCount: 1, watchDurationSec: 3_600 }]
 				})
 			)
-		).toBe('Longest film: Three Hour Epic');
+		).toBe('1 play in Nov · Saturdays busiest');
 
 		expect(
 			formatPeakActivitySubtitle(
 				baseWrapped({
-					topMoviesRankingMode: 'viewers',
-					topMovies: [
-						{ ratingKey: 'm-1', title: 'Dune', year: 2021, playCount: 4, completedPlayCount: 4, uniqueViewers: 4, watchDurationSec: 36_000 },
-						{ ratingKey: 'm-2', title: 'Dune', year: 1984, playCount: 2, completedPlayCount: 2, uniqueViewers: 2, watchDurationSec: 16_000 }
-					]
+					peakMonth: 'Dec',
+					peakDayOfWeek: null,
+					playsByMonth: []
 				})
 			)
-		).toBe('Top movie: Dune (2021)');
+		).toBe('Busiest in Dec');
 
 		expect(
 			formatPeakActivitySubtitle(
 				baseWrapped({
-					uniqueMoviesCount: 0,
-					uniqueShowsCount: 0,
-					topMovies: [],
-					topShows: [],
-					topTracks: [
-						{
-							ratingKey: 't-1',
-							title: 'Feather',
-							artist: 'Nujabes',
-							playCount: 7,
-							listenDurationSec: 1_260
-						}
-					]
+					peakMonth: null,
+					peakDayOfWeek: 'Fri',
+					playsByMonth: []
 				})
 			)
-		).toBe('Top track: Nujabes · Feather');
+		).toBe('Fridays busiest');
+
+		expect(
+			formatPeakActivitySubtitle(
+				baseWrapped({
+					peakMonth: null,
+					peakDayOfWeek: null,
+					playsByMonth: []
+				})
+			)
+		).toBe('2026 peak cadence');
 	});
 
-	it('formats music track titles, listener/play metadata, and recap summaries', () => {
+	it('formats music track titles, listener/play metadata, deduplicated badge metadata, and recap summaries', () => {
 		expect(
 			formatTopTrackTitle({
 				title: 'Feather',
@@ -318,6 +318,38 @@ describe('wrappedRanking helpers', () => {
 					listenDurationSec: 1_260,
 					uniqueListeners: 2
 				},
+				'plays',
+				{ omitAlbum: true, omitBadgeMetric: true }
+			)
+		).toBe('2 listeners · 21m');
+
+		expect(
+			formatTopTrackMeta(
+				{
+					ratingKey: 't-1',
+					title: 'Feather',
+					artist: 'Nujabes',
+					album: 'Modal Soul',
+					playCount: 7,
+					listenDurationSec: 1_260,
+					uniqueListeners: 2
+				},
+				'duration',
+				{ omitAlbum: true, omitBadgeMetric: true }
+			)
+		).toBe('2 listeners · 7 plays');
+
+		expect(
+			formatTopTrackMeta(
+				{
+					ratingKey: 't-1',
+					title: 'Feather',
+					artist: 'Nujabes',
+					album: 'Modal Soul',
+					playCount: 7,
+					listenDurationSec: 1_260,
+					uniqueListeners: 2
+				},
 				'duration'
 			)
 		).toBe('Modal Soul · 2 listeners · 21m · 7 plays');
@@ -339,5 +371,69 @@ describe('wrappedRanking helpers', () => {
 			'2 tracks · 8 plays · 44m 20s listening'
 		);
 		expect(formatMusicRecapSummary(baseWrapped({ totalMusicPlays: 0, uniqueTracksCount: 0, totalListenDurationSec: 0 }))).toBeNull();
+	});
+
+	it('builds timezone-aware History drill-down URLs for a month or full year with optional userId (F12, F26)', () => {
+		const monthHref = buildWrappedHistoryHref({
+			year: 2026,
+			month: 2,
+			timeZone: 'UTC',
+			userId: 'u-bob'
+		});
+		const monthUrl = new URL(monthHref, 'http://localhost');
+		expect(monthUrl.pathname).toBe('/history');
+		expect(monthUrl.searchParams.get('from')).toBe('2026-02-01T00:00:00.000Z');
+		expect(monthUrl.searchParams.get('to')).toBe('2026-02-28T23:59:59.999Z');
+		expect(monthUrl.searchParams.get('userId')).toBe('u-bob');
+
+		const leapMonthHref = buildWrappedHistoryHref({
+			year: 2024,
+			month: 2,
+			timeZone: 'UTC'
+		});
+		const leapUrl = new URL(leapMonthHref, 'http://localhost');
+		expect(leapUrl.searchParams.get('from')).toBe('2024-02-01T00:00:00.000Z');
+		expect(leapUrl.searchParams.get('to')).toBe('2024-02-29T23:59:59.999Z');
+		expect(leapUrl.searchParams.has('userId')).toBe(false);
+
+		const yearHref = buildWrappedHistoryHref({
+			year: 2026,
+			timeZone: 'UTC'
+		});
+		const yearUrl = new URL(yearHref, 'http://localhost');
+		expect(yearUrl.pathname).toBe('/history');
+		expect(yearUrl.searchParams.get('from')).toBe('2026-01-01T00:00:00.000Z');
+		expect(yearUrl.searchParams.get('to')).toBe('2026-12-31T23:59:59.999Z');
+		expect(yearUrl.searchParams.has('userId')).toBe(false);
+	});
+
+	it('formats plain-text Year in Review recap summaries for clipboard copying (F26)', () => {
+		const summary = formatWrappedRecapSummary(
+			baseWrapped({
+				year: 2026,
+				totalPlays: 42,
+				totalWatchDurationSec: 90_000,
+				completedPlays: 38,
+				averageCompletionPercent: 91,
+				longestBingeStreakDays: 14,
+				activeDaysCount: 28,
+				peakMonth: 'Oct',
+				peakDayOfWeek: 'Sun',
+				playsByMonth: [{ month: 10, monthName: 'Oct', playCount: 15, watchDurationSec: 30_000 }],
+				topMoviesRankingMode: 'watches',
+				topMovies: [{ ratingKey: 'm-1', title: 'Spirited Away', playCount: 3, watchDurationSec: 21_600 }],
+				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 12, watchDurationSec: 43_200 }]
+			}),
+			{ subjectName: 'Alice' }
+		);
+		expect(summary).toContain('Alice’s 2026 Year in Review (Miru)');
+		expect(summary).toContain('25h 0m · 42 plays across 28 active days');
+		expect(summary).toContain('14d streak · 91% avg completion (38 finished)');
+		expect(summary).toContain('Top movie: Spirited Away');
+		expect(summary).toContain('Top show: Severance');
+		expect(summary).toContain('Peak activity: 15 plays in Oct · Sundays busiest');
+
+		const serverSummary = formatWrappedRecapSummary(baseWrapped({ year: 2025 }), { isServerWide: true });
+		expect(serverSummary).toContain('Server-wide 2025 Year in Review (Miru)');
 	});
 });

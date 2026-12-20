@@ -340,12 +340,13 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		const currentYear = new Date().getUTCFullYear();
 		await page.clock.setFixedTime(new Date(`${currentYear}-12-15T12:00:00Z`));
 		await page.goto(`${miru.baseUrl}/wrapped?year=${currentYear}`);
-		const musicCard = page.getByRole('region', { name: `Most Played Music (${currentYear})` });
+		const musicCard = page.getByRole('region', { name: 'Most Played Music' });
 		await expect(musicCard).toBeVisible();
 		await expect(musicCard).toContainText('Nujabes · Feather');
-		await expect(musicCard).toContainText('2 listeners · 3 plays');
+		await expect(musicCard).toContainText('2 listeners');
+		await expect(musicCard).toContainText('3x');
 
-		const rewatchedHeading = page.getByRole('heading', { name: `Most Rewatched (${currentYear})` });
+		const rewatchedHeading = page.getByRole('heading', { name: 'Most Rewatched' });
 		await expect(rewatchedHeading).toBeVisible();
 		const rewatchedCard = rewatchedHeading.locator('..');
 		await expect(rewatchedCard).not.toContainText('Feather');

@@ -1,9 +1,12 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import AlertCircle from '@lucide/svelte/icons/alert-circle';
+	import Calendar from '@lucide/svelte/icons/calendar';
+	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Copy from '@lucide/svelte/icons/copy';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Music from '@lucide/svelte/icons/music';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
@@ -23,6 +26,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { copyToClipboard } from '$lib/clipboard';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -32,6 +36,7 @@
 	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 	import {
 		buildDuplicateTitleSet,
+		buildWrappedHistoryHref,
 		formatMediaTitleWithYear,
 		formatMusicRecapSummary,
 		formatPeakActivitySubtitle,
@@ -41,6 +46,7 @@
 		formatTopTrackBadge,
 		formatTopTrackMeta,
 		formatTopTrackTitle,
+		formatWrappedRecapSummary,
 		resolveTopMoviesRankingMode,
 		rewatchBadgeCount,
 		showsHaveViewerReach,
@@ -194,12 +200,32 @@
 		}
 	}
 
+	let copyState = $state<'idle' | 'copied' | 'failed'>('idle');
+	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function resetCopyFeedback() {
+		if (copyResetTimer) {
+			clearTimeout(copyResetTimer);
+			copyResetTimer = null;
+		}
+		copyState = 'idle';
+	}
+
+	onDestroy(() => {
+		if (copyResetTimer) {
+			clearTimeout(copyResetTimer);
+			copyResetTimer = null;
+		}
+	});
+
 	function selectYear(nextYear: number) {
+		resetCopyFeedback();
 		selectedYear = nextYear;
 		syncWrappedUrl(nextYear, adminScope);
 	}
 
 	function selectScope(nextScope: AdminWrappedScope) {
+		resetCopyFeedback();
 		adminScope = nextScope;
 		syncWrappedUrl(selectedYear, nextScope);
 	}
@@ -306,7 +332,27 @@
 			: { label: 'Back to Live Activity', href: '/' }
 	);
 
+	const effectiveWrappedTimeZone = $derived(
+		wrapped?.timeZone ?? resolveEffectiveTimeZone(preferencesStore.prefs.timeZone)
+	);
+
+	const isSelectedYearCompleted = $derived(
+		isCompletedWrappedYear(wrapped?.year ?? selectedYear, new Date(), preferencesStore.prefs.timeZone)
+	);
+
 	const emptyDescription = $derived.by(() => {
+		const year = wrapped?.year ?? selectedYear;
+		if (isSelectedYearCompleted) {
+			if (deepLinkUserId) {
+				return deepLinkSubjectName
+					? `No playback was recorded for ${deepLinkSubjectName} in ${year}.`
+					: `No playback was recorded for this user in ${year}.`;
+			}
+			if (isServerWideView) {
+				return `No server-wide playback was recorded in ${year}.`;
+			}
+			return `No playback was recorded in ${year}.`;
+		}
 		if (deepLinkUserId) {
 			return deepLinkSubjectName
 				? `${deepLinkSubjectName}’s annual watch highlights appear here once playback is recorded for this year.`
@@ -329,7 +375,7 @@
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const visibleTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 5));
 	const visibleTopShows = $derived((wrapped?.topShows ?? []).slice(0, 5));
-	const visibleTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 5));
+	const visibleTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 6));
 	const musicRecapSummary = $derived(wrapped ? formatMusicRecapSummary(wrapped) : null);
 	const isMusicOnlyYear = $derived(
 		Boolean(
@@ -359,7 +405,7 @@
 		!isServerWideView
 			? buildHighlightsAndPatternsDeck(wrapped, {
 					timeFormat: preferencesStore.prefs.timeFormat,
-					timeZone: wrapped?.timeZone ?? resolveEffectiveTimeZone(preferencesStore.prefs.timeZone)
+					timeZone: effectiveWrappedTimeZone
 				})
 			: []
 	);
@@ -379,7 +425,7 @@
 
 	const peakActivitySubtitle = $derived.by(() => {
 		if (!wrapped) return '';
-		return formatPeakActivitySubtitle(wrapped, serverNameResolver);
+		return formatPeakActivitySubtitle(wrapped);
 	});
 
 	const chartMetricOptions = $derived<ReadonlyArray<SegmentOption<AnalyticsMetricPreference>>>([
@@ -388,14 +434,40 @@
 	]);
 
 	const monthlyChartHeading = $derived.by(() => {
-		const year = wrapped?.year ?? selectedYear;
 		if (chartMetric === 'duration') {
-			return isMusicOnlyYear
-				? `Monthly Listening Time (${year})`
-				: `Monthly Watch Time (${year})`;
+			return isMusicOnlyYear ? 'Monthly Listening Time' : 'Monthly Watch Time';
 		}
-		return `Monthly Plays (${year})`;
+		return 'Monthly Plays';
 	});
+
+	const yearHistoryHref = $derived(
+		wrapped
+			? buildWrappedHistoryHref({
+					year: wrapped.year,
+					timeZone: effectiveWrappedTimeZone,
+					userId: wrappedTarget.targetUserId
+				})
+			: '/history'
+	);
+
+	async function handleCopyRecapSummary() {
+		if (!wrapped) return;
+		const text = formatWrappedRecapSummary(wrapped, {
+			subjectName: deepLinkSubjectName,
+			isServerWide: isServerWideView,
+			resolveServerName: serverNameResolver
+		});
+		const ok = await copyToClipboard(text);
+		if (copyResetTimer) {
+			clearTimeout(copyResetTimer);
+			copyResetTimer = null;
+		}
+		copyState = ok ? 'copied' : 'failed';
+		copyResetTimer = setTimeout(() => {
+			copyState = 'idle';
+			copyResetTimer = null;
+		}, 2500);
+	}
 
 	const monthBars = $derived.by<BarPoint[]>(() =>
 		(wrapped?.playsByMonth ?? []).map((m) => ({
@@ -482,14 +554,15 @@
 	<div role="status" aria-live="polite" class="sr-only">
 		{#if refreshing}
 			Updating Year in Review for {selectedYear}…
+		{:else if copyState === 'copied'}
+			Recap summary copied to clipboard
+		{:else if copyState === 'failed'}
+			Couldn’t copy recap summary to clipboard
 		{/if}
 	</div>
 
 	<PageHeader title="Year in Review" subtitle={headerSubtitle} back={headerBack}>
 		{#snippet badges()}
-			{#if wrappedSeason && deepLinkUserId && deepLinkSubjectName}
-				<Tag tone="neutral">{deepLinkSubjectName}</Tag>
-			{/if}
 			{#if wrappedSeason && showServerProvenance}
 				<Tag tone="neutral">
 					Across {serversStore.configuredServers.length} servers
@@ -516,7 +589,7 @@
 							'min-h-11 sm:min-h-8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
 						)}
 					>
-						{hasLinkedMediaUsers ? 'Back to My Review' : 'Server-wide'}
+						{hasLinkedMediaUsers ? 'My Review' : 'Server-wide'}
 					</a>
 				{:else if showAdminScopeToggle}
 					<SegmentedControl
@@ -590,18 +663,23 @@
 					</div>
 				{/each}
 			</div>
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-				{#each [0, 1, 2] as idx (idx)}
-					<div class="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
-						<Skeleton rounded="md" class="h-[54px] w-9 shrink-0" />
-						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
-							<Skeleton tone="muted" class="h-3 w-20" />
-							<Skeleton class="h-4 w-3/4" />
-							<Skeleton tone="muted" class="h-3 w-1/2" />
+			{#if !isServerWideView}
+				<div
+					data-testid="wrapped-skeleton-patterns"
+					class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+				>
+					{#each [0, 1, 2] as idx (idx)}
+						<div class="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
+							<Skeleton rounded="md" class="h-[54px] w-9 shrink-0" />
+							<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+								<Skeleton tone="muted" class="h-3 w-20" />
+								<Skeleton class="h-4 w-3/4" />
+								<Skeleton tone="muted" class="h-3 w-1/2" />
+							</div>
 						</div>
-					</div>
-				{/each}
-			</div>
+					{/each}
+				</div>
+			{/if}
 			<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 				<Skeleton class="h-4 w-40" />
 				<div class="flex h-44 items-end gap-2 rounded-lg bg-elevated/40 px-3 pt-4 pb-2.5">
@@ -612,6 +690,28 @@
 						</div>
 					{/each}
 				</div>
+			</div>
+			<div
+				data-testid="wrapped-skeleton-rankings"
+				class="grid grid-cols-1 gap-4 lg:grid-cols-3"
+			>
+				{#each [0, 1, 2] as cardIdx (cardIdx)}
+					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+						<Skeleton class="h-4 w-28" />
+						<div class="flex flex-col gap-2">
+							{#each [0, 1, 2, 3] as rowIdx (rowIdx)}
+								<div class="flex items-center gap-2.5 rounded-lg bg-elevated px-3 py-2">
+									<Skeleton tone="muted" class="h-3 w-4 shrink-0" />
+									<Skeleton rounded="sm" class="h-[42px] w-7 shrink-0" />
+									<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+										<Skeleton class="h-3.5 w-3/4" />
+										<Skeleton tone="muted" class="h-3 w-1/2" />
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/each}
 			</div>
 		</div>
 	{:else if wrapped && wrapped.totalPlays === 0}
@@ -645,7 +745,45 @@
 					</Button>
 				</div>
 			{/if}
-			<EmptyState title={`No plays recorded in ${wrapped.year}`} description={emptyDescription} />
+			<div
+				data-testid="empty-state"
+				class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-surface/60 px-6 py-12 text-center"
+			>
+				<div aria-hidden="true" class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+					<Calendar class="h-5 w-5" />
+				</div>
+				<p class="font-heading text-sm font-semibold text-fg-primary">
+					No plays recorded in {wrapped.year}
+				</p>
+				<p class="max-w-sm text-xs text-fg-secondary">
+					{emptyDescription}
+				</p>
+				{#if wrapped.year !== defaultWrappedYear || authStore.isAdmin}
+					<div class="mt-2 flex flex-wrap items-center justify-center gap-2">
+						{#if wrapped.year !== defaultWrappedYear}
+							<Button
+								variant="primary"
+								size="sm"
+								onclick={() => selectYear(defaultWrappedYear)}
+								class="min-h-11 sm:min-h-8"
+							>
+								Switch to {defaultWrappedYear}
+							</Button>
+						{/if}
+						{#if authStore.isAdmin}
+							<a
+								href="/admin#import"
+								class={cn(
+									buttonVariants({ variant: 'outline', size: 'sm' }),
+									'min-h-11 sm:min-h-8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+								)}
+							>
+								Import Tautulli history
+							</a>
+						{/if}
+					</div>
+				{/if}
+			</div>
 		</div>
 	{:else if wrapped}
 		<div
@@ -691,9 +829,9 @@
 					subtitle={`${formatCount(wrapped.totalPlays, 'play', 'plays')} across ${formatCount(wrapped.activeDaysCount, 'active day', 'active days')}`}
 				/>
 				<KpiCard
-					label={isMusicOnlyYear ? 'Streak & Completion' : 'Binge & Completion'}
+					label="Streak & Completion"
 					value={`${wrapped.longestBingeStreakDays}d · ${formatStatPercent(wrapped.averageCompletionPercent, 0)}`}
-					subtitle={formatCount(wrapped.completedPlays, 'completed session', 'completed sessions')}
+					subtitle={`${wrapped.longestBingeStreakDays}d streak · ${wrapped.completedPlays.toLocaleString()} finished`}
 				/>
 				<KpiCard
 					label={isMusicOnlyYear ? 'Unique Tracks' : 'Unique Titles'}
@@ -711,6 +849,7 @@
 					value={peakActivityLabel}
 					mono={false}
 					subtitle={peakActivitySubtitle}
+					class="[&>div:first-of-type]:text-xl sm:[&>div:first-of-type]:text-2xl"
 				/>
 			</section>
 
@@ -728,7 +867,6 @@
 							? `${standoutPick.title} (${standoutPick.year})`
 							: standoutPick.title}
 						{@const standoutReason = formatStandoutReason(standoutPick)}
-						{@const standoutServer = resolveServerLabel(standoutPick.serverId)}
 						{@const standoutSessions =
 							standoutPick.sessionCount === 1
 								? 'Single sitting'
@@ -815,6 +953,34 @@
 						</div>
 					{/if}
 				</section>
+			{:else if isServerWideView}
+				<div
+					role="note"
+					data-testid="server-wide-highlights-note"
+					class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface/70 px-4 py-3 text-xs text-fg-secondary"
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<Sparkles class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+						<p class="text-pretty">
+							Highlights &amp; Patterns are personal to individual viewers—switch to
+							{#if showAdminScopeToggle}
+								<button
+									type="button"
+									onclick={() => selectScope('personal')}
+									class="cursor-pointer font-heading font-semibold text-cyan-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								>My Review</button>
+								or open any profile in
+							{:else}
+								any profile in
+							{/if}
+							<a
+								href="/users"
+								class="font-heading font-semibold text-cyan-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>Users</a>
+							to view personal highlights.
+						</p>
+					</div>
+				</div>
 			{/if}
 
 			<!-- Monthly Activity -->
@@ -847,7 +1013,41 @@
 								? `Monthly play time for ${wrapped.year}`
 								: `Monthly watch time for ${wrapped.year}`
 						: `Monthly plays for ${wrapped.year}`}
-				/>
+				>
+					{#snippet detail(point, _idx, close)}
+						{@const monthNum = Number.parseInt(point.id ?? '', 10)}
+						{@const monthStat = wrapped.playsByMonth.find((m) => m.month === monthNum)}
+						<div class="flex flex-col gap-2">
+							<div class="flex flex-col gap-0.5">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									{point.label} {wrapped.year}
+								</span>
+								<p class="font-mono text-xs text-fg-secondary tabular-nums">
+									{#if monthStat}
+										{formatCount(monthStat.playCount, 'play', 'plays')} · {formatDurationSec(monthStat.watchDurationSec)}
+									{:else}
+										{point.tooltip ?? String(point.value)}
+									{/if}
+								</p>
+							</div>
+							{#if Number.isInteger(monthNum) && monthNum >= 1 && monthNum <= 12 && (monthStat?.playCount ?? point.value) > 0}
+								<a
+									href={buildWrappedHistoryHref({
+										year: wrapped.year,
+										month: monthNum,
+										timeZone: effectiveWrappedTimeZone,
+										userId: wrappedTarget.targetUserId
+									})}
+									onclick={close}
+									class="inline-flex items-center gap-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								>
+									View {point.label} in History
+									<span aria-hidden="true">→</span>
+								</a>
+							{/if}
+						</div>
+					{/snippet}
+				</BarChart>
 			</section>
 
 			<!-- Top Movies, Top Shows & Most Rewatched -->
@@ -856,11 +1056,11 @@
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
-								{topMoviesCardHeading(wrapped.year, topMoviesMode)}
+								{topMoviesCardHeading(null, topMoviesMode)}
 							</h2>
 							{#if visibleTopMovies.length > 0}
 								<span class="text-xs text-fg-muted">
-									{topMoviesModeCaption(topMoviesMode)}
+									{topMoviesModeCaption(topMoviesMode, { concise: true })}
 								</span>
 							{/if}
 						</div>
@@ -878,11 +1078,21 @@
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
 										<span class="flex min-w-0 items-center gap-2.5">
-											{#if topMoviesMode !== 'longest'}
-												<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-													{String(idx + 1).padStart(2, '0')}
-												</span>
-											{/if}
+											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+												{String(idx + 1).padStart(2, '0')}
+											</span>
+											<ProxiedImage
+												src={movie.thumbUrl}
+												serverId={movie.serverId}
+												alt=""
+												fallbackLabel={movie.title}
+												variant="poster"
+												aspect="poster"
+												width={28}
+												height={42}
+												sizes="28px"
+												class="h-[42px] w-7 shrink-0 rounded-sm"
+											/>
 											<span class="block min-w-0">
 												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{movieLabel}
@@ -910,10 +1120,10 @@
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
-								Top Shows ({wrapped.year})
+								Top Shows
 							</h2>
 							{#if topShowsHasViewers}
-								<span class="text-xs text-fg-muted">Balanced by viewers &amp; activity</span>
+								<span class="text-xs text-fg-muted">By viewers &amp; plays</span>
 							{/if}
 						</div>
 						{#if visibleTopShows.length === 0}
@@ -933,6 +1143,18 @@
 											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 												{String(idx + 1).padStart(2, '0')}
 											</span>
+											<ProxiedImage
+												src={show.thumbUrl}
+												serverId={show.serverId}
+												alt=""
+												fallbackLabel={show.title}
+												variant="poster"
+												aspect="poster"
+												width={28}
+												height={42}
+												sizes="28px"
+												class="h-[42px] w-7 shrink-0 rounded-sm"
+											/>
 											<span class="block min-w-0">
 												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{showLabel}
@@ -959,7 +1181,7 @@
 
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
-							Most Rewatched ({wrapped.year})
+							Most Rewatched
 						</h2>
 						{#if wrapped.mostRewatched.length === 0}
 							<EmptyState compact title="Nothing watched twice this year" />
@@ -967,7 +1189,7 @@
 							<div class="flex flex-col gap-2">
 								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
 									{@const rewatchTitle = item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-									{@const rewatchMeta = formatRewatchedMeta(item)}
+									{@const rewatchMeta = formatRewatchedMeta(item, { omitBadgeCount: true })}
 									{@const rewatchCount = rewatchBadgeCount(item)}
 									{@const rewatchServer = resolveServerLabel(item.serverId)}
 									<button
@@ -979,6 +1201,18 @@
 											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 												{String(idx + 1).padStart(2, '0')}
 											</span>
+											<ProxiedImage
+												src={item.thumbUrl}
+												serverId={item.serverId}
+												alt=""
+												fallbackLabel={item.title}
+												variant="poster"
+												aspect="poster"
+												width={28}
+												height={42}
+												sizes="28px"
+												class="h-[42px] w-7 shrink-0 rounded-sm"
+											/>
 											<span class="block min-w-0">
 												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{rewatchTitle}
@@ -1012,14 +1246,14 @@
 			{#if visibleTopTracks.length > 0}
 				<section
 					use:smoothResize
-					aria-label={`Most Played Music (${wrapped.year})`}
+					aria-label="Most Played Music"
 					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 				>
 					<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 						<div class="flex items-center gap-2">
 							<Music class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
-								Most Played Music ({wrapped.year})
+								Most Played Music
 							</h2>
 						</div>
 						{#if musicRecapSummary}
@@ -1031,9 +1265,14 @@
 					<div class="grid grid-cols-1 gap-2 md:grid-cols-2">
 						{#each visibleTopTracks as track, idx (`${track.serverId ?? ''}:${track.ratingKey}:${idx}`)}
 							{@const trackTitle = formatTopTrackTitle(track)}
-							{@const trackMeta = formatTopTrackMeta(track, analyticsMetric)}
+							{@const trackAlbum = track.album?.trim() || null}
+							{@const trackStats = formatTopTrackMeta(track, analyticsMetric, {
+								omitAlbum: true,
+								omitBadgeMetric: true
+							})}
 							{@const trackBadge = formatTopTrackBadge(track, analyticsMetric)}
 							{@const trackServer = resolveServerLabel(track.serverId)}
+							{@const spanFeaturedTrack = idx === 0 && visibleTopTracks.length % 2 === 1}
 							<button
 								type="button"
 								onclick={(e) =>
@@ -1049,18 +1288,41 @@
 										false,
 										e.currentTarget
 									)}
-								class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+								class={cn(
+									'group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+									spanFeaturedTrack && 'md:col-span-2'
+								)}
 							>
 								<span class="flex min-w-0 items-center gap-2.5">
 									<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 										{String(idx + 1).padStart(2, '0')}
 									</span>
+									<ProxiedImage
+										src={track.thumbUrl}
+										serverId={track.serverId}
+										alt=""
+										fallbackLabel={track.title}
+										variant="poster"
+										aspect="square"
+										width={32}
+										height={32}
+										sizes="32px"
+										class="h-8 w-8 shrink-0 rounded-sm"
+									/>
 									<span class="block min-w-0">
 										<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 											{trackTitle}
 										</span>
-										<span class="block truncate font-mono text-xs text-fg-muted tabular-nums">
-											{trackMeta}
+										<span class="flex min-w-0 items-baseline gap-1.5 text-xs text-fg-muted">
+											{#if trackAlbum}
+												<span class="truncate font-sans">{trackAlbum}</span>
+												{#if trackStats}
+													<span aria-hidden="true" class="shrink-0">·</span>
+												{/if}
+											{/if}
+											{#if trackStats}
+												<span class="shrink-0 font-mono tabular-nums">{trackStats}</span>
+											{/if}
 										</span>
 										{#if trackServer && track.serverId}
 											<span class="mt-1 block">
@@ -1081,6 +1343,36 @@
 					</div>
 				</section>
 			{/if}
+
+			<!-- Closing History bridge & recap copy footer -->
+			<footer
+				data-testid="wrapped-footer"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/80 px-4 py-3"
+			>
+				<a
+					href={yearHistoryHref}
+					class="inline-flex min-h-11 items-center gap-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+				>
+					{wrapped.totalPlays === 1
+						? `Explore 1 play from ${wrapped.year} in History`
+						: `Explore all ${wrapped.totalPlays.toLocaleString()} plays from ${wrapped.year} in History`}
+					<span aria-hidden="true">→</span>
+				</a>
+				<Button
+					variant="outline"
+					size="sm"
+					onclick={() => void handleCopyRecapSummary()}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					{#if copyState === 'copied'}
+						<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+						Copied
+					{:else}
+						<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+						Copy recap summary
+					{/if}
+				</Button>
+			</footer>
 		</div>
 	{/if}
 </div>

@@ -118,6 +118,9 @@
 
 	let loadingMore = $state(false);
 	let loadMoreError = $state<string | null>(null);
+	let extraItems = $state.raw<ZombieRequestItemResponse[]>([]);
+	let extraItemsKey = $state<string | null>(null);
+	let extraTotalCount = $state<number | null>(null);
 	let exportingCsv = $state(false);
 	let exportError = $state<string | null>(null);
 
@@ -135,7 +138,6 @@
 		return {
 			key: queryKeys.librariesZombieRequests(sid, days, currentScope, reqKey, mType, currentSort),
 			enabled: true,
-			cache: false,
 			keepPreviousData: true,
 			fallbackError: "Couldn't load zombie requests. Check your connection and try again.",
 			fetcher: (signal) =>
@@ -160,8 +162,25 @@
 	});
 
 	const report = $derived(zombieQuery.data);
-	const loading = $derived(zombieQuery.fetching);
+	const loading = $derived(zombieQuery.loading);
+	const refreshing = $derived(zombieQuery.refreshing);
+	const fetching = $derived(zombieQuery.fetching);
 	const error = $derived(zombieQuery.error);
+
+	const activeExtraItems = $derived(
+		extraItemsKey !== null && extraItemsKey === zombieQuery.dataKey ? extraItems : []
+	);
+	const displayedItems = $derived.by(() => {
+		const base = report?.items ?? [];
+		if (activeExtraItems.length === 0) return base;
+		const seen = new Set(base.map((item) => item.requestId));
+		return [...base, ...activeExtraItems.filter((item) => !seen.has(item.requestId))];
+	});
+	const totalZombieCount = $derived(
+		extraItemsKey !== null && extraItemsKey === zombieQuery.dataKey && extraTotalCount !== null
+			? extraTotalCount
+			: (report?.totalZombieCount ?? 0)
+	);
 
 	const selectedRequesterBreakdown = $derived(
 		selectedRequesterKey
@@ -215,7 +234,7 @@
 
 	const showServerColumn = $derived.by(() => {
 		if (serversStore.hasMultipleServers) return true;
-		const items = report?.items ?? [];
+		const items = displayedItems;
 		if (items.length <= 1) return false;
 		const ids = new Set<string>();
 		for (const item of items) {
@@ -248,6 +267,14 @@
 		loadingMore = false;
 		loadMoreError = null;
 		exportError = null;
+	});
+
+	$effect(() => {
+		if (extraItemsKey !== null && zombieQuery.dataKey !== extraItemsKey) {
+			extraItems = [];
+			extraItemsKey = null;
+			extraTotalCount = null;
+		}
 	});
 
 	function toggleSort(column: 'size' | 'age') {
@@ -299,8 +326,8 @@
 	}
 
 	async function loadMore() {
-		if (loading || loadingMore || !report) return;
-		if (report.items.length >= report.totalZombieCount) return;
+		if (fetching || loadingMore || !report) return;
+		if (displayedItems.length >= totalZombieCount) return;
 
 		const sid = serverId?.trim() || null;
 		const days = unwatchedDays;
@@ -316,7 +343,7 @@
 			mType,
 			currentSort
 		);
-		const offset = report.items.length;
+		const offset = displayedItems.length;
 
 		abortLoadMore();
 		const controller = new AbortController();
@@ -349,12 +376,13 @@
 			) {
 				return;
 			}
-			const existingIds = new Set(report.items.map((item) => item.requestId));
+			const existingIds = new Set(displayedItems.map((item) => item.requestId));
 			const appended = page.items.filter((item) => !existingIds.has(item.requestId));
-			zombieQuery.setData({
-				...page,
-				items: [...report.items, ...appended]
-			});
+			extraItemsKey = expectedKey;
+			if (appended.length > 0) {
+				extraItems = [...activeExtraItems, ...appended];
+			}
+			extraTotalCount = page.totalZombieCount;
 		} catch (e) {
 			if (loadMoreAbort !== controller || controller.signal.aborted) return;
 			loadMoreError = e instanceof MiruApiError ? e.detail : "Couldn't load more requests. Try again.";
@@ -367,7 +395,7 @@
 	}
 
 	async function exportCsv() {
-		if (!report || exportingCsv || loading || report.totalZombieCount === 0) return;
+		if (!report || exportingCsv || fetching || totalZombieCount === 0) return;
 
 		const sid = serverId?.trim() || undefined;
 		const days = unwatchedDays;
@@ -381,13 +409,13 @@
 		exportError = null;
 		try {
 			let allItems: ZombieRequestItemResponse[];
-			if (report.items.length >= report.totalZombieCount) {
-				allItems = [...report.items];
+			if (displayedItems.length >= totalZombieCount) {
+				allItems = [...displayedItems];
 			} else {
 				allItems = [];
 				const seenIds = new Set<number>();
 				let offset = 0;
-				let expectedTotal = report.totalZombieCount;
+				let expectedTotal = totalZombieCount;
 				while (allItems.length < expectedTotal && offset < 100_000) {
 					const batch = unwrap(
 						await api.GET('/api/v1/libraries/zombie-requests', {
@@ -540,8 +568,8 @@
 		<section
 			aria-label="Zombie requests summary"
 			class={cn(
-				'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
-				loading && 'opacity-65'
+				'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+				refreshing && 'opacity-65'
 			)}
 		>
 			<div class="grid grid-cols-2 sm:grid-cols-3">
@@ -563,7 +591,7 @@
 						{:else if selectedRequesterKey}
 							Filtered to selected requester
 						{:else}
-							Across <span class="font-mono tabular-nums">{report.totalZombieCount.toLocaleString()}</span> {report.totalZombieCount === 1 ? 'matching request' : 'matching requests'}
+							Across <span class="font-mono tabular-nums">{totalZombieCount.toLocaleString()}</span> {totalZombieCount === 1 ? 'matching request' : 'matching requests'}
 						{/if}
 					</p>
 				</div>
@@ -573,12 +601,12 @@
 						Flagged Requests
 					</span>
 					<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums sm:text-[1.625rem]">
-						{report.totalZombieCount.toLocaleString()}
+						{totalZombieCount.toLocaleString()}
 					</p>
 					<p class="mt-auto pt-0.5 text-xs text-fg-muted">
-						{scope === 'anyone' ? '0 plays by anyone' : '0 plays by requester'}
+						{report.scope === 'anyone' ? '0 plays by anyone' : '0 plays by requester'}
 						<span aria-hidden="true"> · </span>
-						available ≥ <span class="font-mono tabular-nums">{unwatchedDays}d</span>
+						available ≥ <span class="font-mono tabular-nums">{report.unwatchedDays}d</span>
 					</p>
 				</div>
 				<div class="col-span-2 flex flex-col gap-2 px-3.5 py-3 sm:col-span-1 sm:px-4 sm:py-3.5">
@@ -657,7 +685,7 @@
 						</div>
 					{:else if selectedRequesterKey}
 						<p class="text-xs text-fg-muted">
-							Filtered to <span class="font-heading font-semibold text-fg-primary">{selectedRequesterLabel ?? 'selected requester'}</span> — none of their requests have gone unwatched for at least <span class="font-mono tabular-nums">{unwatchedDays}</span> days.
+							Filtered to <span class="font-heading font-semibold text-fg-primary">{selectedRequesterLabel ?? 'selected requester'}</span> — none of their requests have gone unwatched for at least <span class="font-mono tabular-nums">{report.unwatchedDays}</span> days.
 						</p>
 					{/if}
 				</div>
@@ -682,7 +710,7 @@
 					variant="outline"
 					size="sm"
 					class="shrink-0 self-start"
-					disabled={exportingCsv || loading || report.totalZombieCount === 0}
+					disabled={exportingCsv || refreshing || totalZombieCount === 0}
 					onclick={() => void exportCsv()}
 				>
 					<Download class="h-3.5 w-3.5" aria-hidden="true" />
@@ -754,29 +782,32 @@
 				</div>
 			{/if}
 
-			{#if report.items.length === 0}
-				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loading && 'opacity-65')}>
+			{#if displayedItems.length === 0}
+				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none', refreshing && 'opacity-65')}>
 					<EmptyState
 						compact
 						title={selectedRequesterLabel
-							? `No unwatched requests for ${selectedRequesterLabel} past ${unwatchedDays} days`
+							? `No unwatched requests for ${selectedRequesterLabel} past ${report.unwatchedDays} days`
 							: hasActiveFilters
 								? 'No matching requests'
-								: `No unwatched requests past ${unwatchedDays} days`}
+								: `No unwatched requests past ${report.unwatchedDays} days`}
 						description={hasActiveFilters
 							? 'Try clearing the requester or media type filter, or lowering the age threshold.'
-							: scope === 'anyone'
-								? `Every Seerr request available for at least ${unwatchedDays} days has been watched at least once.`
-								: `Every matched requester has watched their requests available for at least ${unwatchedDays} days.`}
+							: report.scope === 'anyone'
+								? `Every Seerr request available for at least ${report.unwatchedDays} days has been watched at least once.`
+								: `Every matched requester has watched their requests available for at least ${report.unwatchedDays} days.`}
 						action={hasActiveFilters ? { label: 'Clear filters', onclick: clearFilters } : undefined}
 						class="py-10"
 					/>
 				</div>
 			{:else}
-				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loading && 'opacity-65')}>
+				<div
+					data-testid="zombie-results"
+					class={cn('flex flex-col gap-3.5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
+				>
 					<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
 						<span data-testid="zombie-showing-count">
-							Showing <span class="font-mono tabular-nums">{report.items.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{report.totalZombieCount.toLocaleString()}</span> {report.totalZombieCount === 1 ? 'request' : 'requests'}
+							Showing <span class="font-mono tabular-nums">{displayedItems.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{totalZombieCount.toLocaleString()}</span> {totalZombieCount === 1 ? 'request' : 'requests'}
 						</span>
 						{#if selectedRequesterBreakdown}
 							<span class="text-xs text-fg-secondary">
@@ -854,7 +885,7 @@
 										</tr>
 									</thead>
 									<tbody class="divide-y divide-border text-xs">
-										{#each report.items as item (item.requestId)}
+										{#each displayedItems as item (item.requestId)}
 											{@const server = resolveServerDisplay(item)}
 											{@const profileHref = requesterProfileHref(item)}
 											{@const quality = resolveQualityLabel(item)}
@@ -984,7 +1015,7 @@
 						</div>
 					{:else}
 						<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-							{#each report.items as item (item.requestId)}
+							{#each displayedItems as item (item.requestId)}
 								{@const server = resolveServerDisplay(item)}
 								{@const quality = resolveQualityLabel(item)}
 								{@const ageDays = safeDays(item.daysSinceAvailable)}
@@ -1086,10 +1117,10 @@
 						</div>
 					{/if}
 
-					{#if report.items.length < report.totalZombieCount}
+					{#if displayedItems.length < totalZombieCount}
 						<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
 							<span class="text-xs text-fg-muted">
-								Showing <span class="font-mono tabular-nums">{report.items.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{report.totalZombieCount.toLocaleString()}</span> {report.totalZombieCount === 1 ? 'request' : 'requests'}
+								Showing <span class="font-mono tabular-nums">{displayedItems.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{totalZombieCount.toLocaleString()}</span> {totalZombieCount === 1 ? 'request' : 'requests'}
 							</span>
 							<Button
 								variant="outline"

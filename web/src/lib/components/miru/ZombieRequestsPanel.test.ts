@@ -1,11 +1,25 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { ZombieRequestItemResponse, ZombieRequestsResponse } from '$api/types';
+import type { PrincipalResponse, ZombieRequestItemResponse, ZombieRequestsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import ZombieRequestsPanel from './ZombieRequestsPanel.svelte';
+
+function makeAdminPrincipal(): PrincipalResponse {
+	return {
+		accountId: 'acc-admin',
+		username: 'admin',
+		email: null,
+		role: 'ADMIN',
+		linkedMediaUserIds: [],
+		authSource: 'SESSION_COOKIE',
+		authProvider: 'LOCAL',
+		avatarUrl: null
+	};
+}
 
 function makeItem(overrides: Partial<ZombieRequestItemResponse> = {}): ZombieRequestItemResponse {
 	return {
@@ -109,10 +123,12 @@ describe('ZombieRequestsPanel', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		cleanup();
 		clearRouteCache();
 		serversStore.reset();
+		authStore.principal = null;
 	});
 
 	it('renders setup prompt linking to Admin Integrations when Seerr is not configured', async () => {
@@ -341,5 +357,180 @@ describe('ZombieRequestsPanel', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Dune: Part Two' }));
 		expect(openModalSpy).toHaveBeenCalledWith('rk-dune', { serverId: 'srv-plex' });
+	});
+
+	it('avoids dimming or disabling controls on fast filter switches and only dims after the 150ms refresh delay', async () => {
+		vi.useFakeTimers();
+		authStore.loading = false;
+		authStore.principal = makeAdminPrincipal();
+
+		let resolveMovies!: (value: unknown) => void;
+		let resolveTv!: (value: unknown) => void;
+
+		vi.spyOn(api, 'GET').mockImplementation(((
+			_url: string,
+			opts?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			const mediaType = opts?.params?.query?.mediaType as string | undefined;
+			if (mediaType === 'movie') {
+				return new Promise((resolve) => {
+					resolveMovies = resolve;
+				});
+			}
+			if (mediaType === 'tv') {
+				return new Promise((resolve) => {
+					resolveTv = resolve;
+				});
+			}
+			return Promise.resolve({
+				data: makeReport(),
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(ZombieRequestsPanel);
+		await vi.waitFor(() => {
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+
+		const summary = screen.getByRole('region', { name: 'Zombie requests summary' });
+		const results = screen.getByTestId('zombie-results');
+		const exportBtn = screen.getByRole('button', { name: /Export CSV/ }) as HTMLButtonElement;
+		const mediaGroup = screen.getByRole('radiogroup', { name: 'Media type filter' });
+
+		// Fast (<150ms) filter switch to Movies: never dims summary/table or disables Export CSV
+		await fireEvent.click(within(mediaGroup).getByRole('radio', { name: 'Movies' }));
+		await vi.advanceTimersByTimeAsync(80);
+		expect(summary.className).not.toContain('opacity-65');
+		expect(results.className).not.toContain('opacity-65');
+		expect(exportBtn.disabled).toBe(false);
+
+		resolveMovies({
+			data: makeReport({
+				totalZombieCount: 1,
+				totalReclaimableBytes: 45 * 1024 ** 3,
+				items: [makeItem()]
+			}),
+			response: new Response(null, { status: 200 })
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen.queryByText('Andor')).toBeNull();
+		expect(summary.className).not.toContain('opacity-65');
+		expect(results.className).not.toContain('opacity-65');
+		expect(exportBtn.disabled).toBe(false);
+
+		// Slow (>=150ms) filter switch to TV Shows: stays crisp until 150ms, then dims until resolved
+		await fireEvent.click(within(mediaGroup).getByRole('radio', { name: 'TV Shows' }));
+		await vi.advanceTimersByTimeAsync(149);
+		expect(summary.className).not.toContain('opacity-65');
+		expect(results.className).not.toContain('opacity-65');
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(summary.className).toContain('opacity-65');
+		expect(results.className).toContain('opacity-65');
+		expect(exportBtn.disabled).toBe(true);
+
+		resolveTv({
+			data: makeReport({
+				totalZombieCount: 1,
+				totalReclaimableBytes: 15 * 1024 ** 3,
+				items: [
+					makeItem({
+						requestId: 102,
+						mediaType: 'tv',
+						is4k: false,
+						title: 'Andor',
+						ratingKey: 'rk-andor',
+						fileSizeBytes: 15 * 1024 ** 3
+					})
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen.getByText('Andor')).toBeTruthy();
+		expect(summary.className).not.toContain('opacity-65');
+		expect(results.className).not.toContain('opacity-65');
+		expect(exportBtn.disabled).toBe(false);
+	});
+
+	it('hydrates previously viewed filters from routeCache immediately and keeps Load more separate from page-1 cache', async () => {
+		authStore.loading = false;
+		authStore.principal = makeAdminPrincipal();
+
+		let resolveRevalidateAll!: (value: unknown) => void;
+		let allPage1Calls = 0;
+
+		vi.spyOn(api, 'GET').mockImplementation(((
+			_url: string,
+			opts?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			const q = opts?.params?.query ?? {};
+			const mediaType = q.mediaType as string | undefined;
+			const offset = Number(q.offset ?? 0);
+			if (mediaType === 'movie') {
+				return Promise.resolve({
+					data: makeReport({
+						totalZombieCount: 1,
+						items: [makeItem()]
+					}),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (offset > 0) {
+				return Promise.resolve({
+					data: makeReport({
+						totalZombieCount: 3,
+						items: [
+							makeItem({
+								requestId: 103,
+								title: 'Arrival',
+								ratingKey: 'rk-arrival'
+							})
+						]
+					}),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			allPage1Calls += 1;
+			if (allPage1Calls === 1) {
+				return Promise.resolve({
+					data: makeReport({ totalZombieCount: 3 }),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return new Promise((resolve) => {
+				resolveRevalidateAll = resolve;
+			});
+		}) as never);
+
+		render(ZombieRequestsPanel);
+		await screen.findByText('Dune: Part Two');
+
+		// Load page 2 -> appends Arrival without polluting page-1 cache
+		await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+		expect(await screen.findByText('Arrival')).toBeTruthy();
+
+		// Switch to Movies
+		const mediaGroup = screen.getByRole('radiogroup', { name: 'Media type filter' });
+		await fireEvent.click(within(mediaGroup).getByRole('radio', { name: 'Movies' }));
+		await waitFor(() => {
+			expect(screen.queryByText('Andor')).toBeNull();
+			expect(screen.queryByText('Arrival')).toBeNull();
+		});
+
+		// Switch back to All -> synchronously hydrates cached page 1 (Dune + Andor, not page-2 Arrival) before network settles
+		await fireEvent.click(within(mediaGroup).getByRole('radio', { name: 'All' }));
+		expect(screen.getByText('Andor')).toBeTruthy();
+		expect(screen.queryByText('Arrival')).toBeNull();
+
+		resolveRevalidateAll({
+			data: makeReport({ totalZombieCount: 3 }),
+			response: new Response(null, { status: 200 })
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+			expect(screen.getByText('Andor')).toBeTruthy();
+		});
 	});
 });

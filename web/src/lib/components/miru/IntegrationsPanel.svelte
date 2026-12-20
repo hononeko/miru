@@ -21,7 +21,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { modalBanner } from '$lib/motion';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn, formatCount } from '$lib/utils';
 
 	interface Props {
@@ -294,6 +294,7 @@
 				})
 				.then(unwrap);
 			seerrQuery.setData(saved);
+			void invalidateMiruQueries('libraries:zombie-requests:', 'stats:request-funnel');
 			hydrateFromConfig(saved, true);
 			if (saved.enabled) {
 				badgePulses.trigger('seerr-status');
@@ -328,6 +329,7 @@
 				throw new MiruApiError(res.response.status, problem);
 			}
 			const refreshed = await seerrQuery.refetch();
+			void invalidateMiruQueries('libraries:zombie-requests:', 'stats:request-funnel');
 			if (refreshed) {
 				hydrateFromConfig(refreshed, true);
 			} else {

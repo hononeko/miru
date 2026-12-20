@@ -413,4 +413,27 @@ describe('WrappedSection', () => {
 		expect(status.getAttribute('aria-busy')).toBe('true');
 		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
 	});
+
+	it('displays an explicit All servers tag and scope note when the parent page is filtered by server', async () => {
+		const wrapped = makeWrapped();
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays',
+			serverFilterActive: true,
+			filteredServerName: 'Studio Jellyfin'
+		});
+
+		const tag = screen.getByText('All servers').closest('[data-badge="tag"]');
+		expect(tag).toBeTruthy();
+		expect(
+			screen.getByText('Combined across all servers for 2026 (not filtered to Studio Jellyfin)')
+		).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.getByText(/Combined across all servers — annual playback summary/)).toBeTruthy();
+	});
 });

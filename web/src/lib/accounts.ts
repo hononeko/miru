@@ -104,3 +104,28 @@ export function suggestUsernameFromMediaUser(raw: string): string {
 		.replace(/^[._-]+|[._-]+$/g, '');
 	return cleaned.length >= 3 ? cleaned.slice(0, 64) : '';
 }
+
+const PENDING_USERS_NOTICE_KEY = 'miru.users.pendingNotice';
+
+/** Persists a one-shot status notice when redirecting back to `/users` (e.g. after deleting the active profile). */
+export function setPendingUsersNotice(notice: string): void {
+	const trimmed = notice.trim();
+	if (!trimmed || typeof sessionStorage === 'undefined') return;
+	try {
+		sessionStorage.setItem(PENDING_USERS_NOTICE_KEY, trimmed);
+	} catch {
+		// Ignore storage unavailability
+	}
+}
+
+/** Reads and clears any pending one-shot notice for `/users`. */
+export function consumePendingUsersNotice(): string | null {
+	if (typeof sessionStorage === 'undefined') return null;
+	try {
+		const raw = sessionStorage.getItem(PENDING_USERS_NOTICE_KEY);
+		sessionStorage.removeItem(PENDING_USERS_NOTICE_KEY);
+		return raw?.trim() || null;
+	} catch {
+		return null;
+	}
+}

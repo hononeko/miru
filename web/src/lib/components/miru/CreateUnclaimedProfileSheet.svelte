@@ -304,10 +304,10 @@
 
 							<div class="flex flex-col gap-2.5">
 								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Unlinked Media-Server Users
+									Available Media-Server Users
 								</span>
 								<p class="text-xs text-fg-muted">
-									Pick one or more unlinked media-server users (at most one per server). Selecting another user on the same server replaces your previous pick.
+									Pick one or more media-server users not yet linked to a Miru account or unclaimed profile (at most one per server). Selecting another user on the same server replaces your previous pick.
 								</p>
 
 								<MediaUserPicker
@@ -315,8 +315,8 @@
 									selectedIds={selectedMediaUserIds}
 									ontoggle={toggleMediaUser}
 									emptyMessage="All synced media-server users are already linked to an account or unclaimed profile."
-									searchPlaceholder="Filter unlinked media-server users…"
-									searchLabel="Filter unlinked media-server users"
+									searchPlaceholder="Filter available media-server users…"
+									searchLabel="Filter available media-server users"
 								/>
 							</div>
 						</div>

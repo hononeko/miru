@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Dialog } from 'bits-ui';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Search from '@lucide/svelte/icons/search';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
@@ -171,7 +172,7 @@
 												class="min-h-10 w-full sm:min-h-8"
 											>
 												<UserPlus class="h-3.5 w-3.5" />
-												Create Local Account for {viewerName}
+												Create Local Account
 											</Button>
 										</div>
 									{/if}
@@ -197,7 +198,7 @@
 												class="min-h-10 w-full sm:min-h-8"
 											>
 												<Users class="h-3.5 w-3.5" />
-												Create Unclaimed Profile for {viewerName}
+												Create Unclaimed Profile
 											</Button>
 										</div>
 									{/if}
@@ -284,10 +285,15 @@
 															{:else}
 																@{acc.username}{acc.email ? ` · ${acc.email}` : ''}
 															{/if}
-															{#if replacesOnServer}
-																{' · '}replaces {mediaUser.serverName || 'server'} link
-															{/if}
 														</p>
+														{#if replacesOnServer}
+															<div class="mt-1">
+																<Tag tone="warning" class="whitespace-normal leading-snug">
+																	<AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />
+																	Replaces {mediaUser.serverName || 'server'} link
+																</Tag>
+															</div>
+														{/if}
 													</div>
 												</div>
 												<div class="flex shrink-0 items-center gap-1.5">

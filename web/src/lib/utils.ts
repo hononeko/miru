@@ -1066,13 +1066,16 @@ export interface ActiveStreamHeaderBadge {
 	label: string;
 	tone: 'success' | 'warning' | 'neutral';
 	pulse: boolean;
+	stale?: boolean;
 }
 
 /** Formats the user profile header stream status pill (state-aware, never bare "WATCHING <title>"). */
 export function formatActiveStreamBadge(
 	stream: Pick<ActiveStreamDto, 'state' | 'serverName' | 'media'>,
-	includeServer = false
+	includeServer = false,
+	options: { live?: boolean } = {}
 ): ActiveStreamHeaderBadge {
+	const live = options.live ?? true;
 	const stateNorm = (stream.state ?? '').trim().toLowerCase();
 	let stateLabel: string;
 	let tone: ActiveStreamHeaderBadge['tone'];
@@ -1108,7 +1111,58 @@ export function formatActiveStreamBadge(
 	if (includeServer && stream.serverName?.trim()) {
 		parts.push(stream.serverName.trim());
 	}
+	if (!live) {
+		parts.push('Stale');
+		return { label: parts.join(' · '), tone: 'neutral', pulse: false, stale: true };
+	}
 	return { label: parts.join(' · '), tone, pulse };
+}
+
+/** Summarizes a user's active streams into a card-level status badge respecting SSE liveness and server staleness. */
+export function summarizeUserStreamsBadge(
+	streams: ReadonlyArray<Pick<ActiveStreamDto, 'state' | 'serverId'>>,
+	options: {
+		live: boolean;
+		staleServerIds?: ReadonlySet<string>;
+		allServersStale?: boolean;
+		fallbackCount?: number;
+	}
+): ActiveStreamHeaderBadge | null {
+	if (streams.length > 0) {
+		const hasFreshStream =
+			options.live &&
+			!options.allServersStale &&
+			streams.some((s) => !options.staleServerIds?.has(s.serverId));
+		const hasBuffering = streams.some((s) => (s.state ?? '').trim().toLowerCase() === 'buffering');
+		const hasPlaying = streams.some((s) => {
+			const norm = (s.state ?? '').trim().toLowerCase();
+			return norm !== 'paused' && norm !== 'buffering';
+		});
+		const stateLabel = hasBuffering ? 'Buffering' : hasPlaying ? 'Playing' : 'Paused';
+		const baseLabel = streams.length > 1 ? `${stateLabel} · ${streams.length}` : stateLabel;
+		if (!hasFreshStream) {
+			return { label: `${baseLabel} · Stale`, tone: 'neutral', pulse: false, stale: true };
+		}
+		if (hasBuffering) {
+			return { label: baseLabel, tone: 'warning', pulse: true, stale: false };
+		}
+		if (hasPlaying) {
+			return { label: baseLabel, tone: 'success', pulse: true, stale: false };
+		}
+		return { label: baseLabel, tone: 'neutral', pulse: false, stale: false };
+	}
+
+	if (!options.live && (options.fallbackCount ?? 0) > 0) {
+		const count = options.fallbackCount!;
+		return {
+			label: count > 1 ? `Active · ${count} · Stale` : 'Active · Stale',
+			tone: 'neutral',
+			pulse: false,
+			stale: true
+		};
+	}
+
+	return null;
 }
 
 function isoDateToUtcEpochDay(isoDate: string): number | null {

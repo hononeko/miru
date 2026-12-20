@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Info from '@lucide/svelte/icons/info';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Search from '@lucide/svelte/icons/search';
@@ -10,6 +12,7 @@
 	import { api, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
+		ActiveStreamDto,
 		LinkedUserProfileDto,
 		UserSummaryDto
 	} from '$api/types';
@@ -28,7 +31,12 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
-	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
+	import {
+		accountLabel,
+		consumePendingUsersNotice,
+		isNoAuthAccount,
+		isUnclaimedAccount
+	} from '$lib/accounts';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -38,10 +46,21 @@
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { streamsStore } from '$stores/streams.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
-	import { cn, formatCount, formatDurationSec } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, summarizeUserStreamsBadge } from '$lib/utils';
 
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
+	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
+
+	interface ActionNotice {
+		tone: 'success' | 'warning';
+		message: string;
+		finishLinking?: {
+			account: AccountResponse;
+			mediaUserId: string | null;
+		};
+	}
 
 	interface AccountsCacheSnapshot {
 		accounts: AccountResponse[];
@@ -51,7 +70,7 @@
 
 	let selectedServerId = $state<string | null>(null);
 	let accessFilter = $state<AccessFilter>('all');
-	let actionNotice = $state<string | null>(null);
+	let actionNotice = $state<ActionNotice | null>(null);
 	let query = $state('');
 
 	// Account management sheets
@@ -65,6 +84,7 @@
 	let manageMounted = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
+	let manageInitialTab = $state<ManageTab>('profile');
 	let linkSheetOpen = $state(false);
 	let linkSheetMounted = $state(false);
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
@@ -90,22 +110,18 @@
 		key: queryKeys.usersAccountsMeta(),
 		enabled: authStore.isAdmin,
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fallbackError: 'Failed to load account metadata',
 		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
 			const [accRes, unmergedRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts', { signal }),
 				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } }, signal })
 			]);
-			const prev = accountsMetaQuery.data;
+			const accData = unwrap(accRes);
+			const unmergedData = unwrap(unmergedRes);
 			return {
-				accounts: Array.isArray(accRes?.data?.accounts)
-					? accRes.data.accounts
-					: (prev?.accounts ?? []),
-				emailLinkingEnabled: Array.isArray(accRes?.data?.accounts)
-					? (accRes.data.emailLinkingEnabled ?? false)
-					: (prev?.emailLinkingEnabled ?? false),
-				unmergedMediaUsers: Array.isArray(unmergedRes?.data?.users)
-					? unmergedRes.data.users
-					: (prev?.unmergedMediaUsers ?? [])
+				accounts: Array.isArray(accData.accounts) ? accData.accounts : [],
+				emailLinkingEnabled: accData.emailLinkingEnabled ?? false,
+				unmergedMediaUsers: Array.isArray(unmergedData.users) ? unmergedData.users : []
 			};
 		}
 	}));
@@ -114,6 +130,8 @@
 	const accounts = $derived(accountsMetaQuery.data?.accounts ?? []);
 	const emailLinkingEnabled = $derived(accountsMetaQuery.data?.emailLinkingEnabled ?? false);
 	const unmergedMediaUsers = $derived(accountsMetaQuery.data?.unmergedMediaUsers ?? []);
+	const accountsMetaReady = $derived(accountsMetaQuery.hasLoaded && !accountsMetaQuery.error);
+	const accountsMetaError = $derived(accountsMetaQuery.error);
 	const loading = $derived(usersQuery.loading);
 	const hasLoaded = $derived(usersQuery.hasLoaded);
 	const refreshing = $derived(usersQuery.refreshing);
@@ -128,6 +146,7 @@
 	const accountsEnabled = true;
 	const realAccountsCount = $derived(accounts.filter((a) => !isUnclaimedAccount(a)).length);
 	const hasUnlinkedMediaUsers = $derived.by(() => {
+		if (!accountsMetaReady) return false;
 		const claimed = new Set<string>();
 		for (const acc of accounts) {
 			for (const id of acc.linkedMediaUserIds) claimed.add(id);
@@ -138,6 +157,11 @@
 	onMount(() => {
 		if (!authStore.loading && !authStore.isAdmin) {
 			void goto('/');
+			return;
+		}
+		const pending = consumePendingUsersNotice();
+		if (pending) {
+			actionNotice = { tone: 'success', message: pending };
 		}
 	});
 
@@ -197,11 +221,11 @@
 	const accessFilterOptions = $derived.by<ReadonlyArray<SegmentOption<AccessFilter>>>(() => {
 		const opts: SegmentOption<AccessFilter>[] = [
 			{ value: 'all', label: 'All' },
-			{ value: 'accounts', label: 'Accounts' },
-			{ value: 'media-only', label: 'Media Only' }
+			{ value: 'accounts', label: 'With Login' },
+			{ value: 'media-only', label: 'No Login' }
 		];
 		if (unlinkedAccounts.length > 0) {
-			opts.push({ value: 'unlinked', label: `Unlinked (${unlinkedAccounts.length})` });
+			opts.push({ value: 'unlinked', label: `Needs Link (${unlinkedAccounts.length})` });
 		}
 		return opts;
 	});
@@ -269,7 +293,49 @@
 		return entries;
 	});
 
-	const streamingCount = $derived(users.filter((u) => u.isStreaming).length);
+	const staleServerIds = $derived.by(() => {
+		const ids = new Set<string>();
+		for (const srv of serversStore.servers) {
+			if (!srv.reachable) ids.add(srv.id);
+		}
+		return ids;
+	});
+
+	const liveStreamsForServer = $derived.by(() => {
+		if (!selectedServerId) return streamsStore.streams;
+		return streamsStore.streams.filter((s) => s.serverId === selectedServerId);
+	});
+
+	function getUserActiveStreams(
+		user: UserSummaryDto,
+		profiles: LinkedUserProfileDto[]
+	): ActiveStreamDto[] {
+		const ids = new Set<string>([user.id]);
+		if (user.accountId) ids.add(user.accountId);
+		for (const p of profiles) ids.add(p.userId);
+		return liveStreamsForServer.filter((s) => ids.has(s.user.id));
+	}
+
+	function getUserStreamBadge(user: UserSummaryDto, profiles: LinkedUserProfileDto[]) {
+		const matched = getUserActiveStreams(user, profiles);
+		return summarizeUserStreamsBadge(matched, {
+			live: streamsStore.isLive,
+			staleServerIds,
+			allServersStale: serversStore.stale,
+			fallbackCount: user.isStreaming ? user.activeStreamCount : 0
+		});
+	}
+
+	const streamingCount = $derived.by(() => {
+		if (streamsStore.isLive) {
+			let count = 0;
+			for (const u of users) {
+				if (getUserActiveStreams(u, getLinkedProfiles(u)).length > 0) count += 1;
+			}
+			return count;
+		}
+		return users.filter((u) => u.isStreaming).length;
+	});
 	const totalPlays = $derived(users.reduce((sum, u) => sum + u.totalPlays, 0));
 	const totalPeopleCount = $derived(users.length + (selectedServerId ? 0 : unlinkedAccounts.length));
 
@@ -295,9 +361,14 @@
 		createUnclaimedOpen = true;
 	}
 
-	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
+	function openManageAccount(
+		acc: AccountResponse,
+		preselectMediaUserId: string | null = null,
+		initialTab: ManageTab = 'profile'
+	) {
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
+		manageInitialTab = initialTab;
 		manageMounted = true;
 		manageOpen = true;
 	}
@@ -308,15 +379,53 @@
 		linkSheetOpen = true;
 	}
 
-	async function handleAccountCreated(created: AccountResponse, linkedLabel?: string) {
-		actionNotice = linkedLabel
-			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
-			: `Created account '${created.username}'.`;
+	async function handleAccountCreated(
+		created: AccountResponse,
+		linkedLabel?: string,
+		linkError?: string
+	) {
+		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) => {
+			if (!prev) return null;
+			const exists = prev.accounts.some((a) => a.id === created.id);
+			return {
+				...prev,
+				accounts: exists
+					? prev.accounts.map((a) => (a.id === created.id ? created : a))
+					: [...prev.accounts, created]
+			};
+		});
+		const pendingMediaUser = createInitialMediaUser;
+		if (linkError) {
+			const targetName = pendingMediaUser
+				? pendingMediaUser.displayName || pendingMediaUser.username
+				: 'the media-server user';
+			const pendingMediaUserId = pendingMediaUser
+				? (pendingMediaUser.linkedProfiles?.[0]?.userId ?? pendingMediaUser.id)
+				: null;
+			actionNotice = {
+				tone: 'warning',
+				message: `Created account '${created.username}', but linking to ${targetName} failed: ${linkError}`,
+				finishLinking: {
+					account: created,
+					mediaUserId: pendingMediaUserId
+				}
+			};
+		} else {
+			actionNotice = {
+				tone: 'success',
+				message: linkedLabel
+					? `Created account '${created.username}' and linked it to ${linkedLabel}.`
+					: `Created account '${created.username}'.`
+			};
+		}
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleUnclaimedCreated(created: AccountResponse) {
-		actionNotice = `Created unclaimed profile '${accountLabel(created)}'.`;
+		actionNotice = {
+			tone: 'success',
+			message: `Created unclaimed profile '${accountLabel(created)}'.`
+		};
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
@@ -332,12 +441,12 @@
 		if (manageAccount?.id === updated.id) {
 			manageAccount = updated;
 		}
-		actionNotice = notice;
+		actionNotice = { tone: 'success', message: notice };
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleAccountDeleted(_deleted: AccountResponse, notice: string) {
-		actionNotice = notice;
+		actionNotice = { tone: 'success', message: notice };
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 </script>
@@ -386,19 +495,70 @@
 		</PageHeader>
 
 		{#if actionNotice}
+			{@const notice = actionNotice}
 			<div
-				role="status"
-				class="animate-fade-in flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-4 py-2.5 text-xs text-success"
+				role={notice.tone === 'warning' ? 'alert' : 'status'}
+				class={cn(
+					'animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs',
+					notice.tone === 'warning'
+						? 'border-warning/40 bg-warning-soft text-warning'
+						: 'border-success/40 bg-success-soft text-success'
+				)}
 			>
-				<span>{actionNotice}</span>
-				<button
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					{#if notice.tone === 'warning'}
+						<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					{/if}
+					<span class="min-w-0 text-pretty">{notice.message}</span>
+				</div>
+				<div class="flex shrink-0 items-center gap-2">
+					{#if notice.finishLinking}
+						{@const finish = notice.finishLinking}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
+						>
+							Finish linking
+						</Button>
+					{/if}
+					<button
+						type="button"
+						onclick={() => (actionNotice = null)}
+						aria-label="Dismiss notice"
+						class={cn(
+							'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							notice.tone === 'warning'
+								? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
+								: 'text-success/80 hover:bg-success/15 hover:text-success'
+						)}
+					>
+						<X class="h-3.5 w-3.5" />
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if accountsMetaError}
+			<div
+				role="alert"
+				class="animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-4 py-2.5 text-xs text-warning"
+			>
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">
+						Could not load account links ({accountsMetaError}). Manage and Connect actions are paused until account metadata loads.
+					</span>
+				</div>
+				<Button
 					type="button"
-					onclick={() => (actionNotice = null)}
-					aria-label="Dismiss notice"
-					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors motion-reduce:transition-none hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					variant="outline"
+					size="sm"
+					onclick={() => void accountsMetaQuery.refetch()}
 				>
-					<X class="h-3.5 w-3.5" />
-				</button>
+					Retry
+				</Button>
 			</div>
 		{/if}
 
@@ -406,6 +566,9 @@
 			{selectedServerId}
 			onchange={(serverId) => {
 				selectedServerId = serverId;
+				if (serverId && accessFilter === 'unlinked') {
+					accessFilter = 'all';
+				}
 			}}
 		/>
 
@@ -449,11 +612,25 @@
 				<SegmentedControl
 					options={accessFilterOptions}
 					value={accessFilter}
-					onchange={(next) => (accessFilter = next)}
+					onchange={(next) => {
+						accessFilter = next;
+						if (next === 'unlinked' && selectedServerId) {
+							selectedServerId = null;
+						}
+					}}
 					label="Filter by account status"
 				/>
 			{/if}
 		</div>
+
+		{#if accessFilter === 'unlinked'}
+			<p class="flex items-center gap-2 text-xs text-fg-secondary">
+				<Info class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+				<span>
+					Showing Miru accounts that don’t have a linked media-server profile yet (applies across all servers).
+				</span>
+			</p>
+		{/if}
 
 		{#if error}
 			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
@@ -528,6 +705,8 @@
 						{@const unclaimed = isUnclaimedAccount(account)}
 						{@const profiles = getLinkedProfiles(user)}
 						{@const displayName = user.displayName || user.username}
+						{@const streamBadge = getUserStreamBadge(user, profiles)}
+						{@const isLiveStreaming = streamBadge !== null && !streamBadge.stale}
 						{@const showServerBadges =
 							serversStore.hasMultipleServers ||
 							profiles.length > 1 ||
@@ -536,7 +715,7 @@
 							data-testid="user-card"
 							class={cn(
 								'group relative miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs transition-[border-color,box-shadow,transform,translate,scale] has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus-ring hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
-								user.isStreaming ? 'border-border-strong' : 'border-border'
+								isLiveStreaming && streamBadge.tone !== 'neutral' ? 'border-border-strong' : 'border-border'
 							)}
 						>
 							<div class="flex items-start justify-between gap-3">
@@ -560,18 +739,24 @@
 											</a>
 										</h2>
 										<p class="truncate text-xs text-fg-muted">
-											{#if account && !unclaimed && !isNoAuthAccount(account)}@{account.username}{:else if (unclaimed || isNoAuthAccount(account)) && profiles.length > 1}{profiles.length} linked servers{:else}@{user.username}{/if} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
+											{#if account && !unclaimed && !isNoAuthAccount(account)}@{account.username}{:else if (unclaimed || isNoAuthAccount(account)) && profiles.length > 1}{profiles.length} linked servers{:else}@{user.username}{/if} · {#if isLiveStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
 										</p>
 									</div>
 								</div>
 
-								{#if (accountsEnabled && account && !unclaimed && account.disabled) || user.isStreaming}
+								{#if (accountsEnabled && account && !unclaimed && account.disabled) || streamBadge}
 									<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
 										{#if accountsEnabled && account && !unclaimed && account.disabled}
 											<StatusBadge tone="danger">Disabled</StatusBadge>
 										{/if}
-										{#if user.isStreaming}
-											<StatusBadge tone="success" pulse>Live · {user.activeStreamCount}</StatusBadge>
+										{#if streamBadge}
+											<StatusBadge
+												tone={streamBadge.tone}
+												pulse={streamBadge.pulse}
+												title={streamBadge.stale ? 'Live updates unavailable — status may be stale' : undefined}
+											>
+												{streamBadge.label}
+											</StatusBadge>
 										{/if}
 									</div>
 								{/if}
@@ -617,7 +802,7 @@
 								</div>
 
 								<div class="relative z-10 flex shrink-0 items-center gap-1.5">
-									{#if account && (accountsEnabled || unclaimed)}
+									{#if accountsMetaReady && account && (accountsEnabled || unclaimed)}
 										<Button
 											type="button"
 											variant="outline"
@@ -628,7 +813,7 @@
 											<SlidersHorizontal class="h-3.5 w-3.5" />
 											Manage
 										</Button>
-									{:else if !account && (authStore.localEnabled || accounts.length > 0 || unmergedMediaUsers.length > 0)}
+									{:else if accountsMetaReady && !account && !user.accountId && (authStore.localEnabled || accounts.length > 0 || unmergedMediaUsers.length > 0)}
 										<Button
 											type="button"
 											variant="ghost"
@@ -765,6 +950,7 @@
 			mediaUsers={unmergedMediaUsers}
 			{emailLinkingEnabled}
 			preselectMediaUserId={managePreselectMediaUserId}
+			initialTab={manageInitialTab}
 			onupdated={handleAccountUpdated}
 			ondeleted={handleAccountDeleted}
 		/>

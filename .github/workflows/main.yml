@@ -640,6 +640,8 @@ jobs:
           # and Bun caches are left to their own lifecycle.
           rules=(
             "gradle-build-cache-:2"
+            "gradle-unit-core-analytics-api-:2"
+            "gradle-unit-persistence-:2"
             "gradle-detekt-detektMain-:2"
             "gradle-detekt-detektTest-:2"
             "gradle-integration-:2"

@@ -220,6 +220,7 @@ data class ApiKeyRecord(
 data class UserPreferencesRecord(
     val accountId: String,
     val theme: String = "system",
+    val palette: String = "hononeko",
     val timeFormat: String = "24h",
     val dateFormat: String = "iso",
     val defaultStatsRange: String = "30d",

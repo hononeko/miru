@@ -18,6 +18,7 @@ export type PrincipalResponse = Schemas['PrincipalResponse'];
 export type UpdateProfileRequest = Schemas['UpdateProfileRequest'];
 export type ChangePasswordRequest = Schemas['ChangePasswordRequest'];
 export type UserPreferencesResponse = Schemas['UserPreferencesResponse'];
+export type PalettePreference = UserPreferencesResponse['palette'];
 export type UpdateUserPreferencesRequest = Schemas['UpdateUserPreferencesRequest'];
 export type AccountResponse = Schemas['AccountResponse'];
 export type AccountListResponse = Schemas['AccountListResponse'];

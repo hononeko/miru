@@ -873,6 +873,7 @@ class ExposedUserPreferencesRepository(
             UserPreferencesTable.upsert(UserPreferencesTable.accountId) {
                 it[accountId] = preferences.accountId
                 it[theme] = preferences.theme
+                it[palette] = preferences.palette
                 it[timeFormat] = preferences.timeFormat
                 it[dateFormat] = preferences.dateFormat
                 it[defaultStatsRange] = preferences.defaultStatsRange
@@ -981,6 +982,7 @@ private fun ResultRow.toUserPreferencesRecord(): UserPreferencesRecord =
     UserPreferencesRecord(
         accountId = this[UserPreferencesTable.accountId],
         theme = this[UserPreferencesTable.theme],
+        palette = this[UserPreferencesTable.palette],
         timeFormat = this[UserPreferencesTable.timeFormat],
         dateFormat = this[UserPreferencesTable.dateFormat],
         defaultStatsRange = this[UserPreferencesTable.defaultStatsRange],

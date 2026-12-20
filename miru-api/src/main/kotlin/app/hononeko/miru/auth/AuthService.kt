@@ -2048,6 +2048,7 @@ class AuthService(
                         UserPreferencesRecord(
                             accountId = account.id,
                             theme = validated.theme,
+                            palette = validated.palette,
                             timeFormat = validated.timeFormat,
                             dateFormat = validated.dateFormat,
                             defaultStatsRange = validated.defaultStatsRange,
@@ -2404,6 +2405,7 @@ class AuthService(
     ): Either<MiruError.ValidationError, UserPreferencesResponse> =
         either {
             val theme = request.theme?.trim() ?: current.theme
+            val palette = request.palette?.trim() ?: current.palette
             val timeFormat = request.timeFormat?.trim() ?: current.timeFormat
             val dateFormat = request.dateFormat?.trim() ?: current.dateFormat
             val defaultStatsRange = request.defaultStatsRange?.trim() ?: current.defaultStatsRange
@@ -2413,6 +2415,9 @@ class AuthService(
 
             if (theme !in ALLOWED_THEMES) {
                 errors["theme"] = "must be one of: ${ALLOWED_THEMES.joinToString(", ")}"
+            }
+            if (palette !in ALLOWED_PALETTES) {
+                errors["palette"] = "must be one of: ${ALLOWED_PALETTES.joinToString(", ")}"
             }
             if (timeFormat !in ALLOWED_TIME_FORMATS) {
                 errors["timeFormat"] = "must be one of: ${ALLOWED_TIME_FORMATS.joinToString(", ")}"
@@ -2458,6 +2463,7 @@ class AuthService(
 
             UserPreferencesResponse(
                 theme = theme,
+                palette = palette,
                 timeFormat = timeFormat,
                 dateFormat = dateFormat,
                 defaultStatsRange = defaultStatsRange,
@@ -2473,6 +2479,7 @@ class AuthService(
     private fun defaultPreferencesResponse(): UserPreferencesResponse =
         UserPreferencesResponse(
             theme = DEFAULT_THEME,
+            palette = DEFAULT_PALETTE,
             timeFormat = DEFAULT_TIME_FORMAT,
             dateFormat = DEFAULT_DATE_FORMAT,
             defaultStatsRange = DEFAULT_STATS_RANGE,
@@ -2553,6 +2560,7 @@ class AuthService(
         const val DEFAULT_PRINCIPAL_CACHE_TTL_MS = 15_000L
         const val DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES = 1_024
         const val DEFAULT_THEME = "system"
+        const val DEFAULT_PALETTE = "hononeko"
         const val DEFAULT_TIME_FORMAT = "24h"
         const val DEFAULT_DATE_FORMAT = "iso"
         const val DEFAULT_STATS_RANGE = "30d"
@@ -2562,6 +2570,8 @@ class AuthService(
         const val DEFAULT_SMOOTH_LIVE_PROGRESS = true
         const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
         val ALLOWED_THEMES = listOf("system", "dark", "light")
+        val ALLOWED_PALETTES =
+            listOf("hononeko", "monochrome", "oled-cobalt", "catppuccin", "nord", "gruvbox", "rose-pine")
         val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
         val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")
         val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")

@@ -6171,6 +6171,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
                 UserPreferencesRecord(
                     accountId = "acc-pref-1",
                     theme = "dark",
+                    palette = "oled-cobalt",
                     timeFormat = "12h",
                     dateFormat = "mdy",
                     defaultStatsRange = "7d",
@@ -6188,6 +6189,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
             val updated =
                 initial.copy(
                     theme = "light",
+                    palette = "catppuccin",
                     timeFormat = "24h",
                     dateFormat = "dmy",
                     defaultStatsRange = "all",

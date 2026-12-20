@@ -2470,6 +2470,12 @@ export interface components {
         UserPreferencesResponse: {
             /** @enum {string} */
             theme: "system" | "dark" | "light";
+            /**
+             * @description Selected color palette preset (orthogonal to light/dark/system theme mode).
+             * @default hononeko
+             * @enum {string}
+             */
+            palette: "hononeko" | "monochrome" | "oled-cobalt" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
             /** @enum {string} */
             timeFormat: "24h" | "12h";
             /** @enum {string} */
@@ -2502,6 +2508,11 @@ export interface components {
         UpdateUserPreferencesRequest: {
             /** @enum {string} */
             theme?: "system" | "dark" | "light";
+            /**
+             * @description Selected color palette preset. Omit to keep the existing value.
+             * @enum {string}
+             */
+            palette?: "hononeko" | "monochrome" | "oled-cobalt" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
             /** @enum {string} */
             timeFormat?: "24h" | "12h";
             /** @enum {string} */

@@ -39,23 +39,24 @@ describe('PlayRow', () => {
 		expect(row.textContent).toContain('Direct Stream');
 		expect(row.textContent).toContain('97%');
 		expect(row.querySelector('time')?.getAttribute('datetime')).toBe(new Date(play.stoppedAtMs).toISOString());
-		expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Details/ })).toBeNull();
 	});
 
 	it('leaves out the user where every play is theirs, and sits as a row inside a card', () => {
 		render(PlayRow, { props: { play, showUser: false, inset: true } });
 
 		const row = screen.getByTestId('play-row');
+		expect(row.tagName).toBe('DIV');
 		expect(row.textContent).not.toContain('Alex');
 		expect(row.className).toContain('bg-elevated');
 		expect(row.className).not.toContain('border-border');
 	});
 
-	it('offers the play’s details when it can open them', async () => {
+	it('offers the play’s details with a concise title-scoped label when it can open them', async () => {
 		const onopen = vi.fn();
 		render(PlayRow, { props: { play, onopen } });
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Severance' }));
 		expect(onopen).toHaveBeenCalledOnce();
 	});
 
@@ -90,21 +91,28 @@ describe('PlayRow', () => {
 			showPoster: true
 		});
 		expect(container.querySelector('img')).toBeNull();
-		expect(screen.getByLabelText('Severance')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'View media details for Severance' }).textContent).toContain('Severance');
 		vi.restoreAllMocks();
 	});
 
-	it('renders the entire card as a single clickable button when clickableCard is true without onopen', async () => {
+	it('always renders an accessible article with concise title and poster triggers instead of a whole-card button', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const onopen = vi.fn();
 		render(PlayRow, {
-			props: { play: { ...play, thumbUrl: '/api/v1/media/201/thumb' }, showPoster: true, clickableCard: true }
+			props: {
+				play: { ...play, thumbUrl: '/api/v1/media/201/thumb' },
+				showPoster: true,
+				clickableCard: true,
+				onopen
+			}
 		});
 
 		const row = screen.getByTestId('play-row');
-		expect(row.tagName).toBe('BUTTON');
-		expect(row.querySelectorAll('button')).toHaveLength(0);
-		await fireEvent.click(row);
+		expect(row.tagName).toBe('DIV');
+		await fireEvent.click(screen.getByRole('button', { name: 'Severance' }));
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Severance' }));
+		expect(onopen).toHaveBeenCalledOnce();
 		vi.restoreAllMocks();
 	});
 

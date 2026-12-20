@@ -284,7 +284,7 @@ describe('AppShell media server status', () => {
 		try {
 			vi.setSystemTime(new Date(2026, 6, 15)); // Off-season: right header group holds only server status popover
 			streamsStore.status = 'connected';
-			setServers([plex, jellyfin]);
+			setServers([plex, { ...jellyfin, reachable: true, websocketState: 'CONNECTED' }]);
 
 			render(AppShell);
 
@@ -305,6 +305,13 @@ describe('AppShell media server status', () => {
 			expect(leftGroup.contains(trigger)).toBe(false);
 			expect(rightGroup.contains(liveBadge)).toBe(false);
 			expect(header.querySelector('button[title]')).toBeNull();
+
+			// Partial outage flips the mobile top-bar badge to warning Degraded without pulse
+			serversStore.servers = [plex, jellyfin];
+			await tick();
+			expect(liveBadge?.textContent?.trim()).toBe('Degraded');
+			expect(liveBadge?.className).toContain('text-warning');
+			expect(liveBadge?.querySelector('.animate-ping-ring')).toBeNull();
 
 			const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 			const profileLink = within(mobileNav).getByRole('link', { name: 'Profile' });
@@ -354,11 +361,21 @@ describe('AppShell media server status', () => {
 		expect(mobileBadge.textContent?.trim()).toBe('Offline');
 		expect(mobileBadge.className).toContain('text-danger');
 
-		// Recovering one server restores Live updates to green Live
+		// Recovering one of two servers shifts Live updates and mobile badge to warning Degraded (no pulse)
 		serversStore.servers = [plex, { ...jellyfin, reachable: false, websocketState: 'BACKOFF' }];
 		await tick();
-		expect(liveRow.textContent).toContain('Live');
+		expect(liveRow.textContent).toContain('Degraded');
 		expect(liveRow.textContent).not.toContain('Offline');
+		expect(liveRow.querySelector('.bg-warning')).toBeTruthy();
+		expect(mobileBadge.textContent?.trim()).toBe('Degraded');
+		expect(mobileBadge.className).toContain('text-warning');
+		expect(mobileBadge.querySelector('.animate-ping-ring')).toBeNull();
+
+		// Recovering all servers restores Live updates and mobile badge to green Live
+		serversStore.servers = [plex, { ...jellyfin, reachable: true, websocketState: 'CONNECTED' }];
+		await tick();
+		expect(liveRow.textContent).toContain('Live');
+		expect(liveRow.textContent).not.toContain('Degraded');
 		expect(liveRow.querySelector('.bg-success')).toBeTruthy();
 		expect(mobileBadge.textContent?.trim()).toBe('Live');
 	});
@@ -422,7 +439,7 @@ describe('AppShell media server status', () => {
 		expect(mobileBadge.textContent?.trim()).toBe('Reconnecting');
 	});
 
-	it('shows plain Live updates when zero servers are configured', () => {
+	it('shows neutral non-pulsing No servers status when zero servers are configured', () => {
 		streamsStore.status = 'connected';
 		setServers([unconfiguredPlex]);
 
@@ -430,9 +447,12 @@ describe('AppShell media server status', () => {
 
 		expect(sidebarStatus()).toBeNull();
 		const row = screen.getByTestId('live-connection-status');
+		const mobileBadge = document.querySelector('header [data-badge="status"]')!;
 		expect(row.getAttribute('data-server-id')).toBeNull();
-		expect(row.textContent).toContain('Live updates');
-		expect(row.textContent).toContain('Live');
+		expect(row.textContent).toContain('No servers');
+		expect(row.querySelector('.bg-success')).toBeNull();
+		expect(mobileBadge.textContent?.trim()).toBe('No servers');
+		expect(mobileBadge.querySelector('.animate-ping-ring')).toBeNull();
 	});
 
 	it('switches to the per-server layout when a second server appears, and back when it goes', async () => {

@@ -178,16 +178,23 @@ describe('LiveSummaryCard', () => {
 		expect(delivery.textContent).not.toContain('SW Transcode');
 		expect(delivery.querySelector('.bg-cyan')).toBeNull();
 		expect(delivery.querySelectorAll('.bg-direct-stream').length).toBeGreaterThanOrEqual(2);
+		// Full-opacity direct-stream token preserves >= 3:1 WCAG 1.4.11 contrast in light & dark themes
+		expect(delivery.querySelector('.opacity-65')).toBeNull();
+		expect(screen.getByTestId('delivery-basis').textContent?.trim()).toBe('by stream');
 	});
 
-	it('marks the summary as stale with Last seen and dashed border when live updates stop', () => {
+	it('marks the summary as stale across Streams, Bandwidth, and Stream Delivery when live updates stop', () => {
 		render(LiveSummaryCard, {
 			props: {
-				streams: [makeStream()],
+				streams: [
+					makeStream({
+						player: { name: 'Phone', platform: 'iOS', product: 'Plex', location: 'wan' }
+					})
+				],
 				totalCount: 1,
 				totalBandwidthKbps: 10_000,
-				lanBandwidthKbps: 10_000,
-				wanBandwidthKbps: 0,
+				lanBandwidthKbps: 2_000,
+				wanBandwidthKbps: 8_000,
 				stale: true
 			}
 		});
@@ -195,7 +202,15 @@ describe('LiveSummaryCard', () => {
 		const region = screen.getByRole('region', { name: 'Live metrics' });
 		expect(region.dataset.stale).toBe('true');
 		expect(region.className).toContain('border-dashed');
+		expect(region.className).toContain('bg-canvas');
 		expect(region.textContent).toContain('Last seen');
+		expect(screen.getByTestId('bandwidth-stale-label').textContent?.trim()).toBe('Last seen');
+		expect(screen.getByTestId('bandwidth-split-bar').className).toContain('opacity-60');
+		expect(screen.getByTestId('wan-share-badge').className).not.toContain('bg-primary-soft');
+		const delivery = screen.getByTestId('live-delivery-breakdown');
+		expect(delivery.dataset.stale).toBe('true');
+		expect(delivery.className).toContain('opacity-75');
+		expect(screen.getByTestId('delivery-breakdown-bar').className).toContain('opacity-60');
 	});
 
 	it('renders an honest offline/unreachable state instead of 0 idle or 0 Mbps when scoped media servers are offline', () => {

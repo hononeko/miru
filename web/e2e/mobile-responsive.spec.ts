@@ -66,7 +66,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 			page.locator('#playback-log').getByRole('button', { name: 'Akira' }).filter({ visible: true }).first()
 		).toBeVisible();
 
-		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
+		await page.getByRole('button', { name: /^Details\b/ }).first().click();
 		const sheetDialog = page.getByRole('dialog');
 		await expect(sheetDialog.getByText('Play Details')).toBeVisible();
 		await page.keyboard.press('Escape');
@@ -383,7 +383,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 
 		// 3. Play Details bottom sheet (Sheet primitive, shared with Server Picker) — verifies Sheet swipe-dismiss
 		await page.goto(`${miru.baseUrl}/history`);
-		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
+		await page.getByRole('button', { name: /^Details\b/ }).first().click();
 		const playSheet = page.getByRole('dialog');
 		await expect(playSheet.getByRole('heading', { name: 'Play Details' })).toBeVisible();
 
@@ -398,7 +398,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await page.evaluate(() => {
 			document.documentElement.dataset.motion = 'reduced';
 		});
-		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
+		await page.getByRole('button', { name: /^Details\b/ }).first().click();
 		const reducedSheet = page.getByRole('dialog');
 		await expect(reducedSheet.getByRole('heading', { name: 'Play Details' })).toBeVisible();
 		const reducedResult = await swipeDismissAndRecord(reducedSheet);

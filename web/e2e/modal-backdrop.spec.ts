@@ -66,7 +66,7 @@ const MODALS: ModalCase[] = [
 	{
 		name: 'play details sheet',
 		open: async (page) => {
-			const mobileDetails = page.getByRole('button', { name: 'Details', exact: true }).first();
+			const mobileDetails = page.getByRole('button', { name: /^Details\b/ }).first();
 			if (await mobileDetails.isVisible()) {
 				await mobileDetails.click();
 			} else {

@@ -89,6 +89,12 @@ export class ServersStore {
 			this.configuredServers.length > 0 &&
 			this.configuredServers.every((server) => !server.reachable)
 	);
+	readonly hasPartialOutage = $derived(
+		!this.stale &&
+			this.configuredServers.length > 1 &&
+			this.configuredServers.some((server) => !server.reachable) &&
+			!this.allOffline
+	);
 
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so a request that finishes after a reset is ignored */

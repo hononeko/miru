@@ -137,6 +137,10 @@ describe('TerminateStreamSheet', () => {
 		expect(textarea.value).toBe('Custom note');
 		expect(screen.queryByTestId('terminate-preset-undo')).toBeNull();
 
+		// Shortcut hint is visible while active
+		const shortcutHint = screen.getByTestId('terminate-shortcut-hint');
+		expect(shortcutHint.textContent).toMatch(/⌘↵|Ctrl\+Enter/);
+
 		// Cmd/Ctrl+Enter submits the form
 		await fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
 		await waitFor(() => {
@@ -146,10 +150,11 @@ describe('TerminateStreamSheet', () => {
 			});
 		});
 
-		// When streamEnded becomes true, presets and textarea disable
+		// When streamEnded becomes true, presets and textarea disable and shortcut hint hides
 		await rerender({ stream: makeStream(), open: true, onOpenChange, streamEnded: true });
 		expect(textarea.disabled).toBe(true);
 		expect(screen.getByRole('button', { name: 'Maintenance' })).toHaveProperty('disabled', true);
 		expect(screen.getByRole('button', { name: 'Stream Stopped' })).toHaveProperty('disabled', true);
+		expect(screen.queryByTestId('terminate-shortcut-hint')).toBeNull();
 	});
 });

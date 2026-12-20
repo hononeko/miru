@@ -231,7 +231,7 @@
 									type="button"
 									data-testid="filter-hw-transcode"
 									aria-pressed={activeDecisionFilter === 'hw_transcode'}
-									aria-label={`Filter Playback Log to ${formatCount(stats.hwTranscodePlays, 'HW transcode', 'HW transcodes')}`}
+									aria-label={`HW ${stats.hwTranscodePlays} — filter Playback Log to HW transcodes`}
 									onclick={() =>
 										onInspectDecision({
 											decision: 'hw_transcode',
@@ -256,7 +256,7 @@
 									type="button"
 									data-testid="filter-sw-transcode"
 									aria-pressed={activeDecisionFilter === 'sw_transcode'}
-									aria-label={`Filter Playback Log to ${formatCount(stats.swTranscodePlays, 'SW transcode', 'SW transcodes')}`}
+									aria-label={`SW ${stats.swTranscodePlays} — filter Playback Log to SW transcodes`}
 									onclick={() =>
 										onInspectDecision({
 											decision: 'sw_transcode',

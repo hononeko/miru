@@ -17,6 +17,10 @@
 		onRetry?: () => void;
 		/** The server the heatmap is filtered to, so a cell lists the same plays it counts. */
 		serverId?: string | null;
+		/** Show viewer usernames inside cell play lists (hide for scoped non-admin viewers). */
+		showUser?: boolean;
+		/** Optional note shown in subtitle when overview range exceeds the 30d heatmap cap. */
+		rangeNote?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 	};
@@ -29,6 +33,8 @@
 		error = null,
 		onRetry,
 		serverId = null,
+		showUser = true,
+		rangeNote = null,
 		onchangeRange,
 		onInspectHour
 	}: Props = $props();
@@ -37,7 +43,7 @@
 </script>
 
 {#if isCompact.current}
-	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {onchangeRange} {onInspectHour} />
+	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
 {:else}
-	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {onchangeRange} {onInspectHour} />
+	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
 {/if}

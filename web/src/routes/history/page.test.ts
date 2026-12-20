@@ -1062,7 +1062,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 
 		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log
 		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
-		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (7d)' });
+		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (30d)' });
 		expect(
 			Boolean(playersHeading.compareDocumentPosition(heatmapHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
 		).toBe(true);
@@ -1578,7 +1578,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		await waitFor(() => {
 			const mixedBar = screen.getByTestId('decision-breakdown-bar');
 			const mixedSegments = Array.from(mixedBar.querySelectorAll<HTMLElement>('[data-decision-segment]'));
-			expect(mixedSegments.map((el) => el.dataset.decisionSegment)).toEqual(['direct-play', 'transcode']);
+			expect(mixedSegments.map((el) => el.dataset.decisionSegment)).toEqual(['direct-play', 'hw-transcode']);
 			expect(mixedSegments.map((el) => el.style.width)).toEqual(['99.4%', '0.6%']);
 		});
 	});
@@ -2638,7 +2638,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			expect(vi.mocked(replaceState)).toHaveBeenCalledWith('/history?decision=sw_transcode', {})
 		);
 
-		// Changing Activity Overview range to 90d and Heatmap range to 30d syncs both to URL
+		// Changing Activity Overview range to 90d and Heatmap range to 7d syncs both to URL
 		await fireEvent.click(
 			within(screen.getByRole('radiogroup', { name: 'Time range' })).getByRole('radio', { name: '90d' })
 		);
@@ -2649,11 +2649,11 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			)
 		);
 		await fireEvent.click(
-			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '30d' })
+			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '7d' })
 		);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=30d',
+				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
@@ -2662,7 +2662,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
@@ -2671,16 +2671,16 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
 
-		// Switching overview back to default (30d) and heatmap back to 7d strips them cleanly
+		// Switching overview back to default (30d) and heatmap back to default (30d) strips them cleanly
 		const overviewGroup = screen.getByRole('radiogroup', { name: 'Time range' });
 		await fireEvent.click(within(overviewGroup).getByRole('radio', { name: '30d' }));
 		const heatmapGroup = screen.getByRole('radiogroup', { name: 'Heatmap time range' });
-		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '7d' }));
+		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '30d' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
 				'/history?sortBy=title&sortDir=asc',
@@ -2865,5 +2865,536 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		expect(hint.textContent).toContain('decision:bogus');
 		expect(hint.textContent).toContain('hw_transcode');
 		expect(screen.getByText('Unrecognized search filter')).toBeTruthy();
+	});
+});
+
+describe('History Wave 2 critique fixes (F10–F25)', () => {
+	beforeEach(() => {
+		vi.mocked(replaceState).mockClear();
+		serversStore.reset();
+		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		serversStore.reset();
+		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	it('supports Custom range… date picker, reports cleared range/sort in jumpStatus, and highlights matching jumpDate rows (F10, F24)', async () => {
+		const targetStopMs = Date.UTC(2026, 9, 15, 18, 30, 0);
+		const otherStopMs = Date.UTC(2026, 9, 14, 18, 30, 0);
+		const sampleItems = [
+			{
+				id: 'h-match',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				ratingKey: 'rk-1',
+				mediaType: 'movie',
+				title: 'Match Movie',
+				durationMs: 3_600_000,
+				viewOffsetMs: 3_600_000,
+				watchedDurationSec: 3_600,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				startedAtMs: targetStopMs - 3_600_000,
+				stoppedAtMs: targetStopMs
+			},
+			{
+				id: 'h-other',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				ratingKey: 'rk-2',
+				mediaType: 'movie',
+				title: 'Other Movie',
+				durationMs: 3_600_000,
+				viewOffsetMs: 3_600_000,
+				watchedDurationSec: 3_600,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				startedAtMs: otherStopMs - 3_600_000,
+				stoppedAtMs: otherStopMs
+			}
+		];
+
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const query = init?.params?.query;
+			if (query?.pageSize === 1 && query?.from) {
+				return {
+					data: { items: [], page: 1, pageSize: 1, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: { items: sampleItems, page: 1, pageSize: 25, totalCount: 2, totalPages: 1 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Match Movie');
+
+		// 1. Custom range… inside Time range opens start/end date picker and applies from/to params
+		await fireEvent.click(screen.getByLabelText('Filter by time range'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Custom range…' }));
+		const panel = await screen.findByTestId('history-custom-range-panel');
+		await fireEvent.change(within(panel).getByLabelText('Start date'), { target: { value: '2026-10-10' } });
+		await fireEvent.change(within(panel).getByLabelText('End date'), { target: { value: '2026-10-15' } });
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Apply range' }));
+
+		await waitFor(() => {
+			const lastHist = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query;
+			expect(lastHist?.from).toBe('2026-10-10T00:00:00.000Z');
+			expect(lastHist?.to).toBe('2026-10-15T23:59:59.999Z');
+		});
+
+		// 2. Sort by Media, then Jump to date -> status clarifies cleared range & sort, and matching row highlights
+		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
+		const jumpInput = screen.getByLabelText('Jump to date') as HTMLInputElement;
+		await fireEvent.change(jumpInput, { target: { value: '2026-10-15' } });
+
+		const status = await screen.findByTestId('history-jump-status');
+		expect(status.textContent).toContain('time range reset to All time');
+		expect(status.textContent).toContain('sort reset to When');
+
+		const matchRow = screen.getByText('Match Movie').closest('tr');
+		const otherRow = screen.getByText('Other Movie').closest('tr');
+		expect(matchRow?.getAttribute('data-jump-match')).toBe('true');
+		expect(otherRow?.getAttribute('data-jump-match')).toBeNull();
+	});
+
+	it('maps Overview Direct Play segments accurately with swatch dots, splits HW/SW transcodes, and maps Audio Transcode to bg-direct-stream (F14)', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return {
+					data: {
+						...EMPTY_OVERVIEW,
+						totalPlays: 100,
+						totalWatchDurationSec: 36_000,
+						activeUsers: 4,
+						decisionBreakdown: {
+							directPlay: 50,
+							directStream: 10,
+							audioTranscode: 10,
+							transcode: 40,
+							hwTranscode: 20,
+							total: 100,
+							directPlayPercent: 50,
+							directStreamPercent: 10,
+							audioTranscodePercent: 10,
+							transcodePercent: 40,
+							hwTranscodePercent: 50
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		const bar = await screen.findByTestId('decision-breakdown-bar');
+		const segments = Array.from(bar.querySelectorAll<HTMLElement>('[data-decision-segment]'));
+		expect(segments.map((el) => el.dataset.decisionSegment)).toEqual([
+			'direct-play',
+			'direct-stream',
+			'audio-transcode',
+			'hw-transcode',
+			'sw-transcode'
+		]);
+		expect(segments[2].className).toContain('bg-direct-stream');
+		expect(segments[2].className).not.toContain('bg-cyan');
+		expect(segments[3].className).toContain('bg-hw-transcode');
+		expect(segments[4].className).toContain('bg-sw-transcode');
+
+		const summary = screen.getByTestId('decision-breakdown-summary');
+		expect(summary.textContent).toContain('50 Direct Play');
+		expect(summary.textContent).toContain('10 Direct Stream');
+		expect(summary.textContent).toContain('10 Audio Transcode');
+		expect(summary.textContent).toContain('20 HW Transcode');
+		expect(summary.textContent).toContain('10 SW Transcode');
+		expect(summary.querySelectorAll('[data-decision-summary] .rounded-full')).toHaveLength(5);
+	});
+
+	it('toggles active cause/decision drill-downs off and shows an undoable banner when replacing prior filters (F13)', async () => {
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/transcode-causes') {
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						scope: 'video_transcode',
+						totalPlays: 20,
+						analyzedPlays: 5,
+						analyzedWatchDurationSec: 9_000,
+						videoTranscodePlays: 5,
+						hwTranscodePlays: 2,
+						swTranscodePlays: 3,
+						lightweightConversionPlays: 0,
+						takeaways: [],
+						causes: [
+							{
+								cause: 'subtitle_burn_in',
+								label: 'Subtitle Burn-in',
+								playCount: 5,
+								watchDurationSec: 9_000,
+								percent: 100,
+								hwCount: 2,
+								swCount: 3,
+								topDetails: [],
+								topPlayers: ['Plex Web']
+							}
+						],
+						clientCauses: [],
+						affectedFormats: []
+					} satisfies TranscodeCausesStatsResponse,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByTestId('transcode-causes-list');
+
+		// Start with an active filter (decision:direct_play)
+		const searchBox = screen.getByLabelText('Search playback history');
+		await fireEvent.input(searchBox, { target: { value: 'decision:dp ' } });
+		await waitFor(() =>
+			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
+		);
+
+		// Drill down into Subtitle Burn-in -> replaces prior filters and renders undo banner
+		const causeRow = screen
+			.getByTestId('transcode-causes-list')
+			.querySelector<HTMLButtonElement>('[data-cause-row="subtitle_burn_in"]')!;
+		await fireEvent.click(causeRow);
+		const banner = await screen.findByTestId('history-drilldown-banner');
+		expect(banner.textContent).toContain('Subtitle Burn-in');
+		expect(causeRow.getAttribute('aria-current')).toBe('true');
+
+		// Undo restores Direct Play and dismisses the banner
+		await fireEvent.click(within(banner).getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(screen.queryByTestId('history-drilldown-banner')).toBeNull());
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play');
+
+		// Drill down again, then click the active cause row again to toggle it off
+		await fireEvent.click(causeRow);
+		await waitFor(() => expect(causeRow.getAttribute('aria-current')).toBe('true'));
+		await fireEvent.click(causeRow);
+		await waitFor(() => expect(causeRow.getAttribute('aria-current')).toBeNull());
+		await waitFor(() => {
+			const lastHist = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query;
+			expect(lastHist?.transcodeCause).toBeUndefined();
+		});
+	});
+
+	it('supports 25/50/100 page size synced to URL, hides page-jump when totalPages <= 7, steps Prev/Next in Play Details, and uses 3 borderless skeleton blocks (F16, F17, F23)', async () => {
+		let resolveDetail: (v: unknown) => void = () => {};
+		const sampleItems = [
+			{
+				id: 'p-1',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				ratingKey: 'rk-1',
+				mediaType: 'movie',
+				title: 'First Movie',
+				durationMs: 3_600_000,
+				viewOffsetMs: 3_600_000,
+				watchedDurationSec: 3_600,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				startedAtMs: 1_700_000_000_000,
+				stoppedAtMs: 1_700_003_600_000
+			},
+			{
+				id: 'p-2',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				ratingKey: 'rk-2',
+				mediaType: 'movie',
+				title: 'Second Movie',
+				durationMs: 3_600_000,
+				viewOffsetMs: 3_600_000,
+				watchedDurationSec: 3_600,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				startedAtMs: 1_700_004_000_000,
+				stoppedAtMs: 1_700_007_600_000
+			}
+		];
+
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { path?: { id?: string }; query?: Record<string, unknown> } }) => {
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Player 1', 'Player 2', 'Player 3', 'Player 4', 'Player 5', 'Player 6', 'Player 7', 'Player 8', 'Infuse Pro'],
+						platforms: ['tvOS']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/history/{id}') {
+				const id = init?.params?.path?.id;
+				if (id === 'p-1') {
+					return new Promise((resolve) => {
+						resolveDetail = resolve;
+					});
+				}
+				return {
+					data: {
+						id: 'p-2',
+						serverId: 'srv-1',
+						userId: 'u-1',
+						username: 'admin',
+						displayName: 'Admin',
+						userDeactivated: false,
+						media: { ratingKey: 'rk-2', mediaType: 'movie', title: 'Second Movie', durationMs: 3_600_000 },
+						viewOffsetMs: 3_600_000,
+						watchedDurationSec: 3_600,
+						pausedDurationSec: 0,
+						completionPercent: 100,
+						isWatched: true,
+						streamTech: {
+							streamDecision: 'direct_play',
+							videoDecision: 'direct_play',
+							audioDecision: 'direct_play',
+							hwTranscode: false
+						},
+						player: { playerName: 'Infuse Pro' },
+						startedAtMs: 1_700_004_000_000,
+						stoppedAtMs: 1_700_007_600_000
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const pageSize = Number(init?.params?.query?.pageSize ?? 25);
+			return {
+				data: {
+					items: sampleItems,
+					page: 1,
+					pageSize,
+					totalCount: 100,
+					totalPages: Math.ceil(100 / pageSize)
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('First Movie');
+
+		// totalPages is 4 (<= 7), so page-jump input is hidden
+		expect(screen.queryByLabelText('Go to page')).toBeNull();
+
+		// Switch page size to 50 -> syncs pageSize=50 to URL and refetches
+		await fireEvent.click(screen.getByLabelText('Plays per page'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: '50 / page' }));
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith('/history?pageSize=50', {})
+		);
+		expect(
+			(spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query?.pageSize
+		).toBe(50);
+
+		// F23: FilterFacetPill renders an inline search box when options.length > 8
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Player' }));
+		const facetSearch = await screen.findByTestId('history-player-facet-search');
+		await fireEvent.input(facetSearch, { target: { value: 'Infuse' } });
+		expect(screen.getByRole('option', { name: 'Infuse Pro' })).toBeTruthy();
+		expect(screen.queryByRole('option', { name: 'Player 1' })).toBeNull();
+		await fireEvent.keyDown(facetSearch, { key: 'Escape' });
+
+		// F17: Opening Play Details shows 3 borderless bg-elevated skeleton blocks and Prev/Next stepper
+		await fireEvent.click(screen.getByRole('button', { name: 'Play details for First Movie' }));
+		const skeletonBlocks = await screen.findAllByTestId('play-detail-skeleton-block');
+		expect(skeletonBlocks).toHaveLength(3);
+		for (const block of skeletonBlocks) {
+			expect(block.className).toContain('bg-elevated');
+			expect(block.className).not.toContain('border-border');
+		}
+		const stepper = screen.getByTestId('play-detail-stepper');
+		expect(stepper.textContent).toContain('1/2');
+		expect((within(stepper).getByRole('button', { name: 'Previous play' }) as HTMLButtonElement).disabled).toBe(true);
+
+		resolveDetail({
+			data: {
+				id: 'p-1',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				username: 'admin',
+				displayName: 'Admin',
+				userDeactivated: false,
+				media: { ratingKey: 'rk-1', mediaType: 'movie', title: 'First Movie', durationMs: 3_600_000 },
+				viewOffsetMs: 3_600_000,
+				watchedDurationSec: 3_600,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamTech: {
+					streamDecision: 'direct_play',
+					videoDecision: 'direct_play',
+					audioDecision: 'direct_play',
+					hwTranscode: false
+				},
+				player: { playerName: 'Infuse Pro' },
+				startedAtMs: 1_700_000_000_000,
+				stoppedAtMs: 1_700_003_600_000
+			},
+			response: new Response(null, { status: 200 })
+		});
+		await screen.findByRole('heading', { level: 3, name: 'First Movie' });
+
+		// Step Next to Second Movie
+		await fireEvent.click(within(stepper).getByRole('button', { name: 'Next play' }));
+		await screen.findByRole('heading', { level: 3, name: 'Second Movie' });
+		expect(stepper.textContent).toContain('2/2');
+	});
+
+	it('tailors History for non-admin USER accounts: hides active user count and collapses Transcode Root Causes below Playback Log (F20)', async () => {
+		authStore.principal = {
+			accountId: 'acc-viewer',
+			username: 'maya',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-maya'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+
+		let transcodeCausesFetches = 0;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return {
+					data: {
+						...EMPTY_OVERVIEW,
+						totalPlays: 12,
+						totalWatchDurationSec: 18_000,
+						activeUsers: 1,
+						decisionBreakdown: {
+							directPlay: 12,
+							directStream: 0,
+							transcode: 0,
+							hwTranscode: 0,
+							total: 12,
+							directPlayPercent: 100,
+							directStreamPercent: 0,
+							transcodePercent: 0,
+							hwTranscodePercent: 0
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/transcode-causes') {
+				transcodeCausesFetches++;
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						scope: 'video_transcode',
+						totalPlays: 12,
+						analyzedPlays: 0,
+						analyzedWatchDurationSec: 0,
+						videoTranscodePlays: 0,
+						hwTranscodePlays: 0,
+						swTranscodePlays: 0,
+						lightweightConversionPlays: 0,
+						takeaways: [],
+						causes: [],
+						clientCauses: [],
+						affectedFormats: []
+					} satisfies TranscodeCausesStatsResponse,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		const watchSummary = await screen.findByTestId('watch-time-summary');
+		expect(watchSummary.textContent?.trim()).toBe('12 plays');
+		expect(watchSummary.textContent).not.toContain('active user');
+
+		// Transcode Root Causes is collapsed below Playback Log and does not fetch until expanded
+		const disclosure = screen.getByTestId('viewer-transcode-causes-disclosure');
+		const logSection = document.getElementById('playback-log')!;
+		expect(Boolean(logSection.compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+		expect(screen.queryByTestId('transcode-causes-panel')).toBeNull();
+		expect(transcodeCausesFetches).toBe(0);
+
+		// Expanding fetches and renders TranscodeCausesPanel
+		await fireEvent.click(within(disclosure).getByRole('button', { name: /Transcode Root Causes/ }));
+		await screen.findByTestId('transcode-causes-panel');
+		expect(transcodeCausesFetches).toBe(1);
 	});
 });

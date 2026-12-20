@@ -18,9 +18,18 @@
 		segments: ShareSegment[];
 		/** Render segment names in monospace (for codec/format codes, not prose labels). */
 		monoLabels?: boolean;
+		/** Show interactive legend buttons beneath the bar (set false when an adjacent list acts as the legend). */
+		showLegend?: boolean;
+		/** Optional segment name to highlight externally (e.g. from a linked cause list). */
+		highlightedName?: string | null;
 	};
 
-	let { segments, monoLabels = false }: Props = $props();
+	let {
+		segments,
+		monoLabels = false,
+		showLegend = true,
+		highlightedName = null
+	}: Props = $props();
 
 	let hoveredName = $state<string | null>(null);
 	let openSegment = $state<ShareSegment | null>(null);
@@ -28,7 +37,7 @@
 	let popoverTriggerEl: HTMLElement | null = null;
 	let refocusAnchor: HTMLElement | null = null;
 
-	const focusedName = $derived(openSegment?.name ?? hoveredName);
+	const focusedName = $derived(openSegment?.name ?? hoveredName ?? highlightedName);
 
 	$effect(() => {
 		void segments;
@@ -72,38 +81,40 @@
 	{/each}
 </div>
 
-<div class="flex flex-wrap gap-x-2 gap-y-1">
-	{#each segments as segment (segment.name)}
-		{@const isOpen = openSegment?.name === segment.name}
-		{@const isDimmed = focusedName !== null && focusedName !== segment.name}
-		<button
-			type="button"
-			data-segment-legend={segment.name}
-			aria-expanded={isOpen}
-			aria-haspopup="dialog"
-			onmouseenter={() => (hoveredName = segment.name)}
-			onmouseleave={() => {
-				if (hoveredName === segment.name) hoveredName = null;
-			}}
-			onclick={(e) => toggleSegment(segment, e.currentTarget, e)}
-			class={cn(
-				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
-				isOpen
-					? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-					: 'border-transparent text-fg-secondary hover:border-border hover:bg-elevated hover:text-fg-primary',
-				isDimmed && !isOpen && 'opacity-55'
-			)}
-		>
-			<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', segment.colorClass)}></span>
-			{#if monoLabels}
-				<span class="font-mono tabular-nums">{segment.name} {formatStatPercent(segment.percent, 0)}</span>
-			{:else}
-				<span>{segment.name}</span>
-				<span class="font-mono tabular-nums">{formatStatPercent(segment.percent, 0)}</span>
-			{/if}
-		</button>
-	{/each}
-</div>
+{#if showLegend}
+	<div class="flex flex-wrap gap-x-2 gap-y-1">
+		{#each segments as segment (segment.name)}
+			{@const isOpen = openSegment?.name === segment.name}
+			{@const isDimmed = focusedName !== null && focusedName !== segment.name}
+			<button
+				type="button"
+				data-segment-legend={segment.name}
+				aria-expanded={isOpen}
+				aria-haspopup="dialog"
+				onmouseenter={() => (hoveredName = segment.name)}
+				onmouseleave={() => {
+					if (hoveredName === segment.name) hoveredName = null;
+				}}
+				onclick={(e) => toggleSegment(segment, e.currentTarget, e)}
+				class={cn(
+					'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+					isOpen
+						? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+						: 'border-transparent text-fg-secondary hover:border-border hover:bg-elevated hover:text-fg-primary',
+					isDimmed && !isOpen && 'opacity-55'
+				)}
+			>
+				<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', segment.colorClass)}></span>
+				{#if monoLabels}
+					<span class="font-mono tabular-nums">{segment.name} {formatStatPercent(segment.percent, 0)}</span>
+				{:else}
+					<span>{segment.name}</span>
+					<span class="font-mono tabular-nums">{formatStatPercent(segment.percent, 0)}</span>
+				{/if}
+			</button>
+		{/each}
+	</div>
+{/if}
 
 <Popover.Root
 	open={openSegment !== null}

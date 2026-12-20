@@ -126,4 +126,59 @@ describe('DatePicker', () => {
 		await fireEvent.click(dayBtn);
 		expect(onchange).toHaveBeenCalledWith('2026-10-10');
 	});
+
+	it('uses valid ARIA grid/row/columnheader/gridcell roles and supports Arrow/PageUp/PageDown calendar keyboard navigation (F18)', async () => {
+		const onchange = vi.fn();
+		render(DatePicker, {
+			props: {
+				id: 'test-date-aria',
+				ariaLabel: 'Jump to date',
+				value: '2026-10-15',
+				max: '2026-12-31',
+				today: '2026-10-15',
+				onchange
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+
+		const grid = screen.getByRole('grid', { name: 'Calendar dates' });
+		const rows = grid.querySelectorAll('[role="row"]');
+		expect(rows.length).toBeGreaterThanOrEqual(6);
+		expect(grid.querySelectorAll('[role="columnheader"]')).toHaveLength(7);
+		expect(grid.querySelectorAll('[role="gridcell"]').length).toBeGreaterThanOrEqual(35);
+
+		const day15 = grid.querySelector<HTMLButtonElement>('button[data-date="2026-10-15"]')!;
+		day15.focus();
+
+		await fireEvent.keyDown(day15, { key: 'ArrowRight' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-16')
+		);
+
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-23')
+		);
+
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-22')
+		);
+
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-15')
+		);
+
+		await fireEvent.keyDown(document.activeElement!, { key: 'PageUp' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-09-15')
+		);
+
+		await fireEvent.keyDown(document.activeElement!, { key: 'PageDown' });
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-15')
+		);
+	});
 });

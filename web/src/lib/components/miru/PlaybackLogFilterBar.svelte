@@ -79,8 +79,14 @@
 	import FilterFacetPill from './FilterFacetPill.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { preferencesStore } from '$stores/preferences.svelte';
 	import { useMediaQuery } from '$lib/viewport';
-	import { cn, formatTranscodeCauseLabel } from '$lib/utils';
+	import {
+		cn,
+		formatIsoDateInTimeZone,
+		formatTranscodeCauseLabel,
+		zonedDateBoundsMs
+	} from '$lib/utils';
 
 	type FacetKey = 'user' | 'mediaType' | 'decision' | 'transcodeCause' | 'player' | 'platform';
 
@@ -129,8 +135,11 @@
 		onSearchCommit: () => void;
 		onClearSearch: () => void;
 		rangePreset: PlaybackLogRangePreset;
+		fromIso?: string | null;
+		toIso?: string | null;
 		customWindowLabel: string | null;
 		onRangeChange: (preset: Exclude<PlaybackLogRangePreset, 'custom'>) => void;
+		onCustomRangeApply?: (window: { from: string | null; to: string | null }) => void;
 		onClearTimeWindow: () => void;
 		showUserFilter: boolean;
 		users: ReadonlyArray<UserSummaryDto>;
@@ -167,8 +176,11 @@
 		onSearchCommit,
 		onClearSearch,
 		rangePreset,
+		fromIso = null,
+		toIso = null,
 		customWindowLabel,
 		onRangeChange,
+		onCustomRangeApply,
 		onClearTimeWindow,
 		showUserFilter,
 		users,
@@ -202,6 +214,9 @@
 	let menuOpen = $state(false);
 	let helpOpen = $state(false);
 	let helpTriggerEl = $state<HTMLButtonElement | null>(null);
+	let customRangeOpen = $state(false);
+	let customStartDate = $state('');
+	let customEndDate = $state('');
 	let pendingFacet = $state<FacetKey | null>(null);
 	let openFacet = $state<FacetKey | null>(null);
 	let suppressMenuCloseFocus = false;
@@ -213,8 +228,29 @@
 		{ value: '30d', label: 'Last 30d' },
 		{ value: '90d', label: 'Last 90d' },
 		{ value: '365d', label: 'Last 365d' },
-		...(rangePreset === 'custom' ? [{ value: 'custom' as const, label: 'Custom window' }] : [])
+		{ value: 'custom', label: rangePreset === 'custom' ? 'Custom range' : 'Custom range…' }
 	]);
+
+	function openCustomRangeEditor() {
+		const tz = preferencesStore.prefs.timeZone;
+		customStartDate = fromIso ? formatIsoDateInTimeZone(Date.parse(fromIso), tz) : '';
+		customEndDate = toIso ? formatIsoDateInTimeZone(Date.parse(toIso), tz) : '';
+		customRangeOpen = true;
+	}
+
+	function applyCustomRange() {
+		const startTrimmed = customStartDate.trim();
+		const endTrimmed = customEndDate.trim();
+		if (!startTrimmed && !endTrimmed) return;
+		const tz = preferencesStore.prefs.timeZone;
+		const startBounds = startTrimmed ? zonedDateBoundsMs(startTrimmed, tz) : null;
+		const endBounds = endTrimmed ? zonedDateBoundsMs(endTrimmed, tz) : null;
+		const nextFrom = startBounds ? new Date(startBounds.startOfDayMs).toISOString() : null;
+		const nextTo = endBounds ? new Date(endBounds.endOfDayMs).toISOString() : null;
+		if (!nextFrom && !nextTo) return;
+		customRangeOpen = false;
+		onCustomRangeApply?.({ from: nextFrom, to: nextTo });
+	}
 
 	const userOptions = $derived.by<ReadonlyArray<SelectOption<string>>>(() => {
 		const list = users.map((u) => ({
@@ -270,6 +306,7 @@
 	const hasFacetRow = $derived(
 		hasCustomWindowChip || activeFacetCount > 0 || pendingFacet !== null || openFacet !== null
 	);
+	const showActiveFiltersRow = $derived(hasFacetRow || canClearFilters);
 
 	function isFacetActive(key: FacetKey): boolean {
 		switch (key) {
@@ -317,7 +354,7 @@
 		if (key === 'transcodeCause' && decisions.length > 0 && decisions.every((d) => d === 'direct_play')) {
 			onDecisionsChange([]);
 		}
-		const barWasHidden = !hasFacetRow;
+		const barWasHidden = !showActiveFiltersRow;
 		clearPendingFacetOpen();
 		suppressMenuCloseFocus = true;
 		menuOpen = false;
@@ -376,6 +413,7 @@
 
 	function handleClearAll() {
 		clearPendingFacetOpen();
+		customRangeOpen = false;
 		pendingFacet = null;
 		openFacet = null;
 		onClearFilters();
@@ -417,8 +455,8 @@
 				aria-label="Search playback history"
 				aria-keyshortcuts="/"
 				class={cn(
-					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-					searchInput ? 'pr-16' : 'pr-10 sm:pr-16'
+					'h-11 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden',
+					searchInput ? 'pr-20 sm:pr-16' : 'pr-12 sm:pr-16'
 				)}
 			/>
 			<div class="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
@@ -428,7 +466,7 @@
 						onclick={onClearSearch}
 						aria-label="Clear search"
 						title="Clear search"
-						class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+						class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
 					>
 						<X class="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
@@ -449,7 +487,7 @@
 						title="Search shorthand syntax"
 						data-testid="history-search-help-trigger"
 						class={cn(
-							'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
 							helpOpen
 								? 'bg-cyan-soft text-cyan-hi'
 								: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
@@ -527,24 +565,27 @@
 			</div>
 		</div>
 
-		<div class="flex flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-2">
+		<div class="flex flex-wrap items-center gap-2">
 			<Select
 				options={rangeOptions}
 				value={rangePreset}
 				onchange={(next) => {
-					if (next === 'custom') return;
+					if (next === 'custom') {
+						openCustomRangeEditor();
+						return;
+					}
+					customRangeOpen = false;
 					onRangeChange(next);
 				}}
 				ariaLabel="Filter by time range"
 				icon={isNarrow.current ? Clock : undefined}
 				displayLabel={isNarrow.current ? COMPACT_RANGE_LABELS[rangePreset] : undefined}
-				hideChevron={isNarrow.current}
 				size="md"
 				surface="surface"
 				fullWidth={false}
 				class={cn(
-					'shrink-0 px-2 sm:px-3',
-					rangePreset !== 'all' && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+					'h-11 shrink-0 px-2.5 sm:h-9 sm:px-3',
+					(rangePreset !== 'all' || customRangeOpen) && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
 				)}
 			/>
 
@@ -558,8 +599,7 @@
 							title="Add filter"
 							data-testid="history-add-filter"
 							class={cn(
-								'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:gap-2 sm:px-3',
-								activeFacetCount > 0 ? 'px-2' : 'w-9 sm:w-auto',
+								'inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-9 sm:gap-2',
 								activeFacetCount > 0
 									? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
 									: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
@@ -572,7 +612,7 @@
 								)}
 								aria-hidden="true"
 							/>
-							<span class="hidden sm:inline">Filter</span>
+							<span>Filter</span>
 							{#if activeFacetCount > 0}
 								<span
 									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
@@ -724,6 +764,7 @@
 					today={maxJumpDate}
 					busy={jumpingToDate}
 					compact={isNarrow.current}
+					compactLabel="Jump"
 					onopen={onJumpDateOpen}
 					onchange={onJumpDateChange}
 				/>
@@ -738,16 +779,15 @@
 					ariaLabel="Sort by"
 					icon={isNarrow.current ? ArrowUpDown : undefined}
 					displayLabel={isNarrow.current ? COMPACT_SORT_LABELS[sortBy] : undefined}
-					hideChevron={isNarrow.current}
 					size="md"
 					surface="surface"
 					fullWidth={isNarrow.current}
-					class="min-w-0 flex-1 justify-center px-2 sm:flex-none sm:justify-between sm:px-3"
+					class="h-11 min-w-0 flex-1 px-2.5 sm:h-9 sm:flex-none sm:px-3"
 				/>
 				<Button
 					variant="outline"
 					size="icon"
-					class="shrink-0"
+					class="h-11 w-11 shrink-0 sm:h-9 sm:w-9"
 					onclick={() => onSortChange(sortBy)}
 					aria-label={sortDir === 'desc'
 						? 'Sorted descending, switch to ascending'
@@ -760,28 +800,66 @@
 					{/if}
 				</Button>
 			</div>
-
-			{#if canClearFilters}
-				<Button
-					variant="ghost"
-					size="md"
-					class="w-9 shrink-0 px-0 sm:w-auto sm:px-3"
-					onclick={handleClearAll}
-					aria-label="Clear filters"
-					title="Clear search and all filters"
-				>
-					<X class="h-3.5 w-3.5" />
-					<span class="hidden sm:inline">Clear filters</span>
-				</Button>
-			{/if}
 		</div>
 	</div>
 
-	<!-- Interactive Facet Row: only rendered when >= 1 facet or custom time window is active -->
-	{#if hasFacetRow}
+	<!-- Custom Date Range Editor -->
+	{#if customRangeOpen}
 		<div
 			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
 			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
+			role="region"
+			aria-label="Custom date range"
+			data-testid="history-custom-range-panel"
+			class="mt-2.5 flex flex-wrap items-end gap-2.5 rounded-lg border border-cyan/35 bg-elevated/65 px-3 py-2.5"
+		>
+			<div class="flex flex-col gap-1">
+				<label for="history-custom-from" class="text-xs font-medium text-fg-secondary">From</label>
+				<DatePicker
+					id="history-custom-from"
+					ariaLabel="Start date"
+					bind:value={customStartDate}
+					max={customEndDate || maxJumpDate}
+					today={maxJumpDate}
+				/>
+			</div>
+			<div class="flex flex-col gap-1">
+				<label for="history-custom-to" class="text-xs font-medium text-fg-secondary">To</label>
+				<DatePicker
+					id="history-custom-to"
+					ariaLabel="End date"
+					bind:value={customEndDate}
+					min={customStartDate || undefined}
+					max={maxJumpDate}
+					today={maxJumpDate}
+				/>
+			</div>
+			<div class="flex items-center gap-2">
+				<Button
+					variant="cyan"
+					size="sm"
+					class="min-h-11 px-3 sm:min-h-9"
+					disabled={!customStartDate && !customEndDate}
+					onclick={applyCustomRange}
+				>
+					Apply range
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					class="min-h-11 px-3 sm:min-h-9"
+					onclick={() => (customRangeOpen = false)}
+				>
+					Cancel
+				</Button>
+			</div>
+		</div>
+	{/if}
+
+	<!-- Interactive Facet Row: rendered when >= 1 facet, custom time window, or clearable filter is active -->
+	{#if showActiveFiltersRow}
+		<div
+			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
 			onintroend={flushPendingFacetOpen}
 			class="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
 			aria-label="Active playback log filters"
@@ -789,22 +867,27 @@
 		>
 			{#if hasCustomWindowChip && customWindowLabel}
 				<span
-					class="inline-flex h-8 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs"
+					class="inline-flex h-11 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs sm:h-8"
 					data-testid="history-time-window"
 				>
 					<span class="shrink-0 select-none pl-2.5 pr-2 font-medium text-fg-secondary">Stopped</span>
-					<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
-					<span class="px-2 font-mono font-semibold text-cyan-hi tabular-nums">
+					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
+					<button
+						type="button"
+						onclick={openCustomRangeEditor}
+						title="Edit custom date range"
+						class="inline-flex h-full cursor-pointer items-center px-2 font-mono font-semibold text-cyan-hi tabular-nums transition-colors hover:bg-cyan/15 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+					>
 						{customWindowLabel}
-					</span>
-					<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
+					</button>
+					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
 					<button
 						type="button"
 						onclick={onClearTimeWindow}
 						aria-label="Remove time filter"
-						class="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
 					>
-						<X class="h-3 w-3" aria-hidden="true" />
+						<X class="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
 					</button>
 				</span>
 			{/if}
@@ -924,6 +1007,19 @@
 					emptyMessage="No platforms recorded"
 					testid="history-platform-facet"
 				/>
+			{/if}
+
+			{#if canClearFilters}
+				<Button
+					variant="ghost"
+					size="sm"
+					class="ml-auto min-h-11 shrink-0 px-3 sm:min-h-8 sm:px-2.5"
+					onclick={handleClearAll}
+					title="Clear search and all filters"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Clear filters</span>
+				</Button>
 			{/if}
 		</div>
 	{/if}

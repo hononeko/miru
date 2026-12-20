@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DailyPlayStatDto } from '$api/types';
+import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import DailyActivityPanel from './DailyActivityPanel.svelte';
 
@@ -74,6 +75,7 @@ describe('DailyActivityPanel', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+		authStore.principal = null;
 		cleanup();
 	});
 
@@ -107,7 +109,7 @@ describe('DailyActivityPanel', () => {
 		expect(container.querySelector('.opacity-20')).toBeNull();
 
 		// Clicking Peak on desktop opens the peak bar's detail popover directly
-		await fireEvent.click(screen.getByRole('button', { name: /Peak: 11 plays/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*11 plays/ }));
 		expect(await screen.findByText('Severance')).toBeTruthy();
 	});
 
@@ -141,7 +143,7 @@ describe('DailyActivityPanel', () => {
 		expect(detail.textContent).toContain('4 plays');
 
 		// Peak day (2026-11-16, idx 5 of 20) is outside the latest 7-day window, so Peak acts as a jump button
-		const peakJumpBtn = screen.getByRole('button', { name: /Peak: 11 plays/ });
+		const peakJumpBtn = screen.getByRole('button', { name: /Peak.*11 plays/ });
 		await fireEvent.click(peakJumpBtn);
 
 		const updatedDetail = screen.getByTestId('daily-mobile-detail');
@@ -179,7 +181,7 @@ describe('DailyActivityPanel', () => {
 			}
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*3 plays/ }));
 		const link = await screen.findByRole('link', { name: 'View plays in log' });
 		expect(link.getAttribute('href')).toBe(
 			'/history?from=2026-11-28T00%3A00%3A00.000Z&to=2026-11-28T23%3A59%3A59.999Z&serverId=srv-plex&userId=u-1'
@@ -210,7 +212,7 @@ describe('DailyActivityPanel', () => {
 				timeZone: 'Europe/Berlin'
 			}
 		});
-		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*3 plays/ }));
 		const desktopLink = await screen.findByRole('link', { name: 'View plays in log' });
 		expect(desktopLink.getAttribute('href')).toBe(expectedHref);
 
@@ -274,7 +276,7 @@ describe('DailyActivityPanel', () => {
 			}
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Peak: 2 plays/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*2 plays/ }));
 		const trackButton = await screen.findByRole('button', { name: /Nujabes · Feather/ });
 		await fireEvent.click(trackButton);
 		expect(openSpy).toHaveBeenCalledWith(
@@ -324,7 +326,7 @@ describe('DailyActivityPanel', () => {
 		// Coarse buckets omit per-bucket users so By viewer is hidden
 		expect(screen.queryByRole('button', { name: 'By viewer' })).toBeNull();
 		// Peak badge formats the month and opens its detail popover with a full-month history link
-		await fireEvent.click(screen.getByRole('button', { name: /Peak: 42 plays \(Jan 2026\)/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*42 plays \(Jan 2026\)/ }));
 		const desktopLink = await screen.findByRole('link', { name: 'View plays in log' });
 		const expectedHref =
 			`/history?from=${encodeURIComponent('2026-01-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-01-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`;
@@ -349,5 +351,42 @@ describe('DailyActivityPanel', () => {
 		expect(mobileLink.getAttribute('href')).toBe(
 			`/history?from=${encodeURIComponent('2026-03-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-03-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`
 		);
+	});
+
+	it('renders Filter in Playback Log on active days with media items and hides Viewers for non-admin accounts (F13, F20, F22)', async () => {
+		const onInspectDay = vi.fn();
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'maya',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-sergiu'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: makeDays(7),
+				range: '7d',
+				metric: 'plays',
+				timeZone: 'UTC',
+				onInspectDay
+			}
+		});
+
+		const peakBtn = screen.getByRole('button', { name: /Peak.*11 plays/ });
+		expect(peakBtn.className).toContain('rounded-full');
+		expect(peakBtn.className).toContain('border-cyan/35');
+		await fireEvent.click(peakBtn);
+
+		expect(await screen.findByText('Severance')).toBeTruthy();
+		expect(screen.queryByText('Viewers')).toBeNull();
+		const filterLink = screen.getByRole('link', { name: 'Filter in Playback Log' });
+		await fireEvent.click(filterLink);
+		expect(onInspectDay).toHaveBeenCalledWith({
+			from: '2026-11-29T00:00:00.000Z',
+			to: '2026-11-29T23:59:59.999Z'
+		});
 	});
 });

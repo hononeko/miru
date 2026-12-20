@@ -8,6 +8,7 @@ import type {
 } from '$api/types';
 import {
 	formatCalendarDate,
+	formatCount,
 	formatDurationSec,
 	formatHourRange,
 	formatTimeZoneShortLabel
@@ -195,4 +196,65 @@ export function formatCompactDayTotal(
 		return `${Math.max(1, Math.round(day.totalWatchDurationSec / 60))}m`;
 	}
 	return day.totalPlays > 0 ? String(day.totalPlays) : '—';
+}
+
+export interface HeatmapLegendStep {
+	readonly colorClass: string;
+	readonly title: string;
+}
+
+export interface HeatmapLegendScale {
+	readonly zeroLabel: string;
+	readonly peakLabel: string | null;
+	readonly compactPeakLabel: string | null;
+	readonly steps: ReadonlyArray<HeatmapLegendStep>;
+}
+
+/** Numeric thresholds matching `heatmapCellIntensityClass` quartiles so the legend reads without guesswork. */
+export function heatmapLegendScale(
+	heatmap: HeatmapStatsResponse | null,
+	metric: AnalyticsMetricPreference
+): HeatmapLegendScale {
+	const maxVal =
+		metric === 'duration'
+			? (heatmap?.maxCellWatchDurationSec ?? 0)
+			: (heatmap?.maxCellPlays ?? 0);
+	const scaleMax =
+		metric === 'duration'
+			? Math.max(maxVal, HEATMAP_MIN_PEAK_DURATION_SEC)
+			: Math.max(maxVal, HEATMAP_MIN_PEAK_PLAYS);
+
+	if (metric === 'duration') {
+		const q1 = Math.round(scaleMax * 0.25);
+		const q2 = Math.round(scaleMax * 0.5);
+		const q3 = Math.round(scaleMax * 0.75);
+		return {
+			zeroLabel: '0m',
+			peakLabel: maxVal > 0 ? formatDurationSec(maxVal) : null,
+			compactPeakLabel: maxVal > 0 ? formatDurationSec(maxVal) : null,
+			steps: [
+				{ colorClass: 'bg-subtle/60', title: '0m (no plays)' },
+				{ colorClass: 'bg-heat-1', title: `Up to ${formatDurationSec(q1)}` },
+				{ colorClass: 'bg-heat-2', title: `${formatDurationSec(q1)} – ${formatDurationSec(q2)}` },
+				{ colorClass: 'bg-heat-3', title: `${formatDurationSec(q2)} – ${formatDurationSec(q3)}` },
+				{ colorClass: 'bg-heat-4', title: `Over ${formatDurationSec(q3)}` }
+			]
+		};
+	}
+
+	const q1 = Math.max(1, Math.floor(scaleMax * 0.25));
+	const q2 = Math.max(q1 + 1, Math.floor(scaleMax * 0.5));
+	const q3 = Math.max(q2 + 1, Math.floor(scaleMax * 0.75));
+	return {
+		zeroLabel: '0',
+		peakLabel: maxVal > 0 ? formatCount(maxVal, 'play', 'plays') : null,
+		compactPeakLabel: maxVal > 0 ? String(maxVal) : null,
+		steps: [
+			{ colorClass: 'bg-subtle/60', title: '0 plays' },
+			{ colorClass: 'bg-heat-1', title: q1 === 1 ? '1 play' : `1–${q1} plays` },
+			{ colorClass: 'bg-heat-2', title: q1 + 1 === q2 ? `${q2} plays` : `${q1 + 1}–${q2} plays` },
+			{ colorClass: 'bg-heat-3', title: q2 + 1 === q3 ? `${q3} plays` : `${q2 + 1}–${q3} plays` },
+			{ colorClass: 'bg-heat-4', title: `${q3 + 1}+ plays` }
+		]
+	};
 }

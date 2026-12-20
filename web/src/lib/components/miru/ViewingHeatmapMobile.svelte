@@ -32,6 +32,7 @@
 		heatmapCellIntensityClass,
 		heatmapHistoryHref,
 		heatmapHourWindow,
+		heatmapLegendScale,
 		type HeatmapDayRow,
 		type HeatmapHourBlock
 	} from '$lib/heatmap';
@@ -53,6 +54,8 @@
 		error?: string | null;
 		onRetry?: () => void;
 		serverId?: string | null;
+		showUser?: boolean;
+		rangeNote?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 	};
@@ -65,6 +68,8 @@
 		error = null,
 		onRetry,
 		serverId = null,
+		showUser = true,
+		rangeNote = null,
 		onchangeRange,
 		onInspectHour
 	}: Props = $props();
@@ -97,6 +102,7 @@
 	});
 	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, tzAnchorMs));
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
+	const legendScale = $derived(heatmapLegendScale(heatmap, metric));
 
 	function cellZoneLabel(
 		cell: Pick<HeatmapCellDto, 'fromMs' | 'toMs'> | null | undefined,
@@ -294,18 +300,19 @@
 			/>
 		</div>
 
-		<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+		<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs">
 			<span class="text-fg-muted">
-				{tzLabel} · Shaded by {metric === 'duration' ? 'watch time' : 'play count'}
+				{tzLabel} · 4h blocks · shaded by peak hour ({metric === 'duration' ? 'watch time' : 'play count'}){#if rangeNote}{' · '}{rangeNote}{/if}
 			</span>
 			{#if heatmap?.peakDate && heatmap.peakHour != null}
 				<button
 					type="button"
 					onclick={openPeakBlock}
-					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 				>
-					<span>Peak</span>
-					<span class="font-mono tabular-nums">
+					<span class="font-medium">Peak</span>
+					<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+					<span class="font-mono font-semibold tabular-nums">
 						{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)}
 					</span>
 				</button>
@@ -360,13 +367,13 @@
 			</div>
 		{/if}
 		{#if totalPages > 1}
-			<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-1.5 py-1">
+			<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-1 py-0.5 sm:px-1.5 sm:py-1">
 				<button
 					type="button"
 					disabled={!canOlder}
 					onclick={() => stepWeek(1)}
 					aria-label="Previous 7 days"
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronLeft class="h-4 w-4" />
 				</button>
@@ -378,7 +385,7 @@
 					disabled={!canNewer}
 					onclick={() => stepWeek(-1)}
 					aria-label="Next 7 days"
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronRight class="h-4 w-4" />
 				</button>
@@ -423,20 +430,38 @@
 						{#each HEATMAP_FOUR_HOUR_BLOCKS as block (block.index)}
 							{@const blockCells = cellsForBlock(day, block)}
 							{@const isActive = openBlock?.day.date === day.date && openBlock?.block.index === block.index}
+							{@const isPeakBlock = Boolean(
+								heatmap?.peakDate === day.date &&
+									heatmap?.peakHour != null &&
+									heatmap.peakHour >= block.startHour &&
+									heatmap.peakHour <= block.endHour &&
+									(metric === 'duration'
+										? (heatmap.maxCellWatchDurationSec ?? 0)
+										: (heatmap.maxCellPlays ?? 0)) > 0
+							)}
 							<button
 								type="button"
 								data-date={day.date}
 								data-block={block.index}
+								data-peak={isPeakBlock ? 'true' : undefined}
 								aria-label={blockDescription(day, block, blockCells)}
 								aria-haspopup="dialog"
 								aria-expanded={isActive}
 								onclick={() => openBlockSheet(day, block)}
 								class={cn(
-									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform,translate,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.96] motion-reduce:active:scale-100',
+									'inline-flex h-9 w-full cursor-pointer items-center justify-center rounded-md border transition-[border-color,box-shadow,transform,translate,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.96] motion-reduce:active:scale-100',
 									heatmapBlockIntensityClass(blockCells, heatmap, metric),
 									isActive && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 								)}
-							></button>
+							>
+								{#if isPeakBlock}
+									<span
+										aria-hidden="true"
+										data-testid="heatmap-peak-marker"
+										class="h-1.5 w-1.5 rounded-full bg-surface shadow-xs"
+									></span>
+								{/if}
+							</button>
 						{/each}
 					</div>
 					<span
@@ -463,14 +488,21 @@
 			{/if}
 		</div>
 
-		<div class="flex items-center gap-1.5 text-xs text-fg-muted">
-			<span>Less</span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-subtle/60"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-1"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-2"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-3"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-4"></span>
-			<span>Peak</span>
+		<div
+			data-testid="heatmap-legend"
+			class="flex items-center gap-1.5 text-xs text-fg-muted"
+		>
+			<span class="font-mono tabular-nums">{legendScale.zeroLabel}</span>
+			{#each legendScale.steps as step (step.colorClass)}
+				<span title={step.title} class={cn('h-2.5 w-2.5 rounded-[2px]', step.colorClass)}></span>
+			{/each}
+			<span>
+				{#if legendScale.compactPeakLabel}
+					Peak (<span class="font-mono tabular-nums">{legendScale.compactPeakLabel}</span>)
+				{:else}
+					Peak
+				{/if}
+			</span>
 		</div>
 	</div>
 </div>
@@ -561,9 +593,11 @@
 										<p class="truncate font-medium text-fg-primary">{titles.primary}</p>
 										<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
 									</div>
-									<span class="max-w-24 shrink-0 truncate text-fg-secondary">
-										{item.displayName || item.username || item.userId}
-									</span>
+									{#if showUser}
+										<span class="max-w-24 shrink-0 truncate text-fg-secondary">
+											{item.displayName || item.username || item.userId}
+										</span>
+									{/if}
 									<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
 										{formatDurationSec(item.watchedDurationSec)}
 									</span>

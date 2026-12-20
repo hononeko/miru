@@ -1,6 +1,6 @@
 <script lang="ts">
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import type { HistoryDetailResponse } from '$api/types';
+	import type { HistoryDetailResponse, TranscodeCauseCode } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -34,9 +34,11 @@
 	type Props = {
 		detail: HistoryDetailResponse;
 		onopenMedia: (ratingKey: string, meta?: OpenMediaMeta) => void;
+		/** Optional callback when clicking a transcode root-cause tag to filter the Playback Log. */
+		onFilterCause?: (cause: TranscodeCauseCode) => void;
 	};
 
-	let { detail, onopenMedia }: Props = $props();
+	let { detail, onopenMedia, onFilterCause }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(detail.media));
 	const isTrack = $derived(detail.media.mediaType.trim().toLowerCase() === 'track');
@@ -79,12 +81,7 @@
 <div class="flex flex-col gap-4">
 	<!-- Media Hero -->
 	<div class="flex items-start gap-3.5">
-		<button
-			type="button"
-			onclick={triggerOpenMedia}
-			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
-		>
+		<div class="shrink-0 overflow-hidden rounded-lg">
 			<ProxiedImage
 				src={detail.media.thumbUrl}
 				serverId={detail.serverId}
@@ -98,17 +95,11 @@
 				eager
 				class={isTrack ? 'h-20 w-20' : 'h-24 w-16'}
 			/>
-		</button>
+		</div>
 		<div class="flex min-w-0 flex-1 flex-col gap-1.5">
-			<button
-				type="button"
-				onclick={triggerOpenMedia}
-				class="cursor-pointer rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-			>
-				<h3 class="font-display text-xl font-bold leading-tight text-fg-primary">
-					{titles.primary}
-				</h3>
-			</button>
+			<h3 class="font-heading text-lg font-semibold leading-tight text-fg-primary">
+				{titles.primary}
+			</h3>
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
 				<Tag tone={detail.isWatched ? 'cyan' : 'neutral'}>
@@ -178,7 +169,18 @@
 					<dt class="pt-0.5 text-fg-muted">{rootCauses.length > 1 ? 'Root Causes' : 'Root Cause'}</dt>
 					<dd class="flex flex-wrap justify-end gap-1">
 						{#each rootCauses as cause (cause)}
-							<Tag tone="warning">{formatTranscodeCauseLabel(cause)}</Tag>
+							{#if onFilterCause}
+								<button
+									type="button"
+									onclick={() => onFilterCause(cause)}
+									title={`Filter Playback Log by ${formatTranscodeCauseLabel(cause)}`}
+									class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-warning/35 bg-warning-soft px-2 py-0.5 font-heading text-xs font-semibold text-warning transition-colors hover:border-warning/70 hover:bg-warning/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								>
+									<span>{formatTranscodeCauseLabel(cause)}</span>
+								</button>
+							{:else}
+								<Tag tone="warning">{formatTranscodeCauseLabel(cause)}</Tag>
+							{/if}
 						{/each}
 					</dd>
 				</div>
@@ -215,7 +217,7 @@
 					<dd class="text-right text-xs font-medium text-fg-primary">{subtitleSummary}</dd>
 				</div>
 			{/if}
-			{#if !isTrack || decision.kind === 'hw_transcode'}
+			{#if decision.kind === 'hw_transcode' || decision.kind === 'sw_transcode'}
 				<div class="flex items-center justify-between gap-2">
 					<dt class="shrink-0 text-fg-muted">Hardware Accel</dt>
 					<dd class="text-right text-xs font-medium text-fg-primary">

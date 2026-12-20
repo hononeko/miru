@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -44,6 +45,7 @@
 		formatTick: (value: number) => string;
 		onToggleByViewer: () => void;
 		onToggleHighlightViewer: (label: string) => void;
+		onInspectDay?: (window: { from: string; to: string }) => void;
 	};
 
 	let {
@@ -63,7 +65,8 @@
 		loading = false,
 		formatTick,
 		onToggleByViewer,
-		onToggleHighlightViewer
+		onToggleHighlightViewer,
+		onInspectDay
 	}: Props = $props();
 
 	const WINDOW_SIZE = 7;
@@ -84,20 +87,26 @@
 		return metric === 'duration' ? day.watchDurationSec : day.playCount;
 	}
 
-	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
-		const params = new URLSearchParams();
+	function bucketWindow(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): { from: string; to: string } {
 		const bounds = zonedDateRangeBoundsMs(
 			bucket.date,
 			bucket.endDate,
 			timeZone ?? preferencesStore.prefs.timeZone ?? 'UTC'
 		);
 		if (bounds) {
-			params.set('from', new Date(bounds.fromMs).toISOString());
-			params.set('to', new Date(bounds.toMs).toISOString());
-		} else {
-			params.set('from', `${bucket.date}T00:00:00.000Z`);
-			params.set('to', `${bucket.endDate ?? bucket.date}T23:59:59.999Z`);
+			return {
+				from: new Date(bounds.fromMs).toISOString(),
+				to: new Date(bounds.toMs).toISOString()
+			};
 		}
+		return {
+			from: `${bucket.date}T00:00:00.000Z`,
+			to: `${bucket.endDate ?? bucket.date}T23:59:59.999Z`
+		};
+	}
+
+	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
+		const params = new URLSearchParams(bucketWindow(bucket));
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
 		return `/history?${params.toString()}`;
@@ -287,14 +296,16 @@
 					<button
 						type="button"
 						onclick={jumpToPeak}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
-						<span>Peak:</span>
-						<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
+						<span class="font-medium">Peak</span>
+						<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+						<span class="font-mono font-semibold tabular-nums">{peakText} ({peakDateShort})</span>
 					</button>
 				{:else}
-					<span class="inline-flex items-center gap-1 text-xs text-fg-secondary">
-						<span>Peak:</span>
+					<span class="inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-elevated/70 px-2.5 py-0.5 text-xs text-fg-secondary">
+						<span class="font-medium">Peak</span>
+						<span aria-hidden="true" class="text-fg-muted">·</span>
 						<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
 					</span>
 				{/if}
@@ -352,13 +363,13 @@
 		</div>
 	{:else}
 		{#if hasMultipleWindows}
-			<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-1.5 py-1">
+			<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-1 py-0.5 sm:px-1.5 sm:py-1">
 				<button
 					type="button"
 					disabled={!canPrev}
 					onclick={() => stepWindow(-WINDOW_SIZE)}
 					aria-label={`Previous ${WINDOW_SIZE} ${windowUnitPlural}`}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronLeft class="h-4 w-4" />
 				</button>
@@ -370,7 +381,7 @@
 					disabled={!canNext}
 					onclick={() => stepWindow(WINDOW_SIZE)}
 					aria-label={`Next ${WINDOW_SIZE} ${windowUnitPlural}`}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronRight class="h-4 w-4" />
 				</button>
@@ -519,34 +530,22 @@
 				{#if selectedDay.playCount === 0}
 					<p class="text-xs text-fg-muted">No plays recorded</p>
 				{:else}
-					{#if selectedDay.users.length > 0}
+					{#if authStore.isAdmin && selectedDay.users.length > 0}
 						<div class="flex flex-wrap gap-1.5">
 							{#each selectedDay.users as viewer (viewer.userId)}
 								{@const viewerColor = byViewer && legend.length > 1 ? (colorMap.get(viewer.userId) ?? otherColorClass) : null}
-								{#if authStore.isAdmin}
-									<a
-										href={`/users/${encodeURIComponent(viewer.userId)}`}
-										class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
-									>
-										{#if viewerColor}
-											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-										{/if}
-										<span class="font-medium">{userDisplayLabel(viewer)}</span>
-										<span class="font-mono text-xs text-fg-muted tabular-nums">
-											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
-										</span>
-									</a>
-								{:else}
-									<span class="inline-flex items-center gap-1.5 text-xs text-fg-primary">
-										{#if viewerColor}
-											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-										{/if}
-										<span class="font-medium">{userDisplayLabel(viewer)}</span>
-										<span class="font-mono text-xs text-fg-muted tabular-nums">
-											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
-										</span>
+								<a
+									href={`/users/${encodeURIComponent(viewer.userId)}`}
+									class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
+								>
+									{#if viewerColor}
+										<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+									{/if}
+									<span class="font-medium">{userDisplayLabel(viewer)}</span>
+									<span class="font-mono text-xs text-fg-muted tabular-nums">
+										{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
 									</span>
-								{/if}
+								</a>
 							{/each}
 						</div>
 					{/if}
@@ -584,7 +583,7 @@
 													{displayTitle}
 												</p>
 												<p class="truncate text-xs text-fg-muted">
-													{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
+													{dailyMediaKindLabel(item.mediaType)}{authStore.isAdmin && item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
 												</p>
 											</div>
 											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
@@ -596,18 +595,28 @@
 								<OverlayScrollbar target={playedMediaScrollEl} />
 							</div>
 						</div>
-					{:else}
-						<div class="border-t border-border/70 pt-1.5">
-							<a
-								href={bucketHistoryHref(selectedDay)}
-								data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
-								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								<span>View plays in log</span>
-								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-							</a>
-						</div>
 					{/if}
+
+					<div class="border-t border-border/70 pt-2">
+						<a
+							href={bucketHistoryHref(selectedDay)}
+							data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
+							onclick={(e) => {
+								if (onInspectDay && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+									e.preventDefault();
+									onInspectDay(bucketWindow(selectedDay));
+								}
+							}}
+							class="inline-flex min-h-9 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<span>{onInspectDay ? 'Filter in Playback Log' : 'View plays in log'}</span>
+							{#if onInspectDay}
+								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+							{:else}
+								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+							{/if}
+						</a>
+					</div>
 				{/if}
 			</div>
 		{/if}

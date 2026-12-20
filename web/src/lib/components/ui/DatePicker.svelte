@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { Popover } from 'bits-ui';
 	import Calendar from '@lucide/svelte/icons/calendar';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
@@ -27,8 +28,10 @@
 		disabled?: boolean;
 		/** Stretch to fill container width (default false for compact inline filter bars). */
 		fullWidth?: boolean;
-		/** Render as a compact calendar icon trigger button (useful for mobile toolbars). */
+		/** Render as a compact calendar trigger button (useful for mobile toolbars). */
 		compact?: boolean;
+		/** Optional visible label shown beside the calendar icon when `compact` is true. */
+		compactLabel?: string;
 		onopen?: () => void;
 		class?: string;
 	};
@@ -86,13 +89,16 @@
 		disabled = false,
 		fullWidth = false,
 		compact = false,
+		compactLabel,
 		onopen,
 		class: className = ''
 	}: Props = $props();
 
 	let open = $state(false);
 	let inputEl: HTMLInputElement | undefined = $state();
+	let gridEl: HTMLDivElement | undefined = $state();
 	let draftText = $state('');
+	let focusedIso = $state('');
 
 	const resolvedDateFormat = $derived<DateFormatPreference>(
 		dateFormat ?? preferencesStore.prefs.dateFormat
@@ -119,6 +125,8 @@
 			const anchor = parseIsoParts(value) ?? parseIsoParts(max ?? '') ?? todayParts;
 			viewYear = anchor.year;
 			viewMonth = anchor.month;
+			const anchorIso = formatIso(anchor.year, anchor.month, anchor.day);
+			focusedIso = clampIsoToBounds(anchorIso);
 		}
 	});
 
@@ -195,6 +203,92 @@
 		}
 		return cells;
 	});
+
+	const calendarWeeks = $derived.by<CalendarCell[][]>(() => {
+		const weeks: CalendarCell[][] = [];
+		for (let i = 0; i < calendarDays.length; i += 7) {
+			weeks.push(calendarDays.slice(i, i + 7));
+		}
+		return weeks;
+	});
+
+	const activeFocusIso = $derived.by(() => {
+		const focusedCell = calendarDays.find((c) => c.iso === focusedIso && !c.disabled);
+		if (focusedCell) return focusedCell.iso;
+		const selectedCell = calendarDays.find((c) => c.isSelected && !c.disabled);
+		if (selectedCell) return selectedCell.iso;
+		const todayCell = calendarDays.find((c) => c.isToday && !c.disabled);
+		if (todayCell) return todayCell.iso;
+		const firstInMonth = calendarDays.find((c) => c.inMonth && !c.disabled);
+		if (firstInMonth) return firstInMonth.iso;
+		return calendarDays.find((c) => !c.disabled)?.iso ?? '';
+	});
+
+	function clampIsoToBounds(iso: string): string {
+		if (max && iso > max) return max;
+		if (min && iso < min) return min;
+		return iso;
+	}
+
+	async function focusCalendarDate(targetDate: Date) {
+		const rawIso = formatIso(
+			targetDate.getFullYear(),
+			targetDate.getMonth(),
+			targetDate.getDate()
+		);
+		const clampedIso = clampIsoToBounds(rawIso);
+		const clampedParts = parseIsoParts(clampedIso);
+		if (!clampedParts) return;
+		viewYear = clampedParts.year;
+		viewMonth = clampedParts.month;
+		focusedIso = clampedIso;
+		await tick();
+		gridEl?.querySelector<HTMLButtonElement>(`button[data-date="${clampedIso}"]`)?.focus();
+	}
+
+	function handleDayKeydown(e: KeyboardEvent, cell: CalendarCell) {
+		const parts = parseIsoParts(cell.iso);
+		if (!parts) return;
+		const current = new Date(parts.year, parts.month, parts.day);
+		let next: Date | null = null;
+		switch (e.key) {
+			case 'ArrowLeft':
+				next = new Date(parts.year, parts.month, parts.day - 1);
+				break;
+			case 'ArrowRight':
+				next = new Date(parts.year, parts.month, parts.day + 1);
+				break;
+			case 'ArrowUp':
+				next = new Date(parts.year, parts.month, parts.day - 7);
+				break;
+			case 'ArrowDown':
+				next = new Date(parts.year, parts.month, parts.day + 7);
+				break;
+			case 'Home':
+				next = new Date(parts.year, parts.month, parts.day - current.getDay());
+				break;
+			case 'End':
+				next = new Date(parts.year, parts.month, parts.day + (6 - current.getDay()));
+				break;
+			case 'PageUp': {
+				const targetMonth = e.shiftKey ? parts.month : parts.month - 1;
+				const targetYear = e.shiftKey ? parts.year - 1 : parts.year;
+				const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+				next = new Date(targetYear, targetMonth, Math.min(parts.day, lastDay));
+				break;
+			}
+			case 'PageDown': {
+				const targetMonth = e.shiftKey ? parts.month : parts.month + 1;
+				const targetYear = e.shiftKey ? parts.year + 1 : parts.year;
+				const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+				next = new Date(targetYear, targetMonth, Math.min(parts.day, lastDay));
+				break;
+			}
+		}
+		if (!next) return;
+		e.preventDefault();
+		void focusCalendarDate(next);
+	}
 
 	const canGoNextMonth = $derived.by(() => {
 		if (!max) return true;
@@ -344,16 +438,17 @@
 <Popover.Root bind:open>
 	<div
 		class={cn(
-			'relative h-9 items-center rounded-lg border bg-surface transition-[border-color,box-shadow,background-color] duration-150',
+			'relative items-center rounded-lg border bg-surface transition-[border-color,box-shadow,background-color] duration-150',
 			compact
 				? cn(
-						'inline-flex w-9 shrink-0 justify-center',
+						'inline-flex h-11 shrink-0 justify-center sm:h-9',
+						compactLabel ? 'px-2.5' : 'w-11 sm:w-9',
 						value
 							? 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
 							: 'border-input-border hover:border-border-strong'
 					)
 				: cn(
-						'border-input-border focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring',
+						'h-11 border-input-border focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring sm:h-9',
 						fullWidth ? 'flex w-full' : 'inline-flex'
 					),
 			disabled && 'opacity-50',
@@ -396,13 +491,22 @@
 				'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:pointer-events-none',
 				compact
 					? cn(
-							'h-full w-full rounded-[7px] focus-visible:outline-offset-2',
-							value ? 'text-cyan-hi' : 'text-fg-muted hover:text-fg-primary'
+							'h-full w-full gap-1.5 rounded-[7px] text-sm font-medium focus-visible:outline-offset-2',
+							value ? 'text-cyan-hi' : 'text-fg-primary hover:text-fg-primary'
 						)
-					: 'mr-1 h-7 w-7 rounded-sm text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1'
+					: 'mr-1 h-9 w-9 rounded-sm text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1 sm:h-7 sm:w-7'
 			)}
 		>
-			<Calendar aria-hidden="true" class={compact ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+			<Calendar
+				aria-hidden="true"
+				class={cn(
+					compact ? 'h-3.5 w-3.5 shrink-0' : 'h-3.5 w-3.5',
+					compact && !value && 'text-fg-muted'
+				)}
+			/>
+			{#if compact && compactLabel}
+				<span>{compactLabel}</span>
+			{/if}
 		</Popover.Trigger>
 	</div>
 
@@ -413,6 +517,7 @@
 			sideOffset={6}
 			collisionPadding={12}
 			avoidCollisions
+			aria-label={`${ariaLabel} calendar`}
 			class="miru-popover z-[60] w-[18.5rem] rounded-[20px] border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
 			<!-- Header: Prev · Month/Year Selects · Next -->
@@ -463,37 +568,51 @@
 				</button>
 			</div>
 
-			<!-- Weekday headers -->
-			<div role="row" class="grid grid-cols-7 gap-0.5 pb-1 text-center">
-				{#each WEEKDAYS as wd (wd)}
-					<span class="py-1 font-heading text-xs font-medium text-fg-muted">{wd}</span>
-				{/each}
-			</div>
+			<!-- Calendar Grid: weekday header row + 7-day week rows -->
+			<div bind:this={gridEl} role="grid" aria-label="Calendar dates" class="flex flex-col gap-0.5">
+				<div role="row" class="grid grid-cols-7 gap-0.5 pb-1 text-center">
+					{#each WEEKDAYS as wd, idx (wd)}
+						<span
+							role="columnheader"
+							aria-label={WEEKDAY_LONG[idx]}
+							class="py-1 font-heading text-xs font-medium text-fg-muted"
+						>
+							{wd}
+						</span>
+					{/each}
+				</div>
 
-			<!-- Day Grid -->
-			<div role="grid" aria-label="Calendar dates" class="grid grid-cols-7 gap-0.5">
-				{#each calendarDays as cell (cell.iso)}
-					<button
-						type="button"
-						disabled={cell.disabled}
-						aria-label={formatAccessibleDay(cell.iso)}
-						aria-pressed={cell.isSelected}
-						aria-current={cell.isToday ? 'date' : undefined}
-						data-date={cell.iso}
-						onclick={() => selectDay(cell)}
-						class={cn(
-							'inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg font-mono text-xs tabular-nums transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-30',
-							cell.isSelected
-								? 'bg-primary font-semibold text-primary-fg hover:bg-primary/90'
-								: cell.isToday
-									? 'border border-cyan/60 bg-cyan-soft/45 font-semibold text-cyan-hi hover:bg-cyan-soft/75'
-									: cell.inMonth
-										? 'text-fg-primary hover:bg-elevated'
-										: 'text-fg-muted/65 hover:bg-elevated/60 hover:text-fg-secondary'
-						)}
-					>
-						{cell.day}
-					</button>
+				{#each calendarWeeks as week, weekIdx (week[0]?.iso ?? weekIdx)}
+					<div role="row" class="grid grid-cols-7 gap-0.5">
+						{#each week as cell (cell.iso)}
+							<div role="gridcell" aria-selected={cell.isSelected}>
+								<button
+									type="button"
+									disabled={cell.disabled}
+									tabindex={cell.iso === activeFocusIso ? 0 : -1}
+									aria-label={formatAccessibleDay(cell.iso)}
+									aria-pressed={cell.isSelected}
+									aria-current={cell.isToday ? 'date' : undefined}
+									data-date={cell.iso}
+									onclick={() => selectDay(cell)}
+									onfocus={() => (focusedIso = cell.iso)}
+									onkeydown={(e) => handleDayKeydown(e, cell)}
+									class={cn(
+										'inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg font-mono text-xs tabular-nums transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-30',
+										cell.isSelected
+											? 'bg-primary font-semibold text-primary-fg hover:bg-primary/90'
+											: cell.isToday
+												? 'border border-cyan/60 bg-cyan-soft/45 font-semibold text-cyan-hi hover:bg-cyan-soft/75'
+												: cell.inMonth
+													? 'text-fg-primary hover:bg-elevated'
+													: 'text-fg-muted/65 hover:bg-elevated/60 hover:text-fg-secondary'
+									)}
+								>
+									{cell.day}
+								</button>
+							</div>
+						{/each}
+					</div>
 				{/each}
 			</div>
 

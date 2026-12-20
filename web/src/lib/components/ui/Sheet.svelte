@@ -11,6 +11,8 @@
 		onOpenChangeComplete?: (open: boolean) => void;
 		title: string;
 		description?: string;
+		/** Optional controls rendered in the header next to the close button (e.g. Prev/Next stepping). */
+		headerActions?: Snippet;
 		children?: Snippet;
 	};
 
@@ -20,6 +22,7 @@
 		onOpenChangeComplete,
 		title,
 		description,
+		headerActions,
 		children
 	}: Props = $props();
 	let contentEl = $state<HTMLDivElement | null>(null);
@@ -61,7 +64,7 @@
 				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 			</div>
 			<div class="flex items-start justify-between gap-3 border-b border-border pb-3.5">
-				<div>
+				<div class="min-w-0">
 					<Dialog.Title class="font-heading text-base font-semibold text-fg-primary">
 						{renderedTitle}
 					</Dialog.Title>
@@ -71,12 +74,17 @@
 						</Dialog.Description>
 					{/if}
 				</div>
-				<Dialog.Close
-					aria-label="Close panel"
-					class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-9 sm:w-9"
-				>
-					<X class="h-4 w-4" aria-hidden="true" />
-				</Dialog.Close>
+				<div class="flex shrink-0 items-center gap-1">
+					{#if headerActions}
+						{@render headerActions()}
+					{/if}
+					<Dialog.Close
+						aria-label="Close panel"
+						class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-9 sm:w-9"
+					>
+						<X class="h-4 w-4" aria-hidden="true" />
+					</Dialog.Close>
+				</div>
 			</div>
 			<div class="mt-4">
 				{@render children?.()}

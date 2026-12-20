@@ -1,3 +1,103 @@
+<script lang="ts" module>
+	export type PatternIconKey =
+		| 'trophy'
+		| 'clapperboard'
+		| 'users'
+		| 'building'
+		| 'flame'
+		| 'film'
+		| 'zap'
+		| 'tv'
+		| 'monitor'
+		| 'compass'
+		| 'trending_up'
+		| 'calendar'
+		| 'check_circle'
+		| 'moon'
+		| 'clock'
+		| 'hard_drive'
+		| 'tree_pine'
+		| 'heart'
+		| 'sprout'
+		| 'sun'
+		| 'leaf'
+		| 'snowflake'
+		| 'sparkles';
+
+	export const KIND_ICON_MAP: Readonly<Record<string, PatternIconKey>> = {
+		all_time_milestone: 'trophy',
+		record_year: 'trophy',
+		director_obsession: 'clapperboard',
+		frequent_face: 'users',
+		studio_affinity: 'building',
+		timely_festive_studio: 'building',
+		longest_streak: 'flame',
+		evergreen_recent_streak: 'flame',
+		dry_spell_comeback: 'flame',
+		timely_festive_dec_binge: 'flame',
+		movie_marathon: 'film',
+		movieMarathon: 'film',
+		timely_winter_marathon: 'film',
+		timely_new_year_marathon: 'film',
+		timely_winter_long_night_epics: 'film',
+		multi_sitting_epic: 'film',
+		signature_genre: 'film',
+		season_speedrun: 'zap',
+		instant_watch: 'zap',
+		instantWatch: 'zap',
+		cinema_4k_ratio: 'tv',
+		device_loyalty: 'monitor',
+		device_screen_hopper: 'monitor',
+		away_from_home: 'compass',
+		timely_summer_on_the_road: 'compass',
+		timely_festive_away_from_home: 'compass',
+		discovery_rate: 'compass',
+		new_release_explorer: 'compass',
+		evergreen_mood_phase: 'trending_up',
+		evergreen_watch_pace: 'trending_up',
+		evergreen_genre_shift: 'trending_up',
+		genre_shift: 'trending_up',
+		yoy_pace: 'trending_up',
+		timely_season_delta: 'trending_up',
+		timely_festive_december_lift: 'trending_up',
+		seasonal_format_shift: 'trending_up',
+		annual_ritual: 'calendar',
+		busiest_single_day: 'calendar',
+		timely_halloween_ritual: 'calendar',
+		timely_festive_ritual: 'calendar',
+		timely_new_year_ritual: 'calendar',
+		timely_valentines_ritual: 'calendar',
+		timely_season_ritual: 'calendar',
+		timely_halloween_week_peak: 'calendar',
+		year_bookends: 'calendar',
+		peak_season: 'calendar',
+		movie_completion_rate: 'check_circle',
+		season_finisher: 'check_circle',
+		night_owl: 'moon',
+		nightOwl: 'moon',
+		timely_summer_night_shift: 'moon',
+		timely_halloween_midnight: 'moon',
+		occasion_nye_midnight: 'moon',
+		halloween_week_binge: 'moon',
+		occasion_halloween_week: 'moon',
+		timely_festive_cozy_week: 'tree_pine',
+		holiday_cozy_week: 'tree_pine',
+		occasion_holiday_cozy_week: 'tree_pine',
+		valentines_day: 'heart',
+		occasion_valentines_double_feature: 'heart',
+		clockwork_slot: 'clock',
+		longest_unbroken: 'clock',
+		longestUnbroken: 'clock',
+		dust_collector: 'clock',
+		long_time_no_see: 'clock',
+		multi_year_slow_burn: 'clock',
+		widest_time_jump: 'clock',
+		favorite_decade: 'clock',
+		favoriteDecade: 'clock',
+		data_streamed: 'hard_drive'
+	};
+</script>
+
 <script lang="ts">
 	import Building from '@lucide/svelte/icons/building';
 	import Calendar from '@lucide/svelte/icons/calendar';
@@ -24,94 +124,7 @@
 	import Zap from '@lucide/svelte/icons/zap';
 	import type { WrappedPatternTheme } from '$api/types';
 
-	type IconKey =
-		| 'trophy'
-		| 'clapperboard'
-		| 'users'
-		| 'building'
-		| 'flame'
-		| 'film'
-		| 'zap'
-		| 'tv'
-		| 'monitor'
-		| 'compass'
-		| 'trending_up'
-		| 'calendar'
-		| 'check_circle'
-		| 'moon'
-		| 'clock'
-		| 'hard_drive'
-		| 'tree_pine'
-		| 'heart'
-		| 'sprout'
-		| 'sun'
-		| 'leaf'
-		| 'snowflake'
-		| 'sparkles';
-
-	const KIND_ICON_MAP: Readonly<Record<string, IconKey>> = {
-		all_time_milestone: 'trophy',
-		record_year: 'trophy',
-		director_obsession: 'clapperboard',
-		frequent_face: 'users',
-		studio_affinity: 'building',
-		timely_festive_studio: 'building',
-		longest_streak: 'flame',
-		evergreen_recent_streak: 'flame',
-		dry_spell_comeback: 'flame',
-		timely_festive_dec_binge: 'flame',
-		movie_marathon: 'film',
-		movieMarathon: 'film',
-		timely_winter_marathon: 'film',
-		timely_new_year_marathon: 'film',
-		timely_winter_long_night_epics: 'film',
-		multi_sitting_epic: 'film',
-		season_speedrun: 'zap',
-		instant_watch: 'zap',
-		instantWatch: 'zap',
-		cinema_4k_ratio: 'tv',
-		device_loyalty: 'monitor',
-		device_screen_hopper: 'monitor',
-		away_from_home: 'compass',
-		timely_summer_on_the_road: 'compass',
-		timely_festive_away_from_home: 'compass',
-		evergreen_mood_phase: 'trending_up',
-		evergreen_watch_pace: 'trending_up',
-		evergreen_genre_shift: 'trending_up',
-		genre_shift: 'trending_up',
-		yoy_pace: 'trending_up',
-		timely_season_delta: 'trending_up',
-		timely_festive_december_lift: 'trending_up',
-		seasonal_format_shift: 'trending_up',
-		annual_ritual: 'calendar',
-		busiest_single_day: 'calendar',
-		timely_halloween_ritual: 'calendar',
-		timely_festive_ritual: 'calendar',
-		timely_new_year_ritual: 'calendar',
-		timely_valentines_ritual: 'calendar',
-		timely_season_ritual: 'calendar',
-		timely_halloween_week_peak: 'calendar',
-		year_bookends: 'calendar',
-		movie_completion_rate: 'check_circle',
-		season_finisher: 'check_circle',
-		night_owl: 'moon',
-		nightOwl: 'moon',
-		timely_summer_night_shift: 'moon',
-		timely_halloween_midnight: 'moon',
-		occasion_nye_midnight: 'moon',
-		clockwork_slot: 'clock',
-		longest_unbroken: 'clock',
-		longestUnbroken: 'clock',
-		dust_collector: 'clock',
-		long_time_no_see: 'clock',
-		multi_year_slow_burn: 'clock',
-		widest_time_jump: 'clock',
-		favorite_decade: 'clock',
-		favoriteDecade: 'clock',
-		data_streamed: 'hard_drive'
-	};
-
-	const THEME_ICON_MAP: Readonly<Record<WrappedPatternTheme, IconKey>> = {
+	const THEME_ICON_MAP: Readonly<Record<WrappedPatternTheme, PatternIconKey>> = {
 		festive: 'tree_pine',
 		halloween: 'moon',
 		valentines: 'heart',
@@ -130,7 +143,7 @@
 
 	let { kind = null, theme = null, class: className = 'h-3.5 w-3.5' }: Props = $props();
 
-	const iconKey = $derived.by<IconKey>(() => {
+	const iconKey = $derived.by<PatternIconKey>(() => {
 		const normalizedKind = kind?.trim();
 		if (normalizedKind && KIND_ICON_MAP[normalizedKind]) {
 			return KIND_ICON_MAP[normalizedKind];

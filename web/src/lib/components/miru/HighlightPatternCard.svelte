@@ -88,7 +88,7 @@
 			alignment,
 			spacing,
 			isInteractive &&
-				'group w-full cursor-pointer text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+				'group w-full cursor-pointer border border-border/80 text-left transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 			className
 		);
 	});
@@ -106,7 +106,7 @@
 			aspect="poster"
 			sizes="36px"
 			class={cn(
-				'h-[54px] w-9 shrink-0 self-start overflow-hidden ring-1 ring-border/70',
+				'h-[54px] w-9 shrink-0 self-start overflow-hidden',
 				compact ? 'rounded-md' : 'rounded-sm'
 			)}
 		/>
@@ -114,7 +114,7 @@
 		<span
 			class={cn(
 				'flex shrink-0 self-start items-center justify-center',
-				compact ? 'h-7 w-7 rounded-md' : 'h-8 w-8 rounded-sm',
+				compact ? 'h-7 w-7 rounded-md' : 'h-9 w-9 rounded-sm',
 				iconWrapClass
 			)}
 		>
@@ -131,7 +131,7 @@
 				<ChevronRight
 					aria-hidden="true"
 					class={cn(
-						'shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0',
+						'shrink-0 text-fg-secondary transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0',
 						compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
 					)}
 				/>
@@ -148,7 +148,7 @@
 		</span>
 		{#if trimmedSubtitle}
 			<span
-				title={!truncateSubtitle ? trimmedSubtitle : undefined}
+				title={!isInteractive && truncateSubtitle ? trimmedSubtitle : undefined}
 				class={cn(
 					'block text-xs text-fg-secondary',
 					truncateSubtitle ? 'truncate' : 'line-clamp-3 leading-relaxed text-pretty'
@@ -167,7 +167,14 @@
 			{metricLabel}
 		</span>
 		{#if detailTargetTitle}
-			<span class="sr-only"> — View details for {detailTargetTitle}</span>
+			<span
+				data-testid="pattern-detail-target"
+				class="mt-0.5 flex items-center gap-1 truncate text-xs font-medium text-fg-muted transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none"
+			>
+				<span class="sr-only">View details for </span>
+				<span class="truncate">{detailTargetTitle}</span>
+				<span aria-hidden="true">→</span>
+			</span>
 		{/if}
 	</span>
 {/snippet}

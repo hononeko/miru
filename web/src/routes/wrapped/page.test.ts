@@ -317,7 +317,7 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(/No media user linked to your account/i)).toBeTruthy());
-		expect(screen.getByText(/before your Year in Review can appear here/i)).toBeTruthy();
+		expect(screen.getByText(/so your Year in Review can appear here/i)).toBeTruthy();
 		expect(getSpy).not.toHaveBeenCalled();
 	});
 

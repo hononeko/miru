@@ -159,30 +159,38 @@
 	const tabOptions = $derived<ReadonlyArray<SegmentOption<ManageTab>>>(
 		isUnclaimed
 			? [
-					{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+					{ value: 'profile', label: 'Profile', dot: profileDirty, dotLabel: '(unsaved changes)' },
 					{
 						value: 'links',
-						label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+						label: `Media Links (${selectedMediaUserIds.length})`,
+						dot: linksChanged,
+						dotLabel: '(unsaved changes)'
 					},
 					{ value: 'actions', label: 'Promote & Danger' }
 				]
 			: hideSecurityTab
 				? [
-						{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+						{ value: 'profile', label: 'Profile', dot: profileDirty, dotLabel: '(unsaved changes)' },
 						{
 							value: 'links',
-							label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+							label: `Media Links (${selectedMediaUserIds.length})`,
+							dot: linksChanged,
+							dotLabel: '(unsaved changes)'
 						}
 					]
 				: [
-						{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+						{ value: 'profile', label: 'Profile', dot: profileDirty, dotLabel: '(unsaved changes)' },
 						{
 							value: 'links',
-							label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+							label: `Media Links (${selectedMediaUserIds.length})`,
+							dot: linksChanged,
+							dotLabel: '(unsaved changes)'
 						},
 						{
 							value: 'security',
-							label: securityDirty ? 'Access & Security •' : 'Access & Security'
+							label: 'Access & Security',
+							dot: securityDirty,
+							dotLabel: '(unsaved changes)'
 						}
 					]
 	);

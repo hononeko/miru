@@ -58,6 +58,7 @@
 	}: Props = $props();
 
 	let openKey = $state<string | null>(null);
+	let hoveredKey = $state<string | null>(null);
 	let openAnchor = $state<PopoverAnchorTarget | null>(null);
 	let openAnchorKey = $state<string | null>(null);
 	let openTriggerEl = $state.raw<HTMLElement | null>(null);
@@ -74,6 +75,15 @@
 			if (pointKey(pt, i) === openKey) {
 				return { point: pt, idx: i, key: openKey };
 			}
+		}
+		return null;
+	});
+
+	const hoveredPoint = $derived.by(() => {
+		if (openKey !== null || hoveredKey === null) return null;
+		for (let i = 0; i < points.length; i++) {
+			const pt = points[i];
+			if (pointKey(pt, i) === hoveredKey) return pt;
 		}
 		return null;
 	});
@@ -129,7 +139,7 @@
 	);
 
 	function barHeightPct(value: number): number {
-		return value > 0 ? Math.max(8, Math.round(value * pctPerUnit)) : 2;
+		return value > 0 ? Math.max(2, Math.round(value * pctPerUnit)) : 0;
 	}
 
 	function shouldShowLabel(idx: number): boolean {
@@ -183,6 +193,7 @@
 	) {
 		const key = pointKey(point, idx);
 		activeIdx = idx;
+		hoveredKey = null;
 		if (openKey === key) {
 			closePopover();
 			return;
@@ -258,9 +269,12 @@
 	$effect(() => {
 		void points;
 		closePopover();
+		hoveredKey = null;
 		activeIdx = 0;
 		if (scrollEl) {
-			scrollEl.scrollLeft = 0;
+			scrollEl.scrollLeft = isScrollableDense
+				? Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth)
+				: 0;
 			updateScrollCue();
 		} else {
 			canScrollLeft = false;
@@ -350,11 +364,22 @@
 						hasSubLabels ? 'bottom-9' : 'bottom-[1.375rem]'
 					)}
 				>
-					<div class="absolute inset-x-0 top-0 border-t border-dashed border-border-strong/45"></div>
+					<div class="absolute inset-x-0 top-0 border-t border-dashed border-border-strong/65"></div>
 					{#if showMidTick || !showYAxis}
-						<div class="absolute inset-x-0 top-1/2 border-t border-dashed border-border-strong/35"></div>
+						<div class="absolute inset-x-0 top-1/2 border-t border-dashed border-border-strong/55"></div>
 					{/if}
 					<div class="absolute inset-x-0 bottom-0 border-t border-border-strong/80"></div>
+				</div>
+			{/if}
+
+			{#if hoveredPoint && !openEntry}
+				<div
+					data-testid="bar-chart-hover-readout"
+					aria-hidden="true"
+					class="pointer-events-none absolute top-1 right-1 z-20 max-w-[calc(100%-0.5rem)] truncate rounded-md border border-border-strong bg-surface/95 px-2 py-0.5 font-mono text-xs font-medium text-fg-primary shadow-sm backdrop-blur-[2px]"
+				>
+					{hoveredPoint.tooltip ??
+						`${hoveredPoint.label}${hoveredPoint.subLabel ? ` ${hoveredPoint.subLabel}` : ''}: ${hoveredPoint.value}`}
 				</div>
 			{/if}
 
@@ -398,6 +423,12 @@
 							aria-label={accessibleName(point, idx)}
 							aria-haspopup="dialog"
 							aria-expanded={isOpen}
+							onpointerenter={(e) => {
+								if (e.pointerType !== 'touch') hoveredKey = key;
+							}}
+							onpointerleave={() => {
+								if (hoveredKey === key) hoveredKey = null;
+							}}
 							onpointerdown={(e) => {
 								if (openKey !== key) {
 									openAnchorKey = key;
@@ -410,7 +441,7 @@
 							onfocus={() => (activeIdx = idx)}
 							onkeydown={(e) => handleBarKeydown(e, point, idx)}
 							class={cn(
-								'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded-t-md transition-colors duration-150 hover:bg-elevated/55 focus-visible:outline-none',
+								'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded-t-md transition-colors duration-150 hover:bg-elevated/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
 								isOpen && 'bg-elevated/70',
 								barWidthClass,
 								barClass
@@ -419,7 +450,7 @@
 							<div class="relative w-full flex-1">
 								{#if activeSegments.length > 0}
 									<div
-										class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+										class="animate-segments-reveal absolute inset-x-0 flex min-h-[3px] flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 										style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
 										style:bottom={`${baselinePct}%`}
 										style:height={`${barHeightPct(point.value)}%`}
@@ -443,10 +474,10 @@
 										class={cn(
 											'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 											point.value <= 0
-												? 'bg-border-strong/55 group-hover:bg-border-strong'
+												? 'min-h-[2px] bg-border-strong/55 group-hover:bg-border-strong'
 												: isPeak
-													? 'bg-chart-1 group-hover:bg-chart-1/85'
-													: 'bg-chart-2/85 group-hover:bg-chart-2'
+													? 'min-h-[3px] bg-chart-1 group-hover:bg-chart-1/85'
+													: 'min-h-[3px] bg-cyan group-hover:bg-cyan-hi'
 										)}
 										style:bottom={`${baselinePct}%`}
 										style:height={`${barHeightPct(point.value)}%`}
@@ -461,7 +492,7 @@
 								{#if point.negative && negativeValue > 0}
 									<div
 										class={cn(
-											'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90 motion-reduce:transition-none',
+											'absolute inset-x-0 min-h-[3px] rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90 motion-reduce:transition-none',
 											point.negative.colorClass
 										)}
 										style:top={`${100 - baselinePct}%`}
@@ -473,9 +504,9 @@
 									data-testid="bar-outline"
 									class={cn(
 										'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-										'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
 										hasUpperBar && 'rounded-t-sm',
 										negativeValue > 0 && 'rounded-b-sm',
+										isOpen && point.value <= 0 && negativeValue <= 0 && 'min-h-[4px]',
 										isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 									)}
 									style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
@@ -527,6 +558,9 @@
 				side="top"
 				sideOffset={8}
 				collisionPadding={12}
+				aria-label={openEntry
+					? `${openEntry.point.label}${openEntry.point.subLabel ? ` ${openEntry.point.subLabel}` : ''} details`
+					: 'Bar details'}
 				onInteractOutside={(e) => {
 					if (openTriggerEl && e.target instanceof Node && openTriggerEl.contains(e.target)) {
 						e.preventDefault();

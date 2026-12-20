@@ -120,6 +120,55 @@ describe('HighlightPatternCard', () => {
 		expect(button.querySelector('div')).toBeNull();
 		expect(button.textContent).toContain('Logged 6.2h across 18 plays on Nov 18');
 		expect(button.textContent).toContain('View details for The Thing');
+		expect(screen.getByTestId('pattern-detail-target').textContent).toContain('The Thing');
+	});
+
+	it('only sets subtitle title tooltips on non-interactive truncated cards, avoids duplicate poster rings, and differentiates interactive rows', () => {
+		const staticTruncated = render(HighlightPatternCard, {
+			eyebrow: 'Favorite Era',
+			headline: '1990s Cinema',
+			subtitle: 'A very long subtitle that gets truncated on compact rows',
+			metricLabel: '14 films',
+			kind: 'favorite_decade',
+			surface: 'row',
+			compact: true
+		});
+		expect(
+			screen.getByText('A very long subtitle that gets truncated on compact rows').getAttribute('title')
+		).toBe('A very long subtitle that gets truncated on compact rows');
+		expect(staticTruncated.container.firstElementChild?.className).not.toContain('border-border/80');
+		staticTruncated.unmount();
+
+		const staticExpanded = render(HighlightPatternCard, {
+			eyebrow: 'Milestone',
+			headline: '500 Plays Reached',
+			subtitle: 'Unwrapped multi-line subtitle',
+			metricLabel: '500 plays',
+			kind: 'all_time_milestone',
+			surface: 'card',
+			truncateSubtitle: false
+		});
+		expect(screen.getByText('Unwrapped multi-line subtitle').hasAttribute('title')).toBe(false);
+		const iconWrap = staticExpanded.container.querySelector('[data-pattern-icon="trophy"]')?.parentElement;
+		expect(iconWrap?.className).toContain('h-9');
+		expect(iconWrap?.className).toContain('w-9');
+		staticExpanded.unmount();
+
+		const interactiveRow = render(HighlightPatternCard, {
+			eyebrow: 'Director Spotlight',
+			headline: 'Denis Villeneuve',
+			subtitle: 'Watched 4 films',
+			metricLabel: '4 films',
+			mediaRef: mediaRefWithPoster,
+			surface: 'row',
+			compact: true,
+			onselect: vi.fn()
+		});
+		const button = screen.getByRole('button', { name: /Denis Villeneuve/ });
+		expect(button.className).toContain('border-border/80');
+		expect(screen.getByText('Watched 4 films').hasAttribute('title')).toBe(false);
+		const posterWrap = interactiveRow.container.querySelector('img')?.parentElement;
+		expect(posterWrap?.className).not.toContain('ring-1');
 	});
 
 	it('includes eyebrow, headline, subtitle, and metric in button content without aria-label mismatch', () => {

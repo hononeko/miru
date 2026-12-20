@@ -386,6 +386,44 @@ describe('ProxiedImage', () => {
 		expect(container.textContent).toContain('Empty Poster');
 	});
 
+	it('renders a clean centered icon fallback for compact posters (< 44px) instead of mangled wrapped text', async () => {
+		const { container, unmount } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/103/thumb',
+				alt: 'Spirited Away',
+				fallbackLabel: 'Spirited Away',
+				variant: 'poster',
+				width: 36,
+				height: 54
+			}
+		});
+
+		const img = screen.getByRole('img', { name: 'Spirited Away' });
+		await fireEvent.error(img);
+
+		const fallback = container.querySelector('[data-compact-poster-fallback]');
+		expect(fallback).not.toBeNull();
+		expect(fallback?.querySelector('svg')).not.toBeNull();
+		expect(fallback?.textContent?.trim()).toBe('');
+		unmount();
+
+		const square = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: 'Album Cover',
+				fallbackLabel: 'Album Cover',
+				variant: 'poster',
+				aspect: 'square',
+				width: 32,
+				height: 32
+			}
+		});
+		const squareFallback = square.container.querySelector('[data-compact-poster-fallback]');
+		expect(squareFallback).not.toBeNull();
+		expect(squareFallback?.querySelector('svg')).not.toBeNull();
+		expect(squareFallback?.textContent?.trim()).toBe('');
+	});
+
 	it('paints previously loaded poster URLs immediately without placeholder or fade on remount', async () => {
 		const first = render(ProxiedImage, {
 			props: {

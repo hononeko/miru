@@ -15,9 +15,11 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -36,15 +38,17 @@ import java.util.UUID
  * transcode-cause classification, bounded-memory batched idempotent writes, user `lastSeenAtMs`
  * updates, and post-import snapshot invalidation behind a single inbound boundary.
  */
+@Suppress("LongParameterList")
 class MiruCanonicalHistoryImportPort(
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,
     private val playbackHistoryRepository: PlaybackWriteRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    authAccountRepository: AuthAccountRepository? = null,
+    private val authAccountRepository: AuthAccountRepository? = null,
     onAccountProfileChanged: (accountId: String) -> Unit = {},
     private val onHistoryImported: suspend () -> Unit = {},
+    private val historyReadRepository: HistoryReadRepository? = null,
 ) : CanonicalHistoryImportPort {
     private val userWriter =
         ImportedUserWriter(
@@ -93,7 +97,7 @@ class MiruCanonicalHistoryImportPort(
             }
         }
 
-    @Suppress("LongMethod")
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
     override suspend fun importStream(
         manifest: CanonicalImportRecord.Manifest,
         options: CanonicalImportOptions,
@@ -114,12 +118,18 @@ class MiruCanonicalHistoryImportPort(
             val nowMs = clock()
             val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
             val batchSize = options.batchSize.coerceAtLeast(1)
+            val normalizedExcludedSections =
+                options.excludedSectionKeys
+                    .mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+                    .toSet()
 
             val existingByExternalId: Map<String, UserRecord> =
-                if (options.dryRun) {
-                    emptyMap()
+                userRepository.findByServer(serverId).bind().associateBy { it.externalUserId }
+            val mediaUserToAccount: Map<String, String> =
+                if (options.deduplicateCrossServer || authAccountRepository != null) {
+                    authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
                 } else {
-                    userRepository.findByServer(serverId).bind().associateBy { it.externalUserId }
+                    emptyMap()
                 }
             val userState =
                 ImportSessionUserState(
@@ -129,17 +139,37 @@ class MiruCanonicalHistoryImportPort(
                     existingByExternalId = existingByExternalId,
                 )
 
+            val pendingExternalGuids = HashMap<String, List<String>>()
+            val semanticDeduplicator: BatchSemanticDeduplicator? =
+                if (options.deduplicateCrossServer && historyReadRepository != null) {
+                    SessionSemanticDeduplicator(
+                        historyReadRepository = historyReadRepository,
+                        mediaUserToAccount = mediaUserToAccount,
+                        pendingExternalGuids = pendingExternalGuids,
+                        toleranceMs = options.semanticDedupToleranceMs,
+                        sinceMs = options.semanticDedupSinceMs,
+                    )
+                } else {
+                    null
+                }
+
             val historySink =
                 HistoryBatchImportSink(
                     playbackHistoryRepository = playbackHistoryRepository,
                     dryRun = options.dryRun,
                     batchSize = batchSize,
                     legacyKeyResolver = options.legacyKeyResolver,
-                    onBatchFlushed = options.onBatchFlushed,
+                    semanticDeduplicator = semanticDeduplicator,
+                    onBatchFlushed = { delta ->
+                        pendingExternalGuids.clear()
+                        options.onBatchFlushed(delta)
+                    },
                 )
 
             val warnings = mutableListOf<String>()
             var playsRead = 0
+            var playsSkippedMissingTimestamp = 0
+            var playsSkippedExcludedLibrary = 0
             var malformedPlays = 0
 
             val writer =
@@ -154,21 +184,39 @@ class MiruCanonicalHistoryImportPort(
                         either {
                             currentCoroutineContext().ensureActive()
                             playsRead++
+                            val extUserId = play.userExternalId.trim().ifEmpty { "unknown" }
+                            val fallbackUsername = play.userName?.trim()?.takeIf { it.isNotEmpty() } ?: "user-$extUserId"
+                            val summary = userState.summaryFor(extUserId, fallbackUsername)
+                            summary.playsRead++
+
+                            val sectionKey = play.media.librarySectionKey?.trim()
+                            if (normalizedExcludedSections.isNotEmpty() && sectionKey in normalizedExcludedSections) {
+                                playsSkippedExcludedLibrary++
+                                summary.playsSkippedExcludedLibrary++
+                                return@either
+                            }
+
+                            if (play.missingTimestamp) {
+                                playsSkippedMissingTimestamp++
+                                summary.playsSkippedMissingTimestamp++
+                                return@either
+                            }
+
                             val validationError = validatePlay(play)
                             if (validationError != null) {
                                 malformedPlays++
+                                summary.malformedPlays++
                                 warnings.addCanonicalWarning(validationError)
                                 return@either
                             }
 
-                            val extUserId = play.userExternalId.trim().ifEmpty { "unknown" }
                             val miruUserId =
                                 userState.miruUserIdByExternalId[extUserId]
                                     ?: ensureUserResolved(
                                         userState,
                                         CanonicalImportRecord.User(
                                             externalUserId = extUserId,
-                                            username = play.userName?.trim()?.takeIf { it.isNotEmpty() } ?: "user-$extUserId",
+                                            username = fallbackUsername,
                                             lastSeenAtMs = play.stoppedAtMs,
                                         ),
                                     ).bind()
@@ -182,6 +230,9 @@ class MiruCanonicalHistoryImportPort(
                                     play = play,
                                     watchedThresholdPercent = thresholdPercent,
                                 )
+                            if (semanticDeduplicator != null && play.media.externalGuids.isNotEmpty()) {
+                                pendingExternalGuids[record.id] = play.media.externalGuids
+                            }
                             historySink.add(record).bind()
                         }
                 }
@@ -196,6 +247,12 @@ class MiruCanonicalHistoryImportPort(
                 onHistoryImported()
             }
 
+            val userSummaries =
+                userState.buildUserSummaries(
+                    sinkTallies = historySink.userTalliesSnapshot(),
+                    mediaUserToAccount = mediaUserToAccount,
+                )
+
             CanonicalImportResult(
                 serverId = serverId,
                 dryRun = options.dryRun,
@@ -207,6 +264,11 @@ class MiruCanonicalHistoryImportPort(
                 playsSkippedDuplicate = historySink.skippedDuplicateCount,
                 malformedPlays = malformedPlays,
                 warnings = warnings.take(MAX_CANONICAL_IMPORT_WARNINGS),
+                playsSkippedExactDuplicate = historySink.skippedExactDuplicateCount,
+                playsSkippedSemanticDuplicate = historySink.skippedSemanticDuplicateCount,
+                playsSkippedMissingTimestamp = playsSkippedMissingTimestamp,
+                playsSkippedExcludedLibrary = playsSkippedExcludedLibrary,
+                userSummaries = userSummaries,
             )
         }
 
@@ -266,7 +328,7 @@ class MiruCanonicalHistoryImportPort(
 
             val miruUserId =
                 if (state.dryRun) {
-                    "dry-run-user-${state.serverId}-$extId"
+                    state.existingByExternalId[extId]?.id ?: "dry-run-user-${state.serverId}-$extId"
                 } else {
                     val saved =
                         userWriter
@@ -282,6 +344,11 @@ class MiruCanonicalHistoryImportPort(
                 }
 
             state.miruUserIdByExternalId[extId] = miruUserId
+            state.registerUserSummary(
+                externalUserId = extId,
+                miruUserId = miruUserId,
+                username = state.existingByExternalId[extId]?.username ?: profile.username,
+            )
             state.discoveredCount++
             user.lastSeenAtMs?.let { state.recordLastSeen(miruUserId, it) }
             miruUserId
@@ -399,6 +466,17 @@ class MiruCanonicalHistoryImportPort(
         )
     }
 
+    private class MutableUserSummary(
+        val externalUserId: String,
+        var miruUserId: String?,
+        var username: String,
+    ) {
+        var playsRead: Int = 0
+        var playsSkippedMissingTimestamp: Int = 0
+        var playsSkippedExcludedLibrary: Int = 0
+        var malformedPlays: Int = 0
+    }
+
     private class ImportSessionUserState(
         val serverId: String,
         val dryRun: Boolean,
@@ -408,8 +486,34 @@ class MiruCanonicalHistoryImportPort(
         val miruUserIdByExternalId = LinkedHashMap<String, String>()
         val maxLastSeenByMiruUserId = LinkedHashMap<String, Long>()
         val writtenLastSeenByMiruUserId = LinkedHashMap<String, Long?>()
+        private val summariesByExternalId = LinkedHashMap<String, MutableUserSummary>()
         var discoveredCount: Int = 0
         var upsertedCount: Int = 0
+
+        fun summaryFor(
+            externalUserId: String,
+            fallbackUsername: String,
+        ): MutableUserSummary =
+            summariesByExternalId.getOrPut(externalUserId) {
+                val existing = existingByExternalId[externalUserId]
+                MutableUserSummary(
+                    externalUserId = externalUserId,
+                    miruUserId = miruUserIdByExternalId[externalUserId] ?: existing?.id,
+                    username = existing?.username ?: fallbackUsername,
+                )
+            }
+
+        fun registerUserSummary(
+            externalUserId: String,
+            miruUserId: String,
+            username: String,
+        ) {
+            val summary = summaryFor(externalUserId, username)
+            summary.miruUserId = miruUserId
+            if (username.isNotBlank()) {
+                summary.username = username
+            }
+        }
 
         fun recordLastSeen(
             miruUserId: String,
@@ -420,6 +524,28 @@ class MiruCanonicalHistoryImportPort(
                 maxLastSeenByMiruUserId[miruUserId] = timestampMs
             }
         }
+
+        fun buildUserSummaries(
+            sinkTallies: Map<String, SinkUserTallies>,
+            mediaUserToAccount: Map<String, String>,
+        ): List<CanonicalImportUserSummary> =
+            summariesByExternalId.values.map { entry ->
+                val resolvedId = entry.miruUserId ?: "dry-run-user-$serverId-${entry.externalUserId}"
+                val tallies = sinkTallies[resolvedId] ?: SinkUserTallies()
+                CanonicalImportUserSummary(
+                    userId = resolvedId,
+                    externalUserId = entry.externalUserId,
+                    username = entry.username,
+                    linkedAccountId = mediaUserToAccount[resolvedId],
+                    playsRead = entry.playsRead,
+                    playsImported = tallies.imported,
+                    playsSkippedExactDuplicate = tallies.skippedExactDuplicate,
+                    playsSkippedSemanticDuplicate = tallies.skippedSemanticDuplicate,
+                    playsSkippedMissingTimestamp = entry.playsSkippedMissingTimestamp,
+                    playsSkippedExcludedLibrary = entry.playsSkippedExcludedLibrary,
+                    malformedPlays = entry.malformedPlays,
+                )
+            }
     }
 }
 
@@ -446,6 +572,7 @@ fun createCanonicalHistoryImportPort(
                 onHistoryOptimized = { handle.optimizeQueryPlanner() },
                 logger = logger,
             ),
+        historyReadRepository = ExposedHistoryReadRepository(handle),
     )
 }
 

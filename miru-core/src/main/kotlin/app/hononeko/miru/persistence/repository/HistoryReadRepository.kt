@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
@@ -10,6 +11,7 @@ import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.SemanticDedupPlayRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import arrow.core.Either
@@ -144,4 +146,21 @@ interface HistoryReadRepository {
         playerMachineId: String,
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
+    /**
+     * Loads compact play windows and canonical `media_entity_id` references for [userIds] (optionally
+     * bounded by `stopped_at_ms >= minStoppedAtMs`) to populate an in-memory semantic dedup index.
+     */
+    suspend fun listSemanticDedupPlays(
+        userIds: Set<String>,
+        minStoppedAtMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<SemanticDedupPlayRecord>> = Either.Right(emptyList())
+
+    /**
+     * Non-mutating batch lookup of existing canonical `media_entity_id` values matching
+     * `history_media_dim.media_entity_id` semantics (movie -> movie entity, episode -> show entity,
+     * track -> track entity). Unmatched inputs are omitted from the returned map (keyed by input index).
+     */
+    suspend fun resolveExistingMediaEntityIds(
+        inputs: List<CanonicalMediaEntityLookupInput>,
+    ): Either<MiruError.PersistenceError, Map<Int, Long>> = Either.Right(emptyMap())
 }

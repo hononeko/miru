@@ -124,10 +124,12 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.session",
                     "$ROOT_PKG.library",
                     "$ROOT_PKG.service",
+                    "$ROOT_PKG.importer",
                     "$ROOT_PKG.adapter.http",
                     "$ROOT_PKG.adapter.runtime",
                     "$ROOT_PKG.adapter.plex",
                     "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
                 )
             assertNoForbiddenImports("adapter (pure contracts)", files, forbidden)
             assertNoForbiddenFqns("adapter (pure contracts)", files, forbidden)
@@ -147,12 +149,13 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.importer",
                     "$ROOT_PKG.adapter.plex",
                     "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
                 )
             assertNoForbiddenImports("session.. & library..", files, forbidden)
             assertNoForbiddenFqns("session.. & library..", files, forbidden)
         }
 
-        test("adapter.plex.. and adapter.jellyfin.. do not cross-import or reach into tables/repos, HTTP, analytics, or session") {
+        test("concrete media adapters (plex, jellyfin, silo) stay isolated from each other and tables/HTTP/analytics") {
             val sharedForbidden =
                 listOf(
                     "$ROOT_PKG.persistence.table",
@@ -164,9 +167,25 @@ class ArchitectureBoundaryTest :
                 )
             val plexFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.plex")
             val jellyfinFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.jellyfin")
+            val siloFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.silo")
 
-            assertNoForbiddenImports("adapter.plex..", plexFiles, sharedForbidden + "$ROOT_PKG.adapter.jellyfin")
-            assertNoForbiddenImports("adapter.jellyfin..", jellyfinFiles, sharedForbidden + "$ROOT_PKG.adapter.plex")
+            assertNoForbiddenImports(
+                "adapter.plex..",
+                plexFiles,
+                sharedForbidden + "$ROOT_PKG.adapter.jellyfin" + "$ROOT_PKG.adapter.silo",
+            )
+            assertNoForbiddenImports(
+                "adapter.jellyfin..",
+                jellyfinFiles,
+                sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.silo",
+            )
+            if (siloFiles.isNotEmpty()) {
+                assertNoForbiddenImports(
+                    "adapter.silo..",
+                    siloFiles,
+                    sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.jellyfin",
+                )
+            }
         }
 
         test("importer.core.. is source-agnostic and Tautulli/Tracearr importers do not cross-import") {
@@ -205,12 +224,23 @@ class ArchitectureBoundaryTest :
                             "CanonicalImportModels.kt",
                             "CanonicalImportNdjson.kt",
                             "CanonicalHistoryImportPort.kt",
+                            "SemanticDeduplicator.kt",
                         )
                 }
             assertNoForbiddenImports(
-                scopeLabel = "canonical import DTOs & inbound port",
+                scopeLabel = "canonical import DTOs, semantic dedup & inbound port",
                 files = canonicalContractFiles,
-                forbiddenPrefixes = listOf("$ROOT_PKG.persistence", "$ROOT_PKG.analytics"),
+                forbiddenPrefixes =
+                    listOf(
+                        "io.ktor",
+                        "org.jetbrains.exposed",
+                        "java.sql",
+                        "$ROOT_PKG.persistence",
+                        "$ROOT_PKG.analytics",
+                        "$ROOT_PKG.adapter.plex",
+                        "$ROOT_PKG.adapter.jellyfin",
+                        "$ROOT_PKG.adapter.silo",
+                    ),
             )
 
             val sourceImporterFiles =
@@ -252,6 +282,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.http",
                     "$ROOT_PKG.adapter.plex",
                     "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
                 )
             assertNoForbiddenImports("persistence.repository..", files, forbidden)
             assertNoForbiddenFqns("persistence.repository..", files, forbidden)
@@ -271,6 +302,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.analytics.http",
                     "$ROOT_PKG.adapter.plex",
                     "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
                 )
             assertNoForbiddenImports("analytics.rollup..", files, forbidden)
             assertNoForbiddenFqns("analytics.rollup..", files, forbidden)
@@ -288,6 +320,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.persistence.rollup",
                     "$ROOT_PKG.adapter.plex",
                     "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
                 )
             assertNoForbiddenImports("analytics.patterns.. & analytics.service..", files, forbidden)
             assertNoForbiddenFqns("analytics.patterns.. & analytics.service..", files, forbidden)

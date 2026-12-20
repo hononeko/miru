@@ -28,6 +28,7 @@ import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
+import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
@@ -293,6 +294,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         historyMediaDimensionSearchAndLookupParityTests { ctx }
         historyLegacyColumnsWipedParityTests { ctx }
         cqrsPlaybackWriteReadParityTests { ctx }
+        semanticDedupPersistenceTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         mediaGraphWriteOptimizationTests { ctx }
         canonicalMediaGuidLookupTests { ctx }
@@ -12325,6 +12327,214 @@ private fun FunSpecRootScope.grandparentHistoryFilterTests(ctxProvider: () -> Co
                 ctx.history.query(HistoryFilter(serverId = "srv-1", grandparentRatingKeys = emptySet())).shouldBeRight()
             emptyPage.totalCount shouldBe 0L
             emptyPage.items shouldBe emptyList()
+        }
+    }
+}
+
+private suspend fun seedSemanticDedupFixture(ctx: ContractContext) {
+    ctx.servers.upsert(sampleServer(id = "srv-plex", machineId = "mach-plex-dedup")).shouldBeRight()
+    ctx.servers
+        .upsert(sampleServer(id = "srv-silo", machineId = "mach-silo-dedup").copy(serverType = "silo", slug = "silo-dedup"))
+        .shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-plex-1", serverId = "srv-plex", externalUserId = "ext-1")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-plex-2", serverId = "srv-plex", externalUserId = "ext-2")).shouldBeRight()
+
+    ctx.library
+        .upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, 1_000L, 1_000L))
+        .shouldBeRight()
+    ctx.library
+        .upsertSection(LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+        .shouldBeRight()
+    ctx.library
+        .upsertSection(LibrarySectionRecord("srv-silo", "s-2", "Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+        .shouldBeRight()
+
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                MediaItemCacheRecord(
+                    serverId = "srv-plex",
+                    ratingKey = "p-mov-inception",
+                    sectionKey = "1",
+                    mediaType = "movie",
+                    title = "Inception",
+                    year = 2010,
+                    addedAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                    providerGuid = "tmdb://27205",
+                    externalGuids = listOf("tmdb://27205", "imdb://tt1375666"),
+                ),
+                MediaItemCacheRecord(
+                    serverId = "srv-plex",
+                    ratingKey = "p-ep-101",
+                    sectionKey = "2",
+                    mediaType = "episode",
+                    title = "Kassa",
+                    grandparentTitle = "Andor",
+                    grandparentRatingKey = "p-show-andor",
+                    parentIndex = 1,
+                    mediaIndex = 1,
+                    year = 2022,
+                    addedAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                    providerGuid = "tvdb://90001",
+                    grandparentProviderGuid = "tvdb://393189",
+                ),
+                MediaItemCacheRecord(
+                    serverId = "srv-silo",
+                    ratingKey = "s-ep-101",
+                    sectionKey = "s-2",
+                    mediaType = "episode",
+                    title = "Kassa",
+                    grandparentTitle = "Andor",
+                    grandparentRatingKey = "s-show-andor",
+                    parentIndex = 1,
+                    mediaIndex = 1,
+                    year = 2022,
+                    addedAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                    providerGuid = "tvdb://90001",
+                    grandparentProviderGuid = "tvdb://393189",
+                ),
+            ),
+        ).shouldBeRight()
+
+    val oldPlay =
+        sampleHistory(
+            id = "ph-old-mov",
+            serverId = "srv-plex",
+            userId = "u-plex-1",
+            ratingKey = "p-mov-inception",
+            mediaType = "movie",
+            title = "Inception",
+            startedAtMs = 1_700_000_000_000L,
+            stoppedAtMs = 1_700_007_000_000L,
+        ).let { it.copy(media = it.media.copy(year = 2010, providerGuid = "tmdb://27205")) }
+    val recentEpPlay =
+        sampleHistory(
+            id = "ph-recent-ep",
+            serverId = "srv-plex",
+            userId = "u-plex-1",
+            ratingKey = "p-ep-101",
+            mediaType = "episode",
+            title = "Kassa",
+            grandparentTitle = "Andor",
+            startedAtMs = 1_750_000_000_000L,
+            stoppedAtMs = 1_750_002_400_000L,
+        ).let { it.copy(media = it.media.copy(parentIndex = 1, mediaIndex = 1, grandparentProviderGuid = "tvdb://393189")) }
+    val trackPlay =
+        sampleHistory(
+            id = "ph-track-1",
+            serverId = "srv-plex",
+            userId = "u-plex-1",
+            ratingKey = "p-track-1",
+            mediaType = "track",
+            title = "Time",
+            grandparentTitle = "Hans Zimmer",
+            startedAtMs = 1_750_010_000_000L,
+            stoppedAtMs = 1_750_010_275_000L,
+        )
+    val otherUserPlay =
+        sampleHistory(
+            id = "ph-other-user",
+            serverId = "srv-plex",
+            userId = "u-plex-2",
+            ratingKey = "p-mov-inception",
+            mediaType = "movie",
+            title = "Inception",
+            startedAtMs = 1_750_020_000_000L,
+            stoppedAtMs = 1_750_027_000_000L,
+        ).let { it.copy(media = it.media.copy(year = 2010, providerGuid = "tmdb://27205")) }
+    listOf(oldPlay, recentEpPlay, trackPlay, otherUserPlay).forEach { ctx.history.insert(it).shouldBeRight() }
+}
+
+private suspend fun countMediaEntities(ctx: ContractContext): Long =
+    ctx.handle.database
+        .exposedQuery("count_media_entities") {
+            (connection.connection as java.sql.Connection)
+                .prepareStatement("SELECT COUNT(*) FROM media_entities")
+                .use { stmt -> stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L } }
+        }.shouldBeRight()
+
+private fun buildSemanticDedupLookupInputs(): List<CanonicalMediaEntityLookupInput> =
+    listOf(
+        // 0: Movie by (server_id, rating_key)
+        CanonicalMediaEntityLookupInput("srv-plex", "p-mov-inception", "movie", "Inception", year = 2010),
+        // 1: Movie on another server by secondary IMDB GUID
+        CanonicalMediaEntityLookupInput(
+            "srv-silo",
+            "s-mov-unknown",
+            "movie",
+            "Inception",
+            year = 2010,
+            externalGuids = listOf("imdb://tt1375666"),
+        ),
+        // 2: Movie on another server by title+year fallback ONLY (no GUID, even though DB entity is GUID-keyed)
+        CanonicalMediaEntityLookupInput("srv-silo", "s-mov-noguid", "movie", "INCEPTION", year = 2010),
+        // 3: Movie with same title+year but CONFLICTING tmdb GUID must NOT match
+        CanonicalMediaEntityLookupInput(
+            "srv-silo",
+            "s-mov-conflict",
+            "movie",
+            "Inception",
+            year = 2010,
+            providerGuid = "tmdb://999999",
+        ),
+        // 4: Episode on Silo via live media_entity_keys -> dereferences parent_entity_id to SHOW entity
+        CanonicalMediaEntityLookupInput("srv-silo", "s-ep-101", "episode", "Kassa", grandparentTitle = "Andor"),
+        // 5: Episode on uncached server by grandparentProviderGuid -> matches SHOW entity
+        CanonicalMediaEntityLookupInput(
+            "srv-silo",
+            "s-ep-uncached",
+            "episode",
+            "That Would Be Me",
+            grandparentTitle = "Andor",
+            grandparentProviderGuid = "tvdb://393189",
+        ),
+        // 6: Episode on uncached server by show title fallback -> matches SHOW entity
+        CanonicalMediaEntityLookupInput("srv-silo", "s-ep-fallback", "episode", "Reckoning", grandparentTitle = "Andor"),
+        // 7: Track by (artist, title) fallback
+        CanonicalMediaEntityLookupInput("srv-silo", "s-track-9", "track", "Time", grandparentTitle = "Hans Zimmer"),
+        // 8: Brand-new unknown movie -> omitted from map, never inserted
+        CanonicalMediaEntityLookupInput("srv-silo", "s-new-movie", "movie", "Brand New Film Never Seen", year = 2026),
+    )
+
+private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("MRU-280 HistoryReadRepository semantic dedup queries dual-DB parity") {
+        test("listSemanticDedupPlays filters properly and resolveExistingMediaEntityIds is read-only and show-consistent") {
+            val ctx = ctxProvider()
+            seedSemanticDedupFixture(ctx)
+            val readRepo = ExposedHistoryReadRepository(ctx.handle)
+
+            readRepo.listSemanticDedupPlays(emptySet()).shouldBeRight() shouldBe emptyList()
+
+            val allU1 = readRepo.listSemanticDedupPlays(setOf("u-plex-1")).shouldBeRight()
+            allU1.size shouldBe 3
+            allU1.all { it.userId == "u-plex-1" } shouldBe true
+            val movieRow = allU1.single { it.mediaType == "movie" }
+            val epRow = allU1.single { it.mediaType == "episode" }
+            val trackRow = allU1.single { it.mediaType == "track" }
+            epRow.parentIndex shouldBe 1
+            epRow.mediaIndex shouldBe 1
+            epRow.title shouldBe "Kassa"
+
+            val recentU1 =
+                readRepo.listSemanticDedupPlays(setOf("u-plex-1"), minStoppedAtMs = 1_750_000_000_000L).shouldBeRight()
+            recentU1.size shouldBe 2
+            recentU1.map { it.mediaType }.toSet() shouldBe setOf("episode", "track")
+
+            val entitiesBefore = countMediaEntities(ctx)
+            val resolved = readRepo.resolveExistingMediaEntityIds(buildSemanticDedupLookupInputs()).shouldBeRight()
+            resolved[0] shouldBe movieRow.mediaEntityId
+            resolved[1] shouldBe movieRow.mediaEntityId
+            resolved[2] shouldBe movieRow.mediaEntityId
+            resolved[3] shouldBe null
+            resolved[4] shouldBe epRow.mediaEntityId
+            resolved[5] shouldBe epRow.mediaEntityId
+            resolved[6] shouldBe epRow.mediaEntityId
+            resolved[7] shouldBe trackRow.mediaEntityId
+            resolved[8] shouldBe null
+            countMediaEntities(ctx) shouldBe entitiesBefore
         }
     }
 }

@@ -21,34 +21,81 @@ fun interface LegacyImportKeyResolver {
     ): String?
 }
 
+/**
+ * Optional Tier-2 semantic deduplication hook invoked on records that survive Tier-1
+ * `external_import_key` filtering inside [HistoryBatchImportSink].
+ *
+ * Implementations return the set of [PlaybackHistoryRecord.id] values that semantically matched an
+ * existing or earlier play and must be skipped without writing.
+ */
+fun interface BatchSemanticDeduplicator {
+    suspend fun findSemanticDuplicateIds(
+        records: List<PlaybackHistoryRecord>,
+    ): Either<MiruError, Set<String>>
+}
+
+/** Per-user outcome tallies accumulated by [HistoryBatchImportSink]. */
+data class SinkUserTallies(
+    val imported: Int = 0,
+    val skippedExactDuplicate: Int = 0,
+    val skippedSemanticDuplicate: Int = 0,
+)
+
 /** Result of flushing a single batch into [HistoryBatchImportSink]. */
 data class BatchFlushDelta(
     val batchIndex: Int,
     val batchSize: Int,
     val imported: Int,
     val skippedDuplicate: Int,
+    val skippedExactDuplicate: Int = skippedDuplicate,
+    val skippedSemanticDuplicate: Int = 0,
 )
 
 /**
  * Bounded-memory outbound sink that buffers [PlaybackHistoryRecord] entries and flushes them
  * idempotently via [PlaybackWriteRepository.insertBatchIfAbsentByImportKey] (or counts new vs.
- * duplicate rows in `dryRun` mode without writing).
+ * duplicate rows in `dryRun` mode without writing), with optional Tier-2 semantic deduplication.
  */
 class HistoryBatchImportSink(
     private val playbackHistoryRepository: PlaybackWriteRepository,
     private val dryRun: Boolean,
     private val batchSize: Int,
     private val legacyKeyResolver: LegacyImportKeyResolver? = null,
+    private val semanticDeduplicator: BatchSemanticDeduplicator? = null,
     private val onBatchFlushed: (BatchFlushDelta) -> Unit = {},
 ) {
+    private class MutableUserTallies {
+        var imported: Int = 0
+        var skippedExactDuplicate: Int = 0
+        var skippedSemanticDuplicate: Int = 0
+
+        fun toImmutable(): SinkUserTallies =
+            SinkUserTallies(
+                imported = imported,
+                skippedExactDuplicate = skippedExactDuplicate,
+                skippedSemanticDuplicate = skippedSemanticDuplicate,
+            )
+    }
+
     private val buffer = ArrayList<PlaybackHistoryRecord>(batchSize.coerceAtLeast(1))
+    private val userTallies = LinkedHashMap<String, MutableUserTallies>()
+    private val seenKeysAcrossDryRun = HashSet<String>()
     private var batchIndex: Int = 0
 
     var importedCount: Int = 0
         private set
 
-    var skippedDuplicateCount: Int = 0
+    var skippedExactDuplicateCount: Int = 0
         private set
+
+    var skippedSemanticDuplicateCount: Int = 0
+        private set
+
+    val skippedDuplicateCount: Int
+        get() = skippedExactDuplicateCount + skippedSemanticDuplicateCount
+
+    fun userTalliesSnapshot(): Map<String, SinkUserTallies> =
+        userTallies.mapValues { (_, v) -> v.toImmutable() }
 
     suspend fun add(record: PlaybackHistoryRecord): Either<MiruError, Boolean> =
         either {
@@ -90,59 +137,182 @@ class HistoryBatchImportSink(
                     emptySet()
                 }
 
-            val delta =
-                if (dryRun) {
-                    val existingScoped = playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
-                    val seenInChunk = hashSetOf<String>()
-                    var existingCount = 0
-                    for (record in chunk) {
-                        val key = record.externalImportKey
-                        val isDup =
-                            key != null &&
-                                (
-                                    key in existingScoped ||
-                                        legacyKeyByScopedKey[key] in existingLegacyOnServer ||
-                                        !seenInChunk.add(key)
-                                )
-                        if (isDup) existingCount++
-                    }
-                    BatchFlushDelta(
-                        batchIndex = batchIndex,
-                        batchSize = chunk.size,
-                        imported = chunk.size - existingCount,
-                        skippedDuplicate = existingCount,
-                    )
+            val needScopedPrecheck = dryRun || semanticDeduplicator != null
+            val existingScoped =
+                if (needScopedPrecheck && scopedKeys.isNotEmpty()) {
+                    playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
                 } else {
-                    val filteredChunk =
-                        if (existingLegacyOnServer.isEmpty()) {
-                            chunk
-                        } else {
-                            chunk.filter { record ->
-                                val key = record.externalImportKey
-                                key == null || legacyKeyByScopedKey[key] !in existingLegacyOnServer
-                            }
-                        }
-                    val skippedByLegacy = chunk.size - filteredChunk.size
-                    val inserted =
-                        if (filteredChunk.isEmpty()) {
-                            0
-                        } else {
-                            withBackgroundWritePriority {
-                                playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk)
-                            }.bind()
-                        }
-                    yield()
-                    BatchFlushDelta(
-                        batchIndex = batchIndex,
-                        batchSize = chunk.size,
-                        imported = inserted,
-                        skippedDuplicate = skippedByLegacy + (filteredChunk.size - inserted),
-                    )
+                    emptySet()
+                }
+
+            val delta =
+                if (needScopedPrecheck) {
+                    flushWithPrecheck(
+                        chunk = chunk,
+                        existingScoped = existingScoped,
+                        legacyKeyByScopedKey = legacyKeyByScopedKey,
+                        existingLegacyOnServer = existingLegacyOnServer,
+                    ).bind()
+                } else {
+                    flushFastPath(
+                        chunk = chunk,
+                        legacyKeyByScopedKey = legacyKeyByScopedKey,
+                        existingLegacyOnServer = existingLegacyOnServer,
+                    ).bind()
                 }
 
             importedCount += delta.imported
-            skippedDuplicateCount += delta.skippedDuplicate
+            skippedExactDuplicateCount += delta.skippedExactDuplicate
+            skippedSemanticDuplicateCount += delta.skippedSemanticDuplicate
             onBatchFlushed(delta)
             delta
         }
+
+    private suspend fun flushWithPrecheck(
+        chunk: List<PlaybackHistoryRecord>,
+        existingScoped: Set<String>,
+        legacyKeyByScopedKey: Map<String, String>,
+        existingLegacyOnServer: Set<String>,
+    ): Either<MiruError, BatchFlushDelta> =
+        either {
+            val seenInBatch = HashSet<String>(chunk.size)
+            val afterTier1 = ArrayList<PlaybackHistoryRecord>(chunk.size)
+            var skippedExact = 0
+
+            for (record in chunk) {
+                val key = record.externalImportKey
+                val isTier1Dup =
+                    key != null &&
+                        (
+                            key in existingScoped ||
+                                legacyKeyByScopedKey[key] in existingLegacyOnServer ||
+                                !seenInBatch.add(key) ||
+                                (dryRun && !seenKeysAcrossDryRun.add(key))
+                        )
+                if (isTier1Dup) {
+                    skippedExact++
+                    talliesFor(record.userId).skippedExactDuplicate++
+                } else {
+                    afterTier1 += record
+                }
+            }
+
+            val semanticDupIds =
+                if (semanticDeduplicator != null && afterTier1.isNotEmpty()) {
+                    semanticDeduplicator.findSemanticDuplicateIds(afterTier1).bind()
+                } else {
+                    emptySet()
+                }
+
+            val toCommit = ArrayList<PlaybackHistoryRecord>(afterTier1.size)
+            var skippedSemantic = 0
+            for (record in afterTier1) {
+                if (record.id in semanticDupIds) {
+                    skippedSemantic++
+                    talliesFor(record.userId).skippedSemanticDuplicate++
+                } else {
+                    toCommit += record
+                }
+            }
+
+            val committed =
+                if (dryRun || toCommit.isEmpty()) {
+                    for (record in toCommit) {
+                        talliesFor(record.userId).imported++
+                    }
+                    toCommit.size
+                } else {
+                    val inserted =
+                        withBackgroundWritePriority {
+                            playbackHistoryRepository.insertBatchIfAbsentByImportKey(toCommit)
+                        }.bind()
+                    yield()
+                    val raceDupes = (toCommit.size - inserted).coerceAtLeast(0)
+                    skippedExact += raceDupes
+                    recordBatchCommitTallies(toCommit, inserted)
+                    inserted
+                }
+
+            BatchFlushDelta(
+                batchIndex = batchIndex,
+                batchSize = chunk.size,
+                imported = committed,
+                skippedDuplicate = skippedExact + skippedSemantic,
+                skippedExactDuplicate = skippedExact,
+                skippedSemanticDuplicate = skippedSemantic,
+            )
+        }
+
+    private suspend fun flushFastPath(
+        chunk: List<PlaybackHistoryRecord>,
+        legacyKeyByScopedKey: Map<String, String>,
+        existingLegacyOnServer: Set<String>,
+    ): Either<MiruError, BatchFlushDelta> =
+        either {
+            val filteredChunk = ArrayList<PlaybackHistoryRecord>(chunk.size)
+            var skippedByLegacy = 0
+            for (record in chunk) {
+                val key = record.externalImportKey
+                if (key != null && legacyKeyByScopedKey[key] in existingLegacyOnServer) {
+                    skippedByLegacy++
+                    talliesFor(record.userId).skippedExactDuplicate++
+                } else {
+                    filteredChunk += record
+                }
+            }
+            val inserted =
+                if (filteredChunk.isEmpty()) {
+                    0
+                } else {
+                    withBackgroundWritePriority {
+                        playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk)
+                    }.bind()
+                }
+            yield()
+            val skippedByScoped = (filteredChunk.size - inserted).coerceAtLeast(0)
+            recordBatchCommitTallies(filteredChunk, inserted)
+            val totalExact = skippedByLegacy + skippedByScoped
+            BatchFlushDelta(
+                batchIndex = batchIndex,
+                batchSize = chunk.size,
+                imported = inserted,
+                skippedDuplicate = totalExact,
+                skippedExactDuplicate = totalExact,
+                skippedSemanticDuplicate = 0,
+            )
+        }
+
+    private fun recordBatchCommitTallies(
+        candidates: List<PlaybackHistoryRecord>,
+        inserted: Int,
+    ) {
+        if (candidates.isEmpty()) return
+        if (inserted == candidates.size) {
+            for (record in candidates) {
+                talliesFor(record.userId).imported++
+            }
+            return
+        }
+        // Best-effort attribution when a fast-path DB insert skipped duplicates without pre-check.
+        val distinctUsers = candidates.mapTo(LinkedHashSet()) { it.userId }
+        if (distinctUsers.size == 1) {
+            val tallies = talliesFor(distinctUsers.single())
+            tallies.imported += inserted
+            tallies.skippedExactDuplicate += (candidates.size - inserted).coerceAtLeast(0)
+        } else {
+            var remainingInserted = inserted
+            for (record in candidates) {
+                val tallies = talliesFor(record.userId)
+                if (remainingInserted > 0) {
+                    tallies.imported++
+                    remainingInserted--
+                } else {
+                    tallies.skippedExactDuplicate++
+                }
+            }
+        }
+    }
+
+    private fun talliesFor(userId: String): MutableUserTallies =
+        userTallies.getOrPut(userId) { MutableUserTallies() }
 }

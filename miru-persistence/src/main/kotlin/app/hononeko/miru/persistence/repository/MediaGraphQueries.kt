@@ -4,6 +4,8 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.foldTitleForGraph
+import app.hononeko.miru.domain.normalizeShowTitle
+import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
@@ -11,6 +13,7 @@ import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import java.sql.Connection
+import java.util.Locale
 
 private const val QUERY_CHUNK_SIZE = 500
 private val RESOLVABLE_GUID_MEDIA_TYPES = listOf("movie", "show", "episode", "artist", "album", "track")
@@ -945,5 +948,300 @@ internal object MediaGraphQueries {
             }
         }
         return result
+    }
+
+    private data class HistoryEntityLookupSpec(
+        val index: Int,
+        val rawMediaType: String,
+        val targetMediaType: String,
+        val allGuids: List<String>,
+        val normTitle: String,
+        val fallbackKey: String?,
+    )
+
+    private data class KeyEntityResolutionRow(
+        val entityId: Long,
+        val entityMediaType: String,
+        val parentEntityId: Long?,
+    )
+
+    /**
+     * Strictly read-only batch lookup of existing canonical `media_entities.id` values matching
+     * `history_media_dim.media_entity_id` semantics (movie -> movie entity, episode -> show entity,
+     * track -> track entity) using `(server_id, rating_key)` -> external provider GUIDs -> normalized
+     * fallback tuple precedence. Never inserts or mutates any rows.
+     */
+    fun resolveExistingHistoryMediaEntityIds(
+        conn: Connection,
+        inputs: List<CanonicalMediaEntityLookupInput>,
+    ): Map<Int, Long> {
+        if (inputs.isEmpty()) return emptyMap()
+        val resolved = LinkedHashMap<Int, Long>(inputs.size)
+
+        // Step 1: exact (server_id, rating_key) hit in media_entity_keys JOIN media_entities
+        resolveByServerRatingKeys(conn, inputs, resolved)
+
+        val remainingSpecs =
+            inputs.indices
+                .filter { it !in resolved }
+                .map { idx -> buildHistoryEntityLookupSpec(idx, inputs[idx]) }
+        if (remainingSpecs.isEmpty()) return resolved
+
+        // Step 2: external provider GUID match (grandparent show GUID for episodes)
+        resolveSpecsByExternalGuids(conn, remainingSpecs, resolved)
+
+        val fallbackSpecs = remainingSpecs.filter { it.index !in resolved && it.fallbackKey != null }
+        if (fallbackSpecs.isEmpty()) return resolved
+
+        // Step 3: normalized (media_type, norm_title, norm_parent_title, year) tuple lookup with GUID conflict check
+        resolveSpecsByNormalizedTuple(conn, fallbackSpecs, resolved)
+        return resolved
+    }
+
+    private fun resolveByServerRatingKeys(
+        conn: Connection,
+        inputs: List<CanonicalMediaEntityLookupInput>,
+        resolved: MutableMap<Int, Long>,
+    ) {
+        val byServer = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
+        for ((idx, input) in inputs.withIndex()) {
+            val serverId = input.serverId.trim()
+            val ratingKey = input.ratingKey.trim()
+            if (serverId.isNotEmpty() && ratingKey.isNotEmpty()) {
+                byServer.getOrPut(serverId) { ArrayList() } += idx to ratingKey
+            }
+        }
+        for ((serverId, entries) in byServer) {
+            val uniqueKeys = entries.mapTo(LinkedHashSet()) { it.second }
+            val byRatingKey = loadKeyEntityResolutionRows(conn, serverId, uniqueKeys)
+            for ((idx, rk) in entries) {
+                val row = byRatingKey[rk] ?: continue
+                val isEpisode = inputs[idx].mediaType.trim().equals("episode", ignoreCase = true)
+                val targetEntityId =
+                    when {
+                        !isEpisode -> row.entityId
+                        row.entityMediaType == "show" -> row.entityId
+                        row.entityMediaType == "episode" && row.parentEntityId != null -> row.parentEntityId
+                        else -> null
+                    }
+                if (targetEntityId != null) {
+                    resolved[idx] = targetEntityId
+                }
+            }
+        }
+    }
+
+    private fun loadKeyEntityResolutionRows(
+        conn: Connection,
+        serverId: String,
+        uniqueKeys: Set<String>,
+    ): Map<String, KeyEntityResolutionRow> {
+        val byRatingKey = HashMap<String, KeyEntityResolutionRow>(uniqueKeys.size)
+        for (chunk in uniqueKeys.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT k.rating_key, e.id, e.media_type, e.parent_entity_id " +
+                    "FROM media_entity_keys k " +
+                    "JOIN media_entities e ON e.id = k.entity_id " +
+                    "WHERE k.server_id = ? AND k.rating_key IN ($placeholders)"
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, serverId)
+                chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 2, rk) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val parentId = (rs.getObject(4) as? Number)?.toLong()
+                        byRatingKey[rs.getString(1)] =
+                            KeyEntityResolutionRow(
+                                entityId = rs.getLong(2),
+                                entityMediaType = rs.getString(3),
+                                parentEntityId = parentId,
+                            )
+                    }
+                }
+            }
+        }
+        return byRatingKey
+    }
+
+    private fun buildHistoryEntityLookupSpec(
+        index: Int,
+        input: CanonicalMediaEntityLookupInput,
+    ): HistoryEntityLookupSpec {
+        val rawType = input.mediaType.trim().lowercase(Locale.ROOT)
+        return when (rawType) {
+            "episode" -> {
+                val showTitle = normalizeShowTitle(input.grandparentTitle, input.title)
+                val normTitle = foldTitleForGraph(showTitle)
+                HistoryEntityLookupSpec(
+                    index = index,
+                    rawMediaType = rawType,
+                    targetMediaType = "show",
+                    allGuids = MediaProviderGuid.normalizeAll(listOfNotNull(input.grandparentProviderGuid)),
+                    normTitle = normTitle,
+                    fallbackKey = normTitle.takeIf { it.isNotEmpty() }?.let { buildFallbackCanonicalKey("show", it, null, null) },
+                )
+            }
+            "movie" -> {
+                val normTitle = foldTitleForGraph(input.title.trim())
+                val year = input.year?.takeIf { it > 0 }
+                val guids =
+                    MediaProviderGuid.normalizeAll(
+                        buildList(input.externalGuids.size + 1) {
+                            input.providerGuid?.let(::add)
+                            addAll(input.externalGuids)
+                        },
+                    )
+                HistoryEntityLookupSpec(
+                    index = index,
+                    rawMediaType = rawType,
+                    targetMediaType = "movie",
+                    allGuids = guids,
+                    normTitle = normTitle,
+                    fallbackKey = normTitle.takeIf { it.isNotEmpty() }?.let { buildFallbackCanonicalKey("movie", it, null, year) },
+                )
+            }
+            "track" -> {
+                val normTitle = foldTitleForGraph(input.title.trim())
+                val normArtist =
+                    input.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() }?.let(::foldTitleForGraph)?.takeIf { it.isNotEmpty() }
+                val guids =
+                    MediaProviderGuid.normalizeAll(
+                        buildList(input.externalGuids.size + 1) {
+                            input.providerGuid?.let(::add)
+                            addAll(input.externalGuids)
+                        },
+                    )
+                HistoryEntityLookupSpec(
+                    index = index,
+                    rawMediaType = rawType,
+                    targetMediaType = "track",
+                    allGuids = guids,
+                    normTitle = normTitle,
+                    fallbackKey =
+                        normTitle.takeIf { it.isNotEmpty() }?.let { buildFallbackCanonicalKey("track", it, normArtist, null) },
+                )
+            }
+            else -> {
+                val normTitle = foldTitleForGraph(input.title.trim())
+                val normParent =
+                    input.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() }?.let(::foldTitleForGraph)?.takeIf { it.isNotEmpty() }
+                val year = input.year?.takeIf { it > 0 }
+                val guids =
+                    MediaProviderGuid.normalizeAll(
+                        buildList(input.externalGuids.size + 1) {
+                            input.providerGuid?.let(::add)
+                            addAll(input.externalGuids)
+                        },
+                    )
+                HistoryEntityLookupSpec(
+                    index = index,
+                    rawMediaType = rawType,
+                    targetMediaType = rawType,
+                    allGuids = guids,
+                    normTitle = normTitle,
+                    fallbackKey =
+                        normTitle.takeIf { it.isNotEmpty() }?.let { buildFallbackCanonicalKey(rawType, it, normParent, year) },
+                )
+            }
+        }
+    }
+
+    private fun resolveSpecsByExternalGuids(
+        conn: Connection,
+        specs: List<HistoryEntityLookupSpec>,
+        resolved: MutableMap<Int, Long>,
+    ) {
+        val byTargetType = specs.filter { it.allGuids.isNotEmpty() }.groupBy { it.targetMediaType }
+        for ((targetType, group) in byTargetType) {
+            val allGuids = group.flatMapTo(LinkedHashSet()) { it.allGuids }
+            val entityByGuid = resolveEntityIdsByExternalGuids(conn, targetType, allGuids)
+            if (entityByGuid.isEmpty()) continue
+            for (spec in group) {
+                val primary = MediaProviderGuid.selectPrimary(spec.allGuids)
+                val match =
+                    (primary?.let { entityByGuid[it] })
+                        ?: spec.allGuids.firstNotNullOfOrNull { entityByGuid[it] }
+                if (match != null) {
+                    resolved[spec.index] = match
+                }
+            }
+        }
+    }
+
+    private fun resolveSpecsByNormalizedTuple(
+        conn: Connection,
+        specs: List<HistoryEntityLookupSpec>,
+        resolved: MutableMap<Int, Long>,
+    ) {
+        val byFallbackKey = HashMap<String, MutableList<Long>>()
+        val primaryGuidByEntity = HashMap<Long, String>()
+        val candidateEntityIds = LinkedHashSet<Long>()
+        val byTargetType = specs.groupBy { it.targetMediaType }
+        for ((targetType, group) in byTargetType) {
+            val normTitles = group.mapTo(LinkedHashSet()) { it.normTitle }
+            for (chunk in normTitles.chunked(QUERY_CHUNK_SIZE)) {
+                loadNormalizedTupleCandidatesChunk(
+                    conn = conn,
+                    targetType = targetType,
+                    chunk = chunk,
+                    byFallbackKey = byFallbackKey,
+                    primaryGuidByEntity = primaryGuidByEntity,
+                    candidateEntityIds = candidateEntityIds,
+                )
+            }
+        }
+        if (candidateEntityIds.isEmpty()) return
+
+        val knownGuidsByEntity = loadAllGuidsByEntityIds(conn, candidateEntityIds)
+        for (spec in specs) {
+            val fbKey = spec.fallbackKey ?: continue
+            val candidateIds = byFallbackKey[fbKey] ?: continue
+            val nonConflicting =
+                candidateIds.filter { cid ->
+                    val known =
+                        buildSet {
+                            knownGuidsByEntity[cid]?.let(::addAll)
+                            primaryGuidByEntity[cid]?.let(::add)
+                        }
+                    !guidsConflict(known, spec.allGuids)
+                }
+            if (nonConflicting.size == 1) {
+                resolved[spec.index] = nonConflicting[0]
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun loadNormalizedTupleCandidatesChunk(
+        conn: Connection,
+        targetType: String,
+        chunk: List<String>,
+        byFallbackKey: MutableMap<String, MutableList<Long>>,
+        primaryGuidByEntity: MutableMap<Long, String>,
+        candidateEntityIds: MutableSet<Long>,
+    ) {
+        val placeholders = chunk.joinToString(",") { "?" }
+        val sql =
+            "SELECT id, norm_title, norm_parent_title, year, provider_guid FROM media_entities " +
+                "WHERE media_type = ? AND norm_title IN ($placeholders)"
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, targetType)
+            chunk.forEachIndexed { idx, title -> stmt.setString(idx + 2, title) }
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val id = rs.getLong(1)
+                    val nt = rs.getString(2)
+                    val npt = rs.getString(3)
+                    val yr = (rs.getObject(4) as? Number)?.toInt()
+                    val primaryGuid = rs.getString(5)?.let(MediaProviderGuid::normalize)
+                    val fbKey = buildFallbackCanonicalKey(targetType, nt, npt, yr)
+                    byFallbackKey.getOrPut(fbKey) { ArrayList(2) } += id
+                    if (primaryGuid != null) {
+                        primaryGuidByEntity[id] = primaryGuid
+                    }
+                    candidateEntityIds += id
+                }
+            }
+        }
     }
 }

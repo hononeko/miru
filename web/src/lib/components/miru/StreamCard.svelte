@@ -11,7 +11,13 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { blurCrossfade, easeInOutCubic, easeOutCubic, prefersReducedMotion } from '$lib/motion';
+	import {
+		blurCrossfade,
+		easeInOutCubic,
+		easeOutCubic,
+		prefersReducedMotion,
+		staggeredDisclosure
+	} from '$lib/motion';
 	import {
 		cn,
 		formatBandwidthKbps,
@@ -35,6 +41,8 @@
 		stale?: boolean;
 		/** True when the connection to Miru is completely offline and termination cannot be dispatched */
 		offline?: boolean;
+		/** Notifies parent layout containers (e.g. smoothResize) while Details expand/collapse is in flight */
+		onDetailsTransition?: (active: boolean) => void;
 	};
 
 	let {
@@ -45,10 +53,34 @@
 		terminationNotice = null,
 		onResendTerminate,
 		stale = false,
-		offline = false
+		offline = false,
+		onDetailsTransition
 	}: Props = $props();
 
 	let detailsOpen = $state(false);
+	let detailsTransitionActive = false;
+
+	function setDetailsTransition(active: boolean) {
+		if (detailsTransitionActive === active) return;
+		detailsTransitionActive = active;
+		onDetailsTransition?.(active);
+	}
+
+	function toggleDetails() {
+		if (!prefersReducedMotion()) {
+			setDetailsTransition(true);
+		}
+		detailsOpen = !detailsOpen;
+	}
+
+	$effect(() => {
+		return () => {
+			if (detailsTransitionActive) {
+				detailsTransitionActive = false;
+				onDetailsTransition?.(false);
+			}
+		};
+	});
 
 	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(stream.media));
@@ -283,14 +315,36 @@
 				)
 	);
 	const audioDecisionLabel = $derived(formatStreamDecision(stream.technical.audioDecision));
+	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
+	const playerLabel = $derived(formatLivePlayerLabel(stream.player));
+	const clientSummary = $derived(
+		[stream.player.product, stream.player.platform].filter(Boolean).join(' · ')
+	);
+	const showDiagnosticsClient = $derived.by(() => {
+		if (!clientSummary) return false;
+		if (!playerLabel) return true;
+		const normClient = clientSummary.trim().toLowerCase();
+		const normPlayer = playerLabel.trim().toLowerCase();
+		return normClient !== normPlayer && !normPlayer.includes(normClient);
+	});
+	const showDiagnosticsVideo = $derived(
+		Boolean(videoDecisionLabel) &&
+			(decision.kind !== 'direct_play' ||
+				(stream.technical.videoDecision ?? '').trim().toLowerCase() !== 'direct_play')
+	);
+	const showDiagnosticsAudio = $derived(
+		Boolean(audioDecisionLabel) &&
+			(decision.kind !== 'direct_play' ||
+				(stream.technical.audioDecision ?? '').trim().toLowerCase() !== 'direct_play')
+	);
 	const hasDiagnostics = $derived(
 		Boolean(
-			stream.player.ipAddress ||
-				stream.player.product ||
+			showDiagnosticsClient ||
+				stream.player.ipAddress ||
 				stream.technical.container ||
 				containerChain ||
-				videoDecisionLabel ||
-				audioDecisionLabel ||
+				showDiagnosticsVideo ||
+				showDiagnosticsAudio ||
 				stream.startedAtMs ||
 				bufferPct !== null ||
 				hasTranscodeSpeedInfo
@@ -306,8 +360,6 @@
 		return parts.join(', ');
 	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
-	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
-	const playerLabel = $derived(formatLivePlayerLabel(stream.player));
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
 
 	function openMedia() {
@@ -321,7 +373,7 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'stream-card-shell flex h-full flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
+		'stream-card-shell flex h-full flex-col rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
 		!isPaused && !isBuffering && !stale && !isSlowTranscode && 'stream-card-live',
 		isBuffering && !stale && 'border-warning bg-warning-soft/20',
 		!isBuffering && !isPaused && !stale && isCriticalSlowTranscode && 'border-danger/70 bg-danger-soft/20',
@@ -478,17 +530,18 @@
 				{/if}
 
 				<div
+					data-testid="stream-network"
 					class={cn(
-						'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums',
+						'inline-flex items-center gap-1.5 font-mono text-xs tabular-nums',
 						locationUpper === 'WAN'
-							? 'bg-primary-soft font-semibold text-primary-text'
-							: 'bg-elevated text-fg-secondary'
+							? 'rounded-md bg-primary-soft px-1.5 py-0.5 font-semibold text-primary-text'
+							: 'text-fg-muted'
 					)}
 				>
 					<span>{locationUpper}</span>
 					{#if stream.technical.bandwidthKbps}
 						<span aria-hidden="true" class="opacity-60">·</span>
-						<span class={locationUpper === 'WAN' ? 'font-semibold text-primary-text' : 'font-semibold text-fg-primary'}>
+						<span class={locationUpper === 'WAN' ? 'font-semibold text-primary-text' : 'font-medium text-fg-secondary'}>
 							{formatBandwidthKbps(stream.technical.bandwidthKbps)}
 						</span>
 					{/if}
@@ -499,7 +552,7 @@
 
 	<div
 		data-testid="stream-card-tech"
-		class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-sans text-xs text-fg-secondary"
+		class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-xs text-fg-secondary"
 	>
 		<StatusBadge tone={decision.tone} class="shrink-0 font-sans">{decision.label}</StatusBadge>
 		{#if videoChain || audioChain}
@@ -561,14 +614,14 @@
 			<button
 				type="button"
 				aria-expanded={detailsOpen}
-				onclick={() => (detailsOpen = !detailsOpen)}
+				onclick={toggleDetails}
 				class="ml-auto -my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-8 sm:px-1.5"
 			>
 				<span>Details</span><span class="sr-only"> for {titles.primary}</span>
 				<ChevronDown
 					aria-hidden="true"
 					class={cn(
-						'h-3 w-3 transition-transform duration-150 motion-reduce:transition-none',
+						'h-3 w-3 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 						detailsOpen && 'rotate-180'
 					)}
 				/>
@@ -579,13 +632,16 @@
 	{#if detailsOpen && hasDiagnostics}
 		<dl
 			data-testid="stream-diagnostics"
-			class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-md bg-elevated/70 px-2.5 py-2 text-xs"
+			in:staggeredDisclosure={{ direction: 'in', duration: 280, heightDelayMs: 60 }}
+			out:staggeredDisclosure={{ direction: 'out', duration: 200 }}
+			onintrostart={() => setDetailsTransition(true)}
+			onintroend={() => setDetailsTransition(false)}
+			onoutrostart={() => setDetailsTransition(true)}
+			onoutroend={() => setDetailsTransition(false)}
+			class="mt-2 flex flex-wrap gap-x-5 gap-y-2 border-t border-border/70 pt-2 text-xs"
 		>
-			{#if stream.player.product || stream.player.platform}
-				{@const clientSummary = [stream.player.product, stream.player.platform]
-					.filter(Boolean)
-					.join(' · ')}
-				<div class="min-w-0">
+			{#if showDiagnosticsClient}
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Client</dt>
 					<dd class="truncate font-sans text-fg-primary" title={clientSummary}>
 						{clientSummary}
@@ -593,7 +649,7 @@
 				</div>
 			{/if}
 			{#if stream.player.ipAddress}
-				<div class="min-w-0">
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Address</dt>
 					<dd
 						data-testid="stream-diagnostics-address"
@@ -603,16 +659,16 @@
 					</dd>
 				</div>
 			{/if}
-			{#if videoDecisionLabel}
-				<div class="min-w-0">
+			{#if showDiagnosticsVideo}
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Video</dt>
 					<dd data-testid="stream-diagnostics-video" class="truncate font-sans text-fg-primary">
 						{videoDecisionLabel}
 					</dd>
 				</div>
 			{/if}
-			{#if audioDecisionLabel}
-				<div class="min-w-0">
+			{#if showDiagnosticsAudio}
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Audio</dt>
 					<dd data-testid="stream-diagnostics-audio" class="truncate font-sans text-fg-primary">
 						{audioDecisionLabel}
@@ -621,7 +677,7 @@
 			{/if}
 			{#if stream.technical.container || containerChain}
 				{@const containerLabel = containerChain ?? stream.technical.container?.toUpperCase()}
-				<div class="min-w-0">
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Container</dt>
 					<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
 						{containerLabel}
@@ -629,7 +685,7 @@
 				</div>
 			{/if}
 			{#if stream.startedAtMs}
-				<div class="min-w-0">
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Started</dt>
 					<dd data-testid="stream-diagnostics-started" class="truncate font-mono text-fg-primary tabular-nums">
 						<Timestamp at={stream.startedAtMs} />
@@ -637,7 +693,7 @@
 				</div>
 			{/if}
 			{#if bufferPct !== null}
-				<div class="min-w-0">
+				<div class="min-w-0 max-w-full">
 					<dt class="text-fg-muted">Transcode buffer</dt>
 					<dd class="text-fg-primary">
 						<span class="font-mono tabular-nums">{Math.round(bufferPct)}%</span>
@@ -646,11 +702,11 @@
 				</div>
 			{/if}
 			{#if stream.technical.throttled}
-				<div class="col-span-2 text-fg-secondary">
+				<div class="basis-full text-fg-secondary">
 					Throttled means the transcoder has buffered ahead of playback and is resting.
 				</div>
 			{:else if transcodeSpeed !== null}
-				<div class="col-span-2 text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
+				<div class="basis-full text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
 					{#if isStalledTranscode}
 						Transcode speed is <span class="font-mono tabular-nums">0.0x</span> — transcoder has stalled and
 						playback will buffer.
@@ -667,7 +723,7 @@
 	{/if}
 
 	<!-- Progress + Transcode Buffer Bar -->
-	<div class="mt-auto flex flex-col gap-1.5">
+	<div class="mt-auto flex flex-col gap-1.5 pt-3">
 		<div
 			role="progressbar"
 			aria-label={`Playback progress for ${titles.primary}`}
@@ -710,20 +766,18 @@
 			></div>
 		</div>
 		<div class="flex items-center justify-between gap-2">
-			<div class="flex min-w-0 flex-col gap-0.5 font-mono text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3">
-				<span class="truncate text-fg-secondary">
+			<div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
+				<span class="text-fg-secondary">
 					{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 				</span>
-				<span class="truncate text-fg-muted">
-					{Math.round(displayedProgressPct)}%
-					{#if remainingLabel}
-						· {remainingLabel}
-					{/if}
-				</span>
+				{#if remainingLabel}
+					<span aria-hidden="true" class="text-fg-muted/70">·</span>
+					<span class="text-fg-muted">{remainingLabel}</span>
+				{/if}
 			</div>
 			{#if authStore.isAdmin && onTerminate && canTerminate}
 				<Button
-					variant="outline"
+					variant={terminationNotice?.overdue ? 'outline' : 'ghost'}
 					size="sm"
 					disabled={terminating || offline}
 					onclick={() => {
@@ -738,7 +792,12 @@
 						: terminationNotice?.overdue
 							? `Send termination again for ${displayUser}`
 							: `Terminate stream for ${displayUser}`}
-					class="min-h-11 shrink-0 text-fg-secondary hover:border-danger/60 hover:bg-danger-soft hover:text-danger sm:min-h-8"
+					class={cn(
+						'min-h-11 shrink-0 sm:min-h-8',
+						terminationNotice?.overdue
+							? 'border-warning/60 text-warning hover:bg-warning-soft'
+							: 'text-fg-muted hover:bg-danger-soft hover:text-danger'
+					)}
 				>
 					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					{terminating ? 'Terminating…' : terminationNotice?.overdue ? 'Send again' : 'Terminate'}

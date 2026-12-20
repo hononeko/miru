@@ -284,6 +284,72 @@ export function modalBanner(
 	};
 }
 
+export interface StaggeredDisclosureOptions {
+	/** Total duration in milliseconds (default 280 on enter, 200 on exit). */
+	duration?: number;
+	/** Lead-in delay in milliseconds before card height accelerates so details begin revealing first (default 60ms). */
+	heightDelayMs?: number;
+	/** Whether this instance runs on enter ('in') or exit ('out'). */
+	direction: 'in' | 'out';
+}
+
+/**
+ * Choreographed disclosure for StreamCard's inline Details drawer:
+ * on enter, details opacity and hairline lead immediately while card height ramps in
+ * after a tiny delay and settles together on ease-out-quart; on exit, opacity clears
+ * slightly ahead of the symmetric height collapse. Degrades to opacity-only under reduced motion.
+ */
+export function staggeredDisclosure(
+	node: Element,
+	options: StaggeredDisclosureOptions
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const isIn = options.direction === 'in';
+	const requested = options.duration ?? (isIn ? 280 : 200);
+	if (reduced) {
+		return {
+			delay: 0,
+			duration: Math.min(requested, 90),
+			easing: easeOutQuart,
+			css: (t) => `opacity: ${t};`
+		};
+	}
+	const style = getComputedStyle(node);
+	const height =
+		node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0;
+	const paddingTop = parseFloat(style.paddingTop) || 0;
+	const paddingBottom = parseFloat(style.paddingBottom) || 0;
+	const marginTop = parseFloat(style.marginTop) || 0;
+	const marginBottom = parseFloat(style.marginBottom) || 0;
+	const borderTopWidth = parseFloat(style.borderTopWidth) || 0;
+	const borderBottomWidth = parseFloat(style.borderBottomWidth) || 0;
+	const delayMs = options.heightDelayMs ?? 60;
+	const delayRatio = requested > 0 ? Math.min(0.4, Math.max(0, delayMs / requested)) : 0;
+
+	return {
+		delay: 0,
+		duration: requested,
+		// Linear t so details opacity/reveal and card height can follow distinct synced curves.
+		easing: (t) => t,
+		css: (t) => {
+			if (isIn) {
+				const opacity = easeOutCubic(Math.min(1, t / 0.65));
+				const borderT = Math.min(1, t / Math.max(0.22, delayRatio));
+				const heightT =
+					delayRatio <= 0
+						? easeOutQuart(t)
+						: t <= delayRatio
+							? 0.03 * (t / delayRatio)
+							: 0.03 + 0.97 * easeOutQuart((t - delayRatio) / (1 - delayRatio));
+				return `overflow: hidden; min-height: 0; height: ${(heightT * height).toFixed(2)}px; padding-top: ${(heightT * paddingTop).toFixed(2)}px; padding-bottom: ${(heightT * paddingBottom).toFixed(2)}px; margin-top: ${(heightT * marginTop).toFixed(2)}px; margin-bottom: ${(heightT * marginBottom).toFixed(2)}px; border-top-width: ${(borderT * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(heightT * borderBottomWidth).toFixed(2)}px; opacity: ${opacity.toFixed(4)};`;
+			}
+			const heightT = easeInOutCubic(t);
+			const opacity = t <= 0.18 ? 0 : easeOutCubic((t - 0.18) / 0.82);
+			return `overflow: hidden; min-height: 0; height: ${(heightT * height).toFixed(2)}px; padding-top: ${(heightT * paddingTop).toFixed(2)}px; padding-bottom: ${(heightT * paddingBottom).toFixed(2)}px; margin-top: ${(heightT * marginTop).toFixed(2)}px; margin-bottom: ${(heightT * marginBottom).toFixed(2)}px; border-top-width: ${(heightT * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(heightT * borderBottomWidth).toFixed(2)}px; opacity: ${opacity.toFixed(4)};`;
+		}
+	};
+}
+
 export interface BlurCrossfadeOptions {
 	duration?: number;
 	delay?: number;

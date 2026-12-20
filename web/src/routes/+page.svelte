@@ -78,6 +78,11 @@
 	let refreshNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 	let selectedPlayId = $state<string | null>(null);
 	let playDetailOpen = $state(false);
+	let detailsTransitionCount = $state(0);
+
+	function handleStreamDetailsTransition(active: boolean) {
+		detailsTransitionCount = Math.max(0, detailsTransitionCount + (active ? 1 : -1));
+	}
 	let terminateTargetKey = $state<string | null>(null);
 	let terminateFallbackStream = $state<ActiveStreamDto | null>(null);
 	let terminateInitialReason = $state('');
@@ -866,7 +871,7 @@
 		{/if}
 
 		<!-- Active Streams Section -->
-		<section use:smoothResize class="flex flex-col gap-3">
+		<section use:smoothResize={{ enabled: detailsTransitionCount === 0 }} class="flex flex-col gap-3">
 			<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
 				{#if connection.live && scopedAllOffline && visibleStreams.length === 0}
 					Active Streams
@@ -982,6 +987,7 @@
 										: undefined}
 									terminating={terminations.isTerminating(streamKey(stream))}
 									terminationNotice={terminations.getNotice(streamKey(stream))}
+									onDetailsTransition={handleStreamDetailsTransition}
 								/>
 							</div>
 						{/each}

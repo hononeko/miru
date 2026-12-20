@@ -189,9 +189,10 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 
 	return {
 		update(next) {
+			const wasDisabled = options.enabled === false;
 			options = next ?? {};
-			if (options.enabled === false) {
-				cancelActive();
+			if (options.enabled === false || wasDisabled) {
+				if (options.enabled === false) cancelActive();
 				const { height, width } = readSize();
 				lastHeight = height;
 				if (width !== null) lastWidth = width;

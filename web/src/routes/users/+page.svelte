@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { onMount, untrack } from 'svelte';
+	import { goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import Info from '@lucide/svelte/icons/info';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -20,6 +22,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -34,6 +37,7 @@
 	import {
 		accountLabel,
 		consumePendingUsersNotice,
+		formatAuthProviderLabel,
 		isNoAuthAccount,
 		isUnclaimedAccount
 	} from '$lib/accounts';
@@ -51,7 +55,25 @@
 	import { cn, formatCount, formatDurationSec, summarizeUserStreamsBadge } from '$lib/utils';
 
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
+	type UserSortKey = 'plays' | 'recent' | 'duration' | 'name';
 	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
+
+	const SORT_OPTIONS: ReadonlyArray<SelectOption<UserSortKey>> = [
+		{ value: 'plays', label: 'Most plays' },
+		{ value: 'recent', label: 'Recently seen' },
+		{ value: 'duration', label: 'Watch time' },
+		{ value: 'name', label: 'Name' }
+	];
+
+	function parseAccessParam(raw: string | null): AccessFilter {
+		if (raw === 'accounts' || raw === 'media-only' || raw === 'unlinked') return raw;
+		return 'all';
+	}
+
+	function parseSortParam(raw: string | null): UserSortKey {
+		if (raw === 'recent' || raw === 'duration' || raw === 'name') return raw;
+		return 'plays';
+	}
 
 	interface ActionNotice {
 		tone: 'success' | 'warning';
@@ -68,10 +90,66 @@
 		unmergedMediaUsers: UserSummaryDto[];
 	}
 
-	let selectedServerId = $state<string | null>(null);
-	let accessFilter = $state<AccessFilter>('all');
+	const initialUrlParams = untrack(() => {
+		const sp = page.url?.searchParams;
+		const access = parseAccessParam(sp?.get('access') ?? null);
+		const rawServer = sp?.get('serverId')?.trim() || null;
+		return {
+			serverId: access === 'unlinked' ? null : rawServer,
+			access,
+			sort: parseSortParam(sp?.get('sort') ?? null),
+			query: sp?.get('q') ?? ''
+		};
+	});
+
+	let selectedServerId = $state<string | null>(initialUrlParams.serverId);
+	let accessFilter = $state<AccessFilter>(initialUrlParams.access);
+	let sortBy = $state<UserSortKey>(initialUrlParams.sort);
 	let actionNotice = $state<ActionNotice | null>(null);
-	let query = $state('');
+	let query = $state(initialUrlParams.query);
+
+	function buildUsersUrlPath(state: {
+		serverId: string | null;
+		access: AccessFilter;
+		sort: UserSortKey;
+		query: string;
+	}): string {
+		const params = new URLSearchParams();
+		const trimmedQ = state.query.trim();
+		if (trimmedQ) params.set('q', trimmedQ);
+		if (state.access !== 'all') params.set('access', state.access);
+		if (state.serverId && state.access !== 'unlinked') params.set('serverId', state.serverId);
+		if (state.sort !== 'plays') params.set('sort', state.sort);
+		const qs = params.toString();
+		const pathname = page.url?.pathname || '/users';
+		return qs ? `${pathname}?${qs}` : pathname;
+	}
+
+	let lastSyncedPath = buildUsersUrlPath(initialUrlParams);
+
+	function syncUsersUrl(
+		next: {
+			serverId: string | null;
+			access: AccessFilter;
+			sort: UserSortKey;
+			query: string;
+		} = {
+			serverId: selectedServerId,
+			access: accessFilter,
+			sort: sortBy,
+			query
+		}
+	) {
+		if (typeof window === 'undefined' || typeof replaceState !== 'function') return;
+		const targetPath = buildUsersUrlPath(next);
+		if (targetPath === lastSyncedPath) return;
+		lastSyncedPath = targetPath;
+		try {
+			void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+	}
 
 	// Account management sheets
 	let createOpen = $state(false);
@@ -168,6 +246,7 @@
 	$effect(() => {
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
 			selectedServerId = null;
+			syncUsersUrl();
 		}
 	});
 
@@ -231,8 +310,9 @@
 	});
 
 	$effect(() => {
-		if (accessFilter === 'unlinked' && unlinkedAccounts.length === 0) {
+		if (accountsMetaQuery.hasLoaded && accessFilter === 'unlinked' && unlinkedAccounts.length === 0) {
 			accessFilter = 'all';
+			syncUsersUrl();
 		}
 	});
 
@@ -289,6 +369,40 @@
 				entries.push({ kind: 'account', key: `account:${acc.id}`, account: acc });
 			}
 		}
+
+		const entryName = (entry: UnifiedEntry): string =>
+			entry.kind === 'viewer'
+				? (entry.user.displayName || entry.user.username).toLowerCase()
+				: accountLabel(entry.account).toLowerCase();
+
+		entries.sort((a, b) => {
+			if (sortBy === 'name') {
+				return entryName(a).localeCompare(entryName(b));
+			}
+			if (sortBy === 'recent') {
+				const aSeen = a.kind === 'viewer' ? (a.user.lastSeenAtMs ?? 0) : -1;
+				const bSeen = b.kind === 'viewer' ? (b.user.lastSeenAtMs ?? 0) : -1;
+				if (bSeen !== aSeen) return bSeen - aSeen;
+				return entryName(a).localeCompare(entryName(b));
+			}
+			if (sortBy === 'duration') {
+				const aDur = a.kind === 'viewer' ? a.user.totalWatchDurationSec : -1;
+				const bDur = b.kind === 'viewer' ? b.user.totalWatchDurationSec : -1;
+				if (bDur !== aDur) return bDur - aDur;
+				const aPlays = a.kind === 'viewer' ? a.user.totalPlays : -1;
+				const bPlays = b.kind === 'viewer' ? b.user.totalPlays : -1;
+				if (bPlays !== aPlays) return bPlays - aPlays;
+				return entryName(a).localeCompare(entryName(b));
+			}
+			// Default: 'plays'
+			const aPlays = a.kind === 'viewer' ? a.user.totalPlays : -1;
+			const bPlays = b.kind === 'viewer' ? b.user.totalPlays : -1;
+			if (bPlays !== aPlays) return bPlays - aPlays;
+			const aDur = a.kind === 'viewer' ? a.user.totalWatchDurationSec : -1;
+			const bDur = b.kind === 'viewer' ? b.user.totalWatchDurationSec : -1;
+			if (bDur !== aDur) return bDur - aDur;
+			return 0;
+		});
 
 		return entries;
 	});
@@ -469,23 +583,31 @@
 					: `${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 				: 'People, Miru accounts, roles, and lifetime watch totals'}
 		>
+			{#snippet badges()}
+				{#if authStore.authMode !== 'none'}
+					<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
+				{/if}
+			{/snippet}
 			{#snippet actions()}
 				<div class="flex flex-wrap items-center gap-2">
-					{#if authStore.authMode !== 'none'}
-						<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
-					{/if}
 					{#if hasUnlinkedMediaUsers}
 						<Button
 							variant={authStore.localEnabled ? 'outline' : 'primary'}
 							size="sm"
 							onclick={() => openCreateUnclaimedProfile(null)}
+							class="min-h-11 sm:min-h-8"
 						>
 							<Users class="h-3.5 w-3.5" />
 							Create Unclaimed Profile
 						</Button>
 					{/if}
 					{#if authStore.localEnabled}
-						<Button variant="primary" size="sm" onclick={() => openCreateAccount(null)}>
+						<Button
+							variant="primary"
+							size="sm"
+							onclick={() => openCreateAccount(null)}
+							class="min-h-11 sm:min-h-8"
+						>
 							<Plus class="h-3.5 w-3.5" />
 							Create Account
 						</Button>
@@ -519,6 +641,7 @@
 							variant="outline"
 							size="sm"
 							onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
+							class="min-h-11 sm:min-h-8"
 						>
 							Finish linking
 						</Button>
@@ -528,7 +651,7 @@
 						onclick={() => (actionNotice = null)}
 						aria-label="Dismiss notice"
 						class={cn(
-							'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							'-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7',
 							notice.tone === 'warning'
 								? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
 								: 'text-success/80 hover:bg-success/15 hover:text-success'
@@ -556,6 +679,7 @@
 					variant="outline"
 					size="sm"
 					onclick={() => void accountsMetaQuery.refetch()}
+					class="min-h-11 sm:min-h-8"
 				>
 					Retry
 				</Button>
@@ -569,43 +693,63 @@
 				if (serverId && accessFilter === 'unlinked') {
 					accessFilter = 'all';
 				}
+				syncUsersUrl();
 			}}
 		/>
 
-		<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-			<div class="relative w-full sm:max-w-sm">
-				<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-				<input
-					type="search"
-					use:searchShortcut
-					bind:value={query}
-					placeholder="Filter users…"
-					aria-label="Filter users"
-					aria-keyshortcuts="/"
-					title="Press / to focus search"
-					class={cn(
-						'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-						query ? 'pr-9' : 'pr-3 sm:pr-10'
-					)}
+		<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+			<div class="flex flex-col gap-2 sm:flex-row sm:items-center lg:flex-1">
+				<div class="relative w-full sm:max-w-sm">
+					<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
+					<input
+						type="search"
+						use:searchShortcut
+						bind:value={query}
+						oninput={() => syncUsersUrl()}
+						placeholder="Filter users…"
+						aria-label="Filter users"
+						aria-keyshortcuts="/"
+						title="Press / to focus search"
+						class={cn(
+							'h-11 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden',
+							query ? 'pr-11 sm:pr-9' : 'pr-3 sm:pr-10'
+						)}
+					/>
+					{#if query}
+						<button
+							type="button"
+							onclick={() => {
+								query = '';
+								syncUsersUrl();
+							}}
+							aria-label="Clear search"
+							title="Clear search"
+							class="absolute right-0 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:right-1 sm:h-7 sm:w-7"
+						>
+							<X class="h-3.5 w-3.5" />
+						</button>
+					{:else}
+						<kbd
+							aria-hidden="true"
+							class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+						>
+							/
+						</kbd>
+					{/if}
+				</div>
+
+				<Select
+					id="users-sort"
+					ariaLabel="Sort users"
+					icon={ArrowUpDown}
+					size="md"
+					surface="surface"
+					fullWidth={false}
+					options={SORT_OPTIONS}
+					bind:value={sortBy}
+					onchange={() => syncUsersUrl()}
+					class="h-11 w-full text-xs sm:h-9 sm:w-auto sm:min-w-40"
 				/>
-				{#if query}
-					<button
-						type="button"
-						onclick={() => (query = '')}
-						aria-label="Clear search"
-						title="Clear search"
-						class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3.5 w-3.5" />
-					</button>
-				{:else}
-					<kbd
-						aria-hidden="true"
-						class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
-					>
-						/
-					</kbd>
-				{/if}
 			</div>
 
 			{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
@@ -617,6 +761,7 @@
 						if (next === 'unlinked' && selectedServerId) {
 							selectedServerId = null;
 						}
+						syncUsersUrl();
 					}}
 					label="Filter by account status"
 				/>
@@ -633,8 +778,23 @@
 		{/if}
 
 		{#if error}
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-				{error}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+			>
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">{error}</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={() => void usersQuery.refetch()}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					Retry
+				</Button>
 			</div>
 		{:else if loading && !hasLoaded}
 			<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -664,13 +824,25 @@
 				{#if query.trim()}
 					<EmptyState
 						title={`No users match “${query.trim()}”`}
-						action={{ label: 'Clear search', onclick: () => (query = '') }}
+						action={{
+							label: 'Clear search',
+							onclick: () => {
+								query = '';
+								syncUsersUrl();
+							}
+						}}
 					/>
 				{:else if accessFilter !== 'all'}
 					<EmptyState
 						title="No users in this view"
 						description="Try switching back to All to see every person and Miru account."
-						action={{ label: 'Show all', onclick: () => (accessFilter = 'all') }}
+						action={{
+							label: 'Show all',
+							onclick: () => {
+								accessFilter = 'all';
+								syncUsersUrl();
+							}
+						}}
 					/>
 				{:else if loadedServerId}
 					<EmptyState
@@ -680,6 +852,7 @@
 							label: 'Show all servers',
 							onclick: () => {
 								selectedServerId = null;
+								syncUsersUrl();
 							}
 						}}
 					/>
@@ -722,7 +895,7 @@
 								<div class="flex min-w-0 flex-1 items-center gap-3">
 									<ProxiedImage
 										src={user.avatarUrl}
-										alt={displayName}
+										alt=""
 										fallbackLabel={displayName}
 										variant="avatar"
 										width={40}
@@ -809,6 +982,7 @@
 											size="sm"
 											aria-label={`Manage ${displayName}`}
 											onclick={() => openManageAccount(account)}
+											class="min-h-11 sm:min-h-8"
 										>
 											<SlidersHorizontal class="h-3.5 w-3.5" />
 											Manage
@@ -820,6 +994,7 @@
 											size="sm"
 											aria-label={`Connect account for ${displayName}`}
 											onclick={() => openLinkMediaUser(user)}
+											class="min-h-11 sm:min-h-8"
 										>
 											<Link2 class="h-3.5 w-3.5" />
 											Connect
@@ -850,7 +1025,7 @@
 								<div class="flex min-w-0 flex-1 items-center gap-3">
 									<ProxiedImage
 										src={account.avatarUrl}
-										alt={displayName}
+										alt=""
 										fallbackLabel={displayName}
 										variant="avatar"
 										width={40}
@@ -883,7 +1058,7 @@
 										{#if account.role === 'ADMIN'}
 											<Tag tone="primary">Admin</Tag>
 										{:else}
-											<Tag tone="neutral">{account.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
+											<Tag tone="neutral">User</Tag>
 										{/if}
 									{/if}
 								</div>
@@ -892,7 +1067,7 @@
 							<div class="flex flex-wrap items-center gap-1.5">
 								{#if !unclaimed}
 									<Tag tone={account.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-										{isNoAuthAccount(account) ? 'No-auth' : account.authProvider}
+										{formatAuthProviderLabel(account.authProvider)}
 									</Tag>
 								{/if}
 								<Tag tone="neutral">
@@ -910,6 +1085,7 @@
 									size="sm"
 									aria-label={`Manage ${displayName}`}
 									onclick={() => openManageAccount(account)}
+									class="min-h-11 sm:min-h-8"
 								>
 									<SlidersHorizontal class="h-3.5 w-3.5" />
 									Manage
@@ -928,6 +1104,8 @@
 		<CreateAccountSheet
 			bind:open={createOpen}
 			initialLinkedMediaUser={createInitialMediaUser}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
 			oncreated={handleAccountCreated}
 		/>
 	{/if}

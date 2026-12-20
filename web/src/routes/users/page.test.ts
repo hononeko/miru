@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replaceState } from '$app/navigation';
+import { page } from '$app/state';
 import { api } from '$api/client';
 import type { AccountResponse, ActiveStreamDto, UserSummaryDto } from '$api/types';
 import { setPendingUsersNotice } from '$lib/accounts';
@@ -10,7 +12,15 @@ import { streamsStore } from '$stores/streams.svelte';
 import UsersPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	replaceState: vi.fn()
+}));
+
+vi.mock('$app/state', () => ({
+	page: {
+		url: new URL('http://localhost/users'),
+		state: {}
+	}
 }));
 
 function makeUser(
@@ -93,6 +103,8 @@ describe('Users page', () => {
 		clearRouteCache();
 		sessionStorage.clear();
 		streamsStore.disconnect();
+		page.url = new URL('http://localhost/users');
+		vi.mocked(replaceState).mockClear();
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.localEnabled = true;
@@ -619,5 +631,140 @@ describe('Users page', () => {
 		render(UsersPage);
 		await screen.findByRole('heading', { name: 'alice' });
 		expect(screen.getByRole('status').textContent).toContain("Deleted unclaimed profile 'Alex Family'.");
+	});
+
+	it('sorts users with the Sort Select, persists filters/sort via replaceState, and restores state from URL params (F23)', async () => {
+		const users: UserSummaryDto[] = [
+			makeUser('zara', false, 0, {
+				id: 'u-zara',
+				displayName: 'Zara',
+				totalPlays: 50,
+				totalWatchDurationSec: 600,
+				lastSeenAtMs: 1_700_000_100_000
+			}),
+			makeUser('alex', false, 0, {
+				id: 'u-alex',
+				displayName: 'Alex',
+				totalPlays: 10,
+				totalWatchDurationSec: 3_600,
+				lastSeenAtMs: 1_700_000_900_000
+			}),
+			makeUser('maya', false, 0, {
+				id: 'u-maya',
+				displayName: 'Maya',
+				totalPlays: 25,
+				totalWatchDurationSec: 36_000,
+				lastSeenAtMs: 1_700_000_500_000
+			})
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Zara' });
+
+		const cardOrder = () =>
+			screen.getAllByTestId('user-card').map((c) => c.querySelector('h2')?.textContent?.trim());
+
+		// Default: Most plays (Zara 50, Maya 25, Alex 10)
+		expect(cardOrder()).toEqual(['Zara', 'Maya', 'Alex']);
+
+		// Sort by Name -> Alex, Maya, Zara and syncs URL via replaceState
+		const sortTrigger = screen.getByRole('combobox', { name: 'Sort users' });
+		await fireEvent.click(sortTrigger);
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Name' }));
+		await waitFor(() => expect(cardOrder()).toEqual(['Alex', 'Maya', 'Zara']));
+		expect(replaceState).toHaveBeenLastCalledWith('/users?sort=name', {});
+
+		// Sort by Watch time -> Maya (36000), Alex (3600), Zara (600)
+		await fireEvent.click(sortTrigger);
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Watch time' }));
+		await waitFor(() => expect(cardOrder()).toEqual(['Maya', 'Alex', 'Zara']));
+		expect(replaceState).toHaveBeenLastCalledWith('/users?sort=duration', {});
+
+		// Sort by Recently seen -> Alex (900), Maya (500), Zara (100)
+		await fireEvent.click(sortTrigger);
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Recently seen' }));
+		await waitFor(() => expect(cardOrder()).toEqual(['Alex', 'Maya', 'Zara']));
+		expect(replaceState).toHaveBeenLastCalledWith('/users?sort=recent', {});
+
+		// Typing filter updates URL
+		const filterInput = screen.getByLabelText('Filter users');
+		await fireEvent.input(filterInput, { target: { value: 'ma' } });
+		expect(cardOrder()).toEqual(['Maya']);
+		expect(replaceState).toHaveBeenLastCalledWith('/users?q=ma&sort=recent', {});
+
+		// Restores filters and sort from URL query params on mount
+		cleanup();
+		page.url = new URL('http://localhost/users?q=alex&sort=recent');
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alex' });
+		expect((screen.getByLabelText('Filter users') as HTMLInputElement).value).toBe('alex');
+		expect(cardOrder()).toEqual(['Alex']);
+	});
+
+	it('renders Retry on main usersQuery error banner, uses alt="" on card avatars, deduplicates OIDC tags, and places Auth tag in PageHeader badges (F24, F26, F27)', async () => {
+		let failUsers = true;
+		const ssoAccount = makeAccount('acc-sso', 'carol_sso', 'USER', {
+			authProvider: 'OIDC',
+			displayName: 'Carol SSO',
+			linkedMediaUserIds: []
+		});
+		const alice = makeUser('alice', false, 0, { id: 'u-alice', displayName: 'Alice' });
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { query?: { merged?: boolean } } }) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [ssoAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (opts?.params?.query?.merged === false) {
+				return { data: { users: [alice] }, response: new Response(null, { status: 200 }) };
+			}
+			if (failUsers) {
+				return {
+					error: { status: 503, title: 'Unavailable', detail: 'Backend unavailable' },
+					response: new Response(null, { status: 503 })
+				};
+			}
+			return { data: { users: [alice] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+
+		const errorAlert = await screen.findByRole('alert');
+		expect(errorAlert.textContent).toContain('Backend unavailable');
+		failUsers = false;
+		await fireEvent.click(within(errorAlert).getByRole('button', { name: 'Retry' }));
+
+		await screen.findByRole('heading', { name: 'Alice' });
+		await screen.findByRole('heading', { name: 'Carol SSO' });
+
+		// F27: Auth tag lives inside PageHeader next to the H1, not inside actions button container
+		const header = screen.getByTestId('page-header');
+		const authTag = within(header).getByText('Auth: Local');
+		const h1 = within(header).getByRole('heading', { name: 'Users' });
+		expect(h1.parentElement?.contains(authTag)).toBe(true);
+
+		// F26: Card avatars use decorative alt="" (no duplicate SR announcement with heading)
+		const aliceCard = screen.getByRole('heading', { name: 'Alice' }).closest('article')!;
+		const carolCard = screen.getByTestId('account-only-card');
+		for (const img of [...aliceCard.querySelectorAll('img'), ...carolCard.querySelectorAll('img')]) {
+			expect(img.getAttribute('alt')).toBe('');
+		}
+		// F26: OIDC account-only card shows clean 'User' + 'SSO' without duplicating 'SSO User' + 'OIDC'
+		const carolBadges = Array.from(carolCard.querySelectorAll('[data-badge="tag"]'), (el) =>
+			el.textContent?.trim()
+		);
+		expect(carolBadges).toContain('User');
+		expect(carolBadges).toContain('SSO');
+		expect(carolBadges).not.toContain('OIDC');
+		expect(carolBadges).not.toContain('SSO User');
 	});
 });

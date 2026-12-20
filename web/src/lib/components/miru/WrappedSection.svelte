@@ -56,6 +56,8 @@
 		/** When the parent page is filtered to a single server, clarify that annual highlights remain aggregated across all servers. */
 		serverFilterActive?: boolean;
 		filteredServerName?: string | null;
+		/** Optional retry handler shown on the error banner. */
+		onretry?: () => void;
 	};
 
 	let {
@@ -70,10 +72,12 @@
 		analyticsMetric,
 		fullPageHref = null,
 		serverFilterActive = false,
-		filteredServerName = null
+		filteredServerName = null,
+		onretry
 	}: Props = $props();
 
 	let sheetOpen = $state(false);
+	let openSummaryBtnEl = $state<HTMLButtonElement | null>(null);
 	const sectionTitle = $derived(
 		isWrappedSeason(new Date(), preferencesStore.prefs.timeZone) ? 'Year in Review' : 'Highlights'
 	);
@@ -251,7 +255,8 @@
 			mediaAvailable: item.mediaAvailable,
 			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
 			...(item.historyQuery ? { historyQuery: item.historyQuery } : {}),
-			serverName: sid ? serversStore.byId(sid)?.name : null
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: openSummaryBtnEl
 		});
 	}
 </script>
@@ -287,6 +292,7 @@
 			{/if}
 
 			<Button
+				bind:ref={openSummaryBtnEl}
 				variant="outline"
 				size="sm"
 				disabled={!wrapped || wrapped.totalPlays === 0}
@@ -312,8 +318,22 @@
 	</div>
 
 	{#if error}
-		<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-			{error}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
+		>
+			<span class="min-w-0 flex-1 text-pretty">{error}</span>
+			{#if onretry}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={onretry}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					Retry
+				</Button>
+			{/if}
 		</div>
 	{:else if loading && !wrapped}
 		<div role="status" aria-busy="true" class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -367,7 +387,7 @@
 				<span class="font-heading text-xs font-semibold text-fg-muted">
 					{topMediaTile.label}
 				</span>
-				<p class="mt-1 truncate font-heading text-xs font-semibold text-fg-primary">
+				<p class="mt-1 truncate font-heading text-sm font-semibold text-fg-primary">
 					{topMediaTile.primary}
 				</p>
 				<p class="truncate text-xs text-fg-secondary">

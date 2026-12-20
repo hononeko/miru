@@ -40,7 +40,12 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
-	import { accountLabel, isNoAuthAccount, setPendingUsersNotice } from '$lib/accounts';
+	import {
+		accountLabel,
+		formatExternalUserId,
+		isNoAuthAccount,
+		setPendingUsersNotice
+	} from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -149,6 +154,25 @@
 	});
 
 	const userId = $derived(page.params.id ?? '');
+	let lastRouteUserId = untrack(() => userId);
+
+	$effect(() => {
+		const nextId = userId;
+		if (nextId !== lastRouteUserId) {
+			lastRouteUserId = nextId;
+			actionNotice = null;
+			selectedServerId = null;
+			manageOpen = false;
+			manageAccount = null;
+			managePreselectMediaUserId = null;
+			manageInitialTab = 'profile';
+			createOpen = false;
+			createUnclaimedOpen = false;
+			linkSheetOpen = false;
+			redirectedAfterDelete = false;
+		}
+	});
+
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric
 	);
@@ -185,7 +209,7 @@
 			key: id ? queryKeys.userStats(id, r, m, sid, tz) : null,
 			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
 			keepPreviousData: sameUserKeySegment,
-			fallbackError: 'Failed to load user profile',
+			fallbackError: 'Failed to load user statistics',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/users/{id}/stats', {
@@ -264,9 +288,11 @@
 			: []
 	);
 	const stats = $derived(statsQuery.data);
-	const loading = $derived(detailQuery.loading || statsQuery.loading);
+	const detailLoading = $derived(detailQuery.loading);
+	const statsLoading = $derived(statsQuery.loading);
 	const refreshing = $derived(detailQuery.refreshing || statsQuery.refreshing);
-	const error = $derived(detailQuery.error ?? statsQuery.error);
+	const detailError = $derived(detailQuery.error);
+	const statsError = $derived(statsQuery.error);
 
 	const wrapped = $derived(wrappedQuery.data);
 	const loadingWrapped = $derived(wrappedQuery.loading);
@@ -318,6 +344,9 @@
 		stats?.range === '7d' || stats?.range === '30d' || stats?.range === '90d' || stats?.range === 'all'
 			? stats.range
 			: range
+	);
+	const emptyRangeCopy = $derived(
+		displayedRange === 'all' ? 'No plays yet' : `No plays in ${displayedRange}`
 	);
 
 	const userHistoryHref = $derived.by(() => {
@@ -501,14 +530,14 @@
 	);
 
 	const transcodeSummary = $derived.by(() => {
-		if (!stats) return { value: '—', subtitle: 'No plays yet' };
+		if (!stats) return { value: '—', subtitle: emptyRangeCopy };
 		const total = stats.decisionBreakdown.total;
 		const transcode = stats.decisionBreakdown.transcode;
 		const hw = stats.decisionBreakdown.hwTranscode;
 		const audio = stats.decisionBreakdown.audioTranscode ?? 0;
 		const sw = Math.max(0, transcode - hw - audio);
 		if (total === 0) {
-			return { value: '—', subtitle: 'No plays yet' };
+			return { value: '—', subtitle: emptyRangeCopy };
 		}
 		if (transcode === 0) {
 			return { value: 'None', subtitle: `0 of ${formatCount(total, 'play', 'plays')}` };
@@ -575,14 +604,32 @@
 		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 			Administrator role is required to view user profiles.
 		</div>
-	{:else if error}
+	{:else if detailError && !detail}
 		<div class="flex flex-col gap-3">
 			<PageHeader title="User profile" back={{ href: '/users', label: 'Users' }} />
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-				{error}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+			>
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">{detailError}</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={() => {
+						void detailQuery.refetch();
+						void statsQuery.refetch();
+					}}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					Retry
+				</Button>
 			</div>
 		</div>
-	{:else if loading && !detail}
+	{:else if detailLoading && !detail}
 		<div role="status" aria-busy="true" class="flex flex-col gap-5">
 			<span class="sr-only">Loading user profile…</span>
 			<div class="flex items-center gap-3.5">
@@ -613,7 +660,7 @@
 				</div>
 			</div>
 		</div>
-	{:else if detail && stats}
+	{:else if detail}
 		<PageHeader back={{ href: '/users', label: 'Users' }}>
 			{#snippet leading()}
 				<ProxiedImage
@@ -658,11 +705,13 @@
 						No-auth admin ·
 					{:else if linkedAccount && linkedAccount.authProvider !== 'UNCLAIMED'}
 						@{linkedAccount.username}{linkedAccount.email ? ` · ${linkedAccount.email}` : ''} ·
+					{:else if detail!.user.username}
+						@{detail!.user.username} ·
 					{/if}
 					{#if linkedProfiles.length > 1}
 						Linked across {formatCount(linkedProfiles.length, 'server', 'servers')} · {#if isLiveStreamingNow}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{:else}
-						External ID #{detail!.user.externalUserId} · {#if isLiveStreamingNow}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
+						<span title={`External ID: ${detail!.user.externalUserId}`}>ID <span class="font-mono tabular-nums">#{formatExternalUserId(detail!.user.externalUserId)}</span></span> · {#if isLiveStreamingNow}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{/if}
 				</p>
 			{/snippet}
@@ -702,6 +751,7 @@
 								variant="outline"
 								size="sm"
 								onclick={() => openManageAccount(linkedAccount)}
+								class="min-h-11 sm:min-h-8"
 							>
 								<SlidersHorizontal class="h-3.5 w-3.5" />
 								Manage
@@ -712,6 +762,7 @@
 								variant="outline"
 								size="sm"
 								onclick={() => (linkSheetOpen = true)}
+								class="min-h-11 sm:min-h-8"
 							>
 								<Link2 class="h-3.5 w-3.5" />
 								Connect Account
@@ -748,6 +799,7 @@
 							variant="outline"
 							size="sm"
 							onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
+							class="min-h-11 sm:min-h-8"
 						>
 							Finish linking
 						</Button>
@@ -757,7 +809,7 @@
 						onclick={() => (actionNotice = null)}
 						aria-label="Dismiss notice"
 						class={cn(
-							'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							'-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7',
 							notice.tone === 'warning'
 								? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
 								: 'text-success/80 hover:bg-success/15 hover:text-success'
@@ -785,6 +837,28 @@
 					variant="outline"
 					size="sm"
 					onclick={() => void accountsMetaQuery.refetch()}
+					class="min-h-11 sm:min-h-8"
+				>
+					Retry
+				</Button>
+			</div>
+		{/if}
+
+		{#if detailError}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+			>
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">{detailError}</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={() => void detailQuery.refetch()}
+					class="min-h-11 shrink-0 sm:min-h-8"
 				>
 					Retry
 				</Button>
@@ -799,174 +873,221 @@
 		/>
 
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
-			<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
-			<section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
-				<KpiCard
-					label={`Plays (${displayedRange})`}
-					value={stats.totalPlays.toLocaleString()}
-					subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
-				/>
-				<KpiCard
-					label={`Watch Time (${displayedRange})`}
-					value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
-					subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
-				/>
-				<KpiCard
-					label="Avg Completion"
-					value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
-					subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : 'No plays yet'}
-				/>
-				<KpiCard
-					label="Longest Binge Streak"
-					value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
-					subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : 'No plays yet'}
-				/>
-				<KpiCard
-					label="Direct Play"
-					value={stats.decisionBreakdown.total > 0 ? formatStatPercent(stats.decisionBreakdown.directPlayPercent) : '—'}
-					subtitle={stats.decisionBreakdown.total > 0
-						? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
-						: 'No plays yet'}
-				/>
-				<KpiCard
-					label="Transcodes"
-					value={transcodeSummary.value}
-					subtitle={transcodeSummary.subtitle}
-				/>
-			</section>
-
-			<!-- Highlights / Year in Review (Wrapped) Section -->
-			<WrappedSection
-				{wrapped}
-				loading={loadingWrapped}
-				refreshing={refreshingWrapped && !refreshing}
-				error={wrappedError}
-				year={wrappedYear}
-				years={availableYears}
-				onyearchange={(year) => (wrappedYear = year)}
-				subjectName={detail.user.displayName || detail.user.username || 'User'}
-				{analyticsMetric}
-				fullPageHref={wrappedFullPageHref}
-				serverFilterActive={selectedServerId !== null}
-				{filteredServerName}
-			/>
-
-			<!-- Daily Activity + Most Rewatched + Players & OS -->
-			<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-				<DailyActivityPanel
-					playsPerDay={stats.playsPerDay}
-					range={displayedRange}
-					metric={analyticsMetric}
-					granularity={stats.granularity ?? 'day'}
-					selectedServerId={userServerId}
-					timeZone={stats.timeZone ?? effectiveTimeZone}
-					{userId}
-					{loading}
-					smoothHeight
-					class="lg:col-span-2"
-				/>
-
-				<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-					<div class="flex flex-col gap-3">
-						<div class="flex items-center justify-between gap-2">
-							<h2 class="font-heading text-sm font-semibold text-fg-primary">Most Rewatched</h2>
+			{#if statsError && !stats}
+				<div
+					role="alert"
+					class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+				>
+					<div class="flex min-w-0 flex-1 items-center gap-2">
+						<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span class="min-w-0 text-pretty">{statsError}</span>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={() => void statsQuery.refetch()}
+						class="min-h-11 shrink-0 sm:min-h-8"
+					>
+						Retry
+					</Button>
+				</div>
+			{:else if statsLoading && !stats}
+				<div role="status" aria-busy="true" class="flex flex-col gap-5">
+					<span class="sr-only">Loading user statistics…</span>
+					<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
+						{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+							<div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4">
+								<Skeleton tone="muted" class="h-3.5 w-20" />
+								<Skeleton class="h-7 w-24" />
+								<Skeleton tone="muted" class="h-3 w-28" />
+							</div>
+						{/each}
+					</div>
+				</div>
+			{:else if stats}
+				{#if statsError}
+					<div
+						role="alert"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+					>
+						<div class="flex min-w-0 flex-1 items-center gap-2">
+							<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+							<span class="min-w-0 text-pretty">{statsError}</span>
 						</div>
-						{#if stats.mostRewatched.length === 0}
-							<EmptyState compact title="Nothing watched twice in this range" />
-						{:else}
-							<div class="flex flex-col gap-2">
-								{#each stats.mostRewatched.slice(0, 4) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
-									<button
-										type="button"
-										onclick={(e) => {
-											const sid = item.serverId?.trim() || userServerId || null;
-											void mediaDetailsModal.open(item.ratingKey, {
-												...(sid ? { serverId: sid } : {}),
-												mediaAvailable: item.mediaAvailable,
-												title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
-												serverName: sid ? serversStore.byId(sid)?.name : null,
-												anchorEl: e.currentTarget
-											});
-										}}
-										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-									>
-										<div class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
-											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
-													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-												</p>
-												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatRewatchedMeta(item)}
-												</p>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={() => void statsQuery.refetch()}
+							class="min-h-11 shrink-0 sm:min-h-8"
+						>
+							Retry
+						</Button>
+					</div>
+				{/if}
+
+				<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
+				<section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
+					<KpiCard
+						label={`Plays (${displayedRange})`}
+						value={stats.totalPlays.toLocaleString()}
+						subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
+					/>
+					<KpiCard
+						label={`Watch Time (${displayedRange})`}
+						value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
+						subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
+					/>
+					<KpiCard
+						label="Avg Completion"
+						value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
+						subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : emptyRangeCopy}
+					/>
+					<KpiCard
+						label="Longest Binge Streak"
+						value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
+						subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : emptyRangeCopy}
+					/>
+					<KpiCard
+						label="Direct Play"
+						value={stats.decisionBreakdown.total > 0 ? formatStatPercent(stats.decisionBreakdown.directPlayPercent) : '—'}
+						subtitle={stats.decisionBreakdown.total > 0
+							? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
+							: emptyRangeCopy}
+					/>
+					<KpiCard
+						label="Transcodes"
+						value={transcodeSummary.value}
+						subtitle={transcodeSummary.subtitle}
+					/>
+				</section>
+
+				<!-- Daily Activity + Most Rewatched + Players & OS -->
+				<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+					<DailyActivityPanel
+						playsPerDay={stats.playsPerDay}
+						range={displayedRange}
+						metric={analyticsMetric}
+						granularity={stats.granularity ?? 'day'}
+						selectedServerId={userServerId}
+						timeZone={stats.timeZone ?? effectiveTimeZone}
+						{userId}
+						loading={statsLoading}
+						smoothHeight
+						class="lg:col-span-2"
+					/>
+
+					<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+						<div class="flex flex-col gap-3">
+							<div class="flex items-center justify-between gap-2">
+								<h2 class="font-heading text-sm font-semibold text-fg-primary">
+									Most Rewatched ({displayedRange})
+								</h2>
+							</div>
+							{#if stats.mostRewatched.length === 0}
+								<EmptyState compact title="Nothing watched twice in this range" />
+							{:else}
+								<div class="flex flex-col gap-2">
+									{#each stats.mostRewatched.slice(0, 4) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
+										<button
+											type="button"
+											onclick={(e) => {
+												const sid = item.serverId?.trim() || userServerId || null;
+												void mediaDetailsModal.open(item.ratingKey, {
+													...(sid ? { serverId: sid } : {}),
+													mediaAvailable: item.mediaAvailable,
+													title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+													serverName: sid ? serversStore.byId(sid)?.name : null,
+													anchorEl: e.currentTarget
+												});
+											}}
+											class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+										>
+											<div class="flex min-w-0 items-center gap-2.5">
+												<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+													{String(idx + 1).padStart(2, '0')}
+												</span>
+												<div class="min-w-0">
+													<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
+														{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+													</p>
+													<p class="font-mono text-xs text-fg-muted tabular-nums">
+														{formatRewatchedMeta(item)}
+													</p>
+												</div>
 											</div>
+											<div class="flex shrink-0 items-center gap-1.5">
+												<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
+												<ChevronRight
+													class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+													aria-hidden="true"
+												/>
+											</div>
+										</button>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</div>
+
+					<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+						<div class="flex flex-col gap-3">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">Players &amp; OS</h2>
+							{#if topPlayerPlatforms.length === 0}
+								<EmptyState compact title="No plays in this range" />
+							{:else}
+								{#each topPlayerPlatforms.slice(0, 4) as entry, idx (`${entry.player}:${entry.platform ?? ''}:${idx}`)}
+									{@const label = formatPlayerPlatformRow(entry)}
+									<div class="flex flex-col gap-1">
+										<div class="flex items-center justify-between gap-2 text-xs">
+											<span
+												class="min-w-0 truncate"
+												title={label.secondary ? `${label.primary} · ${label.secondary}` : label.primary}
+											>
+												<span class="font-medium text-fg-primary">{label.primary}</span>{#if label.secondary}<span class="text-fg-muted"> · {label.secondary}</span>{/if}
+											</span>
+											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+												{analyticsMetric === 'duration' ? formatDurationSec(entry.watchDurationSec) : entry.playCount} · {formatStatPercent(entry.percent)}
+											</span>
 										</div>
-										<div class="flex shrink-0 items-center gap-1.5">
-											<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
-											<ChevronRight
-												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-												aria-hidden="true"
-											/>
+										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+											<div
+												class={`h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
+												style:transform={statBarScale(entry.percent)}
+											></div>
 										</div>
-									</button>
+									</div>
 								{/each}
+							{/if}
+						</div>
+
+						{#if stats.libraryBreakdown.length > 0}
+							<div class="flex flex-col gap-2 border-t border-border pt-3">
+								<h3 class="font-heading text-xs font-semibold text-fg-secondary">Libraries</h3>
+								<div class="flex flex-wrap gap-1.5">
+									{#each stats.libraryBreakdown as lib (`${lib.librarySectionTitle ?? ''}:${lib.playCount}`)}
+										<Tag tone="neutral">
+											{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
+										</Tag>
+									{/each}
+								</div>
 							</div>
 						{/if}
 					</div>
-				</div>
-
-				<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-					<div class="flex flex-col gap-3">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">Players &amp; OS</h2>
-						{#if topPlayerPlatforms.length === 0}
-							<EmptyState compact title="No plays in this range" />
-						{:else}
-							{#each topPlayerPlatforms.slice(0, 4) as entry, idx (`${entry.player}:${entry.platform ?? ''}:${idx}`)}
-								{@const label = formatPlayerPlatformRow(entry)}
-								<div class="flex flex-col gap-1">
-									<div class="flex items-center justify-between gap-2 text-xs">
-										<span
-											class="min-w-0 truncate"
-											title={label.secondary ? `${label.primary} · ${label.secondary}` : label.primary}
-										>
-											<span class="font-medium text-fg-primary">{label.primary}</span>{#if label.secondary}<span class="text-fg-muted"> · {label.secondary}</span>{/if}
-										</span>
-										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-											{analyticsMetric === 'duration' ? formatDurationSec(entry.watchDurationSec) : entry.playCount} · {formatStatPercent(entry.percent)}
-										</span>
-									</div>
-									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-										<div
-											class={`h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
-											style:transform={statBarScale(entry.percent)}
-										></div>
-									</div>
-								</div>
-							{/each}
-						{/if}
-					</div>
-
-					{#if stats.libraryBreakdown.length > 0}
-						<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
-							{#each stats.libraryBreakdown as lib (`${lib.librarySectionTitle ?? ''}:${lib.playCount}`)}
-								<Tag tone="neutral">
-									{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
-								</Tag>
-							{/each}
-						</div>
-					{/if}
-				</div>
-			</section>
+				</section>
+			{/if}
 
 			<!-- Recent Plays -->
 			<section use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-				<div class="flex items-center justify-between">
-					<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
+						<span class="text-xs text-fg-muted">Latest across all time</span>
+					</div>
 					<a
 						href={userHistoryHref}
-						class="inline-flex min-h-6 items-center rounded-md font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex min-h-11 items-center rounded-md font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
 					>
 						View full history →
 					</a>
@@ -990,6 +1111,23 @@
 					</div>
 				{/if}
 			</section>
+
+			<!-- Highlights / Year in Review (Wrapped) Section (below operational telemetry) -->
+			<WrappedSection
+				{wrapped}
+				loading={loadingWrapped}
+				refreshing={refreshingWrapped && !refreshing}
+				error={wrappedError}
+				onretry={() => void wrappedQuery.refetch()}
+				year={wrappedYear}
+				years={availableYears}
+				onyearchange={(year) => (wrappedYear = year)}
+				subjectName={detail.user.displayName || detail.user.username || 'User'}
+				{analyticsMetric}
+				fullPageHref={wrappedFullPageHref}
+				serverFilterActive={selectedServerId !== null}
+				{filteredServerName}
+			/>
 		</div>
 	{/if}
 </div>

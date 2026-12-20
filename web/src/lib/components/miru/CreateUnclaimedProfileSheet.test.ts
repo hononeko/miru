@@ -153,4 +153,79 @@ describe('CreateUnclaimedProfileSheet', () => {
 			window.matchMedia = originalMatchMedia;
 		}
 	});
+
+	it('keeps Submit enabled, validates Display Name and media selection with focus and ARIA wiring (F22, F25)', async () => {
+		const postSpy = vi.spyOn(api, 'POST');
+		const mediaUsers = [
+			makeMediaUser({
+				id: 'mu-1',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				username: 'alex_plex',
+				displayName: 'Alex P'
+			})
+		];
+		render(CreateUnclaimedProfileSheet, {
+			props: {
+				open: true,
+				accounts: [],
+				mediaUsers
+			}
+		});
+
+		const dialog = screen.getByRole('dialog', { name: 'Create Unclaimed Profile' });
+		expect(dialog.querySelector('[data-sheet-drag-handle]')).toBeTruthy();
+
+		const submitBtn = screen.getByRole('button', { name: 'Create Unclaimed Profile' }) as HTMLButtonElement;
+		expect(submitBtn.disabled).toBe(false);
+
+		// Clicking Submit with empty Display Name shows error and focuses Display Name input
+		await fireEvent.click(submitBtn);
+		const nameInput = screen.getByLabelText('Display Name') as HTMLInputElement;
+		expect(screen.getByRole('alert').textContent).toContain('Enter a display name');
+		expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+		expect(nameInput.getAttribute('aria-describedby')).toContain('create-unclaimed-error');
+		expect(document.activeElement).toBe(nameInput);
+
+		// Filling Display Name without selecting a media user shows link error and focuses picker control
+		await fireEvent.input(nameInput, { target: { value: 'Alex Family' } });
+		await fireEvent.click(submitBtn);
+		expect(screen.getByRole('alert').textContent).toContain('Select at least one media-server user');
+		const mediaBtn = screen.getByRole('button', { name: /Alex P/ });
+		await waitFor(() => expect(document.activeElement).toBe(mediaBtn));
+		expect(postSpy).not.toHaveBeenCalled();
+	});
+
+	it('dismisses confirmDiscardOpen on second Escape and restores focus (F15)', async () => {
+		const mediaUsers = [
+			makeMediaUser({
+				id: 'mu-1',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				username: 'alex_plex',
+				displayName: 'Alex P'
+			})
+		];
+		render(CreateUnclaimedProfileSheet, {
+			props: {
+				open: true,
+				accounts: [],
+				mediaUsers
+			}
+		});
+
+		const nameInput = screen.getByLabelText('Display Name') as HTMLInputElement;
+		nameInput.focus();
+		await fireEvent.input(nameInput, { target: { value: 'Draft Profile' } });
+
+		await fireEvent.keyDown(nameInput, { key: 'Escape' });
+		const keepEditing = await screen.findByRole('button', { name: 'Keep editing' });
+		await waitFor(() => expect(document.activeElement).toBe(keepEditing));
+
+		await fireEvent.keyDown(keepEditing, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(nameInput));
+	});
 });

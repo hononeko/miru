@@ -182,6 +182,11 @@ describe('ManageAccountSheet', () => {
 		expect(within(roleGroup).getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['User', 'Admin']);
 
 		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'Admin' }));
+		// Promoting USER to ADMIN requires explicit confirmation checkbox (F16)
+		const adminConfirmBox = screen.getByRole('checkbox', {
+			name: /I understand — grant full Admin access to @bob/i
+		});
+		await fireEvent.click(adminConfirmBox);
 		await fireEvent.click(screen.getByRole('switch', { name: 'Disable Account' }));
 		const fixtureReset = ['Test', 'Reset', '0001'].join('');
 		await fireEvent.input(screen.getByLabelText(/Reset Password/i), { target: { value: fixtureReset } });
@@ -192,7 +197,10 @@ describe('ManageAccountSheet', () => {
 				params: { path: { id: 'acc-2' } },
 				body: { role: 'ADMIN', disabled: true, password: fixtureReset }
 			});
-			expect(onupdated).toHaveBeenCalledWith(expect.objectContaining({ id: 'acc-2', role: 'ADMIN', disabled: true }), "Updated account 'bob'.");
+			expect(onupdated).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'acc-2', role: 'ADMIN', disabled: true }),
+				"Updated account 'bob': promoted to Admin; account disabled, password reset, and active sessions revoked."
+			);
 		});
 	});
 
@@ -434,7 +442,7 @@ describe('ManageAccountSheet', () => {
 			}
 		});
 
-		expect(screen.getByText('OIDC')).toBeTruthy();
+		expect(screen.getByText('SSO')).toBeTruthy();
 
 		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
 		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
@@ -442,12 +450,12 @@ describe('ManageAccountSheet', () => {
 
 		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
 		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
-		expect(screen.getByText(/Password resets are unavailable for OIDC accounts/i)).toBeTruthy();
+		expect(screen.getByText(/Password resets are unavailable for SSO accounts/i)).toBeTruthy();
 
 		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		expect(within(roleGroup).getByRole('radio', { name: 'SSO groups' }).getAttribute('aria-checked')).toBe('true');
 		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'User' }));
-		expect(screen.getByText(/SSO sign-in leaves this role as it is/)).toBeTruthy();
+		expect(screen.getByText(/Fixed manually and kept across SSO sign-ins/)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
@@ -761,9 +769,9 @@ describe('ManageAccountSheet', () => {
 			expect(screen.queryByText('Disable Account')).toBeNull();
 			expect(document.body.textContent).not.toContain('unclaimed-1234567890ab');
 
-			// Activate as Local Account (on Promote & Danger tab)
+			// Activate as Local Account (on Account & Danger tab)
 			const unclaimedTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
-			await fireEvent.click(within(unclaimedTabs).getByRole('tab', { name: 'Promote & Danger' }));
+			await fireEvent.click(within(unclaimedTabs).getByRole('tab', { name: 'Account & Danger' }));
 
 			const fixtureActivate = ['Test', 'Activate', '0001'].join('');
 			await fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
@@ -810,7 +818,7 @@ describe('ManageAccountSheet', () => {
 			});
 
 			const mergeTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
-			await fireEvent.click(within(mergeTabs).getByRole('tab', { name: 'Promote & Danger' }));
+			await fireEvent.click(within(mergeTabs).getByRole('tab', { name: 'Account & Danger' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
 			const conflictCheckbox = screen.getByLabelText(/Replace target account's existing link on Home Plex/) as HTMLInputElement;
 			const mergeSubmit = screen.getByRole('button', { name: 'Merge into Account' }) as HTMLButtonElement;
@@ -936,7 +944,7 @@ describe('ManageAccountSheet', () => {
 		expect(scrollContainer.scrollTop).toBe(0);
 
 		scrollContainer.scrollTop = 85;
-		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Account & Danger' }));
 		const actionsPanel = screen.getByRole('tabpanel');
 		expect(actionsPanel.id).toBe('manage-account-panel-actions');
 		expect(actionsPanel.className).toContain('animate-slide-from-right');
@@ -1016,7 +1024,7 @@ describe('ManageAccountSheet', () => {
 		});
 
 		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
-		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Account & Danger' }));
 
 		// Clean state on Promote & Danger hides Save Profile Changes / Cancel and shows single Close button (F8)
 		expect(screen.queryByRole('button', { name: 'Save Profile Changes' })).toBeNull();
@@ -1127,5 +1135,126 @@ describe('ManageAccountSheet', () => {
 		const dirtyProfileTab = within(tabs).getByRole('tab', { name: 'Profile (unsaved changes)' });
 		expect(dirtyProfileTab.textContent).not.toContain('•');
 		expect(dirtyProfileTab.querySelector('[aria-hidden="true"]')).not.toBeNull();
+	});
+
+	it('dismisses confirmDiscardOpen on second Escape and moves focus between Keep editing and previous input (F15)', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bob,
+				accounts: [admin, bob, carol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.querySelector('[data-sheet-drag-handle]')).toBeTruthy();
+		expect(dialog.className).toContain('max-h-[92dvh]');
+		expect(dialog.className).not.toContain(' h-[92dvh] ');
+
+		const displayNameInput = screen.getByLabelText('Display Name') as HTMLInputElement;
+		displayNameInput.focus();
+		await fireEvent.input(displayNameInput, { target: { value: 'Bob Unsaved' } });
+
+		await fireEvent.keyDown(displayNameInput, { key: 'Escape' });
+		const keepEditing = await screen.findByRole('button', { name: 'Keep editing' });
+		await waitFor(() => expect(document.activeElement).toBe(keepEditing));
+
+		await fireEvent.keyDown(keepEditing, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(displayNameInput));
+	});
+
+	it('blocks Admin role escalation until inline confirmation is checked, formats provider/username tags cleanly, and validates Activate consistently (F16, F22, F26, F27)', async () => {
+		authStore.localEnabled = true;
+		const [admin, bob, carol] = makeAccounts();
+		const patchSpy = vi.spyOn(api, 'PATCH');
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bob,
+				accounts: [admin, bob, carol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+
+		// F26: @username tag has no font-mono and provider displays 'Local' (not 'LOCAL')
+		const usernameTag = screen.getByText('@bob').closest('[data-badge="tag"]')!;
+		expect(usernameTag.className).not.toContain('font-mono');
+		expect(screen.getByText('Local')).toBeTruthy();
+		expect(screen.queryByText('LOCAL')).toBeNull();
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
+		await fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Account role' })).getByRole('radio', { name: 'Admin' }));
+
+		// Saving without confirming Admin warning blocks PATCH and focuses checkbox
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		expect(patchSpy).not.toHaveBeenCalled();
+		const adminConfirmBox = screen.getByRole('checkbox', {
+			name: /I understand — grant full Admin access to @bob/i
+		});
+		await waitFor(() => expect(document.activeElement).toBe(adminConfirmBox));
+
+		// Test Activate unified validation on an unclaimed profile (F22)
+		cleanup();
+		const unclaimed: AccountResponse = {
+			id: 'acc-unclaimed-val',
+			username: 'unclaimed-val',
+			displayName: 'Alex Family',
+			email: null,
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: true,
+			authProvider: 'UNCLAIMED',
+			linkedMediaUserIds: ['u-plex-alice'],
+			mediaUserLinkMode: 'MANUAL',
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000
+		};
+		const postSpy = vi.spyOn(api, 'POST');
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: unclaimed,
+				accounts: [admin, bob, unclaimed],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+
+		const uTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(uTabs).getByRole('tab', { name: 'Account & Danger' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+
+		const activateBtn = screen.getByRole('button', { name: 'Activate as Local Account' }) as HTMLButtonElement;
+		expect(activateBtn.disabled).toBe(false);
+
+		const uInput = screen.getByLabelText(/Username/i) as HTMLInputElement;
+		const eInput = screen.getByLabelText(/Email/i) as HTMLInputElement;
+		const pInput = screen.getByLabelText('Password') as HTMLInputElement;
+		expect(uInput.getAttribute('aria-describedby')).toContain('manage-account-activate-username-hint');
+
+		// Invalid username focuses username input with aria-invalid
+		await fireEvent.input(uInput, { target: { value: 'a!' } });
+		await fireEvent.click(activateBtn);
+		expect(uInput.getAttribute('aria-invalid')).toBe('true');
+		expect(document.activeElement).toBe(uInput);
+
+		// Invalid email focuses email input
+		await fireEvent.input(uInput, { target: { value: 'alex_ok' } });
+		await fireEvent.input(eInput, { target: { value: 'bad-email' } });
+		await fireEvent.click(activateBtn);
+		expect(eInput.getAttribute('aria-invalid')).toBe('true');
+		expect(document.activeElement).toBe(eInput);
+
+		// Weak password focuses password input
+		await fireEvent.input(eInput, { target: { value: 'alex@example.com' } });
+		await fireEvent.input(pInput, { target: { value: 'weak' } });
+		await fireEvent.click(activateBtn);
+		expect(pInput.getAttribute('aria-invalid')).toBe('true');
+		expect(document.activeElement).toBe(pInput);
+		expect(postSpy).not.toHaveBeenCalled();
 	});
 });

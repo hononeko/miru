@@ -155,11 +155,35 @@ describe('UserNameEditor', () => {
 		await waitFor(() =>
 			expect(screen.getByRole('alert').textContent).toContain('The name must not contain control characters.')
 		);
+		expect(input.getAttribute('aria-invalid')).toBe('true');
+		expect(input.getAttribute('aria-describedby')).toContain('user-display-name-error');
+		expect(input.getAttribute('aria-describedby')).toContain('user-display-name-hint');
 		expect(onsaved).not.toHaveBeenCalled();
 		expect(input.value).toBe('Bad name');
 
 		await fireEvent.keyDown(input, { key: 'Escape' });
 		expect(screen.queryByLabelText('Name')).toBeNull();
 		expect(screen.getByRole('heading', { name: 'Sergiu' })).toBeTruthy();
+		// Focus is restored to the Edit name button on Escape (F21)
+		const editBtn = screen.getByRole('button', { name: 'Edit name' });
+		await waitFor(() => expect(document.activeElement).toBe(editBtn));
+		// Mobile >= 44px touch target class (F25)
+		expect(editBtn.className).toContain('h-11');
+		expect(editBtn.className).toContain('w-11');
+	});
+
+	it('restores focus to Edit name button after saving or clicking Cancel (F21)', async () => {
+		const saved = detailOf({ ...person, displayName: 'Serghei', hasCustomDisplayName: true });
+		vi.spyOn(api, 'PATCH').mockResolvedValueOnce(ok(saved));
+		render(UserNameEditor, { user: person, profiles, canEdit: true });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit name' })));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Serghei' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit name' })));
 	});
 });

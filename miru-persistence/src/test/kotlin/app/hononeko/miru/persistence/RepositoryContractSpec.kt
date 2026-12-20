@@ -208,7 +208,10 @@ private class ContractContext(
     val webhookDeliveries: WebhookDeliveryRepository = ExposedWebhookDeliveryRepository(handle)
 }
 
-fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+private fun contractSpecSuite(
+    handleProvider: () -> DatabaseHandle,
+    register: FunSpecRootScope.(() -> ContractContext) -> Unit,
+): TestFactory =
     funSpec {
         lateinit var ctx: ContractContext
 
@@ -239,88 +242,114 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
             ctx = ContractContext(handle)
         }
 
-        mediaServerTests { ctx }
-        mediaServerMultiInstanceCredentialTests { ctx }
-        mediaServerExternalUrlTests { ctx }
-        mediaServerSlugGenerationTests { ctx }
-        mediaServerSlugUpdateTests { ctx }
-        userTests { ctx }
-        userAliasInvariantTests { ctx }
-        activeSessionTests { ctx }
-        playbackHistoryTests { ctx }
-        ipv6PlaybackPersistenceTests { ctx }
-        livePlayUniqueIndexAndConcurrencyTests { ctx }
-        livePlayResumeMergeAndRecoveryTests { ctx }
-        playbackHistorySummaryTests { ctx }
-        mediaPlaySummaryTests { ctx }
-        mediaPlaySummaryTranscodeBreakdownTests { ctx }
-        mediaRecentPlayTests { ctx }
-        playbackHistorySortTieTests { ctx }
-        playbackHistorySortAndStatsTests { ctx }
-        libraryTests { ctx }
-        libraryIncrementalHelperTests { ctx }
-        libraryGrowthTests { ctx }
-        librarySnapshotCompactionTests { ctx }
-        libraryGrandparentTests { ctx }
-        libraryMediaAvailabilityTests { ctx }
-        mediaPlayTests { ctx }
-        watchTimePlayTests { ctx }
-        staleMediaTests { ctx }
-        staleMediaOrderingTests { ctx }
-        crossLibraryRecentTests { ctx }
-        sectionHygieneSummaryTests { ctx }
-        storageRoiSummaryTests { ctx }
-        queryIndexTests { ctx }
-        cascadeTests { ctx }
-        disconnectAndRemoveCascadeTests { ctx }
-        authAccountTests { ctx }
-        authAccountRoleModeTests { ctx }
-        authAccountLifecycleTests { ctx }
-        authAccountLinkModeTests { ctx }
-        authAccountNameTests { ctx }
-        authAccountProfileTests { ctx }
-        unifiedViewerProfileTests { ctx }
-        wrappedPatternsPersistenceTests { ctx }
-        personalHighlightsPersistenceTests { ctx }
-        releaseCheckStatePersistenceTests { ctx }
-        telemetryStatePersistenceTests { ctx }
-        backupSettingsPersistenceTests { ctx }
-        seerrRequestPersistenceTests { ctx }
-        librarySectionPlaySummaryTests { ctx }
-        normalizedPlatformAndRollupSummaryTests { ctx }
-        historyDimensionWriteAndRollbackTests { ctx }
-        historyDimensionBackfillAndParityTests { ctx }
-        historyMediaDimensionWriteAndCascadeTests { ctx }
-        historyMediaDimensionSearchAndLookupParityTests { ctx }
-        historyLegacyColumnsWipedParityTests { ctx }
-        cqrsPlaybackWriteReadParityTests { ctx }
-        semanticDedupPersistenceTests { ctx }
-        enrichedMetadataPersistenceTests { ctx }
-        mediaGraphWriteOptimizationTests { ctx }
-        canonicalMediaGuidLookupTests { ctx }
-        showMultiProviderGuidResolutionTests { ctx }
-        cachedChildrenByGrandparentTests { ctx }
-        mediaDetailedStatsAndGrandparentTests { ctx }
-        topStatsPushdownParityTests { ctx }
-        grandparentHistoryFilterTests { ctx }
-        userDetailParityTests { ctx.handle }
-        authSessionTests { ctx }
-        authSessionContextTests { ctx }
-        apiKeyTests { ctx }
-        apiKeyContextTests { ctx }
-        userPreferencesTests { ctx }
-        historyAndStatsServiceTests { ctx }
-        advancedAnalyticsServiceTests { ctx }
-        streamConversionTests { ctx }
-        tinyPositivePercentTests { ctx }
-        tautulliBatchAndImporterTests { ctx }
-        userLibraryAccessTests { ctx }
-        scheduledJobRepositoryTests { ctx.handle }
-        guardrailAndAuditTests { ctx }
-        guardrailAuditIdempotencyTests { ctx }
-        webhookTests { ctx }
-        webhookFinalDeliveryTests { ctx }
-        webhookServerScopeTests { ctx }
+        register { ctx }
+    }
+
+private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContext) {
+    mediaServerTests(ctx)
+    mediaServerMultiInstanceCredentialTests(ctx)
+    mediaServerExternalUrlTests(ctx)
+    mediaServerSlugGenerationTests(ctx)
+    mediaServerSlugUpdateTests(ctx)
+    userTests(ctx)
+    userAliasInvariantTests(ctx)
+    activeSessionTests(ctx)
+    playbackHistoryTests(ctx)
+    ipv6PlaybackPersistenceTests(ctx)
+    livePlayUniqueIndexAndConcurrencyTests(ctx)
+    livePlayResumeMergeAndRecoveryTests(ctx)
+    playbackHistorySummaryTests(ctx)
+    mediaPlaySummaryTests(ctx)
+    mediaPlaySummaryTranscodeBreakdownTests(ctx)
+    mediaRecentPlayTests(ctx)
+    playbackHistorySortTieTests(ctx)
+    playbackHistorySortAndStatsTests(ctx)
+    libraryTests(ctx)
+    libraryIncrementalHelperTests(ctx)
+    libraryGrowthTests(ctx)
+    librarySnapshotCompactionTests(ctx)
+    libraryGrandparentTests(ctx)
+    libraryMediaAvailabilityTests(ctx)
+    mediaPlayTests(ctx)
+    watchTimePlayTests(ctx)
+    staleMediaTests(ctx)
+    staleMediaOrderingTests(ctx)
+    crossLibraryRecentTests(ctx)
+    sectionHygieneSummaryTests(ctx)
+    storageRoiSummaryTests(ctx)
+    queryIndexTests(ctx)
+    cascadeTests(ctx)
+    disconnectAndRemoveCascadeTests(ctx)
+}
+
+private fun FunSpecRootScope.registerHistoryGraphAndAnalyticsContractTests(ctx: () -> ContractContext) {
+    librarySectionPlaySummaryTests(ctx)
+    normalizedPlatformAndRollupSummaryTests(ctx)
+    historyDimensionWriteAndRollbackTests(ctx)
+    historyDimensionBackfillAndParityTests(ctx)
+    historyMediaDimensionWriteAndCascadeTests(ctx)
+    historyMediaDimensionSearchAndLookupParityTests(ctx)
+    historyLegacyColumnsWipedParityTests(ctx)
+    cqrsPlaybackWriteReadParityTests(ctx)
+    semanticDedupPersistenceTests(ctx)
+    enrichedMetadataPersistenceTests(ctx)
+    mediaGraphWriteOptimizationTests(ctx)
+    canonicalMediaGuidLookupTests(ctx)
+    showMultiProviderGuidResolutionTests(ctx)
+    cachedChildrenByGrandparentTests(ctx)
+    mediaDetailedStatsAndGrandparentTests(ctx)
+    topStatsPushdownParityTests(ctx)
+    grandparentHistoryFilterTests(ctx)
+    userDetailParityTests { ctx().handle }
+    historyAndStatsServiceTests(ctx)
+    advancedAnalyticsServiceTests(ctx)
+    streamConversionTests(ctx)
+    tinyPositivePercentTests(ctx)
+    tautulliBatchAndImporterTests(ctx)
+}
+
+private fun FunSpecRootScope.registerAuthAndOpsContractTests(ctx: () -> ContractContext) {
+    authAccountTests(ctx)
+    authAccountRoleModeTests(ctx)
+    authAccountLifecycleTests(ctx)
+    authAccountLinkModeTests(ctx)
+    authAccountNameTests(ctx)
+    authAccountProfileTests(ctx)
+    unifiedViewerProfileTests(ctx)
+    wrappedPatternsPersistenceTests(ctx)
+    personalHighlightsPersistenceTests(ctx)
+    releaseCheckStatePersistenceTests(ctx)
+    telemetryStatePersistenceTests(ctx)
+    backupSettingsPersistenceTests(ctx)
+    seerrRequestPersistenceTests(ctx)
+    authSessionTests(ctx)
+    authSessionContextTests(ctx)
+    apiKeyTests(ctx)
+    apiKeyContextTests(ctx)
+    userPreferencesTests(ctx)
+    userLibraryAccessTests(ctx)
+    scheduledJobRepositoryTests { ctx().handle }
+    guardrailAndAuditTests(ctx)
+    guardrailAuditIdempotencyTests(ctx)
+    webhookTests(ctx)
+    webhookFinalDeliveryTests(ctx)
+    webhookServerScopeTests(ctx)
+}
+
+fun repositoryCoreContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+    contractSpecSuite(handleProvider) { ctx -> registerCoreContractTests(ctx) }
+
+fun repositoryHistoryGraphAndAnalyticsContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+    contractSpecSuite(handleProvider) { ctx -> registerHistoryGraphAndAnalyticsContractTests(ctx) }
+
+fun repositoryAuthAndOpsContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+    contractSpecSuite(handleProvider) { ctx -> registerAuthAndOpsContractTests(ctx) }
+
+fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+    contractSpecSuite(handleProvider) { ctx ->
+        registerCoreContractTests(ctx)
+        registerHistoryGraphAndAnalyticsContractTests(ctx)
+        registerAuthAndOpsContractTests(ctx)
     }
 
 private fun FunSpecRootScope.mediaServerTests(ctxProvider: () -> ContractContext) {

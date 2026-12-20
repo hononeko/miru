@@ -609,8 +609,147 @@ jobs:
           cache-dir: ${{ runner.temp }}/gradle-build-cache
           mode: prune
 
+  backend-unit:
+    name: Backend (Unit Tests - ${{ matrix.shard.name }})
+    if: inputs.run-unit-tests
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: core-analytics-api
+            tasks: ":miru-core:test :miru-analytics:test :miru-api:test"
+            modules: "miru-core miru-analytics miru-api"
+            write-shared-cache: false
+          - name: persistence
+            tasks: ":miru-persistence:test"
+            modules: "miru-persistence"
+            write-shared-cache: false
+          - name: app
+            tasks: ":miru-app:test"
+            modules: "miru-app"
+            write-shared-cache: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Gradle & JDK (shared cache writer)
+        if: matrix.shard.write-shared-cache
+        uses: hononeko/actions/gradle-setup@v1
+
+      - name: Set up Gradle & JDK (read-only cache)
+        if: "!matrix.shard.write-shared-cache"
+        uses: hononeko/actions/gradle-setup@v1
+        with:
+          cache-read-only: "true"
+
+      # The `app` shard compiles all 5 modules, so on `main` pushes it refreshes the shared
+      # `gradle-build-cache-v5` reused by build-jar, detekt, integration, and PR builds.
+      - name: Cache shared Gradle build cache (write on main)
+        id: shared-cache-write
+        if: matrix.shard.write-shared-cache && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v5-${{ runner.os }}-
+
+      - name: Restore shared Gradle build cache
+        if: matrix.shard.write-shared-cache && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v5-${{ runner.os }}-
+
+      # Non-app shards maintain isolated caches on `main` (falling back to the shared compile cache
+      # on miss) so app-only PRs get instant FROM-CACHE hits on core/analytics/api/persistence.
+      - name: Cache shard Gradle build cache (write on main)
+        id: shard-cache-write
+        if: "!matrix.shard.write-shared-cache && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-unit-${{ matrix.shard.name }}-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-unit-${{ matrix.shard.name }}-v5-${{ runner.os }}-
+
+      - name: Restore shard Gradle build cache
+        id: shard-cache-read
+        if: "!matrix.shard.write-shared-cache && (github.event_name != 'push' || github.ref != 'refs/heads/main')"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-unit-${{ matrix.shard.name }}-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-unit-${{ matrix.shard.name }}-v5-${{ runner.os }}-
+
+      - name: Restore shared Gradle compile cache on shard miss
+        if: "!matrix.shard.write-shared-cache && steps.shard-cache-write.outputs.cache-hit != 'true' && steps.shard-cache-read.outputs.cache-hit != 'true'"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v5-${{ runner.os }}-
+
+      - name: Prepare Gradle build cache for pruning
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shared-cache-write.outputs.cache-hit != 'true' && steps.shard-cache-write.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prune-gradle-cache
+        with:
+          cache-dir: ${{ runner.temp }}/gradle-build-cache
+          mode: prepare
+
+      - name: Run unit test shard
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
+          SHARD_TASKS: ${{ matrix.shard.tasks }}
+        run: |
+          set -euo pipefail
+          read -r -a gradle_tasks <<< "$SHARD_TASKS"
+          ./gradlew "${gradle_tasks[@]}" --no-daemon
+
+      - name: Prune unused Gradle build-cache entries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shared-cache-write.outputs.cache-hit != 'true' && steps.shard-cache-write.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prune-gradle-cache
+        with:
+          cache-dir: ${{ runner.temp }}/gradle-build-cache
+          mode: prune
+
+      - name: Stage shard coverage and test outputs
+        env:
+          SHARD_MODULES: ${{ matrix.shard.modules }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/shard-output"
+          mkdir -p "$out"
+          read -r -a shard_modules <<< "$SHARD_MODULES"
+          for mod in "${shard_modules[@]}"; do
+            mkdir -p "$out/$mod/build/kover/bin-reports" "$out/$mod/build/classes/kotlin/main" "$out/$mod/build/test-results/test"
+            cp "$mod/build/kover/bin-reports/test.ic" "$out/$mod/build/kover/bin-reports/test.ic"
+            cp -R "$mod/build/classes/kotlin/main/." "$out/$mod/build/classes/kotlin/main/"
+            if [ -d "$mod/build/test-results/test" ]; then
+              find "$mod/build/test-results/test" -maxdepth 1 -name 'TEST-*.xml' -exec cp {} "$out/$mod/build/test-results/test/" \;
+            fi
+          done
+
+      - name: Upload shard coverage and test outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: backend-unit-shard-${{ matrix.shard.name }}
+          path: ${{ runner.temp }}/shard-output/
+          retention-days: 1
+          if-no-files-found: error
+
   backend:
     name: Backend (Unit Tests & Kover)
+    needs: backend-unit
     if: inputs.run-unit-tests
     runs-on: ubuntu-26.04
     permissions:
@@ -624,19 +763,10 @@ jobs:
 
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
-
-      - name: Cache Gradle build cache (write on main)
-        id: gradle-cache-write
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/gradle-build-cache
-          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
-          restore-keys: |
-            gradle-build-cache-v5-${{ runner.os }}-
+          cache-read-only: "true"
 
-      - name: Restore Gradle build cache
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      - name: Restore shared Gradle build cache for build-logic
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gradle-build-cache
@@ -644,30 +774,47 @@ jobs:
           restore-keys: |
             gradle-build-cache-v5-${{ runner.os }}-
 
-      - name: Prepare Gradle build cache for pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache-write.outputs.cache-hit != 'true'
-        uses: ./.github/actions/prune-gradle-cache
+      - name: Download unit test shard outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache-dir: ${{ runner.temp }}/gradle-build-cache
-          mode: prepare
+          pattern: backend-unit-shard-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/backend-unit-shards
 
-      - name: Run unit tests and Kover
+      - name: Restore shard outputs into workspace
+        run: |
+          set -euo pipefail
+          for mod in miru-core miru-analytics miru-persistence miru-api miru-app; do
+            src="$RUNNER_TEMP/backend-unit-shards/$mod/build"
+            if [ ! -f "$src/kover/bin-reports/test.ic" ] || [ ! -d "$src/classes/kotlin/main" ]; then
+              echo "::error::Missing Kover shard output for $mod"
+              exit 1
+            fi
+            mkdir -p "$mod/build"
+            cp -R "$src/." "$mod/build/"
+          done
+
+      - name: Generate merged Kover reports and verify branch floor
         env:
           MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
           UPLOAD_REPORTS: ${{ inputs.upload-reports }}
         run: |
+          exclude_args=(
+            -x test
+            -x compileKotlin
+            -x compileJava
+            -x compileTestKotlin
+            -x compileTestJava
+            -x compileTestFixturesKotlin
+            -x compileTestFixturesJava
+            -x jar
+            -x processResources
+          )
           if [ "$UPLOAD_REPORTS" = "true" ]; then
-            ./gradlew test :koverXmlReport :koverHtmlReport :koverVerify --no-daemon
+            ./gradlew :koverXmlReport :koverHtmlReport :koverVerify "${exclude_args[@]}" --no-daemon
           else
-            ./gradlew test :koverXmlReport :koverVerify --no-daemon
+            ./gradlew :koverXmlReport :koverVerify "${exclude_args[@]}" --no-daemon
           fi
-
-      - name: Prune unused Gradle build-cache entries
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache-write.outputs.cache-hit != 'true'
-        uses: ./.github/actions/prune-gradle-cache
-        with:
-          cache-dir: ${{ runner.temp }}/gradle-build-cache
-          mode: prune
 
       # PRs that touch no source or build files (e.g. docs/CI/k8s-only) have no changed lines
       # to measure, so the changed-line coverage gate is skipped for them.

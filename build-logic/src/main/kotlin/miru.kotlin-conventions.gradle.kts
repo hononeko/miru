@@ -57,6 +57,9 @@ tasks.withType<Test>().configureEach {
 
 val testTask =
     tasks.named<Test>("test") {
+        // Short-lived Kover-instrumented test forks spend significant CPU in C2 JIT warmup; C1-only
+        // tiered compilation cuts unit-test wall time without affecting integrationTest benchmarks.
+        jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1")
         maxParallelForks =
             if (System.getenv("CI").equals("true", ignoreCase = true)) {
                 Runtime.getRuntime().availableProcessors().coerceIn(1, 4)

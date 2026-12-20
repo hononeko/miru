@@ -92,8 +92,10 @@
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import ServerHistoryImportPanel from '$components/miru/ServerHistoryImportPanel.svelte';
 	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
 	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
+	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -266,6 +268,16 @@
 		}
 	});
 
+	function buildImportUrl(source: ImportSource, serverRef: string | null): string {
+		const params = new URLSearchParams();
+		params.set('section', 'import');
+		params.set('source', source);
+		if (source === 'server' && serverRef?.trim()) {
+			params.set('server', serverRef.trim());
+		}
+		return `${window.location.pathname}?${params.toString()}`;
+	}
+
 	function selectSection(section: AdminSectionId) {
 		if (section !== activeSection) {
 			animateTabPanel = true;
@@ -287,7 +299,10 @@
 			backupsMounted = true;
 		}
 		if (typeof window === 'undefined') return;
-		const nextUrl = `${window.location.pathname}#${section}`;
+		const nextUrl =
+			section === 'import'
+				? buildImportUrl(importSource, importServerRef)
+				: `${window.location.pathname}#${section}`;
 		window.history.replaceState(window.history.state, '', nextUrl);
 	}
 
@@ -880,18 +895,87 @@
 	});
 
 	// Data Import
-	type ImportSource = 'tautulli' | 'tracearr';
+	type ImportSource = 'server' | 'tautulli' | 'tracearr';
 	const IMPORT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<ImportSource>> = [
+		{ value: 'server', label: 'Media Server' },
 		{ value: 'tautulli', label: 'Tautulli' },
 		{ value: 'tracearr', label: 'Tracearr' }
 	];
-	let importSource = $state<ImportSource>('tautulli');
+
+	function parseImportSource(raw: string | null | undefined): ImportSource | null {
+		if (!raw) return null;
+		const normalized = raw.trim().toLowerCase();
+		if (normalized === 'server' || normalized === 'tautulli' || normalized === 'tracearr') {
+			return normalized;
+		}
+		return null;
+	}
+
+	function readImportSourceFromUrl(): ImportSource | null {
+		if (typeof window === 'undefined') return null;
+		return parseImportSource(new URLSearchParams(window.location.search).get('source'));
+	}
+
+	function readImportServerFromUrl(): string | null {
+		if (typeof window === 'undefined') return null;
+		const value = new URLSearchParams(window.location.search).get('server')?.trim();
+		return value ? value : null;
+	}
+
+	const initialUrlImportSource = readImportSourceFromUrl();
+	let importSourceExplicit = $state(initialUrlImportSource !== null);
+	let importSource = $state<ImportSource>(initialUrlImportSource ?? 'server');
+	let importServerRef = $state<string | null>(readImportServerFromUrl());
+
+	const hasEligibleHistoryExportServer = $derived(
+		adminServers.some((srv) => isHistoryExportEligible(srv))
+	);
+
+	$effect(() => {
+		if (!importSourceExplicit && adminServersQuery.hasLoaded) {
+			importSource = hasEligibleHistoryExportServer ? 'server' : 'tautulli';
+		}
+	});
+
+	function selectImportSource(next: ImportSource) {
+		importSourceExplicit = true;
+		importSource = next;
+		if (typeof window !== 'undefined' && activeSection === 'import') {
+			window.history.replaceState(
+				window.history.state,
+				'',
+				buildImportUrl(next, next === 'server' ? importServerRef : null)
+			);
+		}
+	}
+
+	function handleImportServerRefChange(nextRef: string) {
+		const trimmed = nextRef.trim() || null;
+		if (trimmed === importServerRef) return;
+		importServerRef = trimmed;
+		if (typeof window !== 'undefined' && activeSection === 'import' && importSource === 'server') {
+			window.history.replaceState(
+				window.history.state,
+				'',
+				buildImportUrl('server', trimmed)
+			);
+		}
+	}
+
+	function openServerHistoryImport(serverRef: string) {
+		importSourceExplicit = true;
+		importSource = 'server';
+		importServerRef = serverRef.trim() || null;
+		selectSection('import');
+	}
 
 	async function invalidatePostImportQueries() {
 		await invalidateMiruQueries(
 			'history:',
+			'stats:',
 			'users:',
 			'user:',
+			'libraries:',
 			'wrapped:',
 			'highlights:',
 			'live:recent:',
@@ -1142,6 +1226,15 @@
 				return;
 			}
 			activeSection = readSectionFromUrl();
+			const urlSource = readImportSourceFromUrl();
+			if (urlSource) {
+				importSourceExplicit = true;
+				importSource = urlSource;
+			}
+			const urlServer = readImportServerFromUrl();
+			if (urlServer !== null) {
+				importServerRef = urlServer;
+			}
 		};
 		window.addEventListener('hashchange', syncSection);
 		window.addEventListener('popstate', syncSection);
@@ -2708,12 +2801,20 @@
 					<SegmentedControl
 						options={IMPORT_SOURCE_OPTIONS}
 						value={importSource}
-						onchange={(next) => (importSource = next)}
+						onchange={selectImportSource}
 						label="Import source"
 					/>
 				</div>
 
-				{#if importSource === 'tautulli'}
+				{#if importSource === 'server'}
+					<ServerHistoryImportPanel
+						servers={adminServers}
+						initialServerRef={importServerRef}
+						onServerRefChange={handleImportServerRefChange}
+						onSwitchSource={(next) => selectImportSource(next)}
+						onImportCompleted={invalidatePostImportQueries}
+					/>
+				{:else if importSource === 'tautulli'}
 					<TautulliImportPanel
 						servers={adminServers}
 						onImportCompleted={invalidatePostImportQueries}
@@ -2818,6 +2919,7 @@
 			}
 		}}
 		onConnected={handleServerConnected}
+		onOpenHistoryImport={openServerHistoryImport}
 	/>
 {/if}
 

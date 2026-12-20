@@ -57,6 +57,7 @@
 		activeCount: number;
 		onOpenChange: (open: boolean) => void;
 		onConnected: (notice: string) => void | Promise<void>;
+		onOpenHistoryImport?: (serverRef: string) => void;
 	};
 
 	let {
@@ -66,7 +67,8 @@
 		maxServers,
 		activeCount,
 		onOpenChange,
-		onConnected
+		onConnected,
+		onOpenHistoryImport
 	}: Props = $props();
 
 	type ActiveFlow = 'choose' | 'plex-oauth' | 'jellyfin-qc' | 'manual';
@@ -171,6 +173,7 @@
 	let libraryRescanning = $state(false);
 	let lastSavedMonitoredCount = $state<number | null>(null);
 	let lastSavedTotalLibraries = $state<number | null>(null);
+	let hadExistingServersOnOpen = $state(false);
 
 	let wasOpen = false;
 
@@ -511,6 +514,7 @@
 	}
 
 	function initializeForMode(nextMode: AddServerMode) {
+		hadExistingServersOnOpen = existingServers.length > 0;
 		stopAllTimers();
 		resetPlexState();
 		resetJellyfinState(nextMode.kind === 'reconnect' ? nextMode.server : null);
@@ -1304,6 +1308,51 @@
 	</ol>
 {/snippet}
 
+{#snippet historyImportHandoffNote(serverName: string)}
+	{#if !isReconnecting}
+		<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+			{#if hadExistingServersOnOpen}
+				Migrating from an older server? Import that server first and link users in
+				<a
+					href="/users"
+					onclick={() => handleClose(false)}
+					class="font-medium text-fg-primary underline decoration-border-strong underline-offset-2 hover:text-accent-hi"
+				>People</a>
+				before importing {serverName}.
+			{:else}
+				Live monitoring is active. You can backfill past plays from {serverName} now or anytime under Admin → Import.
+			{/if}
+		</p>
+	{/if}
+{/snippet}
+
+{#snippet doneFooterActions(serverRef: string | null | undefined)}
+	{@const resolvedRef = serverRef?.trim() || ''}
+	<span class="text-xs text-fg-muted">Live telemetry ready</span>
+	<div class="ml-auto flex flex-wrap items-center gap-2">
+		{#if !isReconnecting && resolvedRef}
+			<a
+				href={`/admin?section=import&source=server&server=${encodeURIComponent(resolvedRef)}`}
+				onclick={(e) => {
+					if (onOpenHistoryImport && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+						e.preventDefault();
+						handleClose(false);
+						onOpenHistoryImport(resolvedRef);
+					} else {
+						handleClose(false);
+					}
+				}}
+				class={buttonVariants({ variant: 'outline', size: 'sm' })}
+			>
+				Import Watch History
+			</a>
+		{/if}
+		<Button type="button" variant="primary" size="sm" onclick={() => handleClose(false)}>
+			Done
+		</Button>
+	</div>
+{/snippet}
+
 {#snippet libraryScanningSkeleton(heading: string, subtitle: string)}
 	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
 		<div class="flex items-center gap-2.5">
@@ -1932,6 +1981,7 @@
 						{/if}
 					</p>
 					{@render connectedLibrarySummary(plexSelectResult.excludedLibraryCount)}
+					{@render historyImportHandoffNote(plexSelectResult.serverName)}
 				</div>
 			</div>
 		{/if}
@@ -2133,6 +2183,7 @@
 						{/if}
 					</p>
 					{@render connectedLibrarySummary(jellyfinConnectResult.excludedLibraryCount ?? undefined)}
+					{@render historyImportHandoffNote(jellyfinConnectResult.serverName ?? jellyfinServerName)}
 				</div>
 			</div>
 		{/if}
@@ -2177,6 +2228,7 @@
 						{/if}
 					</p>
 					{@render connectedLibrarySummary(manualResult.excludedLibraryCount)}
+					{@render historyImportHandoffNote(manualResult.serverName)}
 				</div>
 			</div>
 		{:else}
@@ -2429,10 +2481,7 @@
 					</Button>
 				</div>
 			{:else if plexStep === 'done'}
-				<span class="text-xs text-fg-muted">Live telemetry ready</span>
-				<Button type="button" variant="primary" size="sm" onclick={() => handleClose(false)} class="ml-auto">
-					Done
-				</Button>
+				{@render doneFooterActions(plexSelectResult?.slug ?? plexSelectResult?.serverId)}
 			{:else}
 				<span class="text-xs text-fg-muted">
 					{plexStep === 'scanning-libraries' ? 'Scanning libraries…' : 'Please wait…'}
@@ -2550,10 +2599,7 @@
 					</Button>
 				</div>
 			{:else if jellyfinStep === 'done'}
-				<span class="text-xs text-fg-muted">Live telemetry ready</span>
-				<Button type="button" variant="primary" size="sm" onclick={() => handleClose(false)} class="ml-auto">
-					Done
-				</Button>
+				{@render doneFooterActions(jellyfinConnectResult?.slug ?? jellyfinConnectResult?.serverId)}
 			{:else}
 				<span class="text-xs text-fg-muted">Please wait…</span>
 				<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
@@ -2616,10 +2662,7 @@
 					</Button>
 				</div>
 			{:else if manualStep === 'done'}
-				<span class="text-xs text-fg-muted">Live telemetry ready</span>
-				<Button type="button" variant="primary" size="sm" onclick={() => handleClose(false)} class="ml-auto">
-					Done
-				</Button>
+				{@render doneFooterActions(manualResult?.slug ?? manualResult?.serverId)}
 			{:else}
 				<span class="text-xs text-fg-muted">
 					{manualStep === 'probing' ? 'Scanning libraries…' : 'Saving connection…'}

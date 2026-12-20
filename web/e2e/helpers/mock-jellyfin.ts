@@ -60,6 +60,13 @@ export interface TerminatedJellyfinSession {
 	message: string;
 }
 
+export interface MockJellyfinHistoryEntry {
+	userId: string;
+	itemId: string;
+	lastPlayedDateIso: string;
+	playCount?: number;
+}
+
 export interface MockJellyfinServer {
 	readonly port: number;
 	readonly baseUrl: string;
@@ -67,6 +74,7 @@ export interface MockJellyfinServer {
 	readonly serverName: string;
 	readonly machineId: string;
 	setActiveSessions(sessions: MockJellyfinSession[]): void;
+	setPlayedHistory(entries: MockJellyfinHistoryEntry[]): void;
 	pushSessionsUpdate(): void;
 	getTerminatedSessions(): TerminatedJellyfinSession[];
 	clearTerminatedSessions(): void;
@@ -336,6 +344,7 @@ export async function startMockJellyfinServer(options: MockJellyfinOptions = {})
 	let port = 0;
 	let baseUrl = '';
 	let activeSessions: MockJellyfinSession[] = [];
+	let playedHistory: MockJellyfinHistoryEntry[] = [];
 	const pendingMessages = new Map<string, string>();
 	const terminatedSessions: TerminatedJellyfinSession[] = [];
 	const wsClients = new Set<WebSocket>();
@@ -599,6 +608,46 @@ export async function startMockJellyfinServer(options: MockJellyfinOptions = {})
 			return;
 		}
 
+		const userItemsMatch = pathname.match(/^\/Users\/([^/]+)\/Items$/);
+		if (userItemsMatch) {
+			const userId = decodeURIComponent(userItemsMatch[1]);
+			const parentId = url.searchParams.get('ParentId');
+			const filters = (url.searchParams.get('Filters') ?? '').toLowerCase();
+			const startIndex = Number(url.searchParams.get('StartIndex') ?? '0');
+			const limitParam = url.searchParams.get('Limit');
+			const limit = limitParam !== null ? Number(limitParam) : 100;
+
+			if (filters.includes('isplayed')) {
+				const matched = playedHistory
+					.filter((entry) => entry.userId === userId)
+					.map((entry) => {
+						const item = catalog.byId.get(entry.itemId);
+						if (!item) return null;
+						if (parentId && item.libraryId !== parentId) return null;
+						return {
+							...item,
+							UserData: {
+								Played: true,
+								LastPlayedDate: entry.lastPlayedDateIso,
+								PlayCount: entry.playCount ?? 1
+							}
+						};
+					})
+					.filter((item): item is NonNullable<typeof item> => item !== null)
+					.sort((a, b) =>
+						b.UserData.LastPlayedDate.localeCompare(a.UserData.LastPlayedDate)
+					);
+
+				const sliced = limit === 0 ? [] : matched.slice(startIndex, startIndex + limit);
+				sendJson(res, 200, {
+					TotalRecordCount: matched.length,
+					StartIndex: startIndex,
+					Items: sliced
+				});
+				return;
+			}
+		}
+
 		if (pathname === '/Users') {
 			sendJson(res, 200, [
 				{
@@ -817,6 +866,9 @@ export async function startMockJellyfinServer(options: MockJellyfinOptions = {})
 		},
 		setQuickConnectEnabled(enabled: boolean) {
 			quickConnectEnabled = enabled;
+		},
+		setPlayedHistory(entries: MockJellyfinHistoryEntry[]) {
+			playedHistory = entries.map((e) => ({ ...e }));
 		},
 		getIssuedApiKeys() {
 			return [...issuedApiKeys];

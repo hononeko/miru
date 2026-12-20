@@ -3595,4 +3595,63 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		await screen.findByText('Movie 2');
 		expect(scrollToSpy).not.toHaveBeenCalled();
 	});
+
+	it('shows Import Past History CTA on 0-play empty state for admins with an export-capable server, and hides it for USER role', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex-1',
+				slug: 'plex-home',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: true,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					historyExportMode: 'PER_PLAY_LOG',
+					supportedMediaTypes: ['movie', 'episode']
+				}
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		const importCta = await screen.findByRole('link', { name: 'Import Past History' });
+		expect(importCta.getAttribute('href')).toBe('/admin?section=import&source=server');
+
+		// Strictly hidden for USER role
+		cleanup();
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		render(HistoryPage);
+		await screen.findByText('No playback history yet');
+		expect(screen.queryByRole('link', { name: 'Import Past History' })).toBeNull();
+	});
 });

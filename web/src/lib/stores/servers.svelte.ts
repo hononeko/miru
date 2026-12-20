@@ -18,6 +18,7 @@ function sameCapabilities(
 		a.supportsTermination !== b.supportsTermination ||
 		a.supportsRealtime !== b.supportsRealtime ||
 		a.supportsDeepLinks !== b.supportsDeepLinks ||
+		a.historyExportMode !== b.historyExportMode ||
 		a.supportedMediaTypes.length !== b.supportedMediaTypes.length
 	) {
 		return false;

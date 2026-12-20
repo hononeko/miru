@@ -74,6 +74,22 @@ export interface MockOAuthResource {
 	token: string;
 }
 
+export interface MockPlexHistoryEntry {
+	historyKey: string;
+	ratingKey: string;
+	type: 'movie' | 'episode' | 'track';
+	title: string;
+	parentTitle?: string;
+	grandparentTitle?: string;
+	parentIndex?: number;
+	index?: number;
+	year?: number;
+	viewedAtSec: number;
+	accountId: string;
+	deviceId?: string;
+	librarySectionId?: string;
+}
+
 export interface MockPlexServer {
 	readonly port: number;
 	readonly baseUrl: string;
@@ -81,6 +97,7 @@ export interface MockPlexServer {
 	readonly serverName: string;
 	readonly machineId: string;
 	setActiveSessions(sessions: MockPlexSession[]): void;
+	setPlaybackHistory(entries: MockPlexHistoryEntry[]): void;
 	setSharedServers(shares: MockSharedServer[]): void;
 	setAdditionalOAuthResources(resources: MockOAuthResource[]): void;
 	getTerminatedSessions(): TerminatedMockSession[];
@@ -693,6 +710,7 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 	];
 
 	let activeSessions: MockPlexSession[] = [];
+	let playbackHistory: MockPlexHistoryEntry[] = [];
 	let terminationEnabled = true;
 	const terminatedSessions: TerminatedMockSession[] = [];
 	let sharedServers: MockSharedServer[] = [
@@ -925,6 +943,61 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 			return;
 		}
 
+		if (pathname === '/status/sessions/history/all') {
+			const start = Number(url.searchParams.get('X-Plex-Container-Start') ?? '0');
+			const sizeParam = url.searchParams.get('X-Plex-Container-Size');
+			const size = sizeParam !== null ? Number(sizeParam) : 100;
+			const viewedAtAfterRaw = url.searchParams.get('viewedAt>');
+			const viewedAtAfter = viewedAtAfterRaw !== null ? Number(viewedAtAfterRaw) : null;
+
+			const filtered = playbackHistory
+				.filter((entry) => viewedAtAfter === null || entry.viewedAtSec > viewedAtAfter)
+				.sort((a, b) => b.viewedAtSec - a.viewedAtSec);
+			const sliced = size === 0 ? [] : filtered.slice(start, start + size);
+			sendJson(res, 200, {
+				MediaContainer: {
+					size: sliced.length,
+					totalSize: filtered.length,
+					offset: start,
+					Metadata: sliced.map((entry) => ({
+						historyKey: entry.historyKey,
+						ratingKey: entry.ratingKey,
+						key: `/library/metadata/${entry.ratingKey}`,
+						type: entry.type,
+						title: entry.title,
+						...(entry.parentTitle ? { parentTitle: entry.parentTitle } : {}),
+						...(entry.grandparentTitle ? { grandparentTitle: entry.grandparentTitle } : {}),
+						...(entry.parentIndex !== undefined ? { parentIndex: entry.parentIndex } : {}),
+						...(entry.index !== undefined ? { index: entry.index } : {}),
+						...(entry.year !== undefined ? { year: entry.year } : {}),
+						viewedAt: entry.viewedAtSec,
+						accountID: Number(entry.accountId) || entry.accountId,
+						deviceID: entry.deviceId ?? 'dev-appletv',
+						librarySectionID: entry.librarySectionId ?? '1'
+					}))
+				}
+			});
+			return;
+		}
+
+		if (pathname === '/devices') {
+			sendJson(res, 200, {
+				MediaContainer: {
+					size: 1,
+					Device: [
+						{
+							id: 'dev-appletv',
+							name: 'Living Room Apple TV',
+							product: 'Plex for Apple TV',
+							platform: 'tvOS',
+							clientIdentifier: 'cid-appletv'
+						}
+					]
+				}
+			});
+			return;
+		}
+
 		if (pathname === '/status/sessions') {
 			const metadata = activeSessions.map(sessionToPlexMetadata);
 			sendJson(res, 200, {
@@ -1146,6 +1219,9 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 		},
 		setAdditionalOAuthResources(resources: MockOAuthResource[]) {
 			additionalOAuthResources = [...resources];
+		},
+		setPlaybackHistory(entries: MockPlexHistoryEntry[]) {
+			playbackHistory = entries.map((e) => ({ ...e }));
 		},
 		getTerminatedSessions() {
 			return terminatedSessions.map((t) => ({ ...t }));

@@ -95,7 +95,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// --- 2. Tautulli Dry-Run & Import Flow ---
 		await page.getByRole('tab', { name: 'Import' }).click();
-		await expect(page).toHaveURL(`${miru.baseUrl}/admin#import`);
+		await expect(page).toHaveURL(/\/admin\?section=import/);
+		await page.getByRole('radiogroup', { name: 'Import source' }).getByRole('radio', { name: 'Tautulli' }).click();
 		const importSection = page.locator('section').filter({ hasText: 'Import from Tautulli' });
 		await importSection.locator('input[type="file"]').setInputFiles(fixture.filePath);
 		await expect(importSection).toContainText('tautulli.db');

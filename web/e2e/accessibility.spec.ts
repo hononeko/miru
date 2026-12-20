@@ -19,7 +19,8 @@ const PAGES = [
 	{ path: '/settings#account', ready: (page: Page) => page.getByRole('heading', { name: 'Identity & Account' }).waitFor({ state: 'visible' }) },
 	{ path: '/settings#security', ready: (page: Page) => page.getByRole('heading', { name: 'Security & Session' }).waitFor({ state: 'visible' }) },
 	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) },
-	{ path: '/admin#api-keys', ready: (page: Page) => page.getByRole('heading', { name: 'API Keys' }).waitFor({ state: 'visible' }) }
+	{ path: '/admin#api-keys', ready: (page: Page) => page.getByRole('heading', { name: 'API Keys' }).waitFor({ state: 'visible' }) },
+	{ path: '/admin?section=import&source=server', ready: (page: Page) => page.getByRole('heading', { name: 'Import from Media Server' }).waitFor({ state: 'visible' }) }
 ] as const;
 const VIEWPORTS = [
 	{ name: 'desktop', width: 1280, height: 800 },

@@ -197,6 +197,18 @@ export type TracearrServerImportReport = Schemas['TracearrServerImportReport'];
 export type TracearrImportReport = Schemas['TracearrImportReport'];
 export type TracearrImportJobResponse = Schemas['TracearrImportJobResponse'];
 
+export type HistoryExportMode = MediaServerCapabilitiesDto['historyExportMode'];
+export type ServerHistoryImportPhase = Schemas['ServerHistoryImportPhase'];
+export type ServerHistoryImportJobStatus = Schemas['ServerHistoryImportJobStatus'];
+export type ServerHistoryPreflightUnlinkedUserDto = Schemas['ServerHistoryPreflightUnlinkedUserDto'];
+export type ServerHistoryPreflightUserDto = Schemas['ServerHistoryPreflightUserDto'];
+export type ServerHistoryPreflightResponse = Schemas['ServerHistoryPreflightResponse'];
+export type StartServerHistoryImportRequest = Schemas['StartServerHistoryImportRequest'];
+export type ServerHistoryImportProgress = Schemas['ServerHistoryImportProgress'];
+export type ServerHistoryImportUserReport = Schemas['ServerHistoryImportUserReport'];
+export type ServerHistoryImportReport = Schemas['ServerHistoryImportReport'];
+export type ServerHistoryImportJobResponse = Schemas['ServerHistoryImportJobResponse'];
+
 export type MediaServerCapabilitiesDto = Schemas['MediaServerCapabilitiesDto'];
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];
 export type MediaServersResponse = Schemas['MediaServersResponse'];

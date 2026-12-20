@@ -1,0 +1,178 @@
+import { api, MiruApiError, unwrap } from './api/client';
+import type {
+	AdminServerStatusDto,
+	LibrarySyncResponse,
+	ServerHistoryImportJobResponse,
+	ServerHistoryPreflightResponse,
+	StartServerHistoryImportRequest
+} from './api/types';
+
+export interface PollServerHistoryImportJobOptions {
+	serverRef: string;
+	jobId: string;
+	onProgress?: (job: ServerHistoryImportJobResponse) => void;
+	signal?: AbortSignal;
+	intervalMs?: number;
+}
+
+function createAbortError(): Error {
+	if (typeof DOMException !== 'undefined') {
+		return new DOMException('The operation was aborted.', 'AbortError');
+	}
+	const err = new Error('The operation was aborted.');
+	err.name = 'AbortError';
+	return err;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) {
+		throw createAbortError();
+	}
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+	if (ms <= 0) {
+		throwIfAborted(signal);
+		return Promise.resolve();
+	}
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(createAbortError());
+			return;
+		}
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort);
+			resolve();
+		}, ms);
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(createAbortError());
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
+/** Returns true when a server is connected/configured and advertises native watch-history export. */
+export function isHistoryExportEligible(
+	server: Pick<AdminServerStatusDto, 'id' | 'configured' | 'capabilities'>
+): boolean {
+	return Boolean(server.id && server.configured && server.capabilities?.historyExportMode !== 'NONE');
+}
+
+/** Preferred stable server reference (`slug` when present, otherwise UUID `id`). */
+export function serverHistoryRef(server: Pick<AdminServerStatusDto, 'id' | 'slug'>): string {
+	return server.slug?.trim() || server.id?.trim() || '';
+}
+
+/** Formats user-facing actionable error copy for preflight and job failures per ADR-004 §6.4. */
+export function formatServerHistoryError(err: unknown, serverName?: string): string {
+	const name = serverName?.trim() || 'this server';
+	if (err instanceof MiruApiError) {
+		if (err.status === 409) {
+			if (err.detail.toLowerCase().includes('already running')) {
+				return 'Another history import is already running. Wait for it to finish or cancel it before starting a new one.';
+			}
+			return err.detail;
+		}
+		if (err.status === 503) {
+			return 'History imports run on the active Miru leader node. Retry in a moment.';
+		}
+		if (
+			err.detail.includes('403') ||
+			err.detail.toLowerCase().includes('admin:monitor:read') ||
+			err.detail.toLowerCase().includes('denied access')
+		) {
+			return 'Silo denied access to watch history. Your API key may lack history read permission — update the key in Silo and reconnect this server.';
+		}
+		if (err.status === 502) {
+			const detail = err.detail?.trim();
+			return detail && detail !== 'Bad Gateway'
+				? detail
+				: `Could not reach ${name}. Verify the server is online in Admin → Servers, then try again.`;
+		}
+		return err.detail;
+	}
+	return `Could not reach ${name}. Verify the server is online in Admin → Servers, then try again.`;
+}
+
+/** Inspects pre-flight readiness (fidelity, deep sync, excluded libraries, unlinked users) for a server. */
+export async function inspectServerHistoryPreflight(
+	serverRef: string,
+	signal?: AbortSignal
+): Promise<ServerHistoryPreflightResponse> {
+	return unwrap(
+		await api.GET('/api/v1/admin/imports/servers/{serverRef}/preflight', {
+			params: { path: { serverRef } },
+			signal
+		})
+	);
+}
+
+/** Triggers a deep library sync for a single server so external GUIDs and durations populate `media_items_cache`. */
+export async function triggerServerDeepLibrarySync(
+	serverId: string,
+	signal?: AbortSignal
+): Promise<LibrarySyncResponse> {
+	return unwrap(
+		await api.POST('/api/v1/libraries/sync', {
+			params: { query: { deep: true, serverId } },
+			signal
+		})
+	);
+}
+
+/** Starts an asynchronous native media server watch-history import (or dry-run preview) job. */
+export async function startServerHistoryImportJob(
+	serverRef: string,
+	body: StartServerHistoryImportRequest,
+	signal?: AbortSignal
+): Promise<ServerHistoryImportJobResponse> {
+	return unwrap(
+		await api.POST('/api/v1/admin/imports/servers/{serverRef}/jobs', {
+			params: { path: { serverRef } },
+			body,
+			signal
+		})
+	);
+}
+
+/** Best-effort cancels an active native server history import job or evicts a finished snapshot. */
+export async function cancelServerHistoryImportJob(serverRef: string, jobId: string): Promise<void> {
+	try {
+		await api.DELETE('/api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}', {
+			params: { path: { serverRef, jobId } }
+		});
+	} catch {
+		// Best-effort cleanup
+	}
+}
+
+/** Polls `GET /api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}` until `COMPLETED` or `FAILED`. */
+export async function pollServerHistoryImportJob({
+	serverRef,
+	jobId,
+	onProgress,
+	signal,
+	intervalMs = 1000
+}: PollServerHistoryImportJobOptions): Promise<ServerHistoryImportJobResponse> {
+	while (true) {
+		throwIfAborted(signal);
+		const job = unwrap(
+			await api.GET('/api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}', {
+				params: { path: { serverRef, jobId } },
+				signal
+			})
+		);
+		onProgress?.(job);
+		if (job.status === 'COMPLETED') {
+			return job;
+		}
+		if (job.status === 'FAILED') {
+			throw new MiruApiError(
+				job.error?.status ?? 500,
+				job.error ?? { title: 'Import Failed', detail: 'Media server history import failed.' }
+			);
+		}
+		await abortableDelay(intervalMs, signal);
+	}
+}

@@ -177,6 +177,27 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			if (url === '/api/v1/users') {
 				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
 			}
+			if (url === '/api/v1/admin/imports/servers/{serverRef}/preflight') {
+				return {
+					data: {
+						serverId: 'srv-plex-1',
+						serverSlug: 'home-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						historyExportMode: 'PER_PLAY_LOG',
+						fidelityNotice: 'Plex exports per-play log entries.',
+						deepSynced: true,
+						cachedItemCount: 250,
+						excludedSectionCount: 0,
+						multiServerContext: false,
+						configuredServerCount: 1,
+						users: [],
+						unlinkedUsers: [],
+						orderingHints: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/healthz') {
 				return {
 					data: { status: 'ok', service: 'miru', version: '1.2.3-test' },
@@ -624,16 +645,41 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			screen.getByRole('button', { name: /Run Import/ }) as HTMLButtonElement
 		];
 
+		async function openTautulliImport() {
+			await openTab('Import');
+			const importSourceGroup = await screen.findByRole('radiogroup', { name: 'Import source' });
+			await fireEvent.click(within(importSourceGroup).getByRole('radio', { name: 'Tautulli' }));
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+		}
+
 		afterEach(() => {
 			vi.unstubAllGlobals();
+		});
+
+		it('defaults to Media Server import when an export-capable server is connected and syncs URL query params', async () => {
+			render(AdminPage);
+			await openTab('Import');
+
+			const importSourceGroup = await screen.findByRole('radiogroup', { name: 'Import source' });
+			expect(within(importSourceGroup).getByRole('radio', { name: 'Media Server' }).getAttribute('aria-checked')).toBe(
+				'true'
+			);
+			await waitFor(() =>
+				expect(screen.getByRole('heading', { name: 'Import from Media Server' })).toBeTruthy()
+			);
+			expect(window.location.search).toContain('section=import');
+			expect(window.location.search).toContain('source=server');
+
+			await fireEvent.click(within(importSourceGroup).getByRole('radio', { name: 'Tracearr' }));
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tracearr' })).toBeTruthy());
+			expect(window.location.search).toContain('source=tracearr');
 		});
 
 		it('states the 1 GiB limit and refuses oversized, empty, or unsupported files without uploading', async () => {
 			const fetchMock = vi.fn();
 			vi.stubGlobal('fetch', fetchMock);
 			render(AdminPage);
-			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+			await openTautulliImport();
 			expect(importSection().textContent).toContain('up to 1 GiB');
 
 			await chooseFile(sizedFile(1200 * 1024 * 1024));
@@ -758,8 +804,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			);
 
 			render(AdminPage);
-			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+			await openTautulliImport();
 
 			// Large database tips collapsible helper + copy buttons
 			const tipsToggle = within(importSection()).getByRole('button', { name: 'Large database tips' });
@@ -846,8 +891,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			});
 
 			render(AdminPage);
-			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+			await openTautulliImport();
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
 
@@ -877,8 +921,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				)
 			);
 			render(AdminPage);
-			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+			await openTautulliImport();
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
 			await waitFor(() => expect(within(importSection()).getByRole('alert').textContent).toContain(detail));

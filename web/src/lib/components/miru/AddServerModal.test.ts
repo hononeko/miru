@@ -729,4 +729,176 @@ describe('AddServerModal', () => {
 		expect(uriSpan.className).toContain('truncate');
 		expect(uriSpan.parentElement?.className).toContain('min-w-0');
 	});
+
+	it('renders first-server history import handoff and invokes onOpenHistoryImport on click', async () => {
+		vi.useRealTimers();
+		const onOpenChange = vi.fn();
+		const onOpenHistoryImport = vi.fn();
+		vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						machineId: 'silo-m1',
+						baseUrl: 'http://192.168.1.40:8080',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: 'lib-1', title: 'Movies', sectionType: 'movie', itemCount: 80 }],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-silo-1',
+					slug: 'silo-home',
+					serverName: 'Home Silo',
+					serverType: 'silo',
+					baseUrl: 'http://192.168.1.40:8080',
+					credentialSource: 'STORED_ENCRYPTED',
+					hotReloaded: true,
+					excludedLibraryCount: 0
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'silo', initialMethod: 'manual' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange,
+				onConnected: vi.fn(),
+				onOpenHistoryImport
+			}
+		});
+
+		await fireEvent.input(screen.getByLabelText(/Silo Server URL/i), {
+			target: { value: 'http://192.168.1.40:8080' }
+		});
+		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
+			target: { value: 'silo-secret-token' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await screen.findByRole('button', { name: 'Save & Connect Server' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+
+		await screen.findByText('Home Silo Connected');
+		expect(screen.getByText(/You can backfill past plays from Home Silo now/i)).toBeTruthy();
+
+		const importLink = screen.getByRole('link', { name: 'Import Watch History' });
+		expect(importLink.getAttribute('href')).toBe('/admin?section=import&source=server&server=silo-home');
+		await fireEvent.click(importLink);
+		expect(onOpenHistoryImport).toHaveBeenCalledWith('silo-home');
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+	});
+
+	it('renders multi-server migration ordering note when another server already exists and hides handoff on reconnect', async () => {
+		vi.useRealTimers();
+		const existingPlex = {
+			id: 'srv-plex-1',
+			slug: 'plex-home',
+			name: 'Home Plex',
+			serverType: 'plex',
+			configured: true,
+			reachable: true,
+			baseUrl: 'http://192.168.1.10:32400',
+			credentialSource: 'STORED_ENCRYPTED' as const,
+			machineId: 'mach-1',
+			websocketEnabled: true,
+			websocketState: 'CONNECTED',
+			envManaged: false,
+			canDisconnect: true,
+			canRemove: false
+		};
+
+		vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						machineId: 'silo-m2',
+						baseUrl: 'http://192.168.1.40:8080',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: 'lib-1', title: 'Movies', sectionType: 'movie', itemCount: 80 }],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-silo-2',
+					slug: 'silo-2',
+					serverName: 'Home Silo',
+					serverType: 'silo',
+					baseUrl: 'http://192.168.1.40:8080',
+					credentialSource: 'STORED_ENCRYPTED',
+					hotReloaded: true,
+					excludedLibraryCount: 0
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'silo', initialMethod: 'manual' },
+				existingServers: [existingPlex],
+				maxServers: 5,
+				activeCount: 1,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await fireEvent.input(screen.getByLabelText(/Silo Server URL/i), {
+			target: { value: 'http://192.168.1.40:8080' }
+		});
+		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
+			target: { value: 'silo-secret-token' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await screen.findByRole('button', { name: 'Save & Connect Server' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+
+		await screen.findByText('Home Silo Connected');
+		expect(screen.getByText(/Migrating from an older server\?/i)).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'People' }).getAttribute('href')).toBe('/users');
+
+		// Reconnecting an already-configured server omits the first-time history handoff
+		cleanup();
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'reconnect', server: { ...existingPlex, serverType: 'silo' } },
+				existingServers: [existingPlex],
+				maxServers: 5,
+				activeCount: 1,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
+			target: { value: 'rotated-token' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await screen.findByRole('button', { name: 'Reconnect Server' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Reconnect Server' }));
+
+		await screen.findByText('Home Silo Connected');
+		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
+	});
 });

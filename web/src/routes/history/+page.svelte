@@ -57,6 +57,7 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { modalBanner, quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
@@ -1775,6 +1776,9 @@
 	const activeServerLabel = $derived(
 		selectedServerId ? (serversStore.byId(selectedServerId)?.name ?? selectedServerId) : null
 	);
+	const showAdminHistoryImportCta = $derived(
+		authStore.isAdmin && serversStore.configuredServers.some((server) => isHistoryExportEligible(server))
+	);
 	const activeTranscodeFilter = $derived(
 		transcodeCauses.length === 1
 			? {
@@ -2123,7 +2127,21 @@
 										class="py-12"
 									/>
 								{:else}
-									<EmptyState compact title="No playback history yet" description="Completed playback sessions appear here automatically." class="py-12" />
+									<EmptyState
+										compact
+										title="No playback history yet"
+										description={showAdminHistoryImportCta
+											? 'Completed playback sessions appear here automatically, or you can import past plays from your media server.'
+											: 'Completed playback sessions appear here automatically.'}
+										action={showAdminHistoryImportCta
+											? {
+													label: 'Import Past History',
+													href: '/admin?section=import&source=server',
+													variant: 'outline'
+												}
+											: undefined}
+										class="py-12"
+									/>
 								{/if}
 							</td>
 						</tr>
@@ -2289,7 +2307,19 @@
 					action={{ label: 'Show all servers', onclick: clearServerScope }}
 				/>
 			{:else}
-				<EmptyState title="No playback history yet" description="Completed playback sessions appear here automatically." />
+				<EmptyState
+					title="No playback history yet"
+					description={showAdminHistoryImportCta
+						? 'Completed playback sessions appear here automatically, or you can import past plays from your media server.'
+						: 'Completed playback sessions appear here automatically.'}
+					action={showAdminHistoryImportCta
+						? {
+								label: 'Import Past History',
+								href: '/admin?section=import&source=server',
+								variant: 'outline'
+							}
+						: undefined}
+				/>
 			{/if}
 		{:else}
 			{#each items as item (item.id)}

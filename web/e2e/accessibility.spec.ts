@@ -9,7 +9,7 @@ import { createTautulliFixture, type TautulliFixture } from './helpers/tautulli-
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const PAGES = [
 	{ path: '/', ready: (page: Page) => page.getByText('Spirited Away').first().waitFor({ state: 'visible' }) },
-	{ path: '/history', ready: (page: Page) => expect(page.getByTestId('page-header')).toContainText('plays') },
+	{ path: '/history', ready: (page: Page) => expect(page.getByTestId('playback-log-count')).toContainText('plays') },
 	{ path: '/users', ready: (page: Page) => page.getByText('alice').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries/1', ready: (page: Page) => page.getByRole('heading', { name: /Technical Breakdown/ }).waitFor({ state: 'visible' }) },

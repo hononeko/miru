@@ -37,7 +37,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
 
 		// Initial 30 plays paginated across 2 pages (25 + 5)
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		const desktopRows = page.locator('table tbody tr');
 		await expect(desktopRows).toHaveCount(25);
@@ -102,7 +102,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 
 		// Search filter
 		await page.getByLabel('Search playback history').fill('Spirited');
-		await expect(page.getByTestId('page-header')).toContainText('6 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('6 plays');
 		await expect(desktopRows).toHaveCount(6);
 		await expect(desktopRows.first()).toContainText('Spirited Away');
 
@@ -115,7 +115,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		expect(clearSearchBox.y + clearSearchBox.height).toBeLessThanOrEqual(searchBox.y + searchBox.height);
 		await page.getByRole('button', { name: 'Clear search' }).click();
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
 
 		// Clear search appears as soon as anything is typed, even a search that matches everything
@@ -129,7 +129,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('menuitem', { name: 'User' }).click();
 		await page.getByRole('option', { name: 'Bob Viewer' }).click();
 		await page.keyboard.press('Escape');
-		await expect(page.getByTestId('page-header')).toContainText('13 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('13 plays');
 		await expect(desktopRows).toHaveCount(13);
 
 		// Combine with Media Type filter (Bob has 4 episodes: 2 Good News + 2 Half Loop)
@@ -137,7 +137,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Episodes' }).click();
 		await page.keyboard.press('Escape');
-		await expect(page.getByTestId('page-header')).toContainText('4 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('4 plays');
 		await expect(desktopRows).toHaveCount(4);
 
 		// Combine with Stream Decision filter (all 4 episodes are transcodes; Direct Play gives 0)
@@ -150,11 +150,11 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('option', { name: 'Transcode', exact: true }).click();
 		await page.keyboard.press('Escape');
 		await expect(page.getByLabel('Filter by stream decision')).toContainText('+1');
-		await expect(page.getByTestId('page-header')).toContainText('4 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('4 plays');
 
 		// Clear all filters
 		await page.getByRole('button', { name: 'Clear filters' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 
 		// Column headers sort by one column at a time; clicking the active one flips its direction
 		const header = (name: string) => page.getByRole('columnheader', { name, exact: true });
@@ -188,7 +188,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('option', { name: 'Movies' }).click();
 		await page.keyboard.press('Escape');
 		await page.getByRole('button', { name: 'Clear filters' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
 
 		// Search-bar key:value shorthand promotes into structured multi-select pills
@@ -197,7 +197,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(historySearch).toHaveValue('');
 		await expect(page.getByLabel('Filter by stream decision')).toContainText('+1');
 		await page.getByRole('button', { name: 'Clear filters' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('30 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 
 		// A slow response for an earlier sort is aborted or ignored and never replaces the rows of the current one
 		await page.route(/\/api\/v1\/history\?.*sortBy=title&sortDir=desc/, async (route) => {
@@ -291,7 +291,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		// 2. History page: Clients & Codecs excludes audio-only tracks from Video codecs and filters Music cleanly
 		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'History' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
-		await expect(page.getByTestId('page-header')).toContainText('34 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('34 plays');
 
 		const videoCodecsGroup = page.getByRole('group', { name: 'Video' });
 		await expect(videoCodecsGroup).toBeVisible();
@@ -302,7 +302,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		await page.getByLabel('Add filter').click();
 		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Music' }).click();
-		await expect(page.getByTestId('page-header')).toContainText('4 plays');
+		await expect(page.getByTestId('playback-log-count')).toContainText('4 plays');
 		const desktopRows = page.locator('table tbody tr');
 		await expect(desktopRows).toHaveCount(4);
 

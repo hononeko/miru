@@ -1,0 +1,282 @@
+package app.hononeko.miru.analytics.service
+
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.model.MovieTargetLookup
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
+import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
+import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.TopStatRow
+import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsPageRecord
+import app.hononeko.miru.persistence.model.TopStatsSortBy
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
+import io.mockk.mockk
+import java.time.ZoneId
+import java.time.ZoneOffset
+
+class TopStatsSupportTest :
+    FunSpec({
+        val nowMs = 1_700_000_000_000L
+
+        context("validateTopStatsParams") {
+            test("accepts valid entities, sort orders, cacheable windows, and custom ISO date bounds") {
+                val movies =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(
+                            entityRaw = "MOVIES",
+                            sortByRaw = "unique_viewers",
+                            daysRaw = "30",
+                            limitRaw = "25",
+                            offsetRaw = "0",
+                        ),
+                        nowMs,
+                    ).shouldBeRight()
+                movies.entity shouldBe TopStatsEntity.MOVIES
+                movies.sortBy shouldBe TopStatsSortBy.UNIQUE_VIEWERS
+                movies.days shouldBe 30
+                movies.isCacheEligible shouldBe true
+
+                val showsAll =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "shows", sortByRaw = "duration", daysRaw = "0"),
+                        nowMs,
+                    ).shouldBeRight()
+                showsAll.fromMs.shouldBeNull()
+                showsAll.isCacheEligible shouldBe true
+
+                val artistsCustom =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(
+                            entityRaw = "artists",
+                            sortByRaw = " ",
+                            fromRaw = "2026-01-01T00:00:00Z",
+                            toRaw = "2026-01-31T23:59:59Z",
+                            libraryId = "  lib-music  ",
+                        ),
+                        nowMs,
+                    ).shouldBeRight()
+                artistsCustom.entity shouldBe TopStatsEntity.ARTISTS
+                artistsCustom.sortBy shouldBe TopStatsSortBy.PLAYS
+                artistsCustom.days.shouldBeNull()
+                artistsCustom.librarySectionKey shouldBe "lib-music"
+                artistsCustom.isCacheEligible shouldBe false
+
+                val usersDefault =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "users", sortByRaw = "plays", daysRaw = "14", limitRaw = "200", offsetRaw = "10"),
+                        nowMs,
+                    ).shouldBeRight()
+                usersDefault.entity shouldBe TopStatsEntity.USERS
+                usersDefault.isCacheEligible shouldBe false
+            }
+
+            test("rejects invalid entity, sortBy, conflicting days+from/to, reversed bounds, and bad integers") {
+                val err1 =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(
+                            entityRaw = "podcasts",
+                            sortByRaw = "rating",
+                            daysRaw = "7",
+                            fromRaw = "not-a-date",
+                            toRaw = "also-bad",
+                            limitRaw = "0",
+                            offsetRaw = "-1",
+                        ),
+                        nowMs,
+                    ).shouldBeLeft()
+                err1.fieldErrors shouldContainKey "entity"
+                err1.fieldErrors shouldContainKey "sortBy"
+                err1.fieldErrors shouldContainKey "days"
+                err1.fieldErrors shouldContainKey "from"
+                err1.fieldErrors shouldContainKey "to"
+                err1.fieldErrors shouldContainKey "limit"
+                err1.fieldErrors shouldContainKey "offset"
+
+                val err2 =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(
+                            entityRaw = "users",
+                            sortByRaw = "uniqueViewers",
+                            fromRaw = "2026-02-01T00:00:00Z",
+                            toRaw = "2026-01-01T00:00:00Z",
+                        ),
+                        nowMs,
+                    ).shouldBeLeft()
+                err2.fieldErrors shouldContainKey "sortBy"
+                err2.fieldErrors shouldContainKey "to"
+
+                val err3 =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "movies", daysRaw = "not-int", limitRaw = "999999"),
+                        nowMs,
+                    ).shouldBeLeft()
+                err3.fieldErrors shouldContainKey "days"
+                err3.fieldErrors shouldContainKey "limit"
+            }
+        }
+
+        context("AnalyticsScopeSupport pure parsers and time zone helpers") {
+            test("parses metrics, ranges, granularities, heatmap ranges, and time zones with error paths") {
+                normalizeOptionalId(null).shouldBeNull()
+                normalizeOptionalId("   ").shouldBeNull()
+                normalizeOptionalId(" srv-1 ") shouldBe "srv-1"
+
+                parseMetric(null).shouldBeRight() shouldBe AnalyticsMetric.PLAYS
+                parseMetric(" ").shouldBeRight() shouldBe AnalyticsMetric.PLAYS
+                parseMetric("duration").shouldBeRight() shouldBe AnalyticsMetric.DURATION
+                parseMetric("invalid").shouldBeLeft()
+
+                parseStatsRange(null, nowMs).shouldBeRight().label shouldBe "30d"
+                parseStatsRange(" ", nowMs).shouldBeRight().label shouldBe "30d"
+                parseStatsRange("1d", nowMs).shouldBeRight().label shouldBe "1d"
+                parseStatsRange("7d", nowMs).shouldBeRight().label shouldBe "7d"
+                parseStatsRange("90d", nowMs).shouldBeRight().label shouldBe "90d"
+                parseStatsRange("365d", nowMs).shouldBeRight().label shouldBe "365d"
+                parseStatsRange("all", nowMs).shouldBeRight().fromMs.shouldBeNull()
+                parseStatsRange("bad", nowMs).shouldBeLeft()
+
+                val r365 = parseStatsRange("365d", nowMs).shouldBeRight()
+                val rAll = parseStatsRange("all", nowMs).shouldBeRight()
+                val r30 = parseStatsRange("30d", nowMs).shouldBeRight()
+                parseStatsGranularity(null, r365).shouldBeRight() shouldBe StatsGranularity.WEEK
+                parseStatsGranularity(" ", rAll).shouldBeRight() shouldBe StatsGranularity.MONTH
+                parseStatsGranularity("auto", r30).shouldBeRight() shouldBe StatsGranularity.DAY
+                parseStatsGranularity("day", r365).shouldBeRight() shouldBe StatsGranularity.DAY
+                parseStatsGranularity("week", r30).shouldBeRight() shouldBe StatsGranularity.WEEK
+                parseStatsGranularity("month", r30).shouldBeRight() shouldBe StatsGranularity.MONTH
+                parseStatsGranularity("hourly", r30).shouldBeLeft()
+
+                parseHeatmapRange(null).shouldBeRight().first shouldBe "7d"
+                parseHeatmapRange(" ").shouldBeRight().first shouldBe "7d"
+                parseHeatmapRange("30d").shouldBeRight().second shouldBe 30
+                parseHeatmapRange("bad").shouldBeLeft()
+
+                parseTimeZone(null).shouldBeRight().shouldBeNull()
+                parseTimeZone("  ").shouldBeRight().shouldBeNull()
+                parseTimeZone("America/New_York").shouldBeRight() shouldBe ZoneId.of("America/New_York")
+                parseTimeZone("Mars/Olympus_Mons").shouldBeLeft()
+
+                parseStoredIanaTimeZone(null).shouldBeNull()
+                parseStoredIanaTimeZone("  ").shouldBeNull()
+                parseStoredIanaTimeZone("Not/AZone").shouldBeNull()
+                parseStoredIanaTimeZone("Europe/London") shouldBe ZoneId.of("Europe/London")
+
+                normalizedTimeZoneId(ZoneOffset.UTC) shouldBe "UTC"
+                normalizedTimeZoneId(ZoneId.of("Etc/UTC")) shouldBe "UTC"
+                normalizedTimeZoneId(ZoneId.of("America/Chicago")) shouldBe "America/Chicago"
+
+                localEpochDay(nowMs, ZoneOffset.UTC) shouldBe utcEpochDay(nowMs)
+                localEpochDay(nowMs, ZoneId.of("America/New_York")) shouldBe
+                    java.time.Instant
+                        .ofEpochMilli(nowMs)
+                        .atZone(ZoneId.of("America/New_York"))
+                        .toLocalDate()
+                        .toEpochDay()
+            }
+        }
+
+        context("TopStatsSupport and AnalyticsScopeSupport target enrichment") {
+            test("executeTopStatsQuery enriches SHOWS rows with live targets and availability") {
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-1",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+                val libRepo = mockk<LibraryRepository>(relaxed = true)
+                val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+                val userRepo = mockk<UserRepository>(relaxed = true)
+                val txRunner = DatabaseTransactionRunner.Noop
+
+                val lookup = ShowTargetLookup(preferredServerId = "srv-1", ratingKey = "rk-stale", title = "Severance")
+                coEvery { libRepo.resolveLiveShowTargets(any(), any()) } returns
+                    mapOf(lookup to ResolvedMediaTarget("srv-1", "rk-live", hasThumb = true)).right()
+                coEvery { libRepo.findMediaAvailability(any()) } returns
+                    mapOf<Pair<String?, String>, Boolean>(("srv-1" to "rk-live") to true).right()
+                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                    TopStatsPageRecord(
+                        totalCount = 2L,
+                        items =
+                            listOf(
+                                TopStatRow("k1", "Severance", "rk-stale", 2022, "srv-1", "sec-tv", "/old", null, 5L, 3000L, 2, nowMs),
+                                TopStatRow("k2", "Unresolved", null, 2020, "srv-1", "sec-tv", null, null, 1L, 100L, 1, nowMs),
+                            ),
+                    ).right()
+
+                val scopeSupport = AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = userRepo)
+                val resp =
+                    executeTopStatsEncoded(
+                        principal = admin,
+                        params = TopStatsQueryParams(entityRaw = "shows", sortByRaw = "duration", daysRaw = "0"),
+                        scopeSupport = scopeSupport,
+                        analyticsQueryRepository = analyticsRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = null,
+                        libraryRepository = libRepo,
+                        transactionRunner = txRunner,
+                        clock = { nowMs },
+                    ).shouldBeRight() as StatsHttpResponse.Direct<TopStatsResult>
+                resp.value.items shouldHaveSize 2
+                resp.value.items[0].ratingKey shouldBe "rk-live"
+                resp.value.items[0].mediaAvailable shouldBe true
+                resp.value.items[1].ratingKey.shouldBeNull()
+            }
+
+            test("AnalyticsScopeSupport resolves live movie targets for highlights and rewatched candidates") {
+                val libRepo = mockk<LibraryRepository>(relaxed = true)
+                val l1 = MovieTargetLookup("srv-1", "rk-1", "Dune", 2021)
+                val l2 = MovieTargetLookup("srv-1", "rk-2", "Arrival", 2016)
+                val l3 = MovieTargetLookup("srv-1", "rk-3", "Interstellar", 2014)
+                val l4 = MovieTargetLookup("srv-1", "rk-4", "Blade Runner", 1982)
+                val resolvedTargets =
+                    mapOf(
+                        l1 to ResolvedMediaTarget("srv-2", "rk-1-live", hasThumb = true),
+                        MovieTargetLookup("srv-1", "rk-1", "Dune", null) to ResolvedMediaTarget("srv-2", "rk-1-live", hasThumb = true),
+                        l2 to ResolvedMediaTarget("srv-2", "rk-2-live", hasThumb = false),
+                        l3 to ResolvedMediaTarget("srv-2", "rk-3-live", hasThumb = true),
+                        l4 to ResolvedMediaTarget("srv-2", "rk-4-live", hasThumb = true),
+                    )
+                coEvery { libRepo.resolveLiveMovieTargets(any(), any()) } returns resolvedTargets.right()
+
+                val scopeSupport =
+                    AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = mockk(relaxed = true))
+                val highlights =
+                    WrappedHighlightsResult(
+                        standoutPick = StandoutPickResult("srv-1", "rk-1", "Dune", 2021, "/old1", "instant_watch", 7200, 1.0, 0, 1, 100.0),
+                        instantWatch = InstantWatchResult("srv-1", "rk-2", "Arrival", 2016, "/old2", 60, 1000, 1060),
+                        longestUnbroken = LongestUnbrokenResult("srv-1", "rk-3", "Interstellar", 2014, null, 9000, 9000, 0, 100.0),
+                        nightOwl = NightOwlResult("srv-1", "rk-4", "Blade Runner", 1982, "/old4", nowMs, "02:30", "UTC"),
+                    )
+                val updated = scopeSupport.resolveHighlightsMovieTargets(highlights, scopeServerId = "srv-1")!!
+                updated.standoutPick?.ratingKey shouldBe "rk-1-live"
+                updated.instantWatch?.ratingKey shouldBe "rk-2-live"
+                updated.longestUnbroken?.ratingKey shouldBe "rk-3-live"
+                updated.nightOwl?.ratingKey shouldBe "rk-4-live"
+
+                val rewatched =
+                    listOf(
+                        RewatchedMediaRollupCandidate("rk-1", "movie", "Dune", null, 3L, 21000L, "/old1", serverId = "srv-1"),
+                        RewatchedMediaRollupCandidate("rk-miss", "movie", "Other", null, 2L, 10000L, null, serverId = "srv-1"),
+                    )
+                val mapped = scopeSupport.applyRewatchedMovieTargets(rewatched, resolvedTargets, scopeServerId = "srv-1")
+                mapped[0].ratingKey shouldBe "rk-1-live"
+                mapped[1].ratingKey shouldBe "rk-miss"
+            }
+        }
+    })

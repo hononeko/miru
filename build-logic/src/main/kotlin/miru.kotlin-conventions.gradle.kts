@@ -133,6 +133,13 @@ kover {
             disabledForTestTasks.add("integrationTest")
         }
     }
+    reports {
+        filters {
+            excludes {
+                annotatedBy("kotlinx.serialization.Serializable")
+            }
+        }
+    }
 }
 
 tasks.named("detekt") {

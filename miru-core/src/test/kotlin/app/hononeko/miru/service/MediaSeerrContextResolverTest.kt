@@ -488,5 +488,59 @@ class MediaSeerrContextResolverTest :
                     showTitleFallback = "Breaking Bad",
                 )
             res.seerrUrl shouldBe "https://requests.example.com/tv/1396"
+
+            resolver.resolveForArchived(RESOLVER_ADMIN, sampleArchivedPlay("movie", "", "Dune"), "fb-mov").shouldNotBeNull()
+            seerrRepo.lastInput?.mediaType shouldBe ExternalMediaType.MOVIE
+            seerrRepo.lastInput?.rootRatingKey shouldBe "fb-mov"
+
+            resolver.resolveForArchived(RESOLVER_ADMIN, sampleArchivedPlay("show", "sh-1", "Lost"), "sh-1").shouldNotBeNull()
+            seerrRepo.lastInput?.showTitleFallback shouldBe "Lost"
+
+            resolver
+                .resolveForArchived(
+                    RESOLVER_ADMIN,
+                    sampleArchivedPlay("season", "sea-1", "Season 1", parentTitle = "Lost", grandparentTitle = null),
+                    "sea-1",
+                ).shouldNotBeNull()
+            seerrRepo.lastInput?.showTitleFallback shouldBe "Lost"
+
+            // Live SHOW, SEASON, EPISODE fallbacks when series is null or blank
+            val liveShow =
+                MediaItemDetails(
+                    ratingKey = "",
+                    mediaType = MediaType.SHOW,
+                    title = "Severance",
+                    externalGuids = emptyList(),
+                    series = SeriesOverviewInfo(ratingKey = "sh-2", title = " ", externalGuids = listOf("tmdb://95396")),
+                )
+            resolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", liveShow, "fb-show").shouldNotBeNull()
+            seerrRepo.lastInput?.liveTmdbId shouldBe 95396L
+            seerrRepo.lastInput?.showTitleFallback shouldBe "Severance"
+
+            val liveSeasonNoSeries =
+                MediaItemDetails(
+                    ratingKey = "sea-2",
+                    mediaType = MediaType.SEASON,
+                    title = "Season 2",
+                    parentRatingKey = "sh-2",
+                    parentTitle = "Severance",
+                    series = null,
+                )
+            resolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", liveSeasonNoSeries, "sea-2").shouldNotBeNull()
+            seerrRepo.lastInput?.rootRatingKey shouldBe "sh-2"
+            seerrRepo.lastInput?.showTitleFallback shouldBe "Severance"
+
+            val liveEpNoSeries =
+                MediaItemDetails(
+                    ratingKey = "ep-2",
+                    mediaType = MediaType.EPISODE,
+                    title = "Hello",
+                    grandparentRatingKey = "sh-2",
+                    grandparentTitle = "Severance",
+                    series = null,
+                )
+            resolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", liveEpNoSeries, "ep-2").shouldNotBeNull()
+            seerrRepo.lastInput?.rootRatingKey shouldBe "sh-2"
+            seerrRepo.lastInput?.showTitleFallback shouldBe "Severance"
         }
     })

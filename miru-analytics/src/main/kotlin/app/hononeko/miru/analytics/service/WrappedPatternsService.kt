@@ -68,58 +68,58 @@ data class StoredWrappedPattern(
     val metricLabel: String,
     val mediaRef: StoredWrappedPatternMediaRef? = null,
     val dedupeKey: String? = null,
-) {
-    fun resolvedDedupeKey(): String? =
-        dedupeKey
-            ?: mediaRef?.let { resolvedMediaDedupeKey(it.mediaType, it.title, it.year) }
+)
 
-    fun toDto(
-        mediaAvailability: Map<Pair<String?, String>, Boolean>,
-        resolvedTarget: ResolvedMediaTarget? = null,
-    ): WrappedPattern =
-        WrappedPattern(
-            id = id,
-            kind = kind,
-            family = family,
-            theme = theme,
-            eyebrow = eyebrow,
-            surpriseScore = surpriseScore,
-            headline = headline,
-            subtitle = subtitle,
-            metricLabel = metricLabel,
-            mediaRef =
-                mediaRef?.let { ref ->
-                    val normalizedThumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
-                    val effectiveServerId = ref.serverId.ifBlank { null }
-                    val lookupKey = effectiveServerId to ref.ratingKey
-                    val directThumbUrl = buildDirectMediaArtworkUrl(ref.ratingKey, "thumb", effectiveServerId)
-                    val builtThumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath, effectiveServerId)
-                    val thumbPointsElsewhere = builtThumbUrl != null && builtThumbUrl != directThumbUrl
-                    val (effectiveThumbUrl, effectiveThumbPath) =
-                        when {
-                            resolvedTarget != null -> {
-                                val hasThumb = resolvedTarget.hasThumb || normalizedThumbPath != null
-                                val url = if (hasThumb) directThumbUrl else null
-                                val path = if (thumbPointsElsewhere) null else normalizedThumbPath
-                                url to path
-                            }
-                            ref.mediaType.equals("show", ignoreCase = true) && thumbPointsElsewhere ->
-                                directThumbUrl to null
-                            else -> builtThumbUrl to normalizedThumbPath
+fun StoredWrappedPattern.resolvedDedupeKey(): String? =
+    dedupeKey
+        ?: mediaRef?.let { resolvedMediaDedupeKey(it.mediaType, it.title, it.year) }
+
+fun StoredWrappedPattern.toDto(
+    mediaAvailability: Map<Pair<String?, String>, Boolean>,
+    resolvedTarget: ResolvedMediaTarget? = null,
+): WrappedPattern =
+    WrappedPattern(
+        id = id,
+        kind = kind,
+        family = family,
+        theme = theme,
+        eyebrow = eyebrow,
+        surpriseScore = surpriseScore,
+        headline = headline,
+        subtitle = subtitle,
+        metricLabel = metricLabel,
+        mediaRef =
+            mediaRef?.let { ref ->
+                val normalizedThumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
+                val effectiveServerId = ref.serverId.ifBlank { null }
+                val lookupKey = effectiveServerId to ref.ratingKey
+                val directThumbUrl = buildDirectMediaArtworkUrl(ref.ratingKey, "thumb", effectiveServerId)
+                val builtThumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath, effectiveServerId)
+                val thumbPointsElsewhere = builtThumbUrl != null && builtThumbUrl != directThumbUrl
+                val (effectiveThumbUrl, effectiveThumbPath) =
+                    when {
+                        resolvedTarget != null -> {
+                            val hasThumb = resolvedTarget.hasThumb || normalizedThumbPath != null
+                            val url = if (hasThumb) directThumbUrl else null
+                            val path = if (thumbPointsElsewhere) null else normalizedThumbPath
+                            url to path
                         }
-                    WrappedPatternMediaRef(
-                        serverId = ref.serverId,
-                        ratingKey = ref.ratingKey,
-                        mediaType = ref.mediaType,
-                        title = ref.title,
-                        year = ref.year,
-                        thumbUrl = effectiveThumbUrl,
-                        thumbPath = effectiveThumbPath,
-                        mediaAvailable = mediaAvailability[lookupKey],
-                    )
-                },
-        )
-}
+                        ref.mediaType.equals("show", ignoreCase = true) && thumbPointsElsewhere ->
+                            directThumbUrl to null
+                        else -> builtThumbUrl to normalizedThumbPath
+                    }
+                WrappedPatternMediaRef(
+                    serverId = ref.serverId,
+                    ratingKey = ref.ratingKey,
+                    mediaType = ref.mediaType,
+                    title = ref.title,
+                    year = ref.year,
+                    thumbUrl = effectiveThumbUrl,
+                    thumbPath = effectiveThumbPath,
+                    mediaAvailable = mediaAvailability[lookupKey],
+                )
+            },
+    )
 
 @Serializable
 data class WrappedPatternsSnapshotPayload(

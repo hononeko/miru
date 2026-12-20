@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.nondeterministic.eventually
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContainExactly
@@ -909,6 +910,102 @@ class WebhookDispatcherTest :
                 scope.cancel()
                 db.close()
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("PinnedWebhookHttpPoster handles fixed-length/chunked error bodies, failover, bad status lines, and unsupported schemes") {
+            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 2_000, requestTimeoutMs = 2_000)
+            val loopback = InetAddress.getByName("127.0.0.1")
+
+            // Empty pinned address list and unsupported scheme throw IOException
+            shouldThrow<IOException> {
+                poster.post(WebhookHttpRequest("http://example.test/hook", "{}", emptyMap()), emptyList())
+            }
+            shouldThrow<IOException> {
+                poster.post(WebhookHttpRequest("ftp://example.test/hook", "{}", emptyMap()), listOf(loopback))
+            }
+
+            // Spin up a minimal raw TCP server to test fixed-length non-2xx, chunked non-2xx, empty response, and malformed status
+            val crlf = "\r\n"
+            val responses =
+                ArrayDeque(
+                    listOf(
+                        listOf("HTTP/1.1 500 Internal Server Error", "Content-Length: 11", "BadHeaderNoColon", "", "plain-error")
+                            .joinToString(crlf),
+                        listOf("HTTP/1.1 502 Bad Gateway", "Transfer-Encoding: chunked", "", "5", "hello", "6;ext=1", " world", "0", "", "")
+                            .joinToString(crlf),
+                        listOf("HTTP/1.1 200 OK", "Content-Length: 0", "", "").joinToString(crlf),
+                        listOf("NOT-HTTP", "", "").joinToString(crlf),
+                        "",
+                    ),
+                )
+            val serverSocket = ServerSocket(0, 50, loopback)
+            val acceptJob =
+                CoroutineScope(Dispatchers.IO).launch {
+                    while (isActive && responses.isNotEmpty()) {
+                        val rawResp = responses.removeFirst()
+                        val client =
+                            try {
+                                serverSocket.accept()
+                            } catch (_: IOException) {
+                                break
+                            }
+                        client.use { s ->
+                            val input = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            // Drain request headers
+                            while (true) {
+                                val line = input.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            if (rawResp.isNotEmpty()) {
+                                s.getOutputStream().write(rawResp.toByteArray(Charsets.ISO_8859_1))
+                                s.getOutputStream().flush()
+                            }
+                        }
+                    }
+                }
+
+            try {
+                val port = serverSocket.localPort
+                // 1) Fixed-length 500 error body + malformed header ignored
+                val r500 =
+                    poster.post(
+                        WebhookHttpRequest("http://hooks.example.test:$port", """{"a":1}""", mapOf("X-Test" to "1")),
+                        listOf(loopback),
+                    )
+                r500.statusCode shouldBe 500
+                r500.bodySnippet shouldBe "plain-error"
+
+                // 2) Chunked 502 error body with chunk extension
+                val r502 =
+                    poster.post(
+                        WebhookHttpRequest("http://hooks.example.test:$port/hook?x=1", """{"a":1}""", emptyMap(), maxErrorSnippetBytes = 8),
+                        listOf(loopback),
+                    )
+                r502.statusCode shouldBe 502
+                r502.bodySnippet shouldBe "hello wo"
+
+                // 3) 200 OK returns empty snippet (also test IPv6-bracketed Host header path)
+                val r200 =
+                    poster.post(
+                        WebhookHttpRequest("http://[::1]:$port/hook", "{}", emptyMap()),
+                        listOf(loopback),
+                    )
+                r200.statusCode shouldBe 200
+                r200.bodySnippet shouldBe ""
+
+                // 4) Invalid status line throws IOException
+                shouldThrow<IOException> {
+                    poster.post(WebhookHttpRequest("http://hooks.example.test:$port/hook", "{}", emptyMap()), listOf(loopback))
+                }
+
+                // 5) Empty response throws IOException
+                shouldThrow<IOException> {
+                    poster.post(WebhookHttpRequest("http://hooks.example.test:$port/hook", "{}", emptyMap()), listOf(loopback))
+                }
+            } finally {
+                acceptJob.cancel()
+                serverSocket.close()
             }
         }
     })

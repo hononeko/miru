@@ -358,4 +358,292 @@ class OidcJwtVerifierTest :
                 .shouldBeLeft()
                 .shouldBeInstanceOf<JwtVerificationFailure.UnknownKeyId>()
         }
+
+        test("rejects malformed JWT structure, encoding, JSON, and missing alg header") {
+            verifier.verify("only.two", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+            verifier.verify("a..c", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+            verifier.verify("!!!.abc.def", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+            verifier.verify("e30.!!!.def", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+            verifier.verify("e30.e30.!!!", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+
+            val badHeaderJson = b64Url.encodeToString("not-json".toByteArray())
+            val emptyObj = b64Url.encodeToString("{}".toByteArray())
+            verifier.verify("$badHeaderJson.$emptyObj.sig", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+            verifier.verify("$emptyObj.$badHeaderJson.sig", jwkSet, "https://idp.example.com", "miru-client", null).shouldBeLeft()
+
+            val missingAlg =
+                signJwt(
+                    header = buildJsonObject { put("kid", "rsa-1") },
+                    payload = basePayload(),
+                    alg = "RS256",
+                    privateKey = rsaKeyPair.private,
+                )
+            verifier
+                .verify(missingAlg, jwkSet, "https://idp.example.com", "miru-client", "nonce-xyz")
+                .shouldBeLeft()
+                .message shouldContain "alg"
+        }
+
+        test("matches compatible keys when kid is omitted and skips malformed or non-sig JWKs") {
+            val noKidToken =
+                signJwt(
+                    header = buildJsonObject { put("alg", "RS256") },
+                    payload = basePayload(),
+                    alg = "RS256",
+                    privateKey = rsaKeyPair.private,
+                )
+            val mixedSet =
+                JwkSet(
+                    keys =
+                        listOf(
+                            rsaJwk.copy(use = "enc"),
+                            rsaJwk.copy(alg = "RS384"),
+                            JwkKey(kty = "RSA", use = null, alg = null, n = null, e = rsaJwk.e),
+                            JwkKey(kty = "RSA", use = null, alg = null, n = rsaJwk.n, e = null),
+                            JwkKey(kty = "RSA", use = null, alg = null, n = "", e = ""),
+                            rsaJwk.copy(use = null, alg = null),
+                        ),
+                )
+            verifier
+                .verify(noKidToken, mixedSet, "https://idp.example.com", "miru-client", "nonce-xyz")
+                .shouldBeRight()
+                .subject shouldBe "user-123"
+
+            verifier
+                .verify(noKidToken, JwkSet(keys = emptyList()), "https://idp.example.com", "miru-client", "nonce-xyz")
+                .shouldBeLeft()
+                .message shouldContain "No compatible"
+
+            // Malformed EC and OKP JWKs fail verification cleanly instead of throwing
+            val badEcKeys =
+                JwkSet(
+                    keys =
+                        listOf(
+                            JwkKey(kty = "EC", kid = "ec-bad", crv = null, x = ecJwk.x, y = ecJwk.y),
+                            JwkKey(kty = "EC", kid = "ec-bad", crv = "P-384", x = ecJwk.x, y = ecJwk.y),
+                            JwkKey(kty = "EC", kid = "ec-bad", crv = "P-256", x = null, y = ecJwk.y),
+                            JwkKey(kty = "EC", kid = "ec-bad", crv = "P-256", x = ecJwk.x, y = null),
+                            JwkKey(kty = "EC", kid = "ec-bad", crv = "P-256", x = "", y = ""),
+                        ),
+                )
+            val ecBadKidToken =
+                signJwt(
+                    header = buildJsonObject { put("alg", "ES256"); put("kid", "ec-bad") },
+                    payload = basePayload(),
+                    alg = "ES256",
+                    privateKey = ecKeyPair.private,
+                )
+            verifier.verify(ecBadKidToken, badEcKeys, "https://idp.example.com", "miru-client", "nonce-xyz").shouldBeLeft()
+
+            val badEdKeys =
+                JwkSet(
+                    keys =
+                        listOf(
+                            JwkKey(kty = "OKP", kid = "ed-bad", crv = "Ed448", x = edJwk.x),
+                            JwkKey(kty = "OKP", kid = "ed-bad", crv = "Ed25519", x = null),
+                            JwkKey(kty = "OKP", kid = "ed-bad", crv = "Ed25519", x = b64Url.encodeToString(byteArrayOf(1, 2, 3))),
+                        ),
+                )
+            val edBadKidToken =
+                signJwt(
+                    header = buildJsonObject { put("alg", "EdDSA"); put("kid", "ed-bad") },
+                    payload = basePayload(),
+                    alg = "EdDSA",
+                    privateKey = edKeyPair.private,
+                )
+            verifier.verify(edBadKidToken, badEdKeys, "https://idp.example.com", "miru-client", "nonce-xyz").shouldBeLeft()
+        }
+
+        test("validates missing/invalid claims, azp, nbf, future iat, optional nonce, and nested dot-path groups") {
+            fun signRsa(payload: JsonObject) =
+                signJwt(
+                    header = buildJsonObject { put("alg", "RS256"); put("kid", "rsa-1") },
+                    payload = payload,
+                    alg = "RS256",
+                    privateKey = rsaKeyPair.private,
+                )
+
+            // Missing iss, sub, aud, exp, iat, nonce
+            verifier
+                .verify(
+                    signRsa(buildJsonObject { put("sub", "u") }),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(buildJsonObject { put("iss", "https://idp.example.com"); put("sub", "   ") }),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(buildJsonObject { put("iss", "https://idp.example.com"); put("sub", "u"); put("aud", "   ") }),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(
+                        buildJsonObject {
+                            put("iss", "https://idp.example.com")
+                            put("sub", "u")
+                            put("aud", buildJsonArray { add(JsonPrimitive(123)) })
+                        },
+                    ),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(
+                        buildJsonObject {
+                            put("iss", "https://idp.example.com")
+                            put("sub", "u")
+                            put("aud", "miru-client")
+                            put("azp", "wrong-azp")
+                            put("exp", nowSec + 300L)
+                            put("iat", nowSec)
+                        },
+                    ),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(
+                        buildJsonObject {
+                            put("iss", "https://idp.example.com")
+                            put("sub", "u")
+                            put("aud", "miru-client")
+                            put("iat", nowSec)
+                        },
+                    ),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(
+                        buildJsonObject {
+                            put("iss", "https://idp.example.com")
+                            put("sub", "u")
+                            put("aud", "miru-client")
+                            put("exp", nowSec + 300L)
+                        },
+                    ),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    null,
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(basePayload(iat = nowSec + 600L)),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    "nonce-xyz",
+                ).shouldBeLeft()
+            verifier
+                .verify(
+                    signRsa(
+                        buildJsonObject {
+                            put("iss", "https://idp.example.com")
+                            put("sub", "u")
+                            put("aud", "miru-client")
+                            put("exp", nowSec + 300L)
+                            put("iat", nowSec)
+                        },
+                    ),
+                    jwkSet,
+                    "https://idp.example.com",
+                    "miru-client",
+                    "expected-nonce",
+                ).shouldBeLeft()
+
+            // Valid nested dot-path groups, past nbf, name, email_verified, and optional nonce=null
+            val nestedPayload =
+                buildJsonObject {
+                    put("iss", "https://idp.example.com")
+                    put("sub", "u-nested")
+                    put("aud", "miru-client")
+                    put("azp", "miru-client")
+                    put("exp", nowSec + 300L)
+                    put("iat", nowSec - 10L)
+                    put("nbf", nowSec - 5L)
+                    put("name", "  Jane Doe  ")
+                    put("preferred_username", "  ")
+                    put("email", "  ")
+                    put("email_verified", true)
+                    put(
+                        "realm_access",
+                        buildJsonObject {
+                            put(
+                                "roles",
+                                buildJsonArray {
+                                    add(JsonPrimitive("  admin  "))
+                                    add(JsonPrimitive("   "))
+                                    add(JsonPrimitive(42))
+                                },
+                            )
+                        },
+                    )
+                }
+            val nestedClaims =
+                verifier
+                    .verify(
+                        idToken = signRsa(nestedPayload),
+                        jwkSet = jwkSet,
+                        expectedIssuer = "https://idp.example.com",
+                        expectedClientId = "miru-client",
+                        expectedNonce = null,
+                        groupsClaim = "realm_access.roles",
+                    ).shouldBeRight()
+            nestedClaims.name shouldBe "Jane Doe"
+            nestedClaims.preferredUsername shouldBe null
+            nestedClaims.email shouldBe null
+            nestedClaims.emailVerified shouldBe true
+            nestedClaims.groups shouldBe setOf("admin")
+
+            // Missing nested path or non-object intermediate returns empty groups
+            val missingNested =
+                verifier
+                    .verify(
+                        idToken = signRsa(nestedPayload),
+                        jwkSet = jwkSet,
+                        expectedIssuer = "https://idp.example.com",
+                        expectedClientId = "miru-client",
+                        expectedNonce = null,
+                        groupsClaim = "realm_access.missing.path",
+                    ).shouldBeRight()
+            missingNested.groups shouldBe emptySet()
+
+            // Blank string groups claim returns empty set
+            val blankGroupsPayload =
+                buildJsonObject {
+                    put("iss", "https://idp.example.com")
+                    put("sub", "u-blank-groups")
+                    put("aud", "miru-client")
+                    put("exp", nowSec + 300L)
+                    put("iat", nowSec)
+                    put("groups", "   ")
+                }
+            verifier
+                .verify(signRsa(blankGroupsPayload), jwkSet, "https://idp.example.com", "miru-client", null)
+                .shouldBeRight()
+                .groups shouldBe emptySet()
+        }
     })

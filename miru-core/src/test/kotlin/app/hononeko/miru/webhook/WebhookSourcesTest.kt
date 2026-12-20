@@ -785,4 +785,46 @@ class WebhookSourcesTest :
                 source.stop()
             }
         }
+
+        test("isVideoTranscoding covers audio-only vs null videoDecision and bandwidth drop clears elevated watermark") {
+            val stoppedSession = testActiveSession(state = "stopped", streamDecision = "transcode")
+            isVideoTranscoding(stoppedSession) shouldBe false
+
+            val audioOnlyTranscode =
+                testActiveSession(
+                    streamDecision = "transcode",
+                    videoDecision = null,
+                ).let { it.copy(streamTech = it.streamTech.copy(audioDecision = "transcode")) }
+            isVideoTranscoding(audioOnlyTranscode) shouldBe false
+
+            val inferredVideoTranscode =
+                testActiveSession(
+                    streamDecision = "transcode",
+                    videoDecision = null,
+                ).let { it.copy(streamTech = it.streamTech.copy(audioDecision = "copy")) }
+            isVideoTranscoding(inferredVideoTranscode) shouldBe true
+
+            // Bandwidth drop below threshold clears elevated watermark so a subsequent spike fires again
+            val bwTarget =
+                testWebhookTarget(
+                    events = listOf(WebhookEventType.BANDWIDTH_THRESHOLD),
+                    bandwidthThresholdMbps = 10,
+                    bandwidthWanOnly = false,
+                    cooldownSeconds = 0,
+                )
+            val harness = SynchronousSessionRailHarness(listOf(bwTarget))
+            val highBw = testActiveSession(sessionKey = "bw-1").let { it.copy(streamTech = it.streamTech.copy(bandwidthKbps = 15_000)) }
+            val lowBw = testActiveSession(sessionKey = "bw-1").let { it.copy(streamTech = it.streamTech.copy(bandwidthKbps = 2_000)) }
+            harness.handle(SessionEvent.SessionStarted("srv-1", highBw.key, 1_000L, highBw), listOf(highBw)) shouldHaveSize 1
+            // Drop below threshold clears elevated server state
+            harness
+                .handle(SessionEvent.SessionUpdated("srv-1", lowBw.key, 2_000L, lowBw, "playing", "direct_play", false), listOf(lowBw))
+                .shouldBeEmpty()
+            // Spike again triggers anew
+            harness
+                .handle(
+                    SessionEvent.SessionUpdated("srv-1", highBw.key, 3_000L, highBw, "playing", "direct_play", false),
+                    listOf(highBw),
+                ) shouldHaveSize 1
+        }
     })

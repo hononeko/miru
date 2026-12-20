@@ -304,6 +304,126 @@ class JdkHttpS3BackupClientTest :
             val listErr = client.listBackups(ipVirtualHostTarget).shouldBeLeft()
             listErr.message shouldContain "Path-style access is required"
         }
+
+        test("maps S3 XML error codes, non-2xx upload/download/delete failures, and malformed ListObjects entries") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/err-skew") { ex ->
+                if (ex.requestMethod == "HEAD") {
+                    ex.sendResponseHeaders(200, -1)
+                    ex.close()
+                } else {
+                    sendResponse(
+                        ex,
+                        403,
+                        "<Error><Code>RequestTimeTooSkewed</Code><Message>Clock skew</Message></Error>",
+                        "application/xml",
+                    )
+                }
+            }
+            server.createContext("/err-sig") { ex ->
+                if (ex.requestMethod == "HEAD") {
+                    ex.sendResponseHeaders(200, -1)
+                    ex.close()
+                } else {
+                    sendResponse(
+                        ex,
+                        403,
+                        "<Error><Code>SignatureDoesNotMatch</Code><Message>Bad sig</Message></Error>",
+                        "application/xml",
+                    )
+                }
+            }
+            server.createContext("/err-nobucket") { ex ->
+                if (ex.requestMethod == "HEAD") {
+                    ex.sendResponseHeaders(200, -1)
+                    ex.close()
+                } else {
+                    sendResponse(
+                        ex,
+                        404,
+                        "<Error><Code>NoSuchBucket</Code><Message>Missing</Message></Error>",
+                        "application/xml",
+                    )
+                }
+            }
+            server.createContext("/err-500") { ex ->
+                sendResponse(ex, 500, "plain-text-error")
+            }
+            server.createContext("/edge-list") { ex ->
+                val xml =
+                    """
+                    <ListBucketResult>
+                      <IsTruncated>false</IsTruncated>
+                      <Contents>
+                        <Key>other-prefix/miru-backup-20261214T030000Z-manual-11111111.db.gz</Key>
+                        <Size>10</Size>
+                      </Contents>
+                      <Contents>
+                        <Key>miru/nested/miru-backup-20261214T030000Z-manual-22222222.db.gz</Key>
+                        <Size>10</Size>
+                      </Contents>
+                      <Contents>
+                        <Key>miru/miru-backup-20261214T030000Z-manual-33333333.db.gz</Key>
+                        <Size>not-a-number</Size>
+                        <LastModified>invalid-iso</LastModified>
+                      </Contents>
+                    </ListBucketResult>
+                    """.trimIndent()
+                sendResponse(ex, 200, xml, "application/xml")
+            }
+            server.start()
+            val dir = Files.createTempDirectory("miru-s3-errs-")
+            try {
+                val baseTarget =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:${server.address.port}",
+                        region = "us-east-1",
+                        bucket = "err-skew",
+                        prefix = "miru/",
+                        accessKeyId = "AKIA1234",
+                        secretAccessKey = "secret-key",
+                        forcePathStyle = true,
+                    )
+                val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+
+                val skew = client.testConnection(baseTarget.copy(bucket = "err-skew")).shouldBeRight()
+                skew.ok shouldBe false
+                skew.hint.orEmpty() shouldContain "clock"
+
+                val sig = client.testConnection(baseTarget.copy(bucket = "err-sig")).shouldBeRight()
+                sig.ok shouldBe false
+                sig.hint.orEmpty() shouldContain "Access denied"
+
+                val missing = client.testConnection(baseTarget.copy(bucket = "err-nobucket")).shouldBeRight()
+                missing.ok shouldBe false
+                missing.hint.orEmpty() shouldContain "not found"
+
+                val boom = client.testConnection(baseTarget.copy(bucket = "err-500")).shouldBeRight()
+                boom.ok shouldBe false
+                boom.message shouldContain "500"
+
+                client.openDownloadStream(baseTarget.copy(bucket = "err-nobucket"), "miru/missing.db.gz").shouldBeLeft()
+                client.deleteBackup(baseTarget.copy(bucket = "err-500"), "miru/a.db.gz.enc").shouldBeLeft()
+                client.deleteBackup(baseTarget.copy(bucket = "err-500"), "miru/other.bin").shouldBeLeft()
+
+                val file = dir.resolve("a.db.gz")
+                Files.write(file, "abc".toByteArray())
+                client.uploadFile(baseTarget.copy(bucket = "err-500"), "miru/a.db.gz", file, "application/gzip", "").shouldBeLeft()
+                client
+                    .uploadBytes(baseTarget.copy(bucket = "err-500"), "miru/a.meta.json", "{}".toByteArray(), "application/json")
+                    .shouldBeLeft()
+
+                val listed = client.listBackups(baseTarget.copy(bucket = "edge-list")).shouldBeRight()
+                listed.map { it.filename } shouldContainExactly listOf("miru-backup-20261214T030000Z-manual-33333333.db.gz")
+                listed[0].sizeBytes shouldBe 0L
+                listed[0].lastModifiedMs shouldBe 0L
+            } finally {
+                server.stop(0)
+                dir.toFile().deleteRecursively()
+            }
+        }
     })
 
 private fun sendResponse(

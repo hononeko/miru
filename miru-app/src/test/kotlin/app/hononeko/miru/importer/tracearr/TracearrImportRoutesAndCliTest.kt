@@ -296,6 +296,72 @@ class TracearrImportRoutesAndCliTest :
                     dataSourceFactory = factory,
                 ) shouldBe 0
                 importOut.toString() shouldContain "Tracearr IMPORT complete"
+
+                // --help, --token, default env token, --since epoch/invalid, --map= inline & placeholder, and arg error paths
+                val cliHelp = ByteArrayOutputStream()
+                TracearrCli.run(
+                    listOf("--help"),
+                    out = PrintStream(cliHelp),
+                    env = env,
+                    hocon = null,
+                    dataSourceFactory = factory,
+                ) shouldBe 0
+                cliHelp.toString() shouldContain "--url"
+
+                val tokenRunOut = ByteArrayOutputStream()
+                TracearrCli.run(
+                    args =
+                        listOf(
+                            "--url",
+                            "http://tracearr:3000",
+                            "--token",
+                            "direct-token",
+                            "--since",
+                            "1700000000000",
+                            "--map=tsrv-1=placeholder",
+                            "--dry-run",
+                        ),
+                    out = PrintStream(tokenRunOut),
+                    env = emptyMap(),
+                    hocon = null,
+                    dataSourceFactory = factory,
+                ) shouldBe 0
+                tokenRunOut.toString() shouldContain "(placeholder)"
+
+                val defaultEnvOut = ByteArrayOutputStream()
+                TracearrCli.run(
+                    args = listOf("--url=http://tracearr:3000", "--list-servers"),
+                    out = PrintStream(defaultEnvOut),
+                    env = mapOf("TRACEARR_API_TOKEN" to "env-default-token"),
+                    hocon = null,
+                    dataSourceFactory = factory,
+                ) shouldBe 0
+                defaultEnvOut.toString() shouldContain "tsrv-1"
+
+                val errOut = ByteArrayOutputStream()
+                val failRuns =
+                    listOf(
+                        emptyList<String>() to env,
+                        listOf("--url") to env,
+                        listOf("--url=") to env,
+                        listOf("--url", "http://tracearr:3000", "--token-env", "MISSING_ENV") to emptyMap(),
+                        listOf("--url", "http://tracearr:3000") to emptyMap(),
+                        listOf("--url", "http://tracearr:3000", "--token=t", "--since=not-a-date") to emptyMap(),
+                        listOf("--url", "http://tracearr:3000", "--token=t", "--map", "badmapping") to emptyMap(),
+                        listOf("--url", "http://tracearr:3000", "--token=t", "--map", "=target") to emptyMap(),
+                        listOf("--url", "http://tracearr:3000", "--token=t", "--unknown-flag") to emptyMap(),
+                        // Neither --map nor --auto-map provided
+                        listOf("--url", "http://tracearr:3000", "--token=t") to emptyMap(),
+                    )
+                for ((args, runEnv) in failRuns) {
+                    TracearrCli.run(
+                        args,
+                        err = PrintStream(errOut),
+                        env = runEnv,
+                        hocon = null,
+                        dataSourceFactory = factory,
+                    ) shouldBe 1
+                }
             } finally {
                 dir.toFile().deleteRecursively()
             }

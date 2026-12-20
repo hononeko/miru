@@ -13,6 +13,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 
@@ -839,5 +840,129 @@ class PlexMapperTest :
             lanSession.player.location shouldBe StreamLocation.LAN
             lanSession.player.isLocal shouldBe true
             lanSession.player.address shouldBe ulaLanIpv6
+        }
+
+        test("handles sparse/blank server identity, libraries, item/details fallbacks, and technical stream fallbacks") {
+            val sparseIdentity =
+                PlexMapper.mapServerIdentity(
+                    PlexServerInfoContainer(
+                        machineIdentifier = " ",
+                        friendlyName = " ",
+                        version = "",
+                        platform = " ",
+                    ),
+                )
+            sparseIdentity.machineIdentifier shouldBe "unknown"
+            sparseIdentity.friendlyName shouldBe "Plex Media Server"
+            sparseIdentity.version shouldBe "unknown"
+            sparseIdentity.platform.shouldBeNull()
+
+            val idFallbackName =
+                PlexMapper.mapServerIdentity(
+                    PlexServerInfoContainer(machineIdentifier = "mach-1", friendlyName = " "),
+                )
+            idFallbackName.friendlyName shouldBe "mach-1"
+
+            val sections =
+                PlexMapper.mapLibrarySections(
+                    PlexLibrarySectionsContainer(
+                        directory =
+                            listOf(
+                                PlexDirectoryDto(key = " ", title = "Skip", type = "movie"),
+                                PlexDirectoryDto(key = "7", title = " ", type = "movie"),
+                            ),
+                    ),
+                )
+            sections.single().title shouldBe "Library 7"
+
+            // Sparse episode + season + technical specs fallbacks (stream height/codec/profile/channels/bitrate/subtitle)
+            val sparsePart =
+                PlexPartDto(
+                    duration = 2_400_000L,
+                    container = "mkv",
+                    stream =
+                        listOf(
+                            PlexStreamDto(streamType = 1, codec = "hevc", profile = "main 10", height = 1080, bitrate = 6_000),
+                            PlexStreamDto(streamType = 2, codec = "aac", channels = 6, bitrate = 384),
+                            PlexStreamDto(
+                                streamType = 3,
+                                language = " ",
+                                languageTag = " ",
+                                languageCode = " ",
+                                displayTitle = "English (SRT)",
+                            ),
+                            PlexStreamDto(streamType = 3, language = " ", languageTag = "fr", languageCode = "fre"),
+                            PlexStreamDto(streamType = 3, language = " ", languageTag = " ", languageCode = "jpn"),
+                        ),
+                )
+            val sparseMedia =
+                PlexMediaDto(
+                    id = " ",
+                    videoResolution = " ",
+                    videoCodec = " ",
+                    videoProfile = " ",
+                    audioCodec = " ",
+                    container = " ",
+                    part = listOf(sparsePart),
+                )
+            val sparseEpisode =
+                PlexMetadataDto().apply {
+                    ratingKey = "ep-99"
+                    type = "episode"
+                    title = " "
+                    parentTitle = " "
+                    parentRatingKey = " "
+                    parentIndex = 2
+                    grandparentTitle = "Fallback Series"
+                    grandparentRatingKey = " "
+                    index = 5
+                    originallyAvailableAt = " "
+                    contentRating = " "
+                    studio = " "
+                    summary = " "
+                    thumb = " "
+                    art = " "
+                    librarySectionID = " "
+                    librarySectionTitle = " "
+                    media = listOf(sparseMedia)
+                }
+            val libItem = PlexMapper.mapLibraryItem("sec-1", sparseEpisode)
+            libItem.title shouldBe "Unknown"
+            libItem.sectionKey shouldBe "sec-1"
+            libItem.durationMs shouldBe 2_400_000L
+            libItem.videoCodec shouldBe "hevc"
+            libItem.audioCodec shouldBe "aac"
+            libItem.studio.shouldBeNull()
+
+            val details = PlexMapper.mapMediaItemDetails(sparseEpisode)
+            details.title shouldBe "Unknown"
+            details.durationMs shouldBe 2_400_000L
+            details.series.shouldNotBeNull().title shouldBe "Fallback Series"
+            details.season.shouldNotBeNull().title shouldBe "Season 2"
+            val tech = details.technical.shouldNotBeNull()
+            tech.videoResolution shouldBe "1080p"
+            tech.videoCodec shouldBe "hevc"
+            tech.videoProfile shouldBe "main 10"
+            tech.audioCodec shouldBe "aac"
+            tech.audioChannels shouldBe 6
+            tech.container shouldBe "mkv"
+            tech.bitrateKbps shouldBe 6_000
+            tech.subtitleLanguages shouldBe listOf("English (SRT)", "fr", "jpn")
+
+            // Season item without parentSeries falls back to parentTitle/parentRatingKey
+            val sparseSeason =
+                PlexMetadataDto().apply {
+                    ratingKey = "sea-1"
+                    type = "season"
+                    title = " "
+                    index = 1
+                    parentTitle = "Parent Show"
+                    parentRatingKey = "show-1"
+                    parentThumb = "/thumb/show-1"
+                    summary = " "
+                }
+            val seasonDetails = PlexMapper.mapMediaItemDetails(sparseSeason)
+            seasonDetails.series.shouldNotBeNull().hasThumb shouldBe true
+            seasonDetails.season.shouldNotBeNull().title shouldBe "Season 1"
         }
     })

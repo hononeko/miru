@@ -204,6 +204,42 @@ class DiskAndTieredArtworkCacheTest :
                 // Direct decodeEnvelope malformed inputs
                 DiskArtworkCache.decodeEnvelope(byteArrayOf(1, 2, 3)).shouldBeNull()
                 DiskArtworkCache.decodeEnvelope(ByteArray(40) { 0 }).shouldBeNull()
+                // Valid magic + version + expiresAt + zero ctLen -> null
+                val zeroCt =
+                    java.nio.ByteBuffer
+                        .allocate(24)
+                        .put("MRAC".toByteArray(Charsets.US_ASCII))
+                        .put(1.toByte())
+                        .putLong(Long.MAX_VALUE)
+                        .putShort(0)
+                        .array()
+                DiskArtworkCache.decodeEnvelope(zeroCt).shouldBeNull()
+                // Valid ctLen=10 + truncated buffer -> null
+                val truncCt =
+                    java.nio.ByteBuffer
+                        .allocate(18)
+                        .put("MRAC".toByteArray(Charsets.US_ASCII))
+                        .put(1.toByte())
+                        .putLong(Long.MAX_VALUE)
+                        .putShort(10)
+                        .put("img".toByteArray())
+                        .array()
+                DiskArtworkCache.decodeEnvelope(truncCt).shouldBeNull()
+                // Valid ctLen=9 ("image/png") + etagLen=20 truncated -> null
+                val truncEtag =
+                    java.nio.ByteBuffer
+                        .allocate(30)
+                        .put("MRAC".toByteArray(Charsets.US_ASCII))
+                        .put(1.toByte())
+                        .putLong(Long.MAX_VALUE)
+                        .putShort(9)
+                        .put("image/png".toByteArray())
+                        .putShort(20)
+                        .array()
+                DiskArtworkCache.decodeEnvelope(truncEtag).shouldBeNull()
+
+                // Zero maxBytes returns null (disk cache disabled)
+                DiskArtworkCache.open(rootDir = tempDir.resolve("zero"), maxBytes = 0L).shouldBeNull()
             } finally {
                 tempDir.toFile().deleteRecursively()
             }

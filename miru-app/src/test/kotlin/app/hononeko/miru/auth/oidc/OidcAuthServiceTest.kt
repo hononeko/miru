@@ -35,7 +35,10 @@ import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -43,6 +46,8 @@ import io.ktor.http.Url
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import io.mockk.slot
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -690,5 +695,167 @@ class OidcAuthServiceTest :
                     wiredClient?.close()
                 }
             }
+        }
+
+        test("handles callback error/missing params, logout URL edge cases, UserInfo claim enrichment, and username collisions") {
+            val oidcConfig =
+                OidcConfig(
+                    enabled = true,
+                    issuerUrl = "https://idp.miru.test/o/miru",
+                    clientId = "miru-app",
+                    clientSecret = "super-secret-oidc-client-secret-value",
+                    redirectUri = "http://localhost/api/v1/auth/oidc/callback",
+                    postLogoutRedirectUri = "http://localhost/login",
+                    adminGroups = setOf("miru-admins"),
+                    userGroups = setOf("miru-users"),
+                )
+            val authConfig =
+                AuthConfig(
+                    mode = AuthMode.OIDC,
+                    sessionSecret = TEST_SESSION_SECRET,
+                    allowLocalLogin = false,
+                    oidc = oidcConfig,
+                )
+
+            val oidcClient = mockk<OidcClient>()
+            val authService = mockk<AuthService>(relaxed = true)
+            val accountRepo = mockk<AuthAccountRepository>()
+            val emailLinker = mockk<EmailMediaUserLinker>(relaxed = true)
+
+            val disabledService =
+                OidcAuthService(
+                    oidcClient = oidcClient,
+                    authService = authService,
+                    accountRepository = accountRepo,
+                    emailLinker = emailLinker,
+                    authConfig = authConfig.copy(oidc = oidcConfig.copy(enabled = false)),
+                )
+            disabledService.hasEndSessionEndpoint() shouldBe false
+            disabledService.buildEndSessionUrl(idTokenHint = "tok").shouldBeNull()
+
+            // Discovery with end_session_endpoint missing vs present
+            coEvery { oidcClient.getDiscovery() } returns
+                OidcDiscoveryDocument(
+                    issuer = "https://idp.miru.test/o/miru",
+                    authorizationEndpoint = "https://idp.miru.test/o/miru/authorize",
+                    tokenEndpoint = "https://idp.miru.test/o/miru/token",
+                    jwksUri = "https://idp.miru.test/o/miru/jwks",
+                    endSessionEndpoint = "   ",
+                ).right()
+            val service =
+                OidcAuthService(
+                    oidcClient = oidcClient,
+                    authService = authService,
+                    accountRepository = accountRepo,
+                    emailLinker = emailLinker,
+                    authConfig = authConfig,
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                )
+            service.hasEndSessionEndpoint() shouldBe false
+            service.buildEndSessionUrl(null).shouldBeNull()
+
+            coEvery { oidcClient.getDiscovery() } returns
+                OidcDiscoveryDocument(
+                    issuer = "https://idp.miru.test/o/miru",
+                    authorizationEndpoint = "https://idp.miru.test/o/miru/authorize",
+                    tokenEndpoint = "https://idp.miru.test/o/miru/token",
+                    jwksUri = "https://idp.miru.test/o/miru/jwks",
+                    endSessionEndpoint = "https://idp.miru.test/o/miru/logout",
+                ).right()
+            service.hasEndSessionEndpoint() shouldBe true
+            val logoutUrlWithHint = service.buildEndSessionUrl(idTokenHint = "id-tok-1").shouldNotBeNull()
+            logoutUrlWithHint shouldContain "post_logout_redirect_uri="
+            logoutUrlWithHint shouldContain "id_token_hint=id-tok-1"
+
+            val logoutUrlNoHint = service.buildEndSessionUrl(idTokenHint = "   ").shouldNotBeNull()
+            logoutUrlNoHint shouldNotContain "id_token_hint"
+
+            // Callback error params & missing parameters
+            service
+                .handleCallback(null, null, null, errorParam = "access_denied", errorDescription = "User cancelled")
+                .shouldBeLeft()
+                .message shouldContain "User cancelled"
+            service
+                .handleCallback(null, null, null, errorParam = "access_denied", errorDescription = "   ")
+                .shouldBeLeft()
+                .message shouldContain "access_denied"
+            service.handleCallback(code = "c", state = "   ", txCookie = "tx", errorParam = null, errorDescription = null).shouldBeLeft()
+            service.handleCallback(code = "   ", state = "s", txCookie = "tx", errorParam = null, errorDescription = null).shouldBeLeft()
+            service.handleCallback(code = "c", state = "s", txCookie = "   ", errorParam = null, errorDescription = null).shouldBeLeft()
+
+            // Missing id_token from token endpoint
+            val startNoIdToken = service.startAuthorization().shouldBeRight()
+            coEvery { oidcClient.exchangeCode("code-no-id", any()) } returns
+                OidcTokenResponse(accessToken = "at-1", idToken = "  ").right()
+            service
+                .handleCallback("code-no-id", startNoIdToken.state, startNoIdToken.txCookieValue, null, null)
+                .shouldBeLeft()
+                .message shouldContain "id_token"
+
+            // UserInfo enrichment fills missing preferred_username, name, email + resolves colliding username
+            val startEnrich = service.startAuthorization().shouldBeRight()
+            coEvery { oidcClient.exchangeCode("code-enrich", any()) } returns
+                OidcTokenResponse(accessToken = "at-enrich", idToken = "idt-enrich").right()
+            coEvery { oidcClient.verifyIdToken("idt-enrich", any()) } returns
+                OidcIdTokenClaims(
+                    subject = "sub-new",
+                    issuer = "https://idp.miru.test/o/miru",
+                    audiences = listOf("miru-app"),
+                    preferredUsername = null,
+                    name = null,
+                    email = null,
+                    emailVerified = null,
+                    groups = setOf("miru-users"),
+                    expiresAtEpochSec = 2_000_000L,
+                ).right()
+            coEvery { oidcClient.fetchUserInfo("at-enrich") } returns
+                buildJsonObject {
+                    put("sub", "sub-new")
+                    put("preferred_username", "  bob  ")
+                    put("name", "  Bob Smith  ")
+                    put("email", "bob@example.com")
+                    put("email_verified", true)
+                }.right()
+
+            val existingBob =
+                AuthAccountRecord(
+                    id = "acc-other-bob",
+                    username = "bob",
+                    usernameNormalized = "bob",
+                    email = "other@example.com",
+                    passwordHash = "",
+                    role = MiruRole.USER.name,
+                    authProvider = "LOCAL",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            coEvery { accountRepo.findByProviderAndSubject(OidcAuthService.PROVIDER_OIDC, "sub-new") } returns null.right()
+            coEvery { accountRepo.findByNormalizedUsername("bob") } returns existingBob.right()
+            coEvery { accountRepo.findByNormalizedUsername("bob-2") } returns null.right()
+            coEvery { accountRepo.countAdmins() } returns 1L.right()
+            coEvery { accountRepo.insert(any()) } answers { firstArg<AuthAccountRecord>().right() }
+            coEvery { accountRepo.findLinkedMediaUserIds(any()) } returns emptySet<String>().right()
+            coEvery { emailLinker.relink(any()) } returns emptySet<String>().right()
+            coEvery { authService.issueSessionForAccount(any(), any()) } answers {
+                val acc = firstArg<AuthAccountRecord>()
+                LoginResult(
+                    principal =
+                        MiruPrincipal(
+                            accountId = acc.id,
+                            username = acc.username,
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = emptySet(),
+                            authSource = AuthSource.SESSION_COOKIE,
+                        ),
+                    signedToken = "tok.sig",
+                    expiresAtMs = 2_000_000_000L,
+                ).right()
+            }
+
+            val enrichedLogin =
+                service
+                    .handleCallback("code-enrich", startEnrich.state, startEnrich.txCookieValue, null, null)
+                    .shouldBeRight()
+            enrichedLogin.loginResult.principal.username shouldBe "bob-2"
         }
     })

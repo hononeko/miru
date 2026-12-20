@@ -973,4 +973,109 @@ class DatabaseBackupServiceTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("DatabaseBackupService validates policy bounds, notes, locations, corrupt archives, and S3-only delete/download paths") {
+            val dir = Files.createTempDirectory("miru-backup-edges-")
+            try {
+                val nowMs = 1_765_800_000_000L
+                val s3Repo = InMemoryBackupS3ConfigRepo()
+                val s3Client = FakeS3BackupClient(clock = { nowMs })
+                val settingsRepo = InMemoryBackupSettingsRepo()
+                val service =
+                    DatabaseBackupService(
+                        snapshotPort = FakeSnapshotPort(),
+                        backupDir = dir,
+                        backupConfig =
+                            BackupConfig(
+                                retentionCount = 5,
+                                retentionDays = 30,
+                                s3 = BackupS3Config(encryptionKey = "0123456789abcdef0123456789abcdef01234567"),
+                            ),
+                        settingsRepository = settingsRepo,
+                        s3ConfigRepository = s3Repo,
+                        s3Client = s3Client,
+                        encryptionKey = "0123456789abcdef0123456789abcdef01234567",
+                        clock = { nowMs },
+                        usableSpaceProvider = { 500L * 1024L * 1024L },
+                    )
+
+                // Control char in note -> ValidationError
+                service
+                    .createBackup(BackupTrigger.MANUAL, note = "bad\u0007note")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Policy validation: invalid cron, out-of-range retention count and days
+                service
+                    .updatePolicy(BackupPolicyUpdate(cronExpression = "not-valid-cron"))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                service
+                    .updatePolicy(BackupPolicyUpdate(updateRetentionCount = true, retentionCount = -1))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                service
+                    .updatePolicy(BackupPolicyUpdate(updateRetentionDays = true, retentionDays = 99999))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Enable UI-managed S3 and create a mirrored backup
+                service
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.us-east-1.amazonaws.com",
+                            region = "us-east-1",
+                            bucket = "miru-backups",
+                            accessKeyId = "AKIA1234567890",
+                            secretAccessKey = "secret-value",
+                            storageMode = BackupS3StorageMode.MIRROR,
+                            clientEncryption = false,
+                        ),
+                    ).shouldBeRight()
+                val both = service.createBackup(BackupTrigger.MANUAL, note = "mirrored").shouldBeRight()
+                both.location shouldBe BackupLocation.BOTH
+
+                // Delete S3 scope while local copy exists -> clears sidecar S3 metadata, keeps local
+                service.deleteBackup(both.id, BackupDeleteScope.S3).shouldBeRight()
+                Files.exists(dir.resolve(both.filename)) shouldBe true
+                // Deleting S3 again when no longer in S3 -> NotFound
+                service.deleteBackup(both.id, BackupDeleteScope.S3).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                // prepareDownload with explicit location="local" succeeds; invalid location fails
+                val localHandle = service.prepareDownload(both.id, location = "local").shouldBeRight()
+                localHandle.shouldBeInstanceOf<BackupDownloadHandle.LocalFile>()
+                service
+                    .prepareDownload(both.id, location = "invalid")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Corrupt archive fails verification cleanly
+                Files.write(dir.resolve(both.filename), "not-a-gzip-stream".toByteArray())
+                service.verifyBackup(both.id).shouldBeLeft()
+
+                // No-S3-client service fails S3 test/upload and S3 download gracefully
+                val noS3Service =
+                    DatabaseBackupService(
+                        snapshotPort = FakeSnapshotPort(),
+                        backupDir = dir,
+                        backupConfig = BackupConfig(),
+                        s3Client = null,
+                        usableSpaceProvider = { 500L * 1024L * 1024L },
+                    )
+                noS3Service.testS3Connection(BackupS3TestRequest()).shouldBeLeft()
+                noS3Service.uploadBackupToS3(both.id).shouldBeLeft()
+                noS3Service.prepareDownload(both.id, location = "s3").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                // Insufficient disk space check exercises GiB formatting when > 1 GiB
+                val tinyDiskService =
+                    DatabaseBackupService(
+                        snapshotPort = FakeSnapshotPort(databaseBytes = 2L * 1024L * 1024L * 1024L),
+                        backupDir = dir,
+                        usableSpaceProvider = { 10L * 1024L * 1024L },
+                    )
+                tinyDiskService.createBackup(BackupTrigger.MANUAL).shouldBeLeft().shouldBeInstanceOf<MiruError.ServiceUnavailable>()
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

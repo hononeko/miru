@@ -749,5 +749,133 @@ class JellyfinMapperTest :
             linkLocalMapped.player.address shouldBe linkLocalIpv6
             linkLocalMapped.player.location shouldBe StreamLocation.LAN
             linkLocalMapped.player.isLocal shouldBe true
+
+            // 192.168.x.x LAN and 172.16.x.x vs 172.32.x.x WAN
+            val lan192 =
+                JellyfinMapper.mapSession(
+                    session = JellyfinSessionDto(id = "s-192", remoteEndPoint = "192.168.10.20"),
+                    item = movie,
+                )
+            lan192.player.location shouldBe StreamLocation.LAN
+            lan192.player.isLocal shouldBe true
+
+            val wan192 =
+                JellyfinMapper.mapSession(
+                    session = JellyfinSessionDto(id = "s-192-wan", remoteEndPoint = "192.169.10.20"),
+                    item = movie,
+                )
+            wan192.player.location shouldBe StreamLocation.WAN
+        }
+
+        test("handles sparse/blank server identity, users, libraries, music/album/season fallbacks, and fallback series/season details") {
+            val sparseId =
+                JellyfinMapper.mapServerIdentity(
+                    JellyfinSystemInfoDto(id = " ", serverName = " ", version = "", operatingSystem = " "),
+                )
+            sparseId.machineIdentifier shouldBe "unknown"
+            sparseId.friendlyName shouldBe "Jellyfin Media Server"
+            sparseId.version shouldBe "unknown"
+            sparseId.platform.shouldBeNull()
+
+            // Blank IDs skipped; blank name falls back to id
+            val users = JellyfinMapper.mapUsers(listOf(JellyfinUserDto(id = " "), JellyfinUserDto(id = "u1", name = " ")))
+            users.single().externalId shouldBe "u1"
+            users.single().username shouldBe "u1"
+
+            val access = JellyfinMapper.mapUserLibraryAccess(listOf(JellyfinUserDto(id = " "), JellyfinUserDto(id = "u2")))
+            access.single().externalUserId shouldBe "u2"
+
+            val libs =
+                JellyfinMapper.mapLibrarySections(
+                    listOf(
+                        JellyfinVirtualFolderDto(itemId = " ", name = "Skip"),
+                        JellyfinVirtualFolderDto(itemId = "sec-9", name = " ", collectionType = "unknown_type"),
+                    ),
+                )
+            libs.single().title shouldBe "Library sec-9"
+
+            // Album + Track artist fallbacks (blank albumArtist -> artists list & artistItems)
+            val albumItem =
+                JellyfinBaseItemDto(
+                    id = "alb-1",
+                    name = " ",
+                    type = "MusicAlbum",
+                    albumArtist = " ",
+                    artists = listOf("  Fallback Artist  "),
+                    artistItems =
+                        listOf(
+                            JellyfinNameIdPairDto(id = " ", name = "skip"),
+                            JellyfinNameIdPairDto(id = "art-99", name = "Fallback Artist"),
+                        ),
+                    mediaStreams = listOf(JellyfinMediaStreamDto(type = "Audio", codec = " ")),
+                )
+            val mappedAlbum = JellyfinMapper.mapLibraryItem("sec-music", albumItem)
+            mappedAlbum.title shouldBe "Unknown"
+            mappedAlbum.parentTitle shouldBe "Fallback Artist"
+            mappedAlbum.grandparentRatingKey shouldBe "art-99"
+
+            val albumDetails = JellyfinMapper.mapMediaItemDetails(albumItem, librarySectionId = " ", librarySectionTitle = " ")
+            albumDetails.parentTitle shouldBe "Fallback Artist"
+            albumDetails.grandparentRatingKey shouldBe "art-99"
+            albumDetails.librarySectionId.shouldBeNull()
+            albumDetails.librarySectionTitle.shouldBeNull()
+
+            val trackFallback =
+                JellyfinBaseItemDto(
+                    id = "trk-fb",
+                    name = "Song",
+                    type = "Audio",
+                    album = " ",
+                    albumArtist = " ",
+                    artists = listOf("Solo Artist"),
+                    albumArtists = listOf(JellyfinNameIdPairDto(id = " ", name = "")),
+                    artistItems = listOf(JellyfinNameIdPairDto(id = "art-solo", name = "Solo Artist")),
+                    parentId = "alb-p",
+                    premiereDate = "short",
+                    officialRating = " ",
+                    overview = " ",
+                )
+            val mappedTrack = JellyfinMapper.mapLibraryItem("sec-music", trackFallback)
+            mappedTrack.grandparentTitle shouldBe "Solo Artist"
+            mappedTrack.grandparentRatingKey shouldBe "art-solo"
+
+            val trackDetails = JellyfinMapper.mapMediaItemDetails(trackFallback)
+            trackDetails.grandparentTitle shouldBe "Solo Artist"
+            trackDetails.parentRatingKey shouldBe "alb-p"
+            trackDetails.originallyAvailableAt.shouldBeNull()
+            trackDetails.contentRating.shouldBeNull()
+            trackDetails.summary.shouldBeNull()
+
+            // Season & Episode fallback seriesOverview / seasonDetails when parent objects are null
+            val seasonDto =
+                JellyfinBaseItemDto(
+                    id = "sea-fb",
+                    name = " ",
+                    type = "Season",
+                    indexNumber = 3,
+                    seriesId = " ",
+                    parentId = "show-p",
+                    seriesName = "Fallback Show",
+                    premiereDate = "2022-01-01T00:00:00Z",
+                )
+            val seasonDetails = JellyfinMapper.mapMediaItemDetails(seasonDto)
+            seasonDetails.series.shouldNotBeNull().ratingKey shouldBe "show-p"
+            seasonDetails.season.shouldNotBeNull().title shouldBe "Season 3"
+            seasonDetails.parentTitle shouldBe "Fallback Show"
+
+            val episodeNoParents =
+                JellyfinBaseItemDto(
+                    id = "ep-fb",
+                    name = "Ep 1",
+                    type = "Episode",
+                    seriesId = "show-2",
+                    seriesName = "Series Two",
+                    seasonName = " ",
+                    parentIndexNumber = 2,
+                    indexNumber = 4,
+                )
+            val epDetails = JellyfinMapper.mapMediaItemDetails(episodeNoParents)
+            epDetails.series.shouldNotBeNull().ratingKey shouldBe "show-2"
+            epDetails.season.shouldNotBeNull().title shouldBe "Season 2"
         }
     })

@@ -242,4 +242,61 @@ class JellyfinQuickConnectClientTest :
             JellyfinAuthenticationResultDto(accessToken = accessToken).toString() shouldNotContain accessToken
             JellyfinAuthenticationInfoDto(accessToken = oldKey).toString() shouldNotContain oldKey
         }
+
+        test("handles probe 404/invalid payload, Quick Connect disabled/401/403/404, and malformed JSON responses") {
+            var mode = "404"
+            val client =
+                JellyfinQuickConnectClient(
+                    httpClient =
+                        createJellyfinHttpClient(
+                            MockEngine { req ->
+                                when (mode) {
+                                    "404" -> respond("Not found", HttpStatusCode.NotFound)
+                                    "401" -> respond("Unauthorized", HttpStatusCode.Unauthorized)
+                                    "403" -> respond("Forbidden", HttpStatusCode.Forbidden)
+                                    "500" -> respond("Server error", HttpStatusCode.InternalServerError)
+                                    "bad-json" -> respond("{bad-json", HttpStatusCode.OK, jsonHeaders)
+                                    "missing-id" -> respond("""{"ServerName":"JF"}""", HttpStatusCode.OK, jsonHeaders)
+                                    "missing-name" -> respond("""{"Id":"srv-1","ServerName":"  "}""", HttpStatusCode.OK, jsonHeaders)
+                                    "missing-token" -> respond("""{"User":{"Id":"u1","Name":"Admin"}}""", HttpStatusCode.OK, jsonHeaders)
+                                    "false-enabled" -> respond("false", HttpStatusCode.OK, jsonHeaders)
+                                    else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                                }
+                            },
+                        ),
+                )
+
+            // fetchPublicSystemInfo: 404, 500, bad JSON, missing id, missing serverName
+            mode = "404"
+            client.fetchPublicSystemInfo("http://jf.local:8096").shouldBeLeft()
+            client.isQuickConnectEnabled("http://jf.local:8096").shouldBeRight() shouldBe false
+            client.checkQuickConnect("http://jf.local:8096", "sec", "dev").shouldBeRight() shouldBe JellyfinQuickConnectPollOutcome.Expired
+
+            mode = "false-enabled"
+            client.isQuickConnectEnabled("http://jf.local:8096").shouldBeRight() shouldBe false
+
+            mode = "401"
+            client.authenticateWithQuickConnect("http://jf.local:8096", "sec", "dev").shouldBeLeft()
+            client.createApiKey("http://jf.local:8096", "tok", "dev").shouldBeLeft()
+
+            mode = "403"
+            client.listApiKeys("http://jf.local:8096", "tok", "dev").shouldBeLeft()
+
+            mode = "500"
+            client.initiateQuickConnect("http://jf.local:8096", "dev").shouldBeLeft()
+            client.isQuickConnectEnabled("http://jf.local:8096").shouldBeLeft()
+
+            mode = "bad-json"
+            client.fetchPublicSystemInfo("http://jf.local:8096").shouldBeLeft()
+            client.initiateQuickConnect("http://jf.local:8096", "dev").shouldBeLeft()
+
+            mode = "missing-id"
+            client.fetchPublicSystemInfo("http://jf.local:8096").shouldBeLeft()
+
+            mode = "missing-name"
+            client.fetchPublicSystemInfo("http://jf.local:8096").shouldBeLeft()
+
+            mode = "missing-token"
+            client.authenticateWithQuickConnect("http://jf.local:8096", "sec", "dev").shouldBeLeft()
+        }
     })

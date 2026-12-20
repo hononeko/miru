@@ -843,10 +843,10 @@ describe('StreamCard layout with a long server name', () => {
 
 		const { container } = render(StreamCard, { props: { stream } });
 
-		// Nominal Playing is an inline status indicator (no second filled StatusBadge pill competing with Direct Play)
+		// Playing stays a consistent StatusBadge pill alongside Paused/Buffering/Stale
 		const stateBadge = screen.getByTestId('stream-state-badge');
 		expect(stateBadge.textContent?.trim()).toBe('Playing');
-		expect(stateBadge.querySelector('[data-badge="status"]')).toBeNull();
+		expect(stateBadge.querySelector('[data-badge="status"]')).toBeTruthy();
 
 		// Nominal LAN omits the filled pill box; WAN keeps its warm pill
 		const network = screen.getByTestId('stream-network');

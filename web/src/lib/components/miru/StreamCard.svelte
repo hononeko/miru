@@ -475,12 +475,7 @@
 								{:else if isBuffering}
 									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 								{:else}
-									<span
-										class="inline-flex items-center gap-1.5 py-1 font-heading text-xs font-semibold leading-none whitespace-nowrap text-success"
-									>
-										<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-current"></span>
-										Playing
-									</span>
+									<StatusBadge tone="success">Playing</StatusBadge>
 								{/if}
 							</span>
 						{/key}

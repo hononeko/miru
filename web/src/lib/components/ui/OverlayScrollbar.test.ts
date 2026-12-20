@@ -95,4 +95,32 @@ describe('OverlayScrollbar', () => {
 
 		target.remove();
 	});
+
+	it('supports horizontal orientation with alwaysVisible and updates thumb offset on horizontal scroll', async () => {
+		mockDesktopFinePointer(true);
+
+		const target = document.createElement('div');
+		Object.defineProperty(target, 'clientWidth', { configurable: true, value: 400 });
+		Object.defineProperty(target, 'scrollWidth', { configurable: true, value: 1600 });
+		Object.defineProperty(target, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+		document.body.appendChild(target);
+
+		const { container } = render(OverlayScrollbar, {
+			props: { target, orientation: 'horizontal', alwaysVisible: true }
+		});
+
+		const rail = container.querySelector('[data-orientation="horizontal"]') as HTMLElement | null;
+		expect(rail).not.toBeNull();
+		expect(rail?.getAttribute('data-visible')).toBe('true');
+
+		const thumb = rail?.firstElementChild as HTMLElement | null;
+		expect(thumb?.style.width).toBe('98px');
+		expect(thumb?.style.transform).toBe('translate3d(4px, 0, 0)');
+
+		target.scrollLeft = 600;
+		await fireEvent.scroll(target);
+		expect(thumb?.style.transform).toBe('translate3d(151px, 0, 0)');
+
+		target.remove();
+	});
 });

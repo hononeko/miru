@@ -9,31 +9,36 @@
 
 	type Props = {
 		target: HTMLElement | null | undefined;
+		orientation?: 'vertical' | 'horizontal';
+		/** Keep the thumb subtly visible at rest when scrollable (helpful for horizontal bars on mouse-only desktops). */
+		alwaysVisible?: boolean;
 	};
 
-	let { target }: Props = $props();
+	let { target, orientation = 'vertical', alwaysVisible = false }: Props = $props();
 
 	let enabled = $state(false);
 	let scrollable = $state(false);
 	let scrolling = $state(false);
 	let hovering = $state(false);
 	let dragging = $state(false);
-	let thumbHeight = $state(0);
-	let thumbTop = $state(INSET_PX);
+	let thumbSize = $state(0);
+	let thumbOffset = $state(INSET_PX);
 
 	let thumbEl: HTMLDivElement | undefined = $state();
 	let maxScroll = 0;
 	let trackRange = 0;
-	let lastClientHeight = 0;
-	let lastScrollHeight = 0;
-	let dragStartY = 0;
-	let dragStartScrollTop = 0;
+	let lastClientSize = 0;
+	let lastScrollSize = 0;
+	let dragStartPos = 0;
+	let dragStartScroll = 0;
 	let activePointerId: number | null = null;
 	let rafId: number | null = null;
 	let metricsDirty = true;
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-	const visible = $derived(enabled && scrollable && (scrolling || hovering || dragging));
+	const isHorizontal = $derived(orientation === 'horizontal');
+	const activeInteraction = $derived(scrolling || hovering || dragging);
+	const visible = $derived(enabled && scrollable && (alwaysVisible || activeInteraction));
 
 	function clearHideTimer() {
 		if (hideTimer !== null) {
@@ -50,48 +55,60 @@
 		}, HIDE_DELAY_MS);
 	}
 
+	function readClientSize(el: HTMLElement): number {
+		return isHorizontal ? el.clientWidth : el.clientHeight;
+	}
+
+	function readScrollSize(el: HTMLElement): number {
+		return isHorizontal ? el.scrollWidth : el.scrollHeight;
+	}
+
+	function readScrollPos(el: HTMLElement): number {
+		return isHorizontal ? el.scrollLeft : el.scrollTop;
+	}
+
 	function syncMetrics(el: HTMLElement) {
-		const clientHeight = el.clientHeight;
-		const scrollHeight = el.scrollHeight;
-		lastClientHeight = clientHeight;
-		lastScrollHeight = scrollHeight;
-		const nextMax = Math.max(0, scrollHeight - clientHeight);
+		const clientSize = readClientSize(el);
+		const scrollSize = readScrollSize(el);
+		lastClientSize = clientSize;
+		lastScrollSize = scrollSize;
+		const nextMax = Math.max(0, scrollSize - clientSize);
 		maxScroll = nextMax;
 
-		if (nextMax <= 1 || clientHeight <= INSET_PX * 2) {
+		if (nextMax <= 1 || clientSize <= INSET_PX * 2) {
 			scrollable = false;
 			trackRange = 0;
-			thumbHeight = 0;
-			thumbTop = INSET_PX;
+			thumbSize = 0;
+			thumbOffset = INSET_PX;
 			scrolling = false;
 			clearHideTimer();
 			return;
 		}
 
 		scrollable = true;
-		const trackHeight = clientHeight - INSET_PX * 2;
-		const nextThumbHeight = Math.min(
-			trackHeight,
-			Math.max(MIN_THUMB_PX, Math.round((clientHeight / scrollHeight) * trackHeight))
+		const trackSize = clientSize - INSET_PX * 2;
+		const nextThumbSize = Math.min(
+			trackSize,
+			Math.max(MIN_THUMB_PX, Math.round((clientSize / scrollSize) * trackSize))
 		);
-		trackRange = Math.max(1, trackHeight - nextThumbHeight);
-		const clamped = Math.min(nextMax, Math.max(0, el.scrollTop));
-		thumbHeight = nextThumbHeight;
-		thumbTop = INSET_PX + Math.round((clamped / nextMax) * trackRange);
+		trackRange = Math.max(1, trackSize - nextThumbSize);
+		const clamped = Math.min(nextMax, Math.max(0, readScrollPos(el)));
+		thumbSize = nextThumbSize;
+		thumbOffset = INSET_PX + Math.round((clamped / nextMax) * trackRange);
 	}
 
 	function syncThumbPosition(el: HTMLElement) {
 		if (
 			!scrollable ||
 			maxScroll <= 0 ||
-			el.scrollHeight !== lastScrollHeight ||
-			el.clientHeight !== lastClientHeight
+			readScrollSize(el) !== lastScrollSize ||
+			readClientSize(el) !== lastClientSize
 		) {
 			syncMetrics(el);
 			return;
 		}
-		const clamped = Math.min(maxScroll, Math.max(0, el.scrollTop));
-		thumbTop = INSET_PX + Math.round((clamped / maxScroll) * trackRange);
+		const clamped = Math.min(maxScroll, Math.max(0, readScrollPos(el)));
+		thumbOffset = INSET_PX + Math.round((clamped / maxScroll) * trackRange);
 	}
 
 	function scheduleSync(el: HTMLElement, fullMetrics = true) {
@@ -121,16 +138,19 @@
 		if (!target || e.button !== 0 || e.target === thumbEl || !scrollable) return;
 		e.preventDefault();
 		const railRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-		const localY = e.clientY - railRect.top;
-		const targetThumbTop = Math.min(
+		const localPos = isHorizontal ? e.clientX - railRect.left : e.clientY - railRect.top;
+		const targetThumbOffset = Math.min(
 			INSET_PX + trackRange,
-			Math.max(INSET_PX, localY - thumbHeight / 2)
+			Math.max(INSET_PX, localPos - thumbSize / 2)
 		);
-		const ratio = (targetThumbTop - INSET_PX) / trackRange;
-		target.scrollTo({
-			top: Math.round(ratio * maxScroll),
-			behavior: prefersReducedMotion() ? 'auto' : 'smooth'
-		});
+		const ratio = (targetThumbOffset - INSET_PX) / trackRange;
+		const nextScroll = Math.round(ratio * maxScroll);
+		const behavior = prefersReducedMotion() ? 'auto' : 'smooth';
+		if (isHorizontal) {
+			target.scrollTo({ left: nextScroll, behavior });
+		} else {
+			target.scrollTo({ top: nextScroll, behavior });
+		}
 		scrolling = true;
 		scheduleHide();
 	}
@@ -141,20 +161,24 @@
 		e.stopPropagation();
 		dragging = true;
 		activePointerId = e.pointerId;
-		dragStartY = e.clientY;
-		dragStartScrollTop = target.scrollTop;
+		dragStartPos = isHorizontal ? e.clientX : e.clientY;
+		dragStartScroll = readScrollPos(target);
 		clearHideTimer();
 		thumbEl?.setPointerCapture?.(e.pointerId);
 	}
 
 	function handleThumbPointerMove(e: PointerEvent) {
 		if (!target || !dragging || e.pointerId !== activePointerId) return;
-		const deltaY = e.clientY - dragStartY;
-		const nextTop = Math.min(
+		const delta = (isHorizontal ? e.clientX : e.clientY) - dragStartPos;
+		const nextPos = Math.min(
 			maxScroll,
-			Math.max(0, dragStartScrollTop + (deltaY / trackRange) * maxScroll)
+			Math.max(0, dragStartScroll + (delta / trackRange) * maxScroll)
 		);
-		target.scrollTop = nextTop;
+		if (isHorizontal) {
+			target.scrollLeft = nextPos;
+		} else {
+			target.scrollTop = nextPos;
+		}
 	}
 
 	function endDrag(e: PointerEvent) {
@@ -176,6 +200,7 @@
 
 	$effect(() => {
 		const el = target;
+		void isHorizontal;
 		if (!el || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
 			enabled = false;
 			scrollable = false;
@@ -267,6 +292,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		aria-hidden="true"
+		data-orientation={orientation}
 		data-visible={visible ? 'true' : 'false'}
 		onpointerenter={() => (hovering = true)}
 		onpointerleave={() => {
@@ -274,7 +300,10 @@
 			if (!dragging && scrolling) scheduleHide();
 		}}
 		onpointerdown={handleTrackPointerDown}
-		class="absolute inset-y-0 right-0 z-10 w-3.5 select-none"
+		class={cn(
+			'absolute z-10 select-none',
+			isHorizontal ? 'inset-x-0 bottom-0 h-3.5' : 'inset-y-0 right-0 w-3.5'
+		)}
 	>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
@@ -283,16 +312,32 @@
 			onpointermove={handleThumbPointerMove}
 			onpointerup={endDrag}
 			onpointercancel={endDrag}
-			style:height={`${thumbHeight}px`}
-			style:transform={`translate3d(0, ${thumbTop}px, 0)`}
+			style:width={isHorizontal ? `${thumbSize}px` : undefined}
+			style:height={isHorizontal ? undefined : `${thumbSize}px`}
+			style:transform={isHorizontal
+				? `translate3d(${thumbOffset}px, 0, 0)`
+				: `translate3d(0, ${thumbOffset}px, 0)`}
 			class={cn(
-				'absolute top-0 right-[3px] rounded-full transition-[opacity,width,background-color] ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-				visible ? 'opacity-100 duration-150' : 'pointer-events-none opacity-0 duration-300',
+				'absolute rounded-full ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+				isHorizontal
+					? 'bottom-[3px] left-0 transition-[opacity,height,background-color]'
+					: 'top-0 right-[3px] transition-[opacity,width,background-color]',
+				visible
+					? activeInteraction
+						? 'opacity-100 duration-150'
+						: 'opacity-75 duration-200'
+					: 'pointer-events-none opacity-0 duration-300',
 				dragging
-					? 'w-2 cursor-grabbing bg-fg-secondary/85'
+					? isHorizontal
+						? 'h-2 cursor-grabbing bg-fg-secondary/85'
+						: 'w-2 cursor-grabbing bg-fg-secondary/85'
 					: hovering
-						? 'w-2 cursor-grab bg-fg-muted/70'
-						: 'w-1.5 bg-fg-muted/45'
+						? isHorizontal
+							? 'h-2 cursor-grab bg-fg-muted/70'
+							: 'w-2 cursor-grab bg-fg-muted/70'
+						: isHorizontal
+							? 'h-1.5 bg-fg-muted/45'
+							: 'w-1.5 bg-fg-muted/45'
 			)}
 		></div>
 	</div>

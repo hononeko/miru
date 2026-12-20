@@ -145,6 +145,9 @@
 	--heat-3: #1f4d3a;
 	--heat-4: #bb6127;
 
+	/* Transcoder buffer bar: >= 3:1 against progress track (bg-elevated #e9eee9 = 4.01:1) */
+	--buffer-bar: #4e7c69;
+
 	/* Modal / sheet overlay scrim: soft blur + noticeable dim so elevated surfaces separate cleanly */
 	--modal-backdrop-bg: rgb(10 18 14 / 0.56);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
@@ -219,6 +222,10 @@
 	--heat-2: #809c8b;
 	--heat-3: #a9c2b3;
 	--heat-4: #f08a3c;
+
+	/* Transcoder buffer bar: Pine Ink Dusk >= 3:1 against dark track (bg-subtle #192921 = 9.20:1)
+	   and clearly lighter than paused progress fill (bg-fg-muted #7d9186 = 2.03:1) */
+	--buffer-bar: #b7cfc0;
 
 	--modal-backdrop-bg: rgb(2 5 4 / 0.58);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
@@ -295,6 +302,7 @@
 	--color-heat-2: var(--heat-2);
 	--color-heat-3: var(--heat-3);
 	--color-heat-4: var(--heat-4);
+	--color-buffer-bar: var(--buffer-bar);
 
 	--animate-fade-in: miru-fade-in 180ms var(--ease-out-quart) backwards;
 	--animate-fade-out: miru-fade-out 130ms ease-in forwards;

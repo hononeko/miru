@@ -137,21 +137,55 @@ describe('StreamCard layout with a long server name', () => {
 		expect(status.contains(title)).toBe(false);
 		expect(title.className).toContain('line-clamp-2');
 		expect(title.className).not.toContain('truncate');
-		// The badge row wraps on a narrow card instead of overflowing it
+		// The badge row wraps on narrow screens as well as desktop instead of overflowing
 		expect(status.className).toContain('flex-wrap');
+		expect(status.className).not.toContain('flex-nowrap');
 		expect(status.textContent).toContain('Playing');
 	});
 
-	it('truncates a long server name inside its badge and keeps the full name as a tooltip', () => {
-		const { getByTestId } = renderOnSecondServer();
-		const label = getByTestId('stream-card-status').querySelector(`[title="JELLYFIN · ${longName}"]`);
+	it('omits redundant server-type prefix when the name already includes it and preserves it otherwise', () => {
+		const { getByTestId, unmount } = renderOnSecondServer();
+		const label = getByTestId('stream-card-status').querySelector(`[title="${longName}"]`);
 
 		expect(label).not.toBeNull();
 		expect(label?.className).toContain('truncate');
-		expect(label?.textContent).toBe(`JELLYFIN · ${longName}`);
+		expect(label?.textContent).toBe(longName);
+		expect(getByTestId('stream-card-status').querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
+		unmount();
+
+		// Server name without the server type retains the uppercase prefix
+		serversStore.servers = [
+			{
+				id: 'srv-1',
+				name: 'Living Room',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-2',
+				name: longName,
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+		const plexStream = {
+			...makeStream('playing'),
+			serverId: 'srv-1',
+			serverType: 'plex',
+			serverName: 'Living Room'
+		};
+		const livingRoomView = render(StreamCard, { props: { stream: plexStream } });
+		expect(livingRoomView.getByTestId('stream-card-status').textContent).toContain('PLEX · Living Room');
 	});
 
-	it('shows the audio chain and transcode speed at every width', () => {
+	it('shows the audio chain and transcode speed at every width with mono strictly on numeric tokens', () => {
 		serversStore.reset();
 		const stream = makeStream('playing');
 		stream.technical = {
@@ -165,8 +199,12 @@ describe('StreamCard layout with a long server name', () => {
 		render(StreamCard, { props: { stream } });
 
 		const audio = screen.getByText('TRUEHD → OPUS');
-		const speed = screen.getByText('2.6x speed');
-		for (const chip of [audio, speed.closest('span') ?? speed]) {
+		const speed = screen.getByTestId('stream-transcode-speed');
+		expect(speed.textContent?.trim()).toBe('2.6x speed');
+		expect(speed.className).toContain('font-sans');
+		expect(speed.getAttribute('title')).toContain('>1.0x keeps ahead of playback');
+		expect(speed.querySelector('.font-mono')?.textContent).toBe('2.6x');
+		for (const chip of [audio, speed]) {
 			expect(chip.className).not.toContain('hidden');
 		}
 	});
@@ -416,8 +454,10 @@ describe('StreamCard layout with a long server name', () => {
 			transcodeSpeed: 0.9
 		};
 		const warnRendered = render(StreamCard, { props: { stream: warnSlowStream } });
-		const warnEl = screen.getByText('0.9x speed (slow)');
+		const warnEl = screen.getByTestId('stream-transcode-speed');
+		expect(warnEl.textContent?.trim()).toBe('0.9x speed (slow)');
 		expect(warnEl.className).toContain('text-warning');
+		expect(warnEl.className).toContain('font-sans');
 		warnRendered.unmount();
 
 		const dangerSlowStream = makeStream('playing');
@@ -429,7 +469,8 @@ describe('StreamCard layout with a long server name', () => {
 			transcodeSpeed: 0.6
 		};
 		render(StreamCard, { props: { stream: dangerSlowStream } });
-		const dangerEl = screen.getByText('0.6x speed (slow)');
+		const dangerEl = screen.getByTestId('stream-transcode-speed');
+		expect(dangerEl.textContent?.trim()).toBe('0.6x speed (slow)');
 		expect(dangerEl.className).toContain('text-danger');
 	});
 
@@ -623,7 +664,8 @@ describe('StreamCard layout with a long server name', () => {
 			transcodeSpeed: 0
 		};
 		const { container } = render(StreamCard, { props: { stream: stalled } });
-		const speedEl = screen.getByText('0.0x speed (stalled)');
+		const speedEl = screen.getByTestId('stream-transcode-speed');
+		expect(speedEl.textContent?.trim()).toBe('0.0x speed (stalled)');
 		expect(speedEl.className).toContain('text-danger');
 		const article = container.querySelector('article');
 		expect(article?.className).not.toContain('stream-card-live');
@@ -658,12 +700,18 @@ describe('StreamCard layout with a long server name', () => {
 
 		expect(screen.getByText('1080P HEVC')).toBeTruthy();
 		// Nominal buffer percentage stays out of the collapsed technical strip
-		expect(screen.queryByText('Buffer 68%')).toBeNull();
-		expect(container.querySelector('.bg-cyan\\/65')).toBeTruthy();
+		expect(screen.queryByTestId('stream-inline-buffer')).toBeNull();
+		const bufferBar = container.querySelector('[data-buffer-bar]');
+		expect(bufferBar).toBeTruthy();
+		expect(bufferBar?.className).toContain('bg-buffer-bar');
+		expect(bufferBar?.className).not.toContain('bg-cyan/65');
+		expect(bufferBar?.className).not.toContain('dark:bg-cyan/75');
 		const progressbar = screen.getByRole('progressbar');
 		expect(progressbar.getAttribute('aria-valuetext')).toContain('transcoder buffered to 68%');
 
 		const detailsBtn = screen.getByRole('button', { name: 'Details for Dune: Part Two' });
+		expect(detailsBtn.className).toContain('min-h-11');
+		expect(detailsBtn.className).toContain('sm:min-h-8');
 		expect(screen.queryByTestId('stream-diagnostics')).toBeNull();
 		await fireEvent.click(detailsBtn);
 
@@ -674,6 +722,7 @@ describe('StreamCard layout with a long server name', () => {
 		expect(ipDd.className).toContain('wrap-anywhere');
 		expect(diag.textContent).toContain('MKV → MP4');
 		expect(diag.textContent).toContain('68%');
+		expect(diag.textContent).toContain('pre-transcoded ahead');
 		expect(diag.textContent).toContain('buffered ahead of playback');
 
 		// When buffering or transcoding < 1.0x, Buffer % surfaces inline on the technical strip
@@ -684,10 +733,40 @@ describe('StreamCard layout with a long server name', () => {
 				technical: { ...stream.technical, throttled: false, transcodeSpeed: 0.7 }
 			}
 		});
-		expect(screen.getByText('Buffer 68%')).toBeTruthy();
+		const inlineBuf = screen.getByTestId('stream-inline-buffer');
+		expect(inlineBuf.textContent?.trim()).toBe('Buffer 68%');
+		expect(inlineBuf.className).toContain('font-sans');
+		expect(inlineBuf.querySelector('.font-mono')?.textContent).toBe('68%');
 	});
 
-	it('disables Terminate when offline and shows inline termination status with overdue resend hook', async () => {
+	it('renders Video decision, Audio decision, Started timestamp, and plain-language transcode speed hint inside Details', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		const stream = makeStream('playing');
+		stream.technical = {
+			...stream.technical,
+			streamDecision: 'transcode',
+			videoDecision: 'transcode',
+			audioDecision: 'direct_play',
+			hwTranscode: true,
+			throttled: false,
+			transcodeSpeed: 4.2,
+			transcodeProgress: 78
+		};
+		render(StreamCard, { props: { stream } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+		expect(screen.getByTestId('stream-diagnostics-video').textContent?.trim()).toBe('HW Transcode');
+		expect(screen.getByTestId('stream-diagnostics-audio').textContent?.trim()).toBe('Direct Play');
+		const startedEl = screen.getByTestId('stream-diagnostics-started');
+		expect(startedEl.querySelector('time')?.getAttribute('datetime')).toBe(
+			new Date(stream.startedAtMs).toISOString()
+		);
+		expect(screen.getByTestId('stream-diagnostics-speed-hint').textContent).toContain(
+			'>1.0x keeps ahead of playback'
+		);
+	});
+
+	it('disables Terminate when offline and changes the button to Send again with inline status when overdue', async () => {
 		const { fireEvent } = await import('@testing-library/svelte');
 		authStore.principal = {
 			accountId: 'acc-admin',
@@ -717,8 +796,11 @@ describe('StreamCard layout with a long server name', () => {
 				terminationNotice: { overdue: true, reason: 'Maintenance' }
 			}
 		});
-		expect(screen.getByTestId('stream-card-termination-status').textContent).toContain('Still active');
-		await fireEvent.click(screen.getByRole('button', { name: 'Terminate' }));
+		const inlineStatus = screen.getByTestId('stream-card-termination-status');
+		expect(inlineStatus.getAttribute('role')).toBe('alert');
+		expect(inlineStatus.textContent).toContain('Still active');
+		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
 		expect(onResendTerminate).toHaveBeenCalledWith(stream, 'Maintenance');
 		authStore.principal = null;
 	});

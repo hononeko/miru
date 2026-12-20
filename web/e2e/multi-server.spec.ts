@@ -105,8 +105,10 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		const jfCard = page.locator('article').filter({ hasText: 'Arrival' });
 		await expect(plexCard).toBeVisible();
 		await expect(jfCard).toBeVisible();
-		await expect(plexCard).toContainText('PLEX · Miru Lab Plex');
-		await expect(jfCard).toContainText('JELLYFIN · Studio Jellyfin');
+		await expect(plexCard).toContainText('Miru Lab Plex');
+		await expect(plexCard.locator('[data-server-glyph="plex"]')).toBeVisible();
+		await expect(jfCard).toContainText('Studio Jellyfin');
+		await expect(jfCard.locator('[data-server-glyph="jellyfin"]')).toBeVisible();
 		await expect(jfCard).toContainText('Transcode');
 
 		// At phone width the server and state badges must not squeeze the titles or overflow the cards

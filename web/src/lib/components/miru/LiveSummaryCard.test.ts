@@ -126,6 +126,10 @@ describe('LiveSummaryCard', () => {
 		expect(delivery.textContent).toContain('1 stream · 12.0 Mbps');
 		expect(delivery.textContent).toContain('HW Transcode');
 		expect(delivery.textContent).toContain('1 stream · 4.0 Mbps');
+		// English prose ("stream" / "streams") uses font-sans while counts and Mbps use font-mono
+		const monoSpans = Array.from(delivery.querySelectorAll('.font-mono')).map((el) => el.textContent?.trim());
+		expect(monoSpans).not.toContain('1 stream · 12.0 Mbps');
+		expect(monoSpans).toContain('12.0 Mbps');
 	});
 
 	it('groups video-copy audio-only transcodes under Direct Stream and music transcodes under Audio Transcode', () => {

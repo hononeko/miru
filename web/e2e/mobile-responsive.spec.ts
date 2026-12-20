@@ -275,8 +275,13 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await bottomSheet.getByRole('button', { name: 'Terminate Stream' }).click();
 		await expect(bottomSheet).not.toBeVisible();
 
-		await expect(page.getByRole('status')).toContainText('Termination requested for Alice Admin — Akira');
+		await expect(streamCard.getByTestId('stream-card-termination-status')).toContainText(
+			'Termination sent — waiting for client check-in.'
+		);
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible();
+		await expect(page.getByTestId('termination-completed-notice')).toContainText(
+			'Stopped Alice Admin — Akira'
+		);
 		expect(mockPlex.getTerminatedSessions()).toEqual([
 			{ sessionId: 'mob-plex-1', reason: 'Mobile maintenance stop' }
 		]);

@@ -188,17 +188,22 @@ describe('Live Activity page', () => {
 			await screen.findByRole('button', { name: 'Terminate Stream' }, { timeout: 5_000 })
 		);
 		await waitFor(() => {
-			expect(screen.getByRole('status').textContent).toContain('Termination requested for');
+			expect(screen.getByTestId('stream-card-termination-status').textContent).toContain(
+				'Termination sent — waiting for client check-in.'
+			);
 		});
 	}
 
-	it('reports a termination as requested only until the stream stops', async () => {
+	it('keeps pending termination feedback inline on StreamCard and reserves the top banner for the Stopped toast', async () => {
 		const stream = makeStream('s-1', 'rk-1', 'Ep 1');
 		streamsStore.streams = [stream];
 		render(LiveActivityPage);
 
 		await terminateFirstStream();
-		expect(screen.getByRole('status').textContent).toContain('Vehkiya — Ep 1');
+		// Pending state stays inline on StreamCard with no duplicate top notice
+		const inlineStatus = screen.getByTestId('stream-card-termination-status');
+		expect(inlineStatus.getAttribute('role')).toBe('status');
+		expect(screen.queryByText(/Termination requested for/)).toBeNull();
 		expect(screen.getByRole('button', { name: 'Terminating…' })).toHaveProperty('disabled', true);
 
 		streamsStore.applyStopped({
@@ -212,7 +217,7 @@ describe('Live Activity page', () => {
 			stream
 		});
 		await waitFor(() => {
-			expect(screen.queryByRole('status')).toBeNull();
+			expect(screen.queryByTestId('stream-card-termination-status')).toBeNull();
 			expect(screen.getByTestId('termination-completed-notice').textContent).toContain(
 				'Stopped Vehkiya — Ep 1'
 			);
@@ -222,7 +227,7 @@ describe('Live Activity page', () => {
 		});
 	});
 
-	it('offers to terminate again when the stream is still active a minute later', async () => {
+	it('switches the StreamCard button to Send again when overdue and disables sheet submit if browser goes offline or stream stops', async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
 			streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1')];
@@ -231,16 +236,27 @@ describe('Live Activity page', () => {
 			await terminateFirstStream();
 			await vi.advanceTimersByTimeAsync(60_000);
 
-			expect(screen.getByRole('alert').textContent).toContain('Still active:');
-			expect(screen.queryByRole('status')).toBeNull();
-			expect(screen.getByRole('button', { name: /^Terminate$/ })).toHaveProperty('disabled', false);
+			const inlineAlert = screen.getByTestId('stream-card-termination-status');
+			expect(inlineAlert.getAttribute('role')).toBe('alert');
+			expect(inlineAlert.textContent).toContain('Still active');
+			expect(screen.queryByRole('button', { name: /^Terminate$/ })).toBeNull();
+			const sendAgainBtn = screen.getByRole('button', { name: 'Send again' });
+			expect(sendAgainBtn).toHaveProperty('disabled', false);
 
-			// Clicking "Send again" reopens TerminateStreamSheet prefilled with the prior message
-			await fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+			// Clicking "Send again" on StreamCard reopens TerminateStreamSheet prefilled with the prior message
+			await fireEvent.click(sendAgainBtn);
 			const textarea = (await screen.findByPlaceholderText(/Optional message shown/i)) as HTMLTextAreaElement;
 			expect(textarea.value).toBe('Maintenance');
 
-			// If the stream stops while the sheet is open, submit disables with an inline notice
+			// Going offline while the sheet is open disables submission
+			streamsStore.status = 'offline';
+			await waitFor(() => {
+				expect(screen.getByTestId('terminate-stream-offline').textContent).toContain('offline');
+				expect(screen.getByRole('button', { name: 'Offline' })).toHaveProperty('disabled', true);
+			});
+
+			// Recovering online re-enables, and if the stream stops while the sheet is open submit disables with ended notice
+			streamsStore.status = 'connected';
 			streamsStore.streams = [];
 			await waitFor(() => {
 				expect(screen.getByTestId('terminate-stream-ended').textContent).toContain('already stopped');
@@ -285,7 +301,9 @@ describe('Live Activity page', () => {
 				params: { path: { sessionId: 's-1' }, query: { serverId: 'srv-1' } },
 				body: { reason: 'Custom maintenance stop' }
 			});
-			expect(screen.getByRole('status').textContent).toContain('Termination requested for Vehkiya');
+			expect(screen.getByTestId('stream-card-termination-status').textContent).toContain(
+				'Termination sent'
+			);
 			expect(screen.getByRole('button', { name: 'Terminating…' })).toBeTruthy();
 		});
 	});
@@ -918,5 +936,70 @@ describe('Live Activity page', () => {
 		} finally {
 			nativeDialog.remove();
 		}
+	});
+
+	it('hides LiveSummaryCard for non-admin viewers with <= 1 stream, adapts idle partial-outage copy, and uses xl:items-start on the stream grid', async () => {
+		authStore.principal = {
+			accountId: 'acc-viewer',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: false,
+				websocketEnabled: true,
+				websocketState: 'BACKOFF'
+			}
+		]);
+
+		// Viewer with 0 streams during partial outage: no "Active counts" reference
+		streamsStore.streams = [];
+		const idleView = render(LiveActivityPage);
+		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
+		const partialNotice = screen.getByTestId('live-partial-outage-notice');
+		expect(partialNotice.textContent).toContain('Streams from Studio Jellyfin are currently unavailable.');
+		expect(partialNotice.textContent).not.toContain('Active counts');
+		idleView.unmount();
+
+		// Viewer with 1 active stream: StreamCard renders, LiveSummaryCard stays hidden
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1')];
+		const singleView = render(LiveActivityPage);
+		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Archer (2009)' })).toBeTruthy();
+		expect(screen.getByTestId('live-partial-outage-notice').textContent).toContain(
+			'Streams from Studio Jellyfin are currently unavailable.'
+		);
+		const grid = screen.getByTestId('active-streams-grid');
+		expect(grid.className).toContain('xl:items-start');
+		expect(grid.className).not.toContain('xl:auto-rows-fr');
+		singleView.unmount();
+
+		// Viewer with 2 active streams: LiveSummaryCard appears
+		streamsStore.streams = [
+			makeStream('s-1', 'rk-1', 'Ep 1'),
+			makeStream('s-2', 'rk-2', 'Ep 2')
+		];
+		render(LiveActivityPage);
+		expect(screen.getByRole('region', { name: 'Live metrics' })).toBeTruthy();
+		expect(screen.getByTestId('live-partial-outage-notice').textContent).toContain('Active counts');
 	});
 });

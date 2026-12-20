@@ -47,6 +47,7 @@
 	// Adaptive picker state (mobile any 2+ servers, desktop 4+ servers)
 	let pickerOpen = $state(false);
 	let searchQuery = $state('');
+	let searchInputEl = $state<HTMLInputElement | null>(null);
 	let listboxEl = $state<HTMLDivElement | null>(null);
 
 	const activeIndex = $derived.by(() => {
@@ -120,6 +121,20 @@
 	function optionButtons(): HTMLButtonElement[] {
 		if (!listboxEl) return [];
 		return Array.from(listboxEl.querySelectorAll<HTMLButtonElement>('button[role="option"]'));
+	}
+
+	function focusPickerContent(event: Event) {
+		if (showSearch && searchInputEl) {
+			event.preventDefault();
+			searchInputEl.focus();
+			return;
+		}
+		const opts = optionButtons();
+		const selected = opts.find((el) => el.getAttribute('aria-selected') === 'true') ?? opts[0];
+		if (selected) {
+			event.preventDefault();
+			selected.focus();
+		}
 	}
 
 	function handleSearchKeydown(event: KeyboardEvent) {
@@ -267,11 +282,59 @@
 		}
 		if (nextIndex < 0) return;
 		e.preventDefault();
-		const nextId = nextIndex === 0 ? null : (availableServers[nextIndex - 1]?.id ?? null);
-		onchange(nextId);
+		// Move focus without auto-selecting so role="group" + aria-pressed toggle buttons obey WAI-ARIA APG
 		buttons[nextIndex]?.focus();
 	}
 </script>
+
+{#snippet serverTypeGlyph(rawType: string)}
+	{@const kind = rawType.trim().toLowerCase()}
+	{#if kind === 'plex'}
+		<svg
+			viewBox="0 0 16 16"
+			aria-hidden="true"
+			data-server-glyph="plex"
+			class="h-3 w-3 shrink-0 text-fg-secondary"
+		>
+			<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
+		</svg>
+	{:else if kind === 'jellyfin'}
+		<svg
+			viewBox="0 0 16 16"
+			aria-hidden="true"
+			data-server-glyph="jellyfin"
+			class="h-3 w-3 shrink-0 text-fg-secondary"
+		>
+			<path
+				d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
+				fill="currentColor"
+				fill-rule="evenodd"
+			/>
+		</svg>
+	{:else if kind === 'silo'}
+		<svg
+			viewBox="0 0 16 16"
+			aria-hidden="true"
+			data-server-glyph="silo"
+			class="h-3 w-3 shrink-0 text-fg-secondary"
+		>
+			<path
+				d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
+				fill="currentColor"
+			/>
+		</svg>
+	{:else}
+		<svg
+			viewBox="0 0 16 16"
+			aria-hidden="true"
+			data-server-glyph="generic"
+			class="h-3 w-3 shrink-0 text-fg-secondary"
+		>
+			<rect x="2.5" y="3" width="11" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.5" />
+			<rect x="2.5" y="9" width="11" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.5" />
+		</svg>
+	{/if}
+{/snippet}
 
 {#snippet triggerBody()}
 	<span class="flex min-w-0 items-center gap-2">
@@ -324,6 +387,7 @@
 				class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
 			/>
 			<input
+				bind:this={searchInputEl}
 				type="search"
 				bind:value={searchQuery}
 				onkeydown={handleSearchKeydown}
@@ -486,21 +550,35 @@
 			class={cn(isMobile.current ? 'w-full' : 'inline-flex max-w-full self-start', className)}
 		>
 			{#if isMobile.current}
-				<button
-					type="button"
-					aria-haspopup="dialog"
-					aria-expanded={pickerOpen}
-					data-testid="server-filter-trigger"
-					onclick={() => (pickerOpen = true)}
-					class={cn(
-						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
-						selectedServer
-							? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
-							: 'border-input-border bg-surface hover:border-cyan'
-					)}
-				>
-					{@render triggerBody()}
-				</button>
+				<div class="flex w-full items-center gap-1.5">
+					<button
+						type="button"
+						aria-haspopup="dialog"
+						aria-expanded={pickerOpen}
+						data-testid="server-filter-trigger"
+						onclick={() => (pickerOpen = true)}
+						class={cn(
+							'flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							selectedServer
+								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
+								: 'border-input-border bg-surface hover:border-cyan'
+						)}
+					>
+						{@render triggerBody()}
+					</button>
+					{#if selectedServer}
+						<button
+							type="button"
+							onclick={() => onchange(null)}
+							aria-label="Clear server filter"
+							title="Show all servers"
+							data-testid="server-filter-clear"
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-cyan/60 bg-cyan-soft/75 text-fg-secondary shadow-xs transition-[border-color,background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+						>
+							<X class="h-4 w-4" aria-hidden="true" />
+						</button>
+					{/if}
+				</div>
 				<Sheet
 					open={pickerOpen}
 					onOpenChange={handlePickerOpenChange}
@@ -533,6 +611,7 @@
 							sideOffset={6}
 							collisionPadding={12}
 							aria-label="Filter by media server"
+							onOpenAutoFocus={focusPickerContent}
 							class="miru-popover z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-2 text-fg-primary shadow-xl outline-none"
 						>
 							{@render pickerContent()}
@@ -616,7 +695,7 @@
 							data-status={status?.kind ?? 'not-connected'}
 							class={cn('h-1.5 w-1.5 rounded-full', status?.dotClass ?? 'bg-fg-muted')}
 						></span>
-						<span class="font-heading text-xs font-medium text-fg-muted">{server.serverType.toUpperCase()}</span>
+						{@render serverTypeGlyph(server.serverType)}
 						<span class="max-w-[220px] truncate">{displayName}</span>
 						{#if !server.configured}
 							<span class="font-normal text-fg-muted">(Disconnected)</span>

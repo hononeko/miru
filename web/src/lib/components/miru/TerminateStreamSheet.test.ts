@@ -157,4 +157,42 @@ describe('TerminateStreamSheet', () => {
 		expect(screen.getByRole('button', { name: 'Stream Stopped' })).toHaveProperty('disabled', true);
 		expect(screen.queryByTestId('terminate-shortcut-hint')).toBeNull();
 	});
+
+	it('disables submit when offline, uses first-class destructiveSolid button styling, and appends a recovery hint on API failure', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			error: {
+				type: 'https://miru.hononeko.app/errors/upstream-unavailable',
+				title: 'Upstream Unavailable',
+				status: 502,
+				detail: 'Plex server is unreachable'
+			},
+			response: new Response(null, { status: 502 })
+		} as never);
+
+		const { rerender } = render(TerminateStreamSheet, {
+			props: { stream: makeStream(), open: true, onOpenChange: vi.fn(), offline: false }
+		});
+
+		const submitBtn = screen.getByRole('button', { name: 'Terminate Stream' });
+		expect(submitBtn.className).toContain('bg-danger');
+		expect(submitBtn.className).toContain('text-danger-fg');
+		expect(submitBtn.className).not.toContain('!bg-danger');
+
+		// API error includes both detail and recovery hint
+		await fireEvent.click(submitBtn);
+		const errorAlert = await screen.findByTestId('terminate-stream-error');
+		expect(errorAlert.getAttribute('role')).toBe('alert');
+		expect(errorAlert.textContent).toContain('Plex server is unreachable');
+		expect(errorAlert.textContent).toContain('Check that the media server is reachable');
+
+		// Going offline mid-sheet blocks submit & Cmd/Ctrl+Enter
+		await rerender({ stream: makeStream(), open: true, onOpenChange: vi.fn(), offline: true });
+		expect(screen.getByTestId('terminate-stream-offline').textContent).toContain('offline');
+		expect(screen.getByRole('button', { name: 'Offline' })).toHaveProperty('disabled', true);
+		expect(screen.queryByTestId('terminate-shortcut-hint')).toBeNull();
+
+		const textarea = screen.getByPlaceholderText(/Optional message shown/i);
+		await fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+		expect(postSpy).toHaveBeenCalledTimes(1);
+	});
 });

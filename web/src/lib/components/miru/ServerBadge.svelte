@@ -10,6 +10,8 @@
 		serverName?: string | null;
 		compact?: boolean;
 		wrap?: boolean;
+		/** Omit redundant `PLEX · ` / `JELLYFIN · ` prefix when the type glyph is shown and the name already includes the server type */
+		omitRedundantType?: boolean;
 		class?: string;
 	};
 
@@ -19,6 +21,7 @@
 		serverName = null,
 		compact = false,
 		wrap = false,
+		omitRedundantType = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -39,8 +42,21 @@
 	const isDisconnected = $derived(resolvedServer !== null && !resolvedServer.configured);
 
 	const typeLabel = $derived(resolvedType ? resolvedType.toUpperCase() : 'MEDIA');
+	const hasDistinctGlyph = $derived(
+		resolvedType === 'plex' || resolvedType === 'jellyfin' || resolvedType === 'silo'
+	);
+	const nameIncludesType = $derived.by(() => {
+		if (!resolvedName || !resolvedType) return false;
+		const escaped = resolvedType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return new RegExp(`\\b${escaped}\\b`, 'i').test(resolvedName);
+	});
 	const badgeLabel = $derived.by(() => {
-		const base = resolvedName && !compact ? `${typeLabel} · ${resolvedName}` : typeLabel;
+		const base =
+			resolvedName && !compact
+				? omitRedundantType && hasDistinctGlyph && nameIncludesType
+					? resolvedName
+					: `${typeLabel} · ${resolvedName}`
+				: typeLabel;
 		return isDisconnected ? `${base} · Disconnected` : base;
 	});
 </script>

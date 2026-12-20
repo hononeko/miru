@@ -79,10 +79,10 @@
 			<Tag tone="neutral" class="shrink-0">Personal</Tag>
 		</div>
 
-		<div class="ml-auto flex shrink-0 items-center gap-2">
+		<div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
 			<a
 				href="/profile"
-				class="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-1.5 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:px-2 [-webkit-tap-highlight-color:transparent]"
+				class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-8 [-webkit-tap-highlight-color:transparent]"
 			>
 				<span>View in Profile</span>
 				<span aria-hidden="true">→</span>
@@ -92,7 +92,7 @@
 				onclick={ondismiss}
 				aria-label="Dismiss highlights"
 				title="Hide for this period (restore anytime in Profile)"
-				class="-mr-1 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mr-1.5 [-webkit-tap-highlight-color:transparent]"
+				class="-mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mr-1 sm:h-8 sm:w-8 [-webkit-tap-highlight-color:transparent]"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>

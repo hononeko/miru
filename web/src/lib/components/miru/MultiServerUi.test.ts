@@ -137,6 +137,31 @@ describe('Multi-server UI components', () => {
 		const siloBadge = screen.getByText('SILO · Home Silo').closest('[data-badge="tag"]')!;
 		expect(siloBadge.className).toContain('bg-elevated');
 		expect(siloRender.container.querySelector('[data-server-glyph="silo"]')).toBeTruthy();
+		cleanup();
+
+		// Opt-in omitRedundantType omits prefix only when glyph is rendered and name already includes the server type
+		const omitted = render(ServerBadge, {
+			props: {
+				serverId: 'srv-jf',
+				serverType: 'jellyfin',
+				serverName: 'Studio Jellyfin',
+				omitRedundantType: true
+			}
+		});
+		expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
+		expect(screen.queryByText('JELLYFIN · Studio Jellyfin')).toBeNull();
+		expect(omitted.container.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
+		cleanup();
+
+		render(ServerBadge, {
+			props: {
+				serverId: 'srv-living',
+				serverType: 'plex',
+				serverName: 'Living Room',
+				omitRedundantType: true
+			}
+		});
+		expect(screen.getByText('PLEX · Living Room')).toBeTruthy();
 	});
 
 	it('renders ServerBadge and ServerFilterBar when multiple servers are configured and emits filter selection', async () => {
@@ -222,9 +247,11 @@ describe('Multi-server UI components', () => {
 	it('shows compact server badge on StreamCard and passes serverId to mediaDetailsModal', async () => {
 		makeTwoServers();
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
-		render(StreamCard, { props: { stream: makeJellyfinStream() } });
+		const { container } = render(StreamCard, { props: { stream: makeJellyfinStream() } });
 
-		expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
+		expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
+		expect(screen.queryByText('JELLYFIN · Studio Jellyfin')).toBeNull();
+		expect(container.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: /^Spirited Away/ }));
 		expect(openSpy).toHaveBeenCalledWith('jf-item-1', { serverId: 'srv-jf' });
 	});

@@ -469,10 +469,10 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 
 			// Single-server filter hides Dashboard peek cleanly (mobile ServerFilterBar opens a listbox)
 			const serverFilterGroup = page.getByRole('group', { name: 'Filter by media server' });
-			await serverFilterGroup.getByRole('button').click();
+			await serverFilterGroup.getByTestId('server-filter-trigger').click();
 			await page.getByRole('option', { name: /Studio Jellyfin/ }).click();
 			await expect(peek).toHaveCount(0);
-			await serverFilterGroup.getByRole('button').click();
+			await serverFilterGroup.getByTestId('server-filter-trigger').click();
 			await page.getByRole('option', { name: /All Servers/ }).click();
 			await expect(peek).toBeVisible();
 

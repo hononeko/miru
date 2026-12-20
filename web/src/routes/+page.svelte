@@ -608,6 +608,7 @@
 	const compactIdleViewer = $derived(
 		!authStore.isAdmin && connection.live && !scopedAllOffline && visibleStreams.length === 0
 	);
+	const showLiveSummaryCard = $derived(authStore.isAdmin || visibleStreams.length > 1);
 
 	const lastUpdateLabel = $derived(
 		connection.live || streamsStore.lastEventAtMs === null
@@ -824,8 +825,12 @@
 								: `${offlineScopedServers.length} media servers are offline`}
 						</p>
 						<p class="mt-0.5 text-fg-secondary">
-							Active counts and streams exclude unreachable
-							{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
+							{#if !showLiveSummaryCard || compactIdleViewer}
+								Streams from {offlineServerNames} are currently unavailable.
+							{:else}
+								Active counts and streams exclude unreachable
+								{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
+							{/if}
 						</p>
 					</div>
 				</div>
@@ -848,15 +853,17 @@
 				<span class="hidden sm:inline">· Streams appear here automatically as playback starts.</span>
 			</section>
 		{:else}
-		<LiveSummaryCard
-			streams={visibleStreams}
-			totalCount={selectedServerId ? visibleStreams.length : streamsStore.totalCount}
-			totalBandwidthKbps={visibleTotalBandwidthKbps}
-			lanBandwidthKbps={visibleLanBandwidthKbps}
-			wanBandwidthKbps={visibleWanBandwidthKbps}
-			stale={!connection.live || scopedAllOffline}
-			offline={connection.live && scopedAllOffline}
-		/>
+		{#if showLiveSummaryCard}
+			<LiveSummaryCard
+				streams={visibleStreams}
+				totalCount={selectedServerId ? visibleStreams.length : streamsStore.totalCount}
+				totalBandwidthKbps={visibleTotalBandwidthKbps}
+				lanBandwidthKbps={visibleLanBandwidthKbps}
+				wanBandwidthKbps={visibleWanBandwidthKbps}
+				stale={!connection.live || scopedAllOffline}
+				offline={connection.live && scopedAllOffline}
+			/>
+		{/if}
 
 		<!-- Active Streams Section -->
 		<section use:smoothResize class="flex flex-col gap-3">
@@ -867,61 +874,6 @@
 					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
 				{/if}
 			</h2>
-
-			{#each terminations.notices as notice (notice.key)}
-				{@const NoticeIcon = notice.overdue ? CircleAlert : CheckCircle2}
-				{@const overdueStream = notice.overdue
-					? (streamsStore.streams.find((s) => streamKey(s) === notice.key) ?? null)
-					: null}
-				<div
-					role={notice.overdue ? 'alert' : 'status'}
-					class={cn(
-						'animate-fade-up flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs',
-						notice.overdue
-							? 'border-warning/40 bg-warning-soft'
-							: 'border-success/40 bg-success-soft'
-					)}
-				>
-					<div class="flex min-w-0 flex-1 items-start gap-2.5">
-						<NoticeIcon
-							aria-hidden="true"
-							class={cn('mt-0.5 h-4 w-4 shrink-0', notice.overdue ? 'text-warning' : 'text-success')}
-						/>
-						<div>
-							<p class="font-heading font-semibold text-fg-primary">
-								{notice.overdue ? `Still active: ${notice.label}` : `Termination requested for ${notice.label}`}
-							</p>
-							<p class="mt-0.5 text-xs text-fg-secondary">
-								{#if notice.overdue}
-									The server accepted the request, but the stream is still active. You can send it again.
-								{:else}
-									Viewer message: &ldquo;{notice.reason}&rdquo; · Buffered content can keep playing for a few
-									seconds until the app checks in with the server.
-								{/if}
-							</p>
-						</div>
-					</div>
-					<div class="flex shrink-0 items-center gap-1.5">
-						{#if overdueStream}
-							<Button
-								variant="outline"
-								size="sm"
-								onclick={() => openTerminateSheet(overdueStream, notice.reason)}
-							>
-								Send again
-							</Button>
-						{/if}
-						<button
-							type="button"
-							onclick={() => terminations.dismiss(notice.key)}
-							aria-label="Dismiss termination notice"
-							class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-8 sm:w-8 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-						>
-							<X class="h-3.5 w-3.5" aria-hidden="true" />
-						</button>
-					</div>
-				</div>
-			{/each}
 
 			{#each terminations.completedNotices as completed (completed.key)}
 				<div
@@ -1009,12 +961,11 @@
 						onfocusin={handleStreamsFocusIn}
 						onfocusout={handleStreamsFocusOut}
 						data-testid="active-streams-grid"
-						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:auto-rows-fr"
+						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
 						out:streamCardOut={{ duration: 150 }}
 					>
 						{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 							<div
-								class="h-full"
 								in:streamCardIn
 								out:streamCardOut
 								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
@@ -1118,6 +1069,7 @@
 		stream={terminateTarget}
 		streamEnded={terminateStreamEnded}
 		stale={!connection.live}
+		offline={streamsStore.status === 'offline'}
 		initialReason={terminateInitialReason}
 		bind:open={terminateSheetOpen}
 		onOpenChange={(v) => (terminateSheetOpen = v)}

@@ -5,9 +5,45 @@ import type {
 	TopTrackStatDto,
 	WrappedStatsResponse
 } from '$api/types';
-import { formatCount, formatDurationSec } from '$lib/utils';
+import {
+	formatCount,
+	formatDurationSec,
+	formatStatPercent,
+	zonedDateRangeBoundsMs
+} from '$lib/utils';
 
 export type TopMoviesRankingMode = 'viewers' | 'watches' | 'longest';
+
+const WEEKDAY_PLURAL: Readonly<Record<string, string>> = {
+	sun: 'Sundays',
+	sunday: 'Sundays',
+	mon: 'Mondays',
+	monday: 'Mondays',
+	tue: 'Tuesdays',
+	tues: 'Tuesdays',
+	tuesday: 'Tuesdays',
+	wed: 'Wednesdays',
+	wednesday: 'Wednesdays',
+	thu: 'Thursdays',
+	thur: 'Thursdays',
+	thurs: 'Thursdays',
+	thursday: 'Thursdays',
+	fri: 'Fridays',
+	friday: 'Fridays',
+	sat: 'Saturdays',
+	saturday: 'Saturdays'
+};
+
+function pad2(n: number): string {
+	return String(n).padStart(2, '0');
+}
+
+function pluralizeWeekday(day: string): string {
+	const trimmed = day.trim();
+	const mapped = WEEKDAY_PLURAL[trimmed.toLowerCase()];
+	if (mapped) return mapped;
+	return trimmed.endsWith('s') ? trimmed : `${trimmed}s`;
+}
 
 export function resolveTopMoviesRankingMode(
 	wrapped: Pick<WrappedStatsResponse, 'topMovies' | 'topMoviesRankingMode'> | null | undefined
@@ -65,12 +101,19 @@ export function formatMediaTitleWithYear(
 	return qualifiers.length > 0 ? `${item.title} (${qualifiers.join(' · ')})` : item.title;
 }
 
-export function topMoviesCardHeading(year: number, mode: TopMoviesRankingMode): string {
-	return mode === 'longest' ? `Longest Films (${year})` : `Top Movies (${year})`;
+export function topMoviesCardHeading(
+	year: number | null | undefined,
+	mode: TopMoviesRankingMode
+): string {
+	const base = mode === 'longest' ? 'Longest Films' : 'Top Movies';
+	return year != null ? `${base} (${year})` : base;
 }
 
-export function topMoviesModeCaption(mode: TopMoviesRankingMode): string {
-	if (mode === 'longest') return 'No movies rewatched this year';
+export function topMoviesModeCaption(
+	mode: TopMoviesRankingMode,
+	options?: { concise?: boolean }
+): string {
+	if (mode === 'longest') return options?.concise ? 'By runtime' : 'No movies rewatched this year';
 	if (mode === 'viewers') return 'By viewers';
 	return 'By watches';
 }
@@ -113,7 +156,10 @@ export function formatRewatchViewersLabel(uniqueRewatchers: number | null | unde
 		: `${uniqueRewatchers.toLocaleString()} viewers rewatched`;
 }
 
-export function formatRewatchedMeta(item: RewatchedMediaStatDto): string {
+export function formatRewatchedMeta(
+	item: RewatchedMediaStatDto,
+	options?: { omitBadgeCount?: boolean }
+): string {
 	const duration = formatDurationSec(item.watchDurationSec);
 	const viewersLabel = formatRewatchViewersLabel(item.uniqueRewatchers);
 	if (viewersLabel) {
@@ -121,6 +167,9 @@ export function formatRewatchedMeta(item: RewatchedMediaStatDto): string {
 			return `${viewersLabel} · ${formatCount(item.rewatchCount, 'rewatch', 'rewatches')} · ${duration}`;
 		}
 		return `${viewersLabel} · ${duration}`;
+	}
+	if (options?.omitBadgeCount) {
+		return duration;
 	}
 	if (item.completedPlayCount != null) {
 		return `${formatCount(item.completedPlayCount, 'watch', 'watches')} · ${duration}`;
@@ -135,22 +184,27 @@ export function formatTopTrackTitle(track: Pick<TopTrackStatDto, 'title' | 'arti
 
 export function formatTopTrackMeta(
 	track: TopTrackStatDto,
-	metric: AnalyticsMetricPreference = 'plays'
+	metric: AnalyticsMetricPreference = 'plays',
+	options?: { omitAlbum?: boolean; omitBadgeMetric?: boolean }
 ): string {
 	const duration = formatDurationSec(track.listenDurationSec);
 	const parts: string[] = [];
 	const album = track.album?.trim();
-	if (album) {
+	if (album && !options?.omitAlbum) {
 		parts.push(album);
 	}
 	if (track.uniqueListeners != null && track.uniqueListeners > 0) {
 		parts.push(formatCount(track.uniqueListeners, 'listener', 'listeners'));
 	}
 	if (metric === 'duration') {
-		parts.push(duration);
+		if (!options?.omitBadgeMetric) {
+			parts.push(duration);
+		}
 		parts.push(formatCount(track.playCount, 'play', 'plays'));
 	} else {
-		parts.push(formatCount(track.playCount, 'play', 'plays'));
+		if (!options?.omitBadgeMetric) {
+			parts.push(formatCount(track.playCount, 'play', 'plays'));
+		}
 		parts.push(duration);
 	}
 	return parts.join(' · ');
@@ -177,31 +231,119 @@ export function formatMusicRecapSummary(
 	return parts.join(' · ');
 }
 
-export function formatPeakActivitySubtitle(
+export function formatPeakActivitySubtitle(wrapped: WrappedStatsResponse): string {
+	const parts: string[] = [];
+	const peakMonthName = wrapped.peakMonth?.trim() || null;
+	const months = wrapped.playsByMonth ?? [];
+	const matchedMonth = peakMonthName
+		? months.find((m) => m.monthName.trim().toLowerCase() === peakMonthName.toLowerCase())
+		: null;
+	const busiestMonth =
+		matchedMonth && matchedMonth.playCount > 0
+			? matchedMonth
+			: months.reduce<(typeof months)[number] | null>(
+					(best, item) => (item.playCount > (best?.playCount ?? 0) ? item : best),
+					null
+				);
+
+	if (busiestMonth && busiestMonth.playCount > 0) {
+		parts.push(
+			`${formatCount(busiestMonth.playCount, 'play', 'plays')} in ${busiestMonth.monthName}`
+		);
+	} else if (peakMonthName) {
+		parts.push(`Busiest in ${peakMonthName}`);
+	}
+
+	const peakDay = wrapped.peakDayOfWeek?.trim();
+	if (peakDay) {
+		parts.push(`${pluralizeWeekday(peakDay)} busiest`);
+	}
+
+	return parts.length > 0 ? parts.join(' · ') : `${wrapped.year} peak cadence`;
+}
+
+export function buildWrappedHistoryHref(options: {
+	year: number;
+	month?: number | null;
+	timeZone?: string | null;
+	userId?: string | null;
+}): string {
+	const { year, month, timeZone, userId } = options;
+	let startDate: string;
+	let endDate: string;
+	if (month != null && Number.isInteger(month) && month >= 1 && month <= 12) {
+		const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+		startDate = `${year}-${pad2(month)}-01`;
+		endDate = `${year}-${pad2(month)}-${pad2(lastDay)}`;
+	} else {
+		startDate = `${year}-01-01`;
+		endDate = `${year}-12-31`;
+	}
+
+	const bounds =
+		zonedDateRangeBoundsMs(startDate, endDate, timeZone) ??
+		zonedDateRangeBoundsMs(startDate, endDate, 'UTC');
+
+	const params = new URLSearchParams();
+	if (bounds) {
+		params.set('from', new Date(bounds.fromMs).toISOString());
+		params.set('to', new Date(bounds.toMs).toISOString());
+	}
+	const trimmedUserId = userId?.trim();
+	if (trimmedUserId) {
+		params.set('userId', trimmedUserId);
+	}
+	const query = params.toString();
+	return query ? `/history?${query}` : '/history';
+}
+
+export function formatWrappedRecapSummary(
 	wrapped: WrappedStatsResponse,
-	resolveServerName?: ServerNameResolver | null
+	options?: {
+		subjectName?: string | null;
+		isServerWide?: boolean;
+		resolveServerName?: ServerNameResolver | null;
+	}
 ): string {
-	const mode = resolveTopMoviesRankingMode(wrapped);
+	const subject = options?.subjectName?.trim();
+	const header = subject
+		? `${subject}’s ${wrapped.year} Year in Review (Miru)`
+		: options?.isServerWide
+			? `Server-wide ${wrapped.year} Year in Review (Miru)`
+			: `${wrapped.year} Year in Review (Miru)`;
+
+	const lines: string[] = [
+		header,
+		`${formatDurationSec(wrapped.totalWatchDurationSec)} · ${formatCount(wrapped.totalPlays, 'play', 'plays')} across ${formatCount(wrapped.activeDaysCount, 'active day', 'active days')}`,
+		`${wrapped.longestBingeStreakDays}d streak · ${formatStatPercent(wrapped.averageCompletionPercent, 0)} avg completion (${wrapped.completedPlays.toLocaleString()} finished)`
+	];
+
+	const movieMode = resolveTopMoviesRankingMode(wrapped);
 	const movieDuplicates = buildDuplicateTitleSet(wrapped.topMovies);
 	const showDuplicates = buildDuplicateTitleSet(wrapped.topShows);
 	const topMovie = wrapped.topMovies[0];
 	const topShow = wrapped.topShows[0];
+	const topTrack = wrapped.topTracks?.[0];
 
-	if (mode !== 'longest' && topMovie?.title) {
-		return `Top movie: ${formatMediaTitleWithYear(topMovie, movieDuplicates, resolveServerName)}`;
+	if (topMovie?.title) {
+		const label = movieMode === 'longest' ? 'Longest film' : 'Top movie';
+		lines.push(
+			`${label}: ${formatMediaTitleWithYear(topMovie, movieDuplicates, options?.resolveServerName)}`
+		);
 	}
 	if (topShow?.title) {
-		return `Top show: ${formatMediaTitleWithYear(topShow, showDuplicates, resolveServerName)}`;
+		lines.push(
+			`Top show: ${formatMediaTitleWithYear(topShow, showDuplicates, options?.resolveServerName)}`
+		);
 	}
-	if (mode === 'longest' && topMovie?.title) {
-		return `Longest film: ${formatMediaTitleWithYear(topMovie, movieDuplicates, resolveServerName)}`;
-	}
-	if (wrapped.uniqueMoviesCount > 0) {
-		return `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} finished`;
-	}
-	const topTrack = wrapped.topTracks?.[0];
 	if (topTrack?.title) {
-		return `Top track: ${formatTopTrackTitle(topTrack)}`;
+		lines.push(`Top track: ${formatTopTrackTitle(topTrack)}`);
 	}
-	return `${wrapped.year} peak cadence`;
+
+	const peakSubtitle = formatPeakActivitySubtitle(wrapped);
+	if (peakSubtitle && peakSubtitle !== `${wrapped.year} peak cadence`) {
+		lines.push(`Peak activity: ${peakSubtitle}`);
+	}
+
+	return lines.join('\n');
 }

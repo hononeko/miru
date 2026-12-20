@@ -134,11 +134,11 @@ describe('Year in Review (/wrapped)', () => {
 			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
-		expect(screen.getByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Monthly Plays' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: /Top Platforms/ })).toBeNull();
-		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
-		expect(screen.getByRole('heading', { name: `Top Shows (${currentYear})` })).toBeTruthy();
-		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Top Movies' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Top Shows' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Most Rewatched' })).toBeTruthy();
 
 		// Clicking an inline show opens MediaDetailsModal with preferSeries
 		await fireEvent.click(screen.getByRole('button', { name: /Severance/ }));
@@ -247,7 +247,7 @@ describe('Year in Review (/wrapped)', () => {
 		});
 	});
 
-	it('supports admin ?userId= and ?year= deep-links with subject badge, subtitle, and back controls', async () => {
+	it('supports admin ?userId= and ?year= deep-links with subtitle, single Back control, and My Review action without redundant name tag (F22)', async () => {
 		const targetYear = currentYear - 1;
 		pageState.url = new URL(`http://localhost/wrapped?userId=u-bob&year=${targetYear}`);
 		authStore.principal = {
@@ -279,10 +279,12 @@ describe('Year in Review (/wrapped)', () => {
 			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
-		expect(screen.getByText('Bob Viewer')).toBeTruthy();
+		// Subtitle names the viewer; no redundant standalone viewer-name Tag badge
+		expect(screen.queryByText('Bob Viewer')).toBeNull();
 		expect(screen.getByText(`Bob Viewer’s ${targetYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
 		expect(screen.getByRole('link', { name: /User profile/ }).getAttribute('href')).toBe('/users/u-bob');
-		expect(screen.getByRole('link', { name: 'Back to My Review' }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.getByRole('link', { name: 'My Review' }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.queryByRole('link', { name: 'Back to My Review' })).toBeNull();
 		expect(screen.getByRole('radio', { name: String(targetYear) }).getAttribute('aria-checked')).toBe('true');
 	});
 
@@ -330,10 +332,10 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(`No plays recorded in ${currentYear}`)).toBeTruthy());
-		expect(screen.queryByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Monthly Plays' })).toBeNull();
 	});
 
-	it('shows "By watches" with Top movie subtitle when movies were rewatched, and reframes as Longest Films without #01 emphasis when topMoviesRankingMode is longest', async () => {
+	it('shows "By watches" on Top Movies, deduplicates Most Rewatched count against Nx badge, and uses "By runtime" with 01–05 ranks on Longest Films (F16, F25)', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeWrapped(currentYear, 12, {
 				topMoviesRankingMode: 'watches',
@@ -357,9 +359,11 @@ describe('Year in Review (/wrapped)', () => {
 
 		render(WrappedPage);
 		await waitFor(() => expect(screen.getByText('By watches')).toBeTruthy());
-		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
-		expect(screen.getByText('Top movie: Spirited Away')).toBeTruthy();
-		expect(screen.getAllByText('3 watches · 6h 0m').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getByRole('heading', { name: 'Top Movies' })).toBeTruthy();
+		expect(screen.queryByText(/Top movie:/)).toBeNull();
+		// Top Movies row shows watches + duration, while Most Rewatched omits duplicated count next to 3x badge
+		expect(screen.getAllByText('3 watches · 6h 0m').length).toBe(1);
+		expect(screen.getByText('6h 0m')).toBeTruthy();
 		expect(screen.getByText('3x')).toBeTruthy();
 		expect(screen.queryByText('5x')).toBeNull();
 
@@ -382,40 +386,18 @@ describe('Year in Review (/wrapped)', () => {
 
 		render(WrappedPage);
 		await waitFor(() =>
-			expect(screen.getByRole('heading', { name: `Longest Films (${currentYear})` })).toBeTruthy()
+			expect(screen.getByRole('heading', { name: 'Longest Films' })).toBeTruthy()
 		);
-		expect(screen.getByText('No movies rewatched this year')).toBeTruthy();
-		expect(screen.getByText('Top show: Severance')).toBeTruthy();
-		expect(screen.queryByText('Top movie: Three Hour Epic')).toBeNull();
+		expect(screen.getByText('By runtime')).toBeTruthy();
+		expect(screen.queryByText('No movies rewatched this year')).toBeNull();
 		const epicBtn = screen.getByRole('button', { name: /Three Hour Epic/ });
-		expect(within(epicBtn).queryByText('01')).toBeNull();
+		expect(within(epicBtn).getByText('01')).toBeTruthy();
 		expect(within(epicBtn).getByText('3h 0m · 1 watch')).toBeTruthy();
-		expect(screen.getByText('Indie Film')).toBeTruthy();
-
-		// When no shows exist either, KPI subtitle falls back to Longest film instead of Top movie
-		cleanup();
-		clearRouteCache();
-
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeWrapped(currentYear, 4, {
-				topMoviesRankingMode: 'longest',
-				uniqueMoviesCount: 2,
-				uniqueShowsCount: 0,
-				topMovies: [
-					{ ratingKey: 'm-epic', title: 'Three Hour Epic', playCount: 1, completedPlayCount: 1, watchDurationSec: 10_800 }
-				],
-				topShows: [],
-				mostRewatched: []
-			}),
-			response: new Response(null, { status: 200 })
-		} as never);
-
-		render(WrappedPage);
-		await waitFor(() => expect(screen.getByText('Longest film: Three Hour Epic')).toBeTruthy());
-		expect(screen.queryByText('Top movie: Three Hour Epic')).toBeNull();
+		const indieBtn = screen.getByRole('button', { name: /Indie Film/ });
+		expect(within(indieBtn).getByText('02')).toBeTruthy();
 	});
 
-	it('renders canonical viewers, duplicate-title years, Hybrid 3b Top Shows context, and true rewatch counts on Server-wide Wrapped', async () => {
+	it('renders canonical viewers, duplicate-title years, simplified Server-wide Top Shows caption, and true rewatch counts on Server-wide Wrapped (F25)', async () => {
 		authStore.principal = {
 			...authStore.principal!,
 			accountId: 'acc-admin',
@@ -485,13 +467,13 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText('By viewers')).toBeTruthy());
-		expect(screen.getByText('Top movie: Dune (2021)')).toBeTruthy();
 		expect(screen.getByText('Dune (2021)')).toBeTruthy();
 		expect(screen.getByText('Dune (1984)')).toBeTruthy();
 		expect(screen.getByText('5 viewers · 6 watches · 15h 0m')).toBeTruthy();
 		expect(screen.getByText('2 viewers · 2 watches · 4h 30m')).toBeTruthy();
 
-		expect(screen.getByText('Balanced by viewers & activity')).toBeTruthy();
+		expect(screen.getByText('By viewers & plays')).toBeTruthy();
+		expect(screen.queryByText('Balanced by viewers & activity')).toBeNull();
 		expect(screen.getByText('6 viewers · 24 plays · 24h 0m')).toBeTruthy();
 
 		expect(screen.getByText('6x')).toBeTruthy();
@@ -953,11 +935,17 @@ describe('Year in Review (/wrapped)', () => {
 		} as never);
 
 		render(WrappedPage);
-		await waitFor(() => expect(screen.getByRole('heading', { name: `Most Played Music (${currentYear})` })).toBeTruthy());
-		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Most Played Music' })).toBeTruthy());
+		expect(screen.getByRole('heading', { name: 'Most Rewatched' })).toBeTruthy();
 		expect(screen.getByText(`${currentYear} Play Time`)).toBeTruthy();
 		expect(screen.getByText('2 tracks · 7 plays · 21m listening')).toBeTruthy();
-		expect(screen.getByText('Modal Soul · 2 listeners · 7 plays · 21m')).toBeTruthy();
+		// Album renders in font-sans, numeric stats omit duplicated play count (shown in 7x badge) and stay font-mono
+		const albumEl = screen.getByText('Modal Soul');
+		expect(albumEl.className).toContain('font-sans');
+		expect(albumEl.className).not.toContain('font-mono');
+		const statsEl = screen.getByText('2 listeners · 21m');
+		expect(statsEl.className).toContain('font-mono');
+		expect(screen.getByText('7x')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: /Nujabes · Feather/ }));
 		expect(openSpy).toHaveBeenCalledWith(
@@ -998,11 +986,11 @@ describe('Year in Review (/wrapped)', () => {
 		} as never);
 
 		render(WrappedPage);
-		await waitFor(() => expect(screen.getByRole('heading', { name: `Most Played Music (${currentYear})` })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Most Played Music' })).toBeTruthy());
 		expect(screen.getByText(`${currentYear} Listening Time`)).toBeTruthy();
 		expect(screen.getByText('Streak & Completion')).toBeTruthy();
 		expect(screen.getByText('Unique Tracks')).toBeTruthy();
-		expect(screen.queryByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Most Rewatched' })).toBeNull();
 	});
 
 	it('renders a structured error panel with Try again recovery on initial failure and preserves prior data when a year-switch fails (F1)', async () => {
@@ -1076,7 +1064,7 @@ describe('Year in Review (/wrapped)', () => {
 		expect(within(summary).getByText('6 movies · 4 shows')).toBeTruthy();
 		expect(within(summary).queryByText(/tracks/)).toBeNull();
 
-		const musicSection = screen.getByRole('region', { name: `Most Played Music (${currentYear})` });
+		const musicSection = screen.getByRole('region', { name: 'Most Played Music' });
 		expect(within(musicSection).getByText('15 tracks · 12 plays · 40m listening')).toBeTruthy();
 	});
 
@@ -1093,7 +1081,7 @@ describe('Year in Review (/wrapped)', () => {
 
 		render(WrappedPage);
 
-		await waitFor(() => expect(screen.getByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Monthly Plays' })).toBeTruthy());
 		expect(screen.getByText('Peak: Nov · 18 plays')).toBeTruthy();
 		const yAxis = screen.getByTestId('bar-chart-y-axis');
 		expect(yAxis.textContent).toContain('18 plays');
@@ -1103,7 +1091,7 @@ describe('Year in Review (/wrapped)', () => {
 
 		await fireEvent.click(within(metricGroup).getByRole('radio', { name: 'Watch Time' }));
 
-		expect(screen.getByRole('heading', { name: `Monthly Watch Time (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Monthly Watch Time' })).toBeTruthy();
 		expect(screen.getByText('Peak: Oct · 20h 0m')).toBeTruthy();
 		expect(screen.getByTestId('bar-chart-y-axis').textContent).toContain('20h');
 		expect(getSpy).toHaveBeenCalledTimes(1);
@@ -1118,7 +1106,7 @@ describe('Year in Review (/wrapped)', () => {
 		} as never);
 
 		render(WrappedPage);
-		await waitFor(() => expect(screen.getByRole('heading', { name: `Monthly Watch Time (${currentYear})` })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Monthly Watch Time' })).toBeTruthy());
 		expect(
 			within(screen.getByRole('radiogroup', { name: 'Monthly activity metric' }))
 				.getByRole('radio', { name: 'Watch Time' })
@@ -1391,7 +1379,6 @@ describe('Year in Review (/wrapped)', () => {
 		expect(await screen.findByText('Dune (2021 · Home Plex)')).toBeTruthy();
 		expect(screen.getByText('Across 2 servers')).toBeTruthy();
 		expect(screen.getByText('Dune (2021 · Studio Jellyfin)')).toBeTruthy();
-		expect(screen.getByText('Top movie: Dune (2021 · Home Plex)')).toBeTruthy();
 
 		const standoutBtn = screen.getByTestId('standout-pick-card');
 		expect(within(standoutBtn).getByText('PLEX · Home Plex')).toBeTruthy();
@@ -1401,5 +1388,310 @@ describe('Year in Review (/wrapped)', () => {
 
 		const trackBtn = screen.getByRole('button', { name: /Nujabes · Feather.*Studio Jellyfin/ });
 		expect(within(trackBtn).getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
+	});
+
+	it('renders Streak & Completion KPI, cadence-focused Peak Activity subtitle, and unified KPI value sizing (F11)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 433, {
+				completedPlays: 390,
+				averageCompletionPercent: 90,
+				longestBingeStreakDays: 73,
+				peakMonth: 'Oct',
+				peakDayOfWeek: 'Sun',
+				playsByMonth: [
+					{ month: 10, monthName: 'Oct', playCount: 68, watchDurationSec: 120_000 },
+					{ month: 11, monthName: 'Nov', playCount: 40, watchDurationSec: 72_000 }
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const summary = await screen.findByRole('region', { name: 'Year summary' });
+		expect(within(summary).getByText('Streak & Completion')).toBeTruthy();
+		expect(within(summary).queryByText('Binge & Completion')).toBeNull();
+		expect(within(summary).getByText('73d · 90%')).toBeTruthy();
+		expect(within(summary).getByText('73d streak · 390 finished')).toBeTruthy();
+
+		expect(within(summary).getByText('Peak Activity')).toBeTruthy();
+		expect(within(summary).getByText('Oct · Sun')).toBeTruthy();
+		expect(within(summary).getByText('68 plays in Oct · Sundays busiest')).toBeTruthy();
+		expect(within(summary).queryByText(/Top movie/)).toBeNull();
+
+		// Peak Activity KPI card applies unified text-xl sm:text-2xl override
+		const peakCard = within(summary).getByText('Peak Activity').closest('div');
+		expect(peakCard?.className).toContain('[&>div:first-of-type]:text-xl');
+		expect(peakCard?.className).toContain('sm:[&>div:first-of-type]:text-2xl');
+	});
+
+	it('adds a pre-filtered History drill-down link in the Monthly Activity bar popover including userId when scoped (F12)', async () => {
+		pageState.url = new URL(`http://localhost/wrapped?userId=u-bob&year=${currentYear}`);
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 68, {
+				timeZone: 'UTC',
+				playsByMonth: [
+					{ month: 10, monthName: 'Oct', playCount: 68, watchDurationSec: 120_000 },
+					{ month: 11, monthName: 'Nov', playCount: 0, watchDurationSec: 0 }
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Monthly Plays' })).toBeTruthy());
+
+		// Clicking Oct bar opens popover with pre-filtered History drill-down link
+		await fireEvent.click(screen.getByRole('button', { name: /Oct 2026: 68 plays/ }));
+		const octLink = await screen.findByRole('link', { name: /View Oct in History/ });
+		const href = octLink.getAttribute('href') ?? '';
+		const parsed = new URL(href, 'http://localhost');
+		expect(parsed.pathname).toBe('/history');
+		expect(parsed.searchParams.get('from')).toBe(`${currentYear}-10-01T00:00:00.000Z`);
+		expect(parsed.searchParams.get('to')).toBe(`${currentYear}-10-31T23:59:59.999Z`);
+		expect(parsed.searchParams.get('userId')).toBe('u-bob');
+	});
+
+	it('renders a quiet Server-wide note explaining that Highlights & Patterns are personal without creating a Highlights region (F15)', async () => {
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			displayName: 'Sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		pageState.url = new URL('http://localhost/wrapped?scope=server');
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 42),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const note = await screen.findByTestId('server-wide-highlights-note');
+		expect(note.getAttribute('role')).toBe('note');
+		expect(note.textContent).toContain('Highlights & Patterns are personal to individual viewers');
+		expect(within(note).getByRole('link', { name: 'Users' }).getAttribute('href')).toBe('/users');
+		expect(screen.queryByRole('region', { name: 'Highlights & Patterns' })).toBeNull();
+
+		// Linked admin can switch straight back to My Review from the note
+		await fireEvent.click(within(note).getByRole('button', { name: 'My Review' }));
+		await waitFor(() => expect(screen.queryByTestId('server-wide-highlights-note')).toBeNull());
+	});
+
+	it('branches empty-year copy for completed past years and renders actionable Switch + Import CTAs (F20)', async () => {
+		const pastYear = currentYear - 2;
+		pageState.url = new URL(`http://localhost/wrapped?year=${pastYear}`);
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
+			const year = opts?.params?.path?.year ?? pastYear;
+			return {
+				data: makeWrapped(year, year === pastYear ? 0 : 12),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getByText(`No plays recorded in ${pastYear}`)).toBeTruthy());
+		expect(screen.getByText(`No playback was recorded in ${pastYear}.`)).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Import Tautulli history' }).getAttribute('href')).toBe('/admin#import');
+
+		const switchBtn = screen.getByRole('button', { name: `Switch to ${currentYear}` });
+		await fireEvent.click(switchBtn);
+		await waitFor(() =>
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/stats/wrapped/{year}',
+				expect.objectContaining({
+					params: expect.objectContaining({ path: { year: currentYear } })
+				})
+			)
+		);
+	});
+
+	it('renders compact 28x42 posters on video ranking rows and 32x32 album art on music rows with icon fallbacks (F21)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 20, {
+				topMovies: [
+					{
+						ratingKey: 'm-1',
+						title: 'Spirited Away',
+						thumbUrl: '/api/v1/media/m-1/thumb',
+						playCount: 4,
+						watchDurationSec: 28_800
+					}
+				],
+				topShows: [
+					{
+						ratingKey: 's-1',
+						title: 'Severance',
+						thumbUrl: null,
+						playCount: 9,
+						watchDurationSec: 32_400
+					}
+				],
+				mostRewatched: [
+					{
+						ratingKey: 'm-1',
+						mediaType: 'movie',
+						title: 'Spirited Away',
+						thumbUrl: '/api/v1/media/m-1/thumb',
+						playCount: 4,
+						watchDurationSec: 28_800
+					}
+				],
+				uniqueTracksCount: 1,
+				totalMusicPlays: 5,
+				totalListenDurationSec: 900,
+				topTracks: [
+					{
+						ratingKey: 't-1',
+						title: 'Feather',
+						artist: 'Nujabes',
+						album: 'Modal Soul',
+						thumbUrl: '/api/v1/media/t-1/thumb',
+						playCount: 5,
+						listenDurationSec: 900
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Top Movies' })).toBeTruthy());
+
+		const movieButtons = screen.getAllByRole('button', { name: /Spirited Away/ });
+		const movieImg = movieButtons[0]?.querySelector('img');
+		expect(movieImg?.getAttribute('width')).toBe('28');
+		expect(movieImg?.getAttribute('height')).toBe('42');
+
+		const showBtn = screen.getByRole('button', { name: /Severance/ });
+		expect(showBtn.querySelector('[data-compact-poster-fallback]')).toBeTruthy();
+
+		const trackBtn = screen.getByRole('button', { name: /Nujabes · Feather/ });
+		const trackImg = trackBtn.querySelector('img');
+		expect(trackImg?.getAttribute('width')).toBe('32');
+		expect(trackImg?.getAttribute('height')).toBe('32');
+	});
+
+	it('avoids an orphan 5th cell in Most Played Music by spanning #01 full width and supports up to 6 tracks with index-safe keys (F23)', async () => {
+		const makeTracks = (count: number) =>
+			Array.from({ length: count }, (_, idx) => ({
+				ratingKey: idx < 2 ? 'dup-key' : `trk-${idx}`,
+				title: `Track ${idx + 1}`,
+				artist: 'Nujabes',
+				album: 'Modal Soul',
+				playCount: 10 - idx,
+				listenDurationSec: (10 - idx) * 180
+			}));
+
+		// 5 tracks -> #01 spans full width above 2x2 grid of #02-#05
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 40, {
+				uniqueTracksCount: 5,
+				totalMusicPlays: 40,
+				totalListenDurationSec: 7_200,
+				topTracks: makeTracks(5)
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const musicSection = await screen.findByRole('region', { name: 'Most Played Music' });
+		const trackButtons5 = within(musicSection).getAllByRole('button');
+		expect(trackButtons5).toHaveLength(5);
+		expect(trackButtons5[0].className).toContain('md:col-span-2');
+		expect(trackButtons5[1].className).not.toContain('md:col-span-2');
+
+		// 6 tracks -> symmetrical 3x2 grid with no col-span-2
+		cleanup();
+		clearRouteCache();
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 50, {
+				uniqueTracksCount: 7,
+				totalMusicPlays: 50,
+				totalListenDurationSec: 9_000,
+				topTracks: makeTracks(7)
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const musicSection6 = await screen.findByRole('region', { name: 'Most Played Music' });
+		const trackButtons6 = within(musicSection6).getAllByRole('button');
+		expect(trackButtons6).toHaveLength(6);
+		expect(trackButtons6[0].className).not.toContain('md:col-span-2');
+	});
+
+	it('gates pattern skeletons on !isServerWideView and includes 3-column ranking skeletons during initial load (F24)', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((() => new Promise(() => {})) as never);
+
+		// Personal view: renders pattern skeletons AND 3-column ranking skeletons
+		render(WrappedPage);
+		expect(screen.getByTestId('wrapped-skeleton-patterns')).toBeTruthy();
+		expect(screen.getByTestId('wrapped-skeleton-rankings')).toBeTruthy();
+
+		// Server-wide view: omits pattern skeletons while keeping 3-column ranking skeletons
+		cleanup();
+		clearRouteCache();
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'ADMIN',
+			linkedMediaUserIds: []
+		};
+		render(WrappedPage);
+		expect(screen.queryByTestId('wrapped-skeleton-patterns')).toBeNull();
+		expect(screen.getByTestId('wrapped-skeleton-rankings')).toBeTruthy();
+	});
+
+	it('renders a closing footer with full-year History link and Copy recap summary button with accessible Copied feedback (F26)', async () => {
+		const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText: writeTextSpy },
+			configurable: true
+		});
+
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18, { timeZone: 'UTC' }),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const footer = await screen.findByTestId('wrapped-footer');
+		const historyLink = within(footer).getByRole('link', {
+			name: new RegExp(`Explore all 18 plays from ${currentYear} in History`)
+		});
+		const parsed = new URL(historyLink.getAttribute('href') ?? '', 'http://localhost');
+		expect(parsed.pathname).toBe('/history');
+		expect(parsed.searchParams.get('from')).toBe(`${currentYear}-01-01T00:00:00.000Z`);
+		expect(parsed.searchParams.get('to')).toBe(`${currentYear}-12-31T23:59:59.999Z`);
+
+		const copyBtn = within(footer).getByRole('button', { name: 'Copy recap summary' });
+		await fireEvent.click(copyBtn);
+
+		await waitFor(() => expect(writeTextSpy).toHaveBeenCalledTimes(1));
+		expect(writeTextSpy.mock.calls[0]?.[0]).toContain(`${currentYear} Year in Review (Miru)`);
+		expect(await within(footer).findByRole('button', { name: 'Copied' })).toBeTruthy();
+		expect(screen.getByRole('status').textContent).toContain('Recap summary copied to clipboard');
 	});
 });

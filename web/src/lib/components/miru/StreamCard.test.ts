@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
-import { blurCrossfade } from '$lib/motion';
+import { blurCrossfade, staggeredDisclosure } from '$lib/motion';
 import { authStore } from '$stores/auth.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -821,5 +821,111 @@ describe('StreamCard layout with a long server name', () => {
 		expect(addressEl.className).toContain('wrap-anywhere');
 		expect(addressEl.className).not.toContain('truncate');
 		expect(addressEl.parentElement?.className).toContain('min-w-0');
+	});
+
+	it('distills nominal chrome, omits duplicate Client and Direct Play diagnostics, and flattens the Details drawer', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		const stream = makeStream('playing');
+		stream.player = {
+			name: 'Silo Web 0.0.1',
+			product: 'Silo Web 0.0.1',
+			platform: 'Linux Web',
+			location: 'lan',
+			ipAddress: '192.168.1.244'
+		};
+		stream.technical = {
+			...stream.technical,
+			streamDecision: 'direct_play',
+			videoDecision: 'direct_play',
+			audioDecision: 'direct_play',
+			container: 'mkv'
+		};
+
+		const { container } = render(StreamCard, { props: { stream } });
+
+		// Nominal Playing is an inline status indicator (no second filled StatusBadge pill competing with Direct Play)
+		const stateBadge = screen.getByTestId('stream-state-badge');
+		expect(stateBadge.textContent?.trim()).toBe('Playing');
+		expect(stateBadge.querySelector('[data-badge="status"]')).toBeNull();
+
+		// Nominal LAN omits the filled pill box; WAN keeps its warm pill
+		const network = screen.getByTestId('stream-network');
+		expect(network.className).not.toContain('bg-elevated');
+		expect(network.className).not.toContain('bg-primary-soft');
+
+		// Progress footer drops redundant visual percentage (still exposed via progressbar ARIA)
+		const progressbar = screen.getByRole('progressbar');
+		expect(progressbar.getAttribute('aria-valuenow')).toBe('46');
+		expect(container.textContent).not.toContain('46%');
+		expect(container.textContent).not.toContain('45%');
+
+		// Expanded Details is hairline-divided (no nested card fill) and omits duplicate Client + redundant Direct Play rows
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+		const diag = screen.getByTestId('stream-diagnostics');
+		expect(diag.className).toContain('border-t');
+		expect(diag.className).not.toContain('bg-elevated/70');
+		expect(diag.textContent).not.toContain('Client');
+		expect(screen.queryByTestId('stream-diagnostics-video')).toBeNull();
+		expect(screen.queryByTestId('stream-diagnostics-audio')).toBeNull();
+		expect(diag.textContent).toContain('192.168.1.244');
+		expect(diag.textContent).toContain('MKV');
+
+		// Collapsing Details cleanly unmounts after the modalBanner disclosure transition
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+		await waitFor(() => expect(screen.queryByTestId('stream-diagnostics')).toBeNull());
+
+		// WAN retains its warm pill and Client renders when product differs from the header player label
+		cleanup();
+		const wanStream = makeStream('playing');
+		wanStream.player = {
+			name: 'Living Room TV',
+			product: 'Plex for Apple TV',
+			platform: 'tvOS',
+			location: 'wan',
+			ipAddress: '203.0.113.10'
+		};
+		render(StreamCard, { props: { stream: wanStream } });
+		expect(screen.getByTestId('stream-network').className).toContain('bg-primary-soft');
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+		expect(screen.getByTestId('stream-diagnostics').textContent).toContain('Plex for Apple TV · tvOS');
+	});
+
+	it('choreographs staggeredDisclosure so details opacity leads before height expands and falls back under reduced motion', () => {
+		const el = document.createElement('dl');
+		el.getBoundingClientRect = () =>
+			({
+				height: 60,
+				width: 400,
+				top: 0,
+				left: 0,
+				bottom: 60,
+				right: 400,
+				x: 0,
+				y: 0,
+				toJSON: () => ({})
+			}) as DOMRect;
+		delete document.documentElement.dataset.motion;
+
+		const enter = staggeredDisclosure(el, { direction: 'in', duration: 280, heightDelayMs: 60 });
+		expect(enter.duration).toBe(280);
+		// At 60ms (t=60/280): opacity has already led in while height is still holding near 0 before accelerating
+		const leadT = 60 / 280;
+		const earlyCss = enter.css?.(leadT, 1 - leadT) ?? '';
+		const earlyHeight = Number(/height: ([0-9.]+)px/.exec(earlyCss)?.[1] ?? NaN);
+		const earlyOpacity = Number(/opacity: ([0-9.]+)/.exec(earlyCss)?.[1] ?? NaN);
+		expect(earlyOpacity).toBeGreaterThan(0.65);
+		expect(earlyHeight).toBeLessThan(3);
+
+		// At t=1: settled cleanly at full height and opacity
+		const endCss = enter.css?.(1, 0) ?? '';
+		expect(endCss).toContain('height: 60.00px');
+		expect(endCss).toContain('opacity: 1.0000');
+
+		// Reduced motion degrades to opacity-only without animating height
+		document.documentElement.dataset.motion = 'reduced';
+		const reducedEnter = staggeredDisclosure(el, { direction: 'in', duration: 260 });
+		expect(reducedEnter.duration).toBe(90);
+		expect(reducedEnter.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
+		delete document.documentElement.dataset.motion;
 	});
 });

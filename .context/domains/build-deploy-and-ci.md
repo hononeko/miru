@@ -61,7 +61,7 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 | `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |
 | `.github/actions/rc-target/action.yml` | Composite action | Resolves the latest releasable commit SHA/tag in the current release range for `main.yml` RC reuse/rescue and `cd.yml` promotion |
 | `.github/actions/release-upgrade-notes/action.yml` | Composite action | Auto-detects version-specific release notices (`docs/releases/<version>.md`), Flyway migrations, new/removed env vars, Helm values changes, and `docs/upgrading/<major>.<minor>.md` upgrade guides for GitHub Release notes, plus inserts Upgrade commands and collapsed Digests & Provenance Verification before Full Changelog |
-| `.github/scripts/build-test-report.mjs`, `.github/scripts/build-test-report.test.mjs` | CI script + `node:test` suite | Zero-dependency static quality report generator invoked by `main.yml` (`publish-reports`) to parse Kotest/Helm JUnit XML, Kover XML, Vitest JSON, and merged Playwright JSON into GitHub Pages HTML, `summary.json`, Shields.io badge JSONs, and Step Summary Markdown |
+| `.github/scripts/build-test-report.mjs`, `.github/scripts/build-test-report.test.mjs` | CI script + `node:test` suite | Zero-dependency static quality report generator invoked by `main.yml` (`publish-reports`) to parse Kotest/Helm JUnit XML, Kover XML, Vitest JSON, merged Playwright JSON, Trivy CVE JSON, Detekt Checkstyle XML, CodeQL status, and lint/typecheck summaries into GitHub Pages HTML, `summary.json`, Shields.io badge JSONs, and Step Summary Markdown |
 
 ## Docs
 

@@ -30,6 +30,10 @@ on:
         description: Optional workflow run ID to download prebuilt artifacts from instead of the current run
         type: string
         default: ""
+      upload-reports:
+        description: Upload Trivy JSON vulnerability reports for GitHub Pages publishing
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -131,6 +135,7 @@ jobs:
       # platform-independent JVM bytecode, so scan os+library on amd64 and os-only on arm64
       # (avoiding a redundant ~1 GiB trivy-java-db download on arm64).
       - name: Scan image for CVEs (Trivy)
+        if: ${{ !inputs.upload-reports }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -142,3 +147,41 @@ jobs:
           scanners: vuln
           severity: CRITICAL,HIGH
           cache: "false"
+
+      - name: Scan image for CVEs (Trivy JSON)
+        if: inputs.upload-reports
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ inputs.push && format('ghcr.io/{0}/miru@{1}', github.repository_owner, steps.build.outputs.digest) || format('smoke-miru:{0}', matrix.arch) }}
+          format: json
+          output: ${{ runner.temp }}/trivy-${{ matrix.arch }}.json
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: ${{ matrix.arch == 'amd64' && 'os,library' || 'os' }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          cache: "false"
+
+      - name: Verify Trivy CVE gate
+        if: inputs.upload-reports
+        env:
+          REPORT_FILE: ${{ runner.temp }}/trivy-${{ matrix.arch }}.json
+        run: |
+          set -euo pipefail
+          targets=$(jq '[.Results[]?] | length' "$REPORT_FILE")
+          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$REPORT_FILE")
+          echo "Trivy scanned ${targets} target(s): ${count} fixable CRITICAL/HIGH vulnerability(ies)."
+          if [ "$count" -gt 0 ]; then
+            jq -r '.Results[]? | select(.Vulnerabilities != null) | .Target as $t | .Vulnerabilities[] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion) -> \(.FixedVersion // "unfixed")\t\($t)"' "$REPORT_FILE"
+            exit 1
+          fi
+
+      - name: Upload Trivy scan report
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-trivy-${{ matrix.arch }}
+          path: ${{ runner.temp }}/trivy-${{ matrix.arch }}.json
+          retention-days: 1
+          if-no-files-found: error

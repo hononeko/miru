@@ -8,9 +8,13 @@ import {
 	buildReport,
 	coverageBadgeColor,
 	formatDuration,
+	parseCheckItemsJson,
+	parseCodeqlJson,
+	parseDetektDir,
 	parseJUnitXml,
 	parseKoverXml,
 	parsePlaywrightJson,
+	parseTrivyDir,
 	parseVitestJson
 } from './build-test-report.mjs';
 
@@ -296,6 +300,120 @@ test('buildReport bundles self-hosted fonts and favicon when webDir is provided'
 		const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
 		assert.match(html, /href="\.\/favicon\.svg"/);
 		assert.match(html, /url\("\.\/fonts\/josefin-sans\.woff2"\)/);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test('parseTrivyDir, parseDetektDir, parseCodeqlJson, and parseCheckItemsJson aggregate security scans', () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'miru-scans-test-'));
+	try {
+		const trivyDir = path.join(tmp, 'trivy');
+		const detektDir = path.join(tmp, 'detekt');
+		fs.mkdirSync(trivyDir, { recursive: true });
+		fs.mkdirSync(detektDir, { recursive: true });
+
+		fs.writeFileSync(
+			path.join(trivyDir, 'trivy-amd64.json'),
+			JSON.stringify({
+				SchemaVersion: 2,
+				Results: [
+					{ Target: 'debian 13', Class: 'os-pkgs' },
+					{ Target: 'opt/miru/miru-all.jar', Class: 'lang-pkgs', Vulnerabilities: [] }
+				]
+			})
+		);
+		fs.writeFileSync(
+			path.join(trivyDir, 'trivy-arm64.json'),
+			JSON.stringify({
+				SchemaVersion: 2,
+				Results: [{ Target: 'debian 13', Class: 'os-pkgs' }]
+			})
+		);
+
+		const trivy = parseTrivyDir(trivyDir);
+		assert.equal(trivy.findings, 0);
+		assert.equal(trivy.status, 'passed');
+		assert.equal(trivy.targetsCount, 3);
+		assert.deepEqual(trivy.arches, ['amd64', 'arm64']);
+
+		fs.writeFileSync(
+			path.join(detektDir, 'main.xml'),
+			'<?xml version="1.0" encoding="UTF-8"?><checkstyle version="4.3"></checkstyle>'
+		);
+		fs.writeFileSync(
+			path.join(detektDir, 'test.xml'),
+			'<?xml version="1.0" encoding="UTF-8"?><checkstyle version="4.3"><file name="A.kt"><error line="1" severity="warning" message="bad"/></file></checkstyle>'
+		);
+		const detekt = parseDetektDir(detektDir);
+		assert.equal(detekt.findings, 1);
+		assert.equal(detekt.status, 'failed');
+		assert.equal(detekt.reportsCount, 2);
+
+		const codeql = parseCodeqlJson(
+			JSON.stringify({ openAlerts: 0, languages: ['actions', 'java-kotlin', 'javascript-typescript'] })
+		);
+		assert.equal(codeql.findings, 0);
+		assert.equal(codeql.status, 'passed');
+
+		const checks = parseCheckItemsJson(
+			JSON.stringify([
+				{
+					id: 'actions-security',
+					label: 'Workflow Security (zizmor + actionlint)',
+					description: 'Workflow lint and security audit',
+					scope: '11 workflows',
+					findings: 0,
+					status: 'passed'
+				}
+			])
+		);
+		assert.equal(checks.length, 1);
+		assert.equal(checks[0].status, 'passed');
+
+		// End-to-end buildReport with clean Trivy + CodeQL + lint checks emits security badge & section
+		fs.writeFileSync(
+			path.join(detektDir, 'test.xml'),
+			'<?xml version="1.0" encoding="UTF-8"?><checkstyle version="4.3"></checkstyle>'
+		);
+		const codeqlFile = path.join(tmp, 'codeql.json');
+		fs.writeFileSync(
+			codeqlFile,
+			JSON.stringify({ openAlerts: 0, languages: ['actions', 'java-kotlin', 'javascript-typescript'] })
+		);
+		const lintFile = path.join(tmp, 'lint.json');
+		fs.writeFileSync(lintFile, JSON.stringify(checks));
+
+		const outDir = path.join(tmp, 'site');
+		const summaryMd = path.join(tmp, 'summary.md');
+		const { summary, badges } = buildReport({
+			trivyDir,
+			detektDir,
+			codeqlJson: codeqlFile,
+			lintChecksJson: lintFile,
+			outDir,
+			summaryMd
+		});
+
+		assert.equal(summary.scans.length, 4);
+		assert.equal(summary.scanTotals.findings, 0);
+		assert.equal(summary.scanTotals.passed, 4);
+		assert.deepEqual(badges.security, {
+			schemaVersion: 1,
+			label: 'security',
+			message: '0 CVEs · 0 findings',
+			color: 'brightgreen'
+		});
+
+		const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+		assert.match(html, /Static Analysis &amp; Security/);
+		assert.match(html, /Trivy Container CVE Scan/);
+		assert.match(html, /CodeQL SAST/);
+		assert.match(html, /badges\/security\.json/);
+
+		const md = fs.readFileSync(summaryMd, 'utf8');
+		assert.match(md, /Static Analysis & Security/);
+		assert.match(md, /0 critical · 0 high/);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

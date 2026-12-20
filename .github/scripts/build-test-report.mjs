@@ -256,6 +256,117 @@ export function parseKoverXml(xmlText) {
 	};
 }
 
+export function parseTrivyDir(dir) {
+	const files = walkFiles(dir, (_full, name) => name.endsWith('.json'));
+	if (files.length === 0) return null;
+
+	const arches = [];
+	let critical = 0;
+	let high = 0;
+	let medium = 0;
+	let low = 0;
+	let unknown = 0;
+	let targetsCount = 0;
+
+	for (const file of files) {
+		const base = path.basename(file).toLowerCase();
+		const archMatch = base.match(/(amd64|arm64)/);
+		if (archMatch && !arches.includes(archMatch[1])) {
+			arches.push(archMatch[1]);
+		}
+		const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+		const results = Array.isArray(data.Results) ? data.Results : [];
+		targetsCount += results.length;
+		for (const res of results) {
+			const vulns = Array.isArray(res.Vulnerabilities) ? res.Vulnerabilities : [];
+			for (const vuln of vulns) {
+				const sev = String(vuln.Severity ?? '').toUpperCase();
+				if (sev === 'CRITICAL') critical += 1;
+				else if (sev === 'HIGH') high += 1;
+				else if (sev === 'MEDIUM') medium += 1;
+				else if (sev === 'LOW') low += 1;
+				else unknown += 1;
+			}
+		}
+	}
+
+	arches.sort();
+	const findings = critical + high + medium + low + unknown;
+	const archLabel = arches.length > 0 ? arches.join(' & ') : 'container';
+	return {
+		id: 'trivy',
+		label: 'Trivy Container CVE Scan',
+		description: 'Distroless multi-arch image vulnerability scan (CRITICAL/HIGH blocking gate, ignore-unfixed)',
+		scope: `${archLabel} · ${formatNumber(targetsCount)} ${targetsCount === 1 ? 'target' : 'targets'}`,
+		findings,
+		findingsLabel: `${formatNumber(critical)} critical · ${formatNumber(high)} high`,
+		status: findings === 0 ? 'passed' : 'failed',
+		critical,
+		high,
+		medium,
+		low,
+		targetsCount,
+		arches
+	};
+}
+
+export function parseDetektDir(dir) {
+	const files = walkFiles(dir, (_full, name) => name.endsWith('.xml'));
+	if (files.length === 0) return null;
+
+	let findings = 0;
+	for (const file of files) {
+		const xml = fs.readFileSync(file, 'utf8');
+		const matches = xml.match(/<error\b[^>]*>/g);
+		if (matches) findings += matches.length;
+	}
+
+	return {
+		id: 'detekt',
+		label: 'Detekt Static Analysis',
+		description: 'Type-resolved Kotlin static analysis across main and test sources',
+		scope: `${formatNumber(files.length)} module reports`,
+		findings,
+		findingsLabel: `${formatNumber(findings)} ${findings === 1 ? 'issue' : 'issues'}`,
+		status: findings === 0 ? 'passed' : 'failed',
+		reportsCount: files.length
+	};
+}
+
+export function parseCodeqlJson(jsonText) {
+	const data = JSON.parse(jsonText);
+	const openAlerts = Number(data.openAlerts ?? 0);
+	const languages = Array.isArray(data.languages) ? data.languages.filter(Boolean) : [];
+	return {
+		id: 'codeql',
+		label: 'CodeQL SAST',
+		description: 'GitHub Code Scanning (security-extended query suite) on main',
+		scope: languages.length > 0 ? languages.join(', ') : 'java-kotlin, javascript-typescript, actions',
+		findings: openAlerts,
+		findingsLabel: `${formatNumber(openAlerts)} open ${openAlerts === 1 ? 'alert' : 'alerts'}`,
+		status: openAlerts === 0 ? 'passed' : 'failed',
+		languages
+	};
+}
+
+export function parseCheckItemsJson(jsonText) {
+	const data = JSON.parse(jsonText);
+	const items = Array.isArray(data) ? data : [];
+	return items.map((item) => {
+		const findings = Number(item.findings ?? 0);
+		const passed = item.status ? item.status === 'passed' : findings === 0;
+		return {
+			id: String(item.id ?? 'check'),
+			label: String(item.label ?? 'Static Check'),
+			description: String(item.description ?? ''),
+			scope: String(item.scope ?? ''),
+			findings,
+			findingsLabel: String(item.findingsLabel ?? `${formatNumber(findings)} findings`),
+			status: passed ? 'passed' : 'failed'
+		};
+	});
+}
+
 export function coverageBadgeColor(percent) {
 	if (percent >= 85) return 'brightgreen';
 	if (percent >= 75) return 'green';
@@ -294,6 +405,34 @@ export function buildBadges(summary) {
 					color: 'lightgrey'
 				};
 
+	const scans = Array.isArray(summary.scans) ? summary.scans : [];
+	const scanFindings = summary.scanTotals?.findings ?? 0;
+	const scanFailed = summary.scanTotals?.failed ?? 0;
+	const trivy = scans.find((s) => s.id === 'trivy');
+	let securityBadge = {
+		schemaVersion: 1,
+		label: 'security',
+		message: 'no data',
+		color: 'lightgrey'
+	};
+	if (scans.length > 0) {
+		if (scanFindings > 0 || scanFailed > 0) {
+			securityBadge = {
+				schemaVersion: 1,
+				label: 'security',
+				message: `${formatNumber(scanFindings)} findings`,
+				color: 'red'
+			};
+		} else {
+			securityBadge = {
+				schemaVersion: 1,
+				label: 'security',
+				message: trivy ? '0 CVEs · 0 findings' : '0 findings',
+				color: 'brightgreen'
+			};
+		}
+	}
+
 	return {
 		tests: {
 			schemaVersion: 1,
@@ -301,7 +440,8 @@ export function buildBadges(summary) {
 			message: testsMessage,
 			color: testsColor
 		},
-		coverage: coverageBadge
+		coverage: coverageBadge,
+		security: securityBadge
 	};
 }
 
@@ -340,6 +480,19 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 				`Instruction **${c.instruction.percent.toFixed(1)}%** · ` +
 				`Method **${c.method.percent.toFixed(1)}%**`
 		);
+	}
+
+	if (Array.isArray(summary.scans) && summary.scans.length > 0) {
+		lines.push('');
+		lines.push('#### Static Analysis & Security');
+		lines.push('');
+		lines.push('| Scanner | Scope | Findings | Status |');
+		lines.push('| :--- | :--- | ---: | :--- |');
+		for (const scan of summary.scans) {
+			lines.push(
+				`| ${scan.label} | ${scan.scope || '—'} | ${scan.findingsLabel} | ${scan.status === 'passed' ? 'Clean' : 'Failed'} |`
+			);
+		}
 	}
 
 	return `${lines.join('\n')}\n`;
@@ -384,12 +537,18 @@ export function renderHtml(summary, assets = {}) {
 	const koverLink = summary.coverage?.reportPath ? `./${summary.coverage.reportPath}` : null;
 	const e2eSuite = summary.suites.find((s) => s.id === 'e2e');
 	const playwrightLink = e2eSuite?.reportPath ? `./${e2eSuite.reportPath}` : null;
-	const allPassed = summary.totals.failed === 0 && summary.totals.tests > 0;
+	const allScansPassed =
+		!summary.scans ||
+		summary.scans.length === 0 ||
+		(summary.scanTotals.failed === 0 && summary.scanTotals.findings === 0);
+	const allPassed = summary.totals.failed === 0 && summary.totals.tests > 0 && allScansPassed;
 	const statusBadge = allPassed
-		? `All ${summary.suites.length} suites passing`
+		? 'All checks passing'
 		: summary.totals.tests === 0
 			? 'No test results'
-			: `${formatNumber(summary.totals.failed)} failing`;
+			: summary.totals.failed > 0
+				? `${formatNumber(summary.totals.failed)} failing`
+				: `${formatNumber(summary.scanTotals.findings)} scan findings`;
 	const statusClass = allPassed ? 'status-ok' : 'status-fail';
 	const statusIcon = allPassed ? ICONS.check : ICONS.alert;
 	const formattedTime = summary.generatedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
@@ -506,6 +665,72 @@ export function renderHtml(summary, assets = {}) {
 				</section>`;
 			})()
 		: '';
+
+	const scansSection =
+		Array.isArray(summary.scans) && summary.scans.length > 0
+			? (() => {
+					const scanRows = summary.scans
+						.map((scan) => {
+							const clean = scan.status === 'passed' && scan.findings === 0;
+							const statusHtml = clean
+								? `<span class="scan-status ok">${ICONS.check}<span>Clean</span></span>`
+								: `<span class="scan-status fail">${ICONS.alert}<span>Failed</span></span>`;
+							return `<tr>
+								<td class="suite-cell" data-label="Scanner">
+									<div class="suite-name">${escapeHtml(scan.label)}</div>
+									<div class="sub">${escapeHtml(scan.description)}</div>
+								</td>
+								<td class="col-scope muted" data-label="Scope">${escapeHtml(scan.scope || '—')}</td>
+								<td class="num ${clean ? 'ok' : 'fail'}" data-label="Findings">${formatNumber(scan.findings)}</td>
+								<td class="col-status" data-label="Status">${statusHtml}</td>
+							</tr>`;
+						})
+						.join('\n');
+
+					return `<section class="section" aria-labelledby="scans-heading">
+						<div class="section-head">
+							<div>
+								<h2 id="scans-heading">Static Analysis &amp; Security</h2>
+								<p class="section-sub">Container CVE scanning, CodeQL SAST, type-resolved Kotlin linting, workflow security audits, and schema validation.</p>
+							</div>
+						</div>
+						<div class="table-wrap">
+							<table class="ledger-table scans-table">
+								<thead>
+									<tr>
+										<th scope="col">Scanner</th>
+										<th scope="col">Scope</th>
+										<th scope="col" class="num">Findings</th>
+										<th scope="col" class="col-status">Status</th>
+									</tr>
+								</thead>
+								<tbody>${scanRows}</tbody>
+							</table>
+						</div>
+					</section>`;
+				})()
+			: '';
+
+	const thirdProofBox =
+		Array.isArray(summary.scans) && summary.scans.length > 0
+			? (() => {
+					const trivy = summary.scans.find((s) => s.id === 'trivy');
+					const findings = summary.scanTotals?.findings ?? 0;
+					const clean = findings === 0 && (summary.scanTotals?.failed ?? 0) === 0;
+					const subText = trivy
+						? `0 CVEs (Trivy) · ${summary.scans.length} security & lint gates`
+						: `${summary.scans.length} security & static gates`;
+					return `<div class="proof-box">
+						<div class="proof-label">Static &amp; CVE Scans</div>
+						<div class="proof-value ${clean ? 'ok' : 'fail'}">${formatNumber(findings)}</div>
+						<div class="proof-sub">${escapeHtml(clean ? subText : `${formatNumber(findings)} findings across ${summary.scans.length} gates`)}</div>
+					</div>`;
+				})()
+			: `<div class="proof-box">
+				<div class="proof-label">Backend Branch Coverage</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%` : '—'}</div>
+				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
+			</div>`;
 
 	return `<!doctype html>
 <html lang="en">
@@ -1069,14 +1294,31 @@ export function renderHtml(summary, assets = {}) {
 		.ledger-table th.num,
 		.ledger-table td.num,
 		.ledger-table th.col-report,
-		.ledger-table td.col-report {
+		.ledger-table td.col-report,
+		.ledger-table th.col-status,
+		.ledger-table td.col-status {
 			text-align: right;
 		}
 
-		.ledger-table td.col-report {
+		.ledger-table td.col-report,
+		.ledger-table td.col-status {
 			font-family: var(--font-body);
 			font-size: 0.75rem;
 			white-space: nowrap;
+		}
+
+		.ledger-table td.col-scope {
+			font-size: 0.75rem;
+		}
+
+		.scan-status {
+			display: inline-flex;
+			align-items: center;
+			justify-content: flex-end;
+			gap: 5px;
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
 		}
 
 		.suite-name {
@@ -1396,14 +1638,18 @@ export function renderHtml(summary, assets = {}) {
 				font-size: 1.5rem;
 			}
 
-			.suites-table thead {
+			.suites-table thead,
+			.scans-table thead {
 				display: none;
 			}
 
 			.suites-table,
 			.suites-table tbody,
 			.suites-table tfoot,
-			.suites-table tr {
+			.suites-table tr,
+			.scans-table,
+			.scans-table tbody,
+			.scans-table tr {
 				display: block;
 				width: 100%;
 			}
@@ -1417,7 +1663,16 @@ export function renderHtml(summary, assets = {}) {
 				border-bottom: 1px solid var(--border);
 			}
 
-			.suites-table tbody tr:last-child {
+			.scans-table tbody tr {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 8px 12px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--border);
+			}
+
+			.suites-table tbody tr:last-child,
+			.scans-table tbody tr:last-child {
 				border-bottom: none;
 			}
 
@@ -1430,7 +1685,10 @@ export function renderHtml(summary, assets = {}) {
 			.ledger-table.suites-table td,
 			.ledger-table.suites-table td.num,
 			.ledger-table.suites-table td.col-report,
-			.ledger-table.suites-table tfoot td {
+			.ledger-table.suites-table tfoot td,
+			.ledger-table.scans-table td,
+			.ledger-table.scans-table td.num,
+			.ledger-table.scans-table td.col-status {
 				display: block;
 				padding: 0;
 				border: 0;
@@ -1442,17 +1700,23 @@ export function renderHtml(summary, assets = {}) {
 				display: none;
 			}
 
-			.suites-table tbody tr:hover td {
+			.suites-table tbody tr:hover td,
+			.scans-table tbody tr:hover td {
 				background: transparent;
 			}
 
 			.suites-table .suite-cell,
-			.suites-table tfoot td:first-child {
+			.suites-table tfoot td:first-child,
+			.scans-table .suite-cell,
+			.scans-table .col-scope {
 				grid-column: 1 / -1;
 				margin-bottom: 2px;
 			}
 
-			.suites-table td.num::before {
+			.suites-table td.num::before,
+			.scans-table td.num::before,
+			.scans-table td.col-status::before,
+			.scans-table td.col-scope::before {
 				content: attr(data-label);
 				display: block;
 				font-family: var(--font-heading);
@@ -1460,6 +1724,10 @@ export function renderHtml(summary, assets = {}) {
 				font-weight: 600;
 				color: var(--muted);
 				margin-bottom: 2px;
+			}
+
+			.scans-table .scan-status {
+				justify-content: flex-start;
 			}
 
 			.suites-table td.col-report::before {
@@ -1533,11 +1801,7 @@ export function renderHtml(summary, assets = {}) {
 				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%` : '—'}</div>
 				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.line.covered)} / ${formatNumber(summary.coverage.line.total)} lines (Kover)` : 'Unavailable'}</div>
 			</div>
-			<div class="proof-box">
-				<div class="proof-label">Backend Branch Coverage</div>
-				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%` : '—'}</div>
-				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
-			</div>
+			${thirdProofBox}
 			<div class="proof-box">
 				<div class="proof-label">E2E &amp; Accessibility</div>
 				<div class="proof-value">${e2eSuite ? formatNumber(e2eSuite.passed) : '—'}</div>
@@ -1583,12 +1847,15 @@ export function renderHtml(summary, assets = {}) {
 
 		${coverageSection}
 
+		${scansSection}
+
 		<footer>
 			<span>Published automatically from GitHub Actions on <code>main</code> &middot; Hononeko</span>
 			<div class="footer-links">
 				<a href="./summary.json">summary.json</a>
 				<a href="./badges/tests.json">badges/tests.json</a>
 				<a href="./badges/coverage.json">badges/coverage.json</a>
+				${Array.isArray(summary.scans) && summary.scans.length > 0 ? '<a href="./badges/security.json">badges/security.json</a>' : ''}
 			</div>
 		</footer>
 	</main>
@@ -1751,6 +2018,36 @@ export function buildReport(options) {
 		};
 	}
 
+	const scans = [];
+	if (options.trivyDir && fs.existsSync(options.trivyDir)) {
+		const trivy = parseTrivyDir(options.trivyDir);
+		if (trivy) scans.push(trivy);
+	}
+	if (options.codeqlJson && fs.existsSync(options.codeqlJson)) {
+		scans.push(parseCodeqlJson(fs.readFileSync(options.codeqlJson, 'utf8')));
+	}
+	if (options.detektDir && fs.existsSync(options.detektDir)) {
+		const detekt = parseDetektDir(options.detektDir);
+		if (detekt) scans.push(detekt);
+	}
+	if (options.lintChecksJson && fs.existsSync(options.lintChecksJson)) {
+		scans.push(...parseCheckItemsJson(fs.readFileSync(options.lintChecksJson, 'utf8')));
+	}
+	if (options.frontendChecksJson && fs.existsSync(options.frontendChecksJson)) {
+		scans.push(...parseCheckItemsJson(fs.readFileSync(options.frontendChecksJson, 'utf8')));
+	}
+
+	const scanTotals = scans.reduce(
+		(acc, s) => {
+			acc.checks += 1;
+			acc.findings += s.findings;
+			if (s.status === 'passed' && s.findings === 0) acc.passed += 1;
+			else acc.failed += 1;
+			return acc;
+		},
+		{ checks: 0, passed: 0, failed: 0, findings: 0 }
+	);
+
 	const totals = suites.reduce(
 		(acc, s) => {
 			acc.tests += s.tests;
@@ -1778,7 +2075,9 @@ export function buildReport(options) {
 		runUrl,
 		totals,
 		suites,
-		coverage
+		coverage,
+		scans,
+		scanTotals
 	};
 
 	const badges = buildBadges(summary);
@@ -1787,6 +2086,7 @@ export function buildReport(options) {
 	fs.writeFileSync(path.join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'tests.json'), `${JSON.stringify(badges.tests, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'coverage.json'), `${JSON.stringify(badges.coverage, null, 2)}\n`);
+	fs.writeFileSync(path.join(outDir, 'badges', 'security.json'), `${JSON.stringify(badges.security, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'index.html'), renderHtml(summary, assets));
 
 	if (options.summaryMd) {
@@ -1832,6 +2132,26 @@ function parseArgs(argv) {
 				break;
 			case '--helm-xml':
 				opts.helmXml = next;
+				i += 1;
+				break;
+			case '--trivy-dir':
+				opts.trivyDir = next;
+				i += 1;
+				break;
+			case '--detekt-dir':
+				opts.detektDir = next;
+				i += 1;
+				break;
+			case '--codeql-json':
+				opts.codeqlJson = next;
+				i += 1;
+				break;
+			case '--lint-checks-json':
+				opts.lintChecksJson = next;
+				i += 1;
+				break;
+			case '--frontend-checks-json':
+				opts.frontendChecksJson = next;
 				i += 1;
 				break;
 			case '--web-dir':

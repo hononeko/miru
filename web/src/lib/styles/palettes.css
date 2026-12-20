@@ -280,30 +280,30 @@
    Kintsugi — Porcelain (Light) & True OLED Lacquer (Dark)
    -------------------------------------------------------------------------- */
 :root[data-palette='kintsugi'] {
-	--background: #f8f5ee;
-	--card: #fffdf9;
-	--secondary: #efe9dc;
-	--muted: #e0d8c7;
-	--border: #d4cab6;
-	--ring-muted: #bab09a;
+	--background: #f7f5f0;
+	--card: #fffefa;
+	--secondary: #eeeae0;
+	--muted: #e0dbd0;
+	--border: #d4cec0;
+	--ring-muted: #b8b0a0;
 
-	--foreground: #262018;
-	--muted-fg: #574c3e;
-	--subtle-fg: #615547;
+	--foreground: #221f1a;
+	--muted-fg: #544e44;
+	--subtle-fg: #5e584d;
 
-	--primary: #7a4d0c;
-	--primary-text: #70460a;
-	--primary-soft: #f7eedc;
-	--primary-fg: #ffffff;
+	--primary: #dda328;
+	--primary-text: #7a4b06;
+	--primary-soft: #fbf2dc;
+	--primary-fg: #1f1708;
 
-	--accent: #4d4338;
-	--accent-hi: #302820;
-	--accent-soft: #eee9e1;
+	--accent: #47423c;
+	--accent-hi: #292521;
+	--accent-soft: #edeae4;
 	--accent-fg: #ffffff;
 
-	--input-border: #827664;
-	--focus-ring: #7a4d0c;
-	--switch-on: #7a4d0c;
+	--input-border: #80796c;
+	--focus-ring: #855208;
+	--switch-on: #855208;
 	--switch-knob-on: #ffffff;
 
 	--status-direct-play: #047857;
@@ -325,51 +325,51 @@
 	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 68%, #1a0508);
 	--hold-confirm-shimmer: rgb(255 255 255 / 0.35);
 
-	--chart-1: #7a4d0c;
+	--chart-1: #8a5508;
 	--chart-2: #214ea6;
-	--chart-3: #2a241e;
-	--chart-4: #c89b44;
+	--chart-3: #26231e;
+	--chart-4: #cfa042;
 
-	--heat-1: #867559;
+	--heat-1: #83765f;
 	--heat-2: #7d6230;
-	--heat-3: #734b12;
+	--heat-3: #7a4d0c;
 	--heat-4: #4a2e06;
 
 	--buffer-bar: #58626e;
 
-	--live-glow: rgb(122 77 12 / 0.26);
-	--modal-backdrop-bg: rgb(24 18 12 / 0.56);
+	--live-glow: rgb(221 163 40 / 0.32);
+	--modal-backdrop-bg: rgb(22 19 14 / 0.54);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
-	--btn-sheen: rgb(255 248 232 / 0.28);
-	--progress-shimmer: rgb(255 248 232 / 0.46);
+	--btn-sheen: rgb(255 250 240 / 0.34);
+	--progress-shimmer: rgb(255 250 240 / 0.46);
 }
 
 :root[data-palette='kintsugi'].dark {
 	--background: #000000;
-	--card: #100e0b;
-	--secondary: #1b1712;
-	--muted: #25201a;
-	--border: #3a3228;
-	--ring-muted: #524739;
+	--card: #0e0d0b;
+	--secondary: #191714;
+	--muted: #24211c;
+	--border: #36322b;
+	--ring-muted: #4d473d;
 
-	--foreground: #f4efe6;
-	--muted-fg: #c4b9a8;
-	--subtle-fg: #9a8f7d;
+	--foreground: #f4f0e8;
+	--muted-fg: #c2bab0;
+	--subtle-fg: #968f84;
 
-	--primary: #e8b948;
-	--primary-text: #f2cc6e;
-	--primary-soft: #2b2109;
-	--primary-fg: #140f05;
+	--primary: #e8ad38;
+	--primary-text: #f2c464;
+	--primary-soft: #2b1f07;
+	--primary-fg: #140e04;
 
-	--accent: #6e6050;
-	--accent-hi: #d4c7b4;
-	--accent-soft: #211c15;
+	--accent: #6c665d;
+	--accent-hi: #d4cec4;
+	--accent-soft: #1f1d19;
 	--accent-fg: #ffffff;
 
-	--input-border: #786a59;
-	--focus-ring: #e8b948;
-	--switch-on: #e8b948;
-	--switch-knob-on: #140f05;
+	--input-border: #756e64;
+	--focus-ring: #e8ad38;
+	--switch-on: #e8ad38;
+	--switch-knob-on: #140e04;
 
 	--status-direct-play: #10b981;
 	--status-direct-play-soft: #0a261b;
@@ -390,23 +390,23 @@
 	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 38%, #ffffff);
 	--hold-confirm-shimmer: rgb(255 228 230 / 0.14);
 
-	--chart-1: #e8b948;
+	--chart-1: #e8ad38;
 	--chart-2: #6c9cf2;
 	--chart-3: #d46e9b;
 	--chart-4: #70519e;
 
-	--heat-1: #766957;
-	--heat-2: #9c8550;
-	--heat-3: #c4a14c;
-	--heat-4: #e8b948;
+	--heat-1: #756d60;
+	--heat-2: #9c834c;
+	--heat-3: #c49940;
+	--heat-4: #e8ad38;
 
-	--buffer-bar: #d4c7b4;
+	--buffer-bar: #d4cec4;
 
-	--live-glow: rgb(232 185 72 / 0.36);
+	--live-glow: rgb(232 173 56 / 0.36);
 	--modal-backdrop-bg: rgb(0 0 0 / 0.70);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--btn-sheen: rgb(20 15 5 / 0.16);
-	--progress-shimmer: rgb(20 15 5 / 0.22);
+	--btn-sheen: rgb(20 14 4 / 0.16);
+	--progress-shimmer: rgb(20 14 4 / 0.22);
 }
 
 /* --------------------------------------------------------------------------

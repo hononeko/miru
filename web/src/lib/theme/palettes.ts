@@ -73,12 +73,12 @@ export const PALETTES: readonly PaletteDefinition[] = [
 		name: 'Kintsugi',
 		group: 'miru',
 		variantLabel: { light: 'Porcelain', dark: 'Lacquer' },
-		description: 'True black OLED lacquer with burnished gold and porcelain.',
+		description: 'True black OLED lacquer with 22k gold and stoneware porcelain.',
 		swatches: {
-			light: { canvas: '#F8F5EE', card: '#FFFDF9', primary: '#7A4D0C', accent: '#4D4338' },
-			dark: { canvas: '#000000', card: '#100E0B', primary: '#E8B948', accent: '#6E6050' }
+			light: { canvas: '#F7F5F0', card: '#FFFEFA', primary: '#DDA328', accent: '#47423C' },
+			dark: { canvas: '#000000', card: '#0E0D0B', primary: '#E8AD38', accent: '#6C665D' }
 		},
-		themeColor: { light: '#F8F5EE', dark: '#000000' }
+		themeColor: { light: '#F7F5F0', dark: '#000000' }
 	},
 	{
 		id: 'catppuccin',

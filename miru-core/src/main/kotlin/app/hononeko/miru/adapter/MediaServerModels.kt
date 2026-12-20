@@ -338,6 +338,20 @@ sealed interface MediaServerEvent {
 }
 
 /**
+ * Optional player/client metadata on a [MediaServerHistoryEntry] where network location and device
+ * details may be partially unknown (e.g. Plex `/devices`, Silo rows without `route_facts_recorded`).
+ */
+data class MediaServerHistoryPlayer(
+    val name: String? = null,
+    val product: String? = null,
+    val platform: String? = null,
+    val platformVersion: String? = null,
+    val machineIdentifier: String? = null,
+    val ipAddress: String? = null,
+    val location: StreamLocation? = null,
+)
+
+/**
  * Single historical play (or skipped timestamp-less played item) returned by
  * [MediaServerAdapter.fetchPlaybackHistory].
  */
@@ -346,7 +360,7 @@ data class MediaServerHistoryEntry(
     val userExternalId: String,
     val userName: String? = null,
     val media: StreamMedia,
-    val player: StreamPlayer? = null,
+    val player: MediaServerHistoryPlayer? = null,
     val technical: StreamTechnicalInfo? = null,
     val startedAtMs: Long? = null,
     val stoppedAtMs: Long? = null,

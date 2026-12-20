@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
@@ -175,7 +176,8 @@ class JellyfinMediaServerProvider(
     companion object {
         const val DISPLAY_NAME = "Jellyfin"
         const val SORT_ORDER = 1
-        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL
+        val CAPABILITIES: MediaServerCapabilities =
+            MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY)
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

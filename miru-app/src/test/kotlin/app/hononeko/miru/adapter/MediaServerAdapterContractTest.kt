@@ -60,6 +60,8 @@ private fun MockRequestHandleScope.respondJson(
 
 private object PlexContractHarness : MediaServerAdapterContractSpec.Harness {
     override val expectedServerType = "plex"
+    override val expectedCapabilities: MediaServerCapabilities =
+        MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
     override val secretToken = PLEX_CONTRACT_TOKEN
     override val moviesSectionKey = "1"
     override val showsSectionKey = "2"
@@ -139,6 +141,21 @@ private object PlexContractHarness : MediaServerAdapterContractSpec.Harness {
 
             "/status/sessions" -> respondJson(PLEX_CONTRACT_SESSIONS_JSON)
 
+            "/status/sessions/history/all" ->
+                respondJson(
+                    """{"MediaContainer":{"size":1,"totalSize":1,"offset":0,"Metadata":[""" +
+                        """{"historyKey":"/status/sessions/history/77","ratingKey":"101","type":"movie",""" +
+                        """"title":"Dune","year":2021,"librarySectionID":"1","accountID":1,"deviceID":10,""" +
+                        """"viewedAt":1750000000,"duration":9300000}]}}""",
+                )
+
+            "/devices" ->
+                respondJson(
+                    """{"MediaContainer":{"size":1,"Device":[""" +
+                        """{"id":10,"name":"Living Room TV","product":"Plex for Apple TV",""" +
+                        """"platform":"tvOS","clientIdentifier":"atv-contract-1"}]}}""",
+                )
+
             "/accounts" ->
                 respondJson(
                     """{"MediaContainer":{"Account":[""" +
@@ -210,6 +227,8 @@ private object PlexContractHarness : MediaServerAdapterContractSpec.Harness {
 
 private object JellyfinContractHarness : MediaServerAdapterContractSpec.Harness {
     override val expectedServerType = "jellyfin"
+    override val expectedCapabilities: MediaServerCapabilities =
+        MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY)
     override val secretToken = JF_CONTRACT_KEY
     override val moviesSectionKey = "jf-lib-movies"
     override val showsSectionKey = "jf-lib-shows"
@@ -338,6 +357,18 @@ private object JellyfinContractHarness : MediaServerAdapterContractSpec.Harness 
                 }
             }
 
+            "/Users/jf-u1/Items", "/Users/jf-u2/Items" ->
+                if (req.url.parameters["ParentId"] == "jf-lib-movies" && req.url.encodedPath == "/Users/jf-u1/Items") {
+                    respondJson(
+                        """{"TotalRecordCount":1,"StartIndex":0,"Items":[""" +
+                            """{"Id":"jf-movie-101","Name":"Dune","Type":"Movie","ProductionYear":2021,""" +
+                            """"RunTimeTicks":93000000000,"ProviderIds":{"Tmdb":"438631"},""" +
+                            """"UserData":{"Played":true,"PlayCount":1,"LastPlayedDate":"2025-06-15T20:00:00.0000000Z"}}]}""",
+                    )
+                } else {
+                    respondJson("""{"TotalRecordCount":0,"StartIndex":0,"Items":[]}""")
+                }
+
             "/Items/jf-movie-101",
             "/Items/jf-ep-202",
             "/Items/jf-season-201",
@@ -392,8 +423,8 @@ class MediaServerAdapterContractTest :
 
             providers.map { it.serverType }.toSet() shouldBe MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES
             providers.sortedBy { it.sortOrder }.map { it.serverType } shouldBe listOf("plex", "jellyfin", "silo")
-            plex.capabilities shouldBe MediaServerCapabilities.FULL
-            jellyfin.capabilities shouldBe MediaServerCapabilities.FULL
+            plex.capabilities shouldBe MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
+            jellyfin.capabilities shouldBe MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY)
             silo.capabilities shouldBe MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
 
             fun serverRecord(

@@ -375,13 +375,13 @@
 	}
 
 	::selection {
-		background-color: var(--primary-soft);
+		background-color: color-mix(in srgb, var(--primary) 25%, transparent);
 		color: var(--foreground);
 	}
 
 	input,
 	textarea {
-		caret-color: var(--primary);
+		caret-color: var(--primary-text);
 	}
 
 	a {

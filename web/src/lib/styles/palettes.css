@@ -1,7 +1,7 @@
 /* ==========================================================================
    Miru (見る) Curated Theme Engine Palettes (MRU-38)
    Hononeko (default) lives in :root / .dark inside src/app.css.
-   Every alternate preset defines all 49 semantic tokens in Light & Dark modes:
+   Every alternate preset defines all 53 semantic tokens in Light & Dark modes:
    - Invariant Status Is Sacred: all 7 status foreground inks stay locked to #59;
      only -soft surface washes adapt per palette while maintaining >= 4.5:1 AA.
    - Brand primary & accent clear all 5 core statuses by >= 12.1 OKLab x100.
@@ -69,6 +69,8 @@
 	--heat-3: #3b4250;
 	--heat-4: #181a1f;
 
+	--buffer-bar: #626b7a;
+
 	--live-glow: rgb(59 66 80 / 0.22);
 	--modal-backdrop-bg: rgb(14 16 20 / 0.54);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
@@ -132,11 +134,13 @@
 	--heat-3: #bcc3ce;
 	--heat-4: #f2f4f8;
 
+	--buffer-bar: #b5bdc9;
+
 	--live-glow: rgb(184 192 204 / 0.34);
 	--modal-backdrop-bg: rgb(4 5 7 / 0.62);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--btn-sheen: rgb(255 255 255 / 0.24);
-	--progress-shimmer: rgb(255 255 255 / 0.42);
+	--btn-sheen: rgb(11 12 14 / 0.16);
+	--progress-shimmer: rgb(11 12 14 / 0.22);
 }
 
 /* --------------------------------------------------------------------------
@@ -198,6 +202,8 @@
 	--heat-3: #2c4582;
 	--heat-4: #1d358a;
 
+	--buffer-bar: #6175a3;
+
 	--live-glow: rgb(29 53 138 / 0.26);
 	--modal-backdrop-bg: rgb(10 16 32 / 0.56);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
@@ -257,9 +263,11 @@
 	--chart-4: #6b4f9e;
 
 	--heat-1: #58688c;
-	--heat-2: #7388b5;
-	--heat-3: #93aae0;
-	--heat-4: #6b8ff5;
+	--heat-2: #6884c2;
+	--heat-3: #789ef2;
+	--heat-4: #a6c2ff;
+
+	--buffer-bar: #bcc7de;
 
 	--live-glow: rgb(107 143 245 / 0.36);
 	--modal-backdrop-bg: rgb(0 0 0 / 0.70);
@@ -327,6 +335,8 @@
 	--heat-3: #4e2672;
 	--heat-4: #0e4a52;
 
+	--buffer-bar: #2e6e77;
+
 	--live-glow: rgb(78 38 114 / 0.26);
 	--modal-backdrop-bg: rgb(24 26 42 / 0.54);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
@@ -390,11 +400,13 @@
 	--heat-3: #b0b9e0;
 	--heat-4: #d6b8ff;
 
+	--buffer-bar: #94e2d5;
+
 	--live-glow: rgb(214 184 255 / 0.34);
 	--modal-backdrop-bg: rgb(9 9 16 / 0.62);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--btn-sheen: rgb(245 240 255 / 0.24);
-	--progress-shimmer: rgb(245 240 255 / 0.42);
+	--btn-sheen: rgb(14 14 24 / 0.14);
+	--progress-shimmer: rgb(14 14 24 / 0.20);
 }
 
 /* --------------------------------------------------------------------------
@@ -455,6 +467,8 @@
 	--heat-2: #4b6d82;
 	--heat-3: #30586e;
 	--heat-4: #1b4657;
+
+	--buffer-bar: #5f7d94;
 
 	--live-glow: rgb(27 70 87 / 0.26);
 	--modal-backdrop-bg: rgb(20 26 36 / 0.54);
@@ -519,11 +533,13 @@
 	--heat-3: #9bb7d4;
 	--heat-4: #b4d4e4;
 
+	--buffer-bar: #728dab;
+
 	--live-glow: rgb(180 212 228 / 0.34);
 	--modal-backdrop-bg: rgb(10 14 20 / 0.62);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--btn-sheen: rgb(236 244 250 / 0.24);
-	--progress-shimmer: rgb(236 244 250 / 0.44);
+	--btn-sheen: rgb(14 18 25 / 0.16);
+	--progress-shimmer: rgb(14 18 25 / 0.22);
 }
 
 /* --------------------------------------------------------------------------
@@ -584,6 +600,8 @@
 	--heat-2: #626c36;
 	--heat-3: #4b5920;
 	--heat-4: #3a4714;
+
+	--buffer-bar: #6c6350;
 
 	--live-glow: rgb(58 71 20 / 0.24);
 	--modal-backdrop-bg: rgb(26 22 18 / 0.56);
@@ -647,6 +665,8 @@
 	--heat-2: #969168;
 	--heat-3: #a9ac42;
 	--heat-4: #b8bb26;
+
+	--buffer-bar: #cfc6b6;
 
 	--live-glow: rgb(184 187 38 / 0.34);
 	--modal-backdrop-bg: rgb(12 10 9 / 0.64);
@@ -714,6 +734,8 @@
 	--heat-3: #2e566b;
 	--heat-4: #944f5a;
 
+	--buffer-bar: #386478;
+
 	--live-glow: rgb(148 79 90 / 0.26);
 	--modal-backdrop-bg: rgb(32 26 42 / 0.54);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
@@ -777,9 +799,11 @@
 	--heat-3: #b9a9b8;
 	--heat-4: #edc2c4;
 
+	--buffer-bar: #7aa4b5;
+
 	--live-glow: rgb(237 194 196 / 0.34);
 	--modal-backdrop-bg: rgb(10 8 18 / 0.62);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--btn-sheen: rgb(250 244 237 / 0.24);
-	--progress-shimmer: rgb(250 244 237 / 0.42);
+	--btn-sheen: rgb(22 20 33 / 0.14);
+	--progress-shimmer: rgb(22 20 33 / 0.20);
 }

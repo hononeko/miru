@@ -56,6 +56,7 @@ const REQUIRED_TOKENS = [
 	'--heat-2',
 	'--heat-3',
 	'--heat-4',
+	'--buffer-bar',
 	'--live-glow',
 	'--modal-backdrop-bg',
 	'--modal-backdrop-filter',
@@ -237,6 +238,17 @@ function resolveColorMix(expr: string, tokens: Record<string, string>): string {
 	return mixSrgb(resolvePart(match[1]), resolvePart(match[3]), Number(match[2]) / 100);
 }
 
+function resolveRgbAlpha(expr: string): { hex: string; alpha: number } {
+	const match = expr.match(/rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([\d.]+)\s*\)/i);
+	if (!match) {
+		throw new Error(`Unsupported rgb() alpha expression: ${expr}`);
+	}
+	return {
+		hex: rgbToHex([Number(match[1]), Number(match[2]), Number(match[3])]),
+		alpha: Number(match[4])
+	};
+}
+
 function getTokensFor(id: PaletteId, mode: 'light' | 'dark'): Record<string, string> {
 	if (id === DEFAULT_PALETTE) {
 		return parseCssBlock(APP_CSS, mode === 'light' ? ':root' : '.dark');
@@ -313,9 +325,14 @@ describe('Theme engine palette contract & perceptual gates (MRU-38)', () => {
 					}
 
 					expect(contrast(hex('--primary-fg'), hex('--primary')), 'primary-fg on primary').toBeGreaterThanOrEqual(4.5);
-					for (const bg of [card, elevated, hex('--primary-soft')]) {
+					for (const bg of [canvas, card, elevated, hex('--primary-soft')]) {
 						expect(contrast(hex('--primary-text'), bg)).toBeGreaterThanOrEqual(4.5);
 					}
+					// ::selection uses 25% --primary over surface with --foreground ink
+					expect(
+						contrast(hex('--foreground'), mixSrgb(hex('--primary'), card, 0.25)),
+						'selection fg on 25% primary over card'
+					).toBeGreaterThanOrEqual(4.5);
 
 					expect(contrast(hex('--accent-fg'), hex('--accent')), 'accent-fg on accent').toBeGreaterThanOrEqual(4.5);
 					for (const bg of [card, elevated, hex('--accent-soft')]) {
@@ -376,13 +393,41 @@ describe('Theme engine palette contract & perceptual gates (MRU-38)', () => {
 					}
 
 					const emptyHeat = mixSrgb(muted, card, 0.6);
+					const heatHexes = [hex('--heat-1'), hex('--heat-2'), hex('--heat-3'), hex('--heat-4')];
 					for (const hTok of ['--heat-1', '--heat-2', '--heat-3', '--heat-4']) {
 						expect(contrast(hex(hTok), emptyHeat), `${hTok} vs empty heat cell`).toBeGreaterThanOrEqual(3.0);
+					}
+					if (mode === 'dark') {
+						const heatL = heatHexes.map((h) => rgbToOklab(hexToRgb(h))[0]);
+						expect(heatL[1], 'dark heat-2 lighter than heat-1').toBeGreaterThan(heatL[0]);
+						expect(heatL[2], 'dark heat-3 lighter than heat-2').toBeGreaterThan(heatL[1]);
+						// Peak heat-4 either continues ascending in lightness or shifts cleanly into a peak hue (>= 15 OKLab)
+						expect(
+							heatL[3] > heatL[2] || oklabDist(heatHexes[3], heatHexes[2]) >= 15,
+							'dark heat-4 peak must ascend or shift hue distinctly from heat-3'
+						).toBe(true);
 					}
 
 					const track = mode === 'light' ? elevated : muted;
 					const progressFill = mode === 'light' ? hex('--chart-1') : hex('--primary');
 					expect(contrast(progressFill, track), 'progress fill vs track').toBeGreaterThanOrEqual(3.0);
+
+					// Transcoder buffer bar: >= 3:1 vs track and visually distinct from active progress fill
+					const bufferBar = hex('--buffer-bar');
+					expect(contrast(bufferBar, track), 'buffer-bar vs track').toBeGreaterThanOrEqual(3.0);
+					expect(oklabDist(bufferBar, progressFill), 'buffer-bar vs progress fill').toBeGreaterThanOrEqual(10.0);
+
+					// Hover sheen & transcoding progress shimmer remain perceptible on every theme's primary/progress fill
+					const sheen = resolveRgbAlpha(tokens['--btn-sheen']);
+					expect(
+						oklabDist(mixSrgb(sheen.hex, hex('--primary'), sheen.alpha), hex('--primary')),
+						'btn-sheen visibility on primary'
+					).toBeGreaterThanOrEqual(4.0);
+					const shimmer = resolveRgbAlpha(tokens['--progress-shimmer']);
+					expect(
+						oklabDist(mixSrgb(shimmer.hex, progressFill, shimmer.alpha), progressFill),
+						'progress-shimmer visibility on progress fill'
+					).toBeGreaterThanOrEqual(5.0);
 
 					// Brand primary & accent vs all 5 core statuses >= 11.4 OKLab x100
 					const coreStatuses = [

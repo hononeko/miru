@@ -372,7 +372,7 @@
 					>
 						<h3
 							id={titleId}
-							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline sm:text-base"
+							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-accent-hi group-hover:underline sm:text-base"
 						>
 							{titles.primary}
 						</h3>
@@ -533,7 +533,7 @@
 							? 'font-semibold text-danger'
 							: isSlowTranscode
 								? 'font-semibold text-warning'
-								: 'font-medium text-cyan-hi'
+								: 'font-medium text-accent-hi'
 				)}
 			>
 				{#if stream.technical.throttled}

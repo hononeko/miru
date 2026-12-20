@@ -3040,7 +3040,7 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			'sw-transcode'
 		]);
 		expect(segments[2].className).toContain('bg-direct-stream');
-		expect(segments[2].className).not.toContain('bg-cyan');
+		expect(segments[2].className).not.toContain('bg-accent');
 		expect(segments[3].className).toContain('bg-hw-transcode');
 		expect(segments[4].className).toContain('bg-sw-transcode');
 

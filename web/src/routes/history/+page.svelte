@@ -1783,20 +1783,20 @@
 				{#if selectedServerId && activeServerLabel}
 					<span
 						data-testid="playback-log-server-scope"
-						class="inline-flex h-11 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs sm:h-7"
+						class="inline-flex h-11 items-center rounded-md border border-accent/35 bg-accent-soft/70 text-xs sm:h-7"
 					>
 						<span class="shrink-0 select-none pl-2.5 pr-1.5 font-medium text-fg-secondary">Server</span>
-						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
-						<span class="max-w-44 truncate px-2 font-heading font-semibold text-cyan-hi">
+						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-accent/25 sm:h-3.5"></span>
+						<span class="max-w-44 truncate px-2 font-heading font-semibold text-accent-hi">
 							{activeServerLabel}
 						</span>
-						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
+						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-accent/25 sm:h-3.5"></span>
 						<button
 							type="button"
 							onclick={clearServerScope}
 							aria-label={`Clear server filter (${activeServerLabel})`}
 							title="Show all servers"
-							class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
+							class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-accent-hi/80 transition-colors hover:bg-accent/20 hover:text-accent-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
 						>
 							<X class="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
 						</button>
@@ -1867,10 +1867,10 @@
 		<div
 			role="status"
 			data-testid="history-drilldown-banner"
-			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan/35 bg-cyan-soft/55 px-3 py-2 text-xs text-fg-primary"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
 		>
 			<span>
-				Filtered by <strong class="font-heading font-semibold text-cyan-hi">{drilldownUndo.label}</strong>
+				Filtered by <strong class="font-heading font-semibold text-accent-hi">{drilldownUndo.label}</strong>
 				<span class="text-fg-secondary"> (replaced previous filters)</span>
 			</span>
 			<div class="flex items-center gap-1.5">
@@ -2060,7 +2060,7 @@
 									selected
 										? 'bg-primary-soft/80'
 										: isJumpMatch
-											? 'bg-cyan-soft/55 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/75'
+											? 'bg-accent-soft/55 ring-1 ring-inset ring-accent/40 hover:bg-accent-soft/75'
 											: 'hover:bg-elevated/70'
 								)}
 							>
@@ -2090,7 +2090,7 @@
 												anchorEl: e.currentTarget
 											});
 										}}
-										class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-cyan-hi hover:decoration-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+										class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										<span class="block truncate font-heading text-xs font-semibold">
 											{titles.primary}
@@ -2130,7 +2130,7 @@
 								<td
 									class={cn(
 										'whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums',
-										item.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
+										item.isWatched ? 'text-accent-hi' : 'text-fg-muted'
 									)}
 								>
 									{Math.round(item.completionPercent)}%
@@ -2144,7 +2144,7 @@
 										}}
 										aria-label={`Play details for ${titles.primary}`}
 										title={`View play details for ${titles.primary}`}
-										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										Details
 									</button>
@@ -2272,7 +2272,7 @@
 										onclick={() => goToPage(item)}
 										class={cn(
 											'min-w-8 px-2 font-mono tabular-nums',
-											active && 'border-cyan/60 bg-cyan-soft text-cyan-hi hover:bg-cyan-soft'
+											active && 'border-accent/60 bg-accent-soft text-accent-hi hover:bg-accent-soft'
 										)}
 									>
 										{item}

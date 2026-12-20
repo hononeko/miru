@@ -1,4 +1,8 @@
 @import 'tailwindcss';
+@import './lib/styles/palettes.css';
+
+/* Map Tailwind v4 dark: utilities to Miru's explicit .dark class instead of OS prefers-color-scheme. */
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* Self-hosted Latin variable WOFF2 fonts (zero external render-blocking requests, works offline). */
 @font-face {
@@ -93,19 +97,19 @@
 	--primary-soft: #fdf0e3;
 	--primary-fg: #16302a;
 
-	--accent-cyan: #1f4d3a;
-	--accent-cyan-hi: #12301f;
-	--accent-cyan-soft: #e6efe9;
-	--accent-cyan-fg: #ffffff;
+	--accent: #1f4d3a;
+	--accent-hi: #12301f;
+	--accent-soft: #e6efe9;
+	--accent-fg: #ffffff;
 
 	/* Form-control boundary: >= 3:1 against cards and page (WCAG 1.4.11) */
 	--input-border: #7b8a82;
 
 	/* One focus ring for every focusable element: pine, 9.6:1 on cards in light (WCAG 2.4.7, 1.4.11) */
-	--focus-ring: var(--accent-cyan);
+	--focus-ring: var(--accent);
 
 	/* Toggle switch "on" state (light: follows the secondary) */
-	--switch-on: var(--accent-cyan);
+	--switch-on: var(--accent);
 	--switch-knob-on: #ffffff;
 
 	--status-direct-play: #047857;
@@ -151,6 +155,17 @@
 	/* Modal / sheet overlay scrim: soft blur + noticeable dim so elevated surfaces separate cleanly */
 	--modal-backdrop-bg: rgb(10 18 14 / 0.56);
 	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
+	--live-glow: rgb(224 122 44 / 0.30);
+	--btn-sheen: rgb(255 248 238 / 0.28);
+	--progress-shimmer: rgb(255 248 238 / 0.48);
+
+	/* Adaptive Hononeko mark: full Tabby Orange & Pine on default; monochrome silhouette on alternate palettes */
+	--logo-bg: #e07a2c;
+	--logo-border: transparent;
+	--logo-ring: rgb(251 246 238 / 0.95);
+	--logo-iris-fill: #1f4d3a;
+	--logo-iris-stroke: #8fb09c;
+	--logo-glint: #fbf6ee;
 
 	/* Motion tokens */
 	--ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
@@ -178,15 +193,15 @@
 	--primary-soft: #311602;
 	--primary-fg: #1a0e05;
 
-	--accent-cyan: #5c7a68;
-	--accent-cyan-hi: #b7cfc0;
-	--accent-cyan-soft: #15261c;
-	--accent-cyan-fg: #ffffff;
+	--accent: #5c7a68;
+	--accent-hi: #b7cfc0;
+	--accent-soft: #15261c;
+	--accent-fg: #ffffff;
 
 	--input-border: #536a5d;
 
 	/* Pine Mist, 3.9:1 on cards in dark */
-	--focus-ring: var(--accent-cyan);
+	--focus-ring: var(--accent);
 
 	/* Lighter than the secondary so "on" reads at a glance; dark knob flips with it */
 	--switch-on: #7d9d89;
@@ -229,6 +244,19 @@
 
 	--modal-backdrop-bg: rgb(2 5 4 / 0.58);
 	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
+	--live-glow: rgb(240 138 60 / 0.36);
+	--btn-sheen: rgb(255 248 238 / 0.28);
+	--progress-shimmer: rgb(255 248 238 / 0.48);
+}
+
+/* Monochrome Hononeko silhouette whenever a non-default palette is active (zero JS branching, FOUC-free) */
+:root[data-palette] {
+	--logo-bg: var(--secondary);
+	--logo-border: var(--ring-muted);
+	--logo-ring: var(--foreground);
+	--logo-iris-fill: var(--card);
+	--logo-iris-stroke: var(--muted-fg);
+	--logo-glint: var(--foreground);
 }
 
 @theme inline {
@@ -267,10 +295,10 @@
 	--color-primary-soft: var(--primary-soft);
 	--color-primary-fg: var(--primary-fg);
 
-	--color-cyan: var(--accent-cyan);
-	--color-cyan-hi: var(--accent-cyan-hi);
-	--color-cyan-soft: var(--accent-cyan-soft);
-	--color-cyan-fg: var(--accent-cyan-fg);
+	--color-accent: var(--accent);
+	--color-accent-hi: var(--accent-hi);
+	--color-accent-soft: var(--accent-soft);
+	--color-accent-fg: var(--accent-fg);
 
 	--color-input-border: var(--input-border);
 	--color-focus-ring: var(--focus-ring);
@@ -347,13 +375,13 @@
 	}
 
 	::selection {
-		background-color: var(--primary-soft);
+		background-color: color-mix(in srgb, var(--primary) 25%, transparent);
 		color: var(--foreground);
 	}
 
 	input,
 	textarea {
-		caret-color: var(--primary);
+		caret-color: var(--primary-text);
 	}
 
 	a {
@@ -412,7 +440,7 @@
 	padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 
-/* Honor theme-init.js's pre-hydration desktop sidebar state to prevent width flash on load */
+/* Honor app.html's pre-paint desktop sidebar state to prevent width flash on load */
 @media (min-width: 1024px) {
 	:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
 		width: 68px;
@@ -788,7 +816,7 @@
 	background: linear-gradient(
 		105deg,
 		transparent 25%,
-		rgb(255 248 238 / 0.28) 50%,
+		var(--btn-sheen) 50%,
 		transparent 75%
 	);
 	transform: translateX(-140%) skewX(-18deg);
@@ -828,15 +856,15 @@
 	inset: -1px;
 	border-radius: inherit;
 	pointer-events: none;
-	border: 1px solid color-mix(in srgb, var(--primary) 62%, transparent);
-	box-shadow: 0 0 18px -5px color-mix(in srgb, var(--primary) 34%, transparent);
+	border: 1px solid color-mix(in srgb, var(--live-glow) 85%, var(--border));
+	box-shadow: 0 0 18px -5px var(--live-glow);
 	opacity: 0;
 	transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Gentle continuous compositor-only pulse on unpaused (active) stream cards */
 .stream-card-live {
-	border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+	border-color: color-mix(in srgb, var(--live-glow) 65%, var(--border));
 }
 
 .stream-card-live::before {
@@ -977,8 +1005,8 @@ button:active:not(:disabled):not([aria-disabled='true']) .miru-checkbox:not([dat
 label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
 button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
 [data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
-	border-color: var(--accent-cyan);
-	background-color: color-mix(in srgb, var(--accent-cyan-soft) 55%, var(--card));
+	border-color: var(--accent);
+	background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
 }
 
 .dark .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
@@ -986,7 +1014,7 @@ button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-
 .dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
 .dark [data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
 	border-color: color-mix(in srgb, var(--switch-on) 85%, var(--input-border));
-	background-color: color-mix(in srgb, var(--accent-cyan-soft) 70%, var(--background));
+	background-color: color-mix(in srgb, var(--accent-soft) 70%, var(--background));
 }
 
 .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
@@ -1254,8 +1282,8 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 /* One-shot handoff accent when a finished live stream arrives in Recently Watched */
 @keyframes miru-recent-border-glow {
 	0% {
-		border-color: color-mix(in srgb, var(--accent-cyan) 58%, var(--border));
-		box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-cyan) 22%, transparent);
+		border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 	}
 	100% {
 		border-color: var(--border);
@@ -1293,7 +1321,7 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	background: linear-gradient(
 		105deg,
 		transparent 24%,
-		color-mix(in srgb, var(--accent-cyan) 16%, transparent) 50%,
+		color-mix(in srgb, var(--accent) 16%, transparent) 50%,
 		transparent 76%
 	);
 	animation: miru-recent-sheen 520ms var(--ease-out-quart) 40ms both;
@@ -1302,10 +1330,10 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 /* One-shot pine-wash arrival & in-place update highlights for Admin event logs */
 @keyframes miru-log-arrive {
 	0% {
-		background-color: color-mix(in srgb, var(--accent-cyan-soft) 95%, transparent);
+		background-color: color-mix(in srgb, var(--accent-soft) 95%, transparent);
 	}
 	35% {
-		background-color: color-mix(in srgb, var(--accent-cyan-soft) 55%, transparent);
+		background-color: color-mix(in srgb, var(--accent-soft) 55%, transparent);
 	}
 	100% {
 		background-color: transparent;
@@ -1314,7 +1342,7 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 
 @keyframes miru-log-update {
 	0% {
-		background-color: color-mix(in srgb, var(--accent-cyan-soft) 72%, transparent);
+		background-color: color-mix(in srgb, var(--accent-soft) 72%, transparent);
 	}
 	100% {
 		background-color: transparent;

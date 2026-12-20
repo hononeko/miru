@@ -574,7 +574,7 @@
 					data-testid="wrapped-refresh-indicator"
 					class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-1 font-heading text-xs font-medium text-fg-secondary"
 				>
-					<LoaderCircle class="h-3.5 w-3.5 animate-spin text-cyan-hi motion-reduce:animate-none" />
+					<LoaderCircle class="h-3.5 w-3.5 animate-spin text-accent-hi motion-reduce:animate-none" />
 					Updating…
 				</span>
 			{/if}
@@ -749,7 +749,7 @@
 				data-testid="empty-state"
 				class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-surface/60 px-6 py-12 text-center"
 			>
-				<div aria-hidden="true" class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+				<div aria-hidden="true" class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-accent-hi">
 					<Calendar class="h-5 w-5" />
 				</div>
 				<p class="font-heading text-sm font-semibold text-fg-primary">
@@ -902,7 +902,7 @@
 												<ServerBadge serverId={standoutPick.serverId} />
 											{/if}
 										</span>
-										<span class="block truncate font-heading text-base font-semibold leading-snug text-fg-primary transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none sm:text-lg">
+										<span class="block truncate font-heading text-base font-semibold leading-snug text-fg-primary transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none sm:text-lg">
 											{standoutTitle}
 										</span>
 									</span>
@@ -915,7 +915,7 @@
 										</span>
 										<span class="flex flex-col">
 											<span class="font-heading text-xs font-medium text-fg-muted">Completion</span>
-											<span class="font-mono text-sm font-bold text-cyan-hi tabular-nums">
+											<span class="font-mono text-sm font-bold text-accent-hi tabular-nums">
 												{formatStatPercent(standoutPick.completionPercent, 0)}
 											</span>
 										</span>
@@ -928,7 +928,7 @@
 									</span>
 								</span>
 								<ChevronRight
-									class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+									class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 									aria-hidden="true"
 								/>
 							</button>
@@ -967,7 +967,7 @@
 								<button
 									type="button"
 									onclick={() => selectScope('personal')}
-									class="cursor-pointer font-heading font-semibold text-cyan-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									class="cursor-pointer font-heading font-semibold text-accent-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>My Review</button>
 								or open any profile in
 							{:else}
@@ -975,7 +975,7 @@
 							{/if}
 							<a
 								href="/users"
-								class="font-heading font-semibold text-cyan-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="font-heading font-semibold text-accent-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>Users</a>
 							to view personal highlights.
 						</p>
@@ -1039,7 +1039,7 @@
 										userId: wrappedTarget.targetUserId
 									})}
 									onclick={close}
-									class="inline-flex items-center gap-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									class="inline-flex items-center gap-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									View {point.label} in History
 									<span aria-hidden="true">→</span>
@@ -1094,7 +1094,7 @@
 												class="h-[42px] w-7 shrink-0 rounded-sm"
 											/>
 											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 													{movieLabel}
 												</span>
 												<span class="block font-mono text-xs text-fg-muted tabular-nums">
@@ -1108,7 +1108,7 @@
 											</span>
 										</span>
 										<ChevronRight
-											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 											aria-hidden="true"
 										/>
 									</button>
@@ -1156,7 +1156,7 @@
 												class="h-[42px] w-7 shrink-0 rounded-sm"
 											/>
 											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 													{showLabel}
 												</span>
 												<span class="block font-mono text-xs text-fg-muted tabular-nums">
@@ -1170,7 +1170,7 @@
 											</span>
 										</span>
 										<ChevronRight
-											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 											aria-hidden="true"
 										/>
 									</button>
@@ -1214,7 +1214,7 @@
 												class="h-[42px] w-7 shrink-0 rounded-sm"
 											/>
 											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 													{rewatchTitle}
 												</span>
 												<span class="block font-mono text-xs text-fg-muted tabular-nums">
@@ -1230,7 +1230,7 @@
 										<span class="flex shrink-0 items-center gap-1.5">
 											<Tag tone="neutral" mono>{rewatchCount}x</Tag>
 											<ChevronRight
-												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 												aria-hidden="true"
 											/>
 										</span>
@@ -1310,7 +1310,7 @@
 										class="h-8 w-8 shrink-0 rounded-sm"
 									/>
 									<span class="block min-w-0">
-										<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+										<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 											{trackTitle}
 										</span>
 										<span class="flex min-w-0 items-baseline gap-1.5 text-xs text-fg-muted">
@@ -1334,7 +1334,7 @@
 								<span class="flex shrink-0 items-center gap-1.5">
 									<Tag tone="neutral" mono>{trackBadge}</Tag>
 									<ChevronRight
-										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 										aria-hidden="true"
 									/>
 								</span>
@@ -1351,7 +1351,7 @@
 			>
 				<a
 					href={yearHistoryHref}
-					class="inline-flex min-h-11 items-center gap-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+					class="inline-flex min-h-11 items-center gap-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
 				>
 					{wrapped.totalPlays === 1
 						? `Explore 1 play from ${wrapped.year} in History`

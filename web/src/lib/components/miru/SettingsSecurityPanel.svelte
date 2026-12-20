@@ -180,10 +180,12 @@
 					invalidField = 'new';
 					await tick();
 					newInputEl?.focus();
-				} else {
+				} else if (err.status === 401 || /current password/i.test(err.detail)) {
 					invalidField = 'current';
 					await tick();
 					currentInputEl?.focus();
+				} else {
+					invalidField = null;
 				}
 			}
 		} finally {
@@ -284,7 +286,7 @@
 								bind:value={currentPassword}
 								oninput={() => clearPasswordFieldError('current')}
 								class={cn(
-									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+									'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-12 pl-3 font-mono text-sm text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9 sm:pr-11',
 									invalidField === 'current' ? 'border-danger' : 'border-input-border'
 								)}
 							/>
@@ -293,7 +295,7 @@
 								aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
 								aria-pressed={showCurrentPassword}
 								onclick={() => (showCurrentPassword = !showCurrentPassword)}
-								class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								class="absolute top-1/2 right-1 inline-flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:right-1.5 sm:h-8 sm:w-8"
 							>
 								<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
 									<span class="miru-icon-swap-layer" data-active={showCurrentPassword ? 'true' : 'false'}>
@@ -329,7 +331,7 @@
 									bind:value={newPassword}
 									oninput={() => clearPasswordFieldError('new')}
 									class={cn(
-										'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+										'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-12 pl-3 font-mono text-sm text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9 sm:pr-11',
 										invalidField === 'new' ? 'border-danger' : 'border-input-border'
 									)}
 								/>
@@ -338,7 +340,7 @@
 									aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
 									aria-pressed={showNewPassword}
 									onclick={() => (showNewPassword = !showNewPassword)}
-									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+									class="absolute top-1/2 right-1 inline-flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:right-1.5 sm:h-8 sm:w-8"
 								>
 									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
 										<span class="miru-icon-swap-layer" data-active={showNewPassword ? 'true' : 'false'}>
@@ -372,6 +374,7 @@
 										{:else}
 											<Circle class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
 										{/if}
+										<span class="sr-only">{req.met ? 'Met: ' : 'Not met: '}</span>
 										<span>{req.label}</span>
 									</li>
 								{/each}
@@ -396,7 +399,7 @@
 									bind:value={confirmNewPassword}
 									oninput={() => clearPasswordFieldError('confirm')}
 									class={cn(
-										'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+										'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-12 pl-3 font-mono text-sm text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9 sm:pr-11',
 										invalidField === 'confirm' || liveConfirmMismatch
 											? 'border-danger'
 											: 'border-input-border'
@@ -407,7 +410,7 @@
 									aria-label={showConfirmPassword ? 'Hide confirm new password' : 'Show confirm new password'}
 									aria-pressed={showConfirmPassword}
 									onclick={() => (showConfirmPassword = !showConfirmPassword)}
-									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+									class="absolute top-1/2 right-1 inline-flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:right-1.5 sm:h-8 sm:w-8"
 								>
 									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
 										<span class="miru-icon-swap-layer" data-active={showConfirmPassword ? 'true' : 'false'}>
@@ -424,7 +427,7 @@
 									{passwordError}
 								</p>
 							{:else if liveConfirmMismatch}
-								<p id="settings-confirm-password-mismatch" class="text-xs text-danger">
+								<p id="settings-confirm-password-mismatch" role="status" aria-live="polite" class="text-xs text-danger">
 									New passwords do not match.
 								</p>
 							{/if}
@@ -440,6 +443,7 @@
 									type="button"
 									variant="ghost"
 									size="md"
+									class="min-h-11 sm:min-h-9"
 									disabled={passwordSubmitting}
 									onclick={clearPasswordForm}
 								>
@@ -450,6 +454,7 @@
 								type="submit"
 								variant={canSubmitPassword ? 'primary' : 'secondary'}
 								size="md"
+								class="min-h-11 sm:min-h-9"
 								disabled={!canSubmitPassword}
 							>
 								{passwordSubmitting ? 'Updating…' : 'Update password'}
@@ -506,6 +511,7 @@
 							type="button"
 							variant="destructive"
 							size="sm"
+							class="min-h-11 sm:min-h-8"
 							data-sign-out
 							onclick={() => void askToSignOut()}
 						>

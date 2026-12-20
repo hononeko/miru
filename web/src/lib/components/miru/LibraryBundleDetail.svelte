@@ -494,7 +494,7 @@
 								)}
 							/>
 							<div class="flex w-full items-center justify-between gap-1">
-								<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
+								<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi group-hover:underline">
 									{displayTitle}
 								</p>
 								{#if item.videoResolution}
@@ -725,7 +725,7 @@
 													const sid = item.serverId ?? undefined;
 													void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
 												}}
-												class="cursor-pointer text-left font-heading font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+												class="cursor-pointer text-left font-heading font-semibold text-fg-primary hover:text-accent-hi hover:underline"
 											>
 												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 											</button>

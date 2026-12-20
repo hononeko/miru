@@ -914,18 +914,18 @@
 	<a
 		href={bundleHref(bundle.id)}
 		data-testid="library-bundle-card"
-		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
+		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-accent hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
 	>
 		<div class="flex items-start gap-2.5">
 			<div
-				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-cyan-soft group-hover:text-cyan-hi"
+				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-accent-soft group-hover:text-accent-hi"
 				aria-hidden="true"
 			>
 				<Icon class="h-4 w-4" />
 			</div>
 			<div class="min-w-0 flex-1">
-				<h3 class="flex items-center gap-1.5 truncate font-heading text-base font-semibold text-fg-primary group-hover:text-cyan-hi">
-					<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+				<h3 class="flex items-center gap-1.5 truncate font-heading text-base font-semibold text-fg-primary group-hover:text-accent-hi">
+					<Layers class="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
 					<span class="truncate">{bundle.name}</span>
 				</h3>
 				<div class="mt-1 hidden flex-nowrap items-center gap-1 overflow-hidden sm:flex">
@@ -944,7 +944,7 @@
 			</div>
 			<ChevronRight
 				aria-hidden="true"
-				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:group-hover:translate-x-0"
 			/>
 		</div>
 
@@ -1011,17 +1011,17 @@
 	{@const showBadge = (!hideServerBadge && serversStore.hasMultipleServers) || serversStore.isDisconnected(lib.serverId)}
 	<a
 		href={libraryHref(lib)}
-		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
+		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-accent hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
 	>
 		<div class="flex items-start gap-2.5">
 			<div
-				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-cyan-soft group-hover:text-cyan-hi"
+				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-accent-soft group-hover:text-accent-hi"
 				aria-hidden="true"
 			>
 				<Icon class="h-4 w-4" />
 			</div>
 			<div class="min-w-0 flex-1">
-				<h3 class="truncate font-heading text-base font-semibold text-fg-primary group-hover:text-cyan-hi">
+				<h3 class="truncate font-heading text-base font-semibold text-fg-primary group-hover:text-accent-hi">
 					{lib.title}
 				</h3>
 				{#if showBadge}
@@ -1036,7 +1036,7 @@
 			</div>
 			<ChevronRight
 				aria-hidden="true"
-				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:group-hover:translate-x-0"
 			/>
 		</div>
 
@@ -1155,7 +1155,7 @@
 					aria-hidden="true"
 					class={cn(
 						'font-mono text-xs tabular-nums',
-						hideZeroSize ? 'font-semibold text-cyan-hi' : 'text-fg-muted'
+						hideZeroSize ? 'font-semibold text-accent-hi' : 'text-fg-muted'
 					)}
 				>
 					({zeroSizeLibraryCount})
@@ -1222,9 +1222,9 @@
 	{/if}
 
 	{#if authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0}
-		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
+		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent-soft/50 px-4 py-3 text-xs">
 			<div class="flex items-center gap-2.5">
-				<Server class="h-4 w-4 shrink-0 text-cyan-hi" />
+				<Server class="h-4 w-4 shrink-0 text-accent-hi" />
 				<div>
 					<p class="font-heading font-semibold text-fg-primary">No media server connected</p>
 					<p class="text-fg-secondary">Connect Plex, Jellyfin, or Silo in Admin before syncing library sections.</p>
@@ -1246,7 +1246,7 @@
 			class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs"
 		>
 			<div class="flex min-w-0 flex-1 items-center gap-2 text-fg-secondary">
-				<Sparkles class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+				<Sparkles class="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
 				<span class="text-pretty">
 					Detected {formatCount(overlapSuggestions.length, 'overlapping library group', 'overlapping library groups')} across your servers. Bundle them to deduplicate Storage ROI and totals.
 				</span>
@@ -1254,7 +1254,7 @@
 			<div class="flex shrink-0 items-center gap-2">
 				<a
 					href="/admin?manage=bundles#servers"
-					class="font-heading text-xs font-semibold text-cyan-hi hover:underline"
+					class="font-heading text-xs font-semibold text-accent-hi hover:underline"
 				>
 					Review in Admin
 				</a>
@@ -1500,7 +1500,7 @@
 										<a
 											href={topHygieneTarget.href}
 											title={`Inspect stale media in ${topHygieneTarget.title}`}
-											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
 											Inspect<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</a>
@@ -1562,7 +1562,7 @@
 									class={cn(
 										'inline-flex min-h-[38px] sm:min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-heading text-xs font-medium transition-colors',
 										groupByServer
-											? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+											? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 											: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 									)}
 								>
@@ -1782,10 +1782,10 @@
 															<div class="flex flex-wrap items-center gap-2">
 																<a
 																	href={rowHref}
-																	class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+																	class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-accent-hi hover:underline"
 																>
 																	{#if row.kind === 'bundle'}
-																		<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+																		<Layers class="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
 																	{:else}
 																		<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 																	{/if}
@@ -1893,7 +1893,7 @@
 							<button
 								type="button"
 								onclick={() => (showAllRecent = !showAllRecent)}
-								class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+								class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-accent-hi hover:underline"
 							>
 								{showAllRecent ? 'Show less' : `Show all (${recentDisplayCards.length})`}
 							</button>
@@ -1930,7 +1930,7 @@
 									)}
 								/>
 								<div class="flex w-full items-center justify-between gap-1">
-									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
+									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi group-hover:underline">
 										{displayTitle}
 									</p>
 									{#if item.videoResolution}

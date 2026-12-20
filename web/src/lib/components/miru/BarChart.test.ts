@@ -69,7 +69,7 @@ describe('BarChart', () => {
 				value: 5,
 				ariaLabel: 'Nov 18: 5 plays',
 				segments: [
-					{ label: 'Alice', value: 3, colorClass: 'bg-cyan' },
+					{ label: 'Alice', value: 3, colorClass: 'bg-accent' },
 					{ label: 'Bob', value: 2, colorClass: 'bg-primary' }
 				]
 			}
@@ -92,7 +92,7 @@ describe('BarChart', () => {
 
 		const { container } = render(BarChart, { props: { points, detail } });
 
-		expect(container.querySelector('.bg-cyan')).toBeTruthy();
+		expect(container.querySelector('.bg-accent')).toBeTruthy();
 		expect(container.querySelector('.bg-primary')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: '18 Nov, Nov 18: 5 plays' }));
@@ -421,7 +421,7 @@ describe('BarChart', () => {
 		const bars = container.querySelectorAll<HTMLElement>('.rounded-t-sm:not([data-testid])');
 		expect(bars[0].style.height).toBe('0%');
 		expect(bars[1].style.height).toBe('2%');
-		expect(bars[1].className).toContain('bg-cyan');
+		expect(bars[1].className).toContain('bg-accent');
 		expect(bars[1].className).not.toContain('bg-chart-2');
 		expect(bars[2].className).toContain('bg-chart-1');
 

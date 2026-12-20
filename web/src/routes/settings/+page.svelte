@@ -223,8 +223,8 @@
 
 	const pageSubtitle = $derived(
 		authStore.authMode === 'none'
-			? 'Personal display preferences, identity, and media links for your account.'
-			: 'Personal display preferences, account identity, and security for your account.'
+			? 'Personal appearance, display, and profile settings.'
+			: 'Personal appearance, display, profile, and security settings.'
 	);
 </script>
 
@@ -238,9 +238,9 @@
 	<title>Settings · Miru</title>
 </svelte:head>
 
-<div class="flex flex-col gap-5">
+<div class="flex flex-col gap-5 pb-14 md:pb-0">
 	<PageHeader
-		back={{ href: '/profile', label: 'Profile' }}
+		back={{ href: '/profile', label: 'Profile', mobileOnly: true }}
 		title="Settings"
 		subtitle={pageSubtitle}
 	>
@@ -248,7 +248,7 @@
 			{#if authStore.isAdmin}
 				<a
 					href="/admin"
-					class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-3 sm:ml-0')}
+					class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-3 min-h-11 sm:ml-0 sm:min-h-8')}
 				>
 					Server &amp; system settings
 					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -278,6 +278,7 @@
 				idPrefix="settings"
 				label="Settings sections"
 				size="md"
+				mobileTouchTarget
 				options={sections}
 				value={effectiveSection}
 				onchange={selectSection}

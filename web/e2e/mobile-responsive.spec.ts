@@ -190,7 +190,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		const prefsSection = page.getByRole('region', { name: 'Display & Analytics' });
 
 		// Change Theme to Light in Appearance & Motion -> applies and saves immediately
-		await appearanceSection.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
+		await appearanceSection.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Light' }).click();
 		await expect(appearanceSection.getByRole('status')).toContainText('Saved');
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
@@ -207,7 +207,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 			.toBe(false);
 		const reloadedAppearance = page.getByRole('region', { name: 'Appearance & Motion' });
 		await expect(
-			reloadedAppearance.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })
+			reloadedAppearance.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Light' })
 		).toHaveAttribute('aria-checked', 'true');
 		const reloadedPrefs = page.getByRole('region', { name: 'Display & Analytics' });
 		await expect(

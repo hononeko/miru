@@ -1573,7 +1573,7 @@ docker compose start miru`;
 							class={cn(
 								'cursor-pointer rounded-md border px-2.5 py-1.5 text-xs transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
 								policyCronInput.trim() === preset.cron
-									? 'border-cyan bg-cyan-soft font-semibold text-cyan-hi'
+									? 'border-accent bg-accent-soft font-semibold text-accent-hi'
 									: 'border-border bg-elevated/50 text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 							)}
 						>
@@ -1861,7 +1861,7 @@ docker compose start miru`;
 			class={cn(
 				'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors motion-reduce:transition-none',
 				deleteScopeChoice === 'local'
-					? 'border-cyan bg-cyan-soft'
+					? 'border-accent bg-accent-soft'
 					: 'border-border bg-elevated/40 hover:border-border-strong'
 			)}
 		>
@@ -1875,7 +1875,7 @@ docker compose start miru`;
 			class={cn(
 				'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors motion-reduce:transition-none',
 				deleteScopeChoice === 's3'
-					? 'border-cyan bg-cyan-soft'
+					? 'border-accent bg-accent-soft'
 					: 'border-border bg-elevated/40 hover:border-border-strong'
 			)}
 		>

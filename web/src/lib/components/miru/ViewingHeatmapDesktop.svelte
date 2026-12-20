@@ -306,10 +306,10 @@
 					<button
 						type="button"
 						onclick={openPeakCell}
-						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/70 px-2.5 py-0.5 text-xs text-accent-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent/65 hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
 						<span class="font-medium">Peak</span>
-						<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+						<span aria-hidden="true" class="text-accent-hi/60">·</span>
 						<span class="font-mono font-semibold tabular-nums">
 							{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)} {peakTzLabel}
 						</span>
@@ -520,7 +520,7 @@
 					{@const cell = popoverCell}
 					<div class="flex flex-col gap-2">
 						<div>
-							<p class="font-mono text-xs font-semibold text-cyan-hi">
+							<p class="font-mono text-xs font-semibold text-accent-hi">
 								{cell.dayName} {formatCalendarDate(cell.date, dateFormat)} · {formatHourSlot(cell.hour, timeFormat, cellZoneLabel(cell))}
 							</p>
 							<p class="text-xs text-fg-secondary">
@@ -536,7 +536,7 @@
 								<button
 									type="button"
 									onclick={() => void cellPlaysQuery.refetch()}
-									class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+									class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 								>
 									Retry
 								</button>
@@ -589,7 +589,7 @@
 									closeCellPopover();
 									onInspectHour(window);
 								}}
-								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
 								{#if onInspectHour}
@@ -609,7 +609,7 @@
 	<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
 		<div class="text-xs text-fg-primary" data-testid="heatmap-cell-readout">
 			{#if shownCell}
-				<span class="font-mono font-semibold text-cyan-hi tabular-nums">
+				<span class="font-mono font-semibold text-accent-hi tabular-nums">
 					{shownCell.dayName} {formatCalendarDate(shownCell.date, dateFormat)} · {formatHourSlot(shownCell.hour, timeFormat, cellZoneLabel(shownCell))}
 				</span>
 				<span class="font-mono text-fg-secondary tabular-nums">

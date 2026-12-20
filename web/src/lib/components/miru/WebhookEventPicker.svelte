@@ -424,13 +424,13 @@
 					)}
 				>
 					{#if active}
-						<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+						<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
 					{/if}
 					<span>{preset.label}</span>
 					<span
 						class={cn(
 							'font-mono text-xs tabular-nums',
-							active ? 'text-cyan-hi' : 'text-fg-muted'
+							active ? 'text-accent-hi' : 'text-fg-muted'
 						)}
 					>
 						{preset.events.length}
@@ -480,7 +480,7 @@
 				<span
 					class={cn(
 						'font-mono text-xs tabular-nums',
-						selectedEvents.length > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+						selectedEvents.length > 0 ? 'text-accent-hi' : 'text-fg-muted'
 					)}
 				>
 					{selectedEvents.length}
@@ -504,7 +504,7 @@
 					<span
 						class={cn(
 							'font-mono text-xs tabular-nums',
-							count > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+							count > 0 ? 'text-accent-hi' : 'text-fg-muted'
 						)}
 					>
 						{count}/{group.events.length}
@@ -552,7 +552,7 @@
 					<span
 						class={cn(
 							'shrink-0 font-mono text-xs tabular-nums',
-							selectedEvents.length > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+							selectedEvents.length > 0 ? 'text-accent-hi' : 'text-fg-muted'
 						)}
 					>
 						{selectedEvents.length}
@@ -578,7 +578,7 @@
 						<span
 							class={cn(
 								'shrink-0 font-mono text-xs tabular-nums',
-								count > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+								count > 0 ? 'text-accent-hi' : 'text-fg-muted'
 							)}
 						>
 							{count}/{group.events.length}
@@ -623,7 +623,7 @@
 					<button
 						type="button"
 						onclick={toggleAllVisible}
-						class="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-lg px-2.5 font-heading text-xs font-semibold text-cyan-hi hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8 md:px-2"
+						class="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-lg px-2.5 font-heading text-xs font-semibold text-accent-hi hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8 md:px-2"
 					>
 						{allVisibleSelected ? 'Clear shown' : 'Select all'}
 					</button>
@@ -650,7 +650,7 @@
 								<button
 									type="button"
 									onclick={() => (searchQuery = '')}
-									class="inline-flex min-h-11 cursor-pointer items-center px-3 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8"
+									class="inline-flex min-h-11 cursor-pointer items-center px-3 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8"
 								>
 									Clear search
 								</button>
@@ -664,7 +664,7 @@
 								<button
 									type="button"
 									onclick={() => selectCategory('all')}
-									class="inline-flex min-h-11 cursor-pointer items-center px-3 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8"
+									class="inline-flex min-h-11 cursor-pointer items-center px-3 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-8"
 								>
 									Browse all events
 								</button>

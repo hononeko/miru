@@ -752,9 +752,9 @@
 				class="py-12"
 			/>
 		{:else if noConfiguredServers}
-			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
+			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent-soft/50 px-4 py-3 text-xs">
 				<div class="flex items-center gap-2.5">
-					<Server class="h-4 w-4 shrink-0 text-cyan-hi" aria-hidden="true" />
+					<Server class="h-4 w-4 shrink-0 text-accent-hi" aria-hidden="true" />
 					<div>
 						<p class="font-heading font-semibold text-fg-primary">Connect your Media Server</p>
 						<p class="text-fg-secondary">Connect Plex, Jellyfin, or Silo in Admin to start tracking live streams.</p>

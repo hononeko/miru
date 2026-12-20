@@ -73,6 +73,7 @@ object ApiKeysTable : Table("api_keys") {
 object UserPreferencesTable : Table("user_preferences") {
     val accountId = text("account_id").references(AuthAccountsTable.id, onDelete = ReferenceOption.CASCADE)
     val theme = text("theme").default("system")
+    val palette = text("palette").default("hononeko")
     val timeFormat = text("time_format").default("24h")
     val dateFormat = text("date_format").default("iso")
     val defaultStatsRange = text("default_stats_range").default("30d")

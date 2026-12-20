@@ -102,7 +102,7 @@
 			</h3>
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-				<Tag tone={detail.isWatched ? 'cyan' : 'neutral'}>
+				<Tag tone={detail.isWatched ? 'accent' : 'neutral'}>
 					{detail.isWatched ? `${isTrack ? 'Played' : 'Watched'} · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
 				</Tag>
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(detail.serverId)}
@@ -129,7 +129,7 @@
 				<button
 					type="button"
 					onclick={triggerOpenMedia}
-					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					<span>Media info</span>
 					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -142,13 +142,13 @@
 	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 		<div class="flex items-center justify-between text-xs">
 			<span class="font-heading font-semibold text-fg-secondary">Completion</span>
-			<span class="font-mono font-semibold text-cyan-hi tabular-nums">
+			<span class="font-mono font-semibold text-accent-hi tabular-nums">
 				{formatClockMs(detail.viewOffsetMs)} / {formatClockMs(detail.media.durationMs)} ({pct.toFixed(1)}%)
 			</span>
 		</div>
 		<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 			<div
-				class="h-full rounded-full bg-cyan"
+				class="h-full rounded-full bg-accent"
 				style:width={`${pct}%`}
 			></div>
 		</div>

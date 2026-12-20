@@ -46,6 +46,7 @@ describe('PreferencesStore', () => {
 	it('normalizes invalid and legacy unbounded range payloads to defaults', () => {
 		const normalized = normalizePreferences({
 			theme: 'invalid' as never,
+			palette: 'invalid-palette' as never,
 			timeFormat: '99h' as never,
 			dateFormat: 'ymd' as never,
 			defaultStatsRange: '1y' as never,
@@ -74,6 +75,7 @@ describe('PreferencesStore', () => {
 	it('hydrates cached preferences from localStorage immediately and syncs theme and motion', () => {
 		const cached: UserPreferencesResponse = {
 			theme: 'light',
+			palette: 'oled-cobalt',
 			timeFormat: '12h',
 			dateFormat: 'mdy',
 			defaultStatsRange: '7d',
@@ -86,21 +88,23 @@ describe('PreferencesStore', () => {
 			updatedAtMs: 1234
 		};
 		localStorage.setItem('miru-user-preferences', JSON.stringify(cached));
-		const themeSpy = { set: vi.fn() };
+		const themeSpy = { set: vi.fn(), setPalette: vi.fn() };
 
 		const store = new PreferencesStore(themeSpy);
 		expect(store.prefs).toEqual(cached);
 		expect(themeSpy.set).toHaveBeenCalledWith('light');
+		expect(themeSpy.setPalette).toHaveBeenCalledWith('oled-cobalt');
 		expect(document.documentElement.dataset.motion).toBe('reduced');
 	});
 
 	it('loads server preferences, updates cache, theme & motion, and saves updates via PUT', async () => {
-		const themeSpy = { set: vi.fn() };
+		const themeSpy = { set: vi.fn(), setPalette: vi.fn() };
 		const store = new PreferencesStore(themeSpy);
 		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
 
 		const serverPrefs: UserPreferencesResponse = {
 			theme: 'dark',
+			palette: 'nord',
 			timeFormat: '12h',
 			dateFormat: 'dmy',
 			defaultStatsRange: '90d',
@@ -122,11 +126,13 @@ describe('PreferencesStore', () => {
 		expect(store.loadedAccountId).toBe('acc-1');
 		expect(store.prefs).toEqual(serverPrefs);
 		expect(themeSpy.set).toHaveBeenCalledWith('dark');
+		expect(themeSpy.setPalette).toHaveBeenCalledWith('nord');
 		expect(document.documentElement.dataset.motion).toBe('full');
 		expect(JSON.parse(localStorage.getItem('miru-user-preferences') || '{}')).toEqual(serverPrefs);
 
 		const savedPrefs: UserPreferencesResponse = {
 			theme: 'light',
+			palette: 'catppuccin',
 			timeFormat: '24h',
 			dateFormat: 'iso',
 			defaultStatsRange: '7d',
@@ -145,6 +151,7 @@ describe('PreferencesStore', () => {
 
 		const result = await store.save({
 			theme: 'light',
+			palette: 'catppuccin',
 			timeFormat: '24h',
 			dateFormat: 'iso',
 			defaultStatsRange: '7d',
@@ -158,6 +165,7 @@ describe('PreferencesStore', () => {
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 			body: {
 				theme: 'light',
+				palette: 'catppuccin',
 				timeFormat: '24h',
 				dateFormat: 'iso',
 				defaultStatsRange: '7d',
@@ -172,6 +180,7 @@ describe('PreferencesStore', () => {
 		expect(result).toEqual(savedPrefs);
 		expect(store.prefs).toEqual(savedPrefs);
 		expect(themeSpy.set).toHaveBeenCalledWith('light');
+		expect(themeSpy.setPalette).toHaveBeenCalledWith('catppuccin');
 		expect(document.documentElement.dataset.motion).toBeUndefined();
 		expect(store.saving).toBe(false);
 	});
@@ -474,12 +483,13 @@ describe('PreferencesStore', () => {
 		expect(store.loadedAccountId).toBe('acc-1');
 	});
 
-	it('resets prefs to defaults and clears localStorage on clearLoadedAccount so prior user prefs never leak to the next account', async () => {
-		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+	it('resets prefs to defaults and clears localStorage on clearLoadedAccount while preserving device-local mode and palette for logged-out views', async () => {
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn(), setPalette: vi.fn() };
 		const store = new PreferencesStore(themeSpy);
 
 		const userAPrefs: UserPreferencesResponse = {
 			theme: 'light',
+			palette: 'rose-pine',
 			timeFormat: '12h',
 			dateFormat: 'mdy',
 			defaultStatsRange: '7d',
@@ -501,11 +511,15 @@ describe('PreferencesStore', () => {
 		expect(localStorage.getItem('miru-user-preferences')).not.toBeNull();
 		expect(document.documentElement.dataset.motion).toBe('reduced');
 
+		themeSpy.set.mockClear();
+		themeSpy.setPalette.mockClear();
 		store.clearLoadedAccount();
 		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
 		expect(store.loadedAccountId).toBeNull();
 		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
-		expect(themeSpy.set).toHaveBeenLastCalledWith(DEFAULT_USER_PREFERENCES.theme);
+		// Device-local theme & palette remain untouched across sign-out so /login keeps last appearance
+		expect(themeSpy.set).not.toHaveBeenCalled();
+		expect(themeSpy.setPalette).not.toHaveBeenCalled();
 		expect(document.documentElement.dataset.motion).toBeUndefined();
 
 		// If the next user toggles theme before loadForAccount() runs, PUT must use defaults (never User A's timeZone/formats)
@@ -518,6 +532,7 @@ describe('PreferencesStore', () => {
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 			body: {
 				theme: 'dark',
+				palette: DEFAULT_USER_PREFERENCES.palette,
 				timeFormat: DEFAULT_USER_PREFERENCES.timeFormat,
 				dateFormat: DEFAULT_USER_PREFERENCES.dateFormat,
 				defaultStatsRange: DEFAULT_USER_PREFERENCES.defaultStatsRange,

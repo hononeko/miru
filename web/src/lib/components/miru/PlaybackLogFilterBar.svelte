@@ -489,7 +489,7 @@
 						class={cn(
 							'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
 							helpOpen
-								? 'bg-cyan-soft text-cyan-hi'
+								? 'bg-accent-soft text-accent-hi'
 								: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 						)}
 					>
@@ -519,38 +519,38 @@
 								</div>
 								<dl class="flex flex-col gap-1.5">
 									<div class="flex items-baseline justify-between gap-2">
-										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">decision: / is:</dt>
+										<dt class="shrink-0 font-mono font-semibold text-accent-hi">decision: / is:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											dp, ds, hw, sw, tc, audio
 										</dd>
 									</div>
 									<div class="flex items-baseline justify-between gap-2">
-										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">type: / media:</dt>
+										<dt class="shrink-0 font-mono font-semibold text-accent-hi">type: / media:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											movie, episode, track, live_tv
 										</dd>
 									</div>
 									<div class="flex items-baseline justify-between gap-2">
-										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">cause:</dt>
+										<dt class="shrink-0 font-mono font-semibold text-accent-hi">cause:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											burn_in, hdr, resolution, video, remux
 										</dd>
 									</div>
 									<div class="flex items-baseline justify-between gap-2">
-										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">player:</dt>
+										<dt class="shrink-0 font-mono font-semibold text-accent-hi">player:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											"Apple TV", infuse, roku
 										</dd>
 									</div>
 									<div class="flex items-baseline justify-between gap-2">
-										<dt class="shrink-0 font-mono font-semibold text-cyan-hi">platform:</dt>
+										<dt class="shrink-0 font-mono font-semibold text-accent-hi">platform:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											tvos, ios, android, chrome
 										</dd>
 									</div>
 									{#if showUserFilter}
 										<div class="flex items-baseline justify-between gap-2">
-											<dt class="shrink-0 font-mono font-semibold text-cyan-hi">user:</dt>
+											<dt class="shrink-0 font-mono font-semibold text-accent-hi">user:</dt>
 											<dd class="text-right text-fg-secondary">username or display name</dd>
 										</div>
 									{/if}
@@ -585,7 +585,7 @@
 				fullWidth={false}
 				class={cn(
 					'h-11 shrink-0 px-2.5 sm:h-9 sm:px-3',
-					(rangePreset !== 'all' || customRangeOpen) && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+					(rangePreset !== 'all' || customRangeOpen) && 'border-accent/50 bg-accent-soft/35 hover:border-accent/70'
 				)}
 			/>
 
@@ -601,21 +601,21 @@
 							class={cn(
 								'inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-9 sm:gap-2',
 								activeFacetCount > 0
-									? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
+									? 'border-accent/50 bg-accent-soft/35 text-fg-primary hover:border-accent/70'
 									: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
 							)}
 						>
 							<SlidersHorizontal
 								class={cn(
 									'h-3.5 w-3.5 shrink-0',
-									activeFacetCount > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+									activeFacetCount > 0 ? 'text-accent-hi' : 'text-fg-muted'
 								)}
 								aria-hidden="true"
 							/>
 							<span>Filter</span>
 							{#if activeFacetCount > 0}
 								<span
-									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
+									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums"
 								>
 									{activeFacetCount}
 								</span>
@@ -648,11 +648,11 @@
 									<span>User</span>
 								</span>
 								{#if userIds.length > 1}
-									<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+									<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 										{userIds.length}
 									</span>
 								{:else if userIds.length === 1}
-									<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+									<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 								{/if}
 							</DropdownMenu.Item>
 						{/if}
@@ -666,11 +666,11 @@
 								<span>Media Type</span>
 							</span>
 							{#if mediaTypes.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 									{mediaTypes.length}
 								</span>
 							{:else if mediaTypes.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
 
@@ -683,11 +683,11 @@
 								<span>Stream Decision</span>
 							</span>
 							{#if decisions.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 									{decisions.length}
 								</span>
 							{:else if decisions.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
 
@@ -702,11 +702,11 @@
 								<span>Transcode Cause</span>
 							</span>
 							{#if transcodeCauses.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 									{transcodeCauses.length}
 								</span>
 							{:else if transcodeCauses.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
 
@@ -719,11 +719,11 @@
 								<span>Player</span>
 							</span>
 							{#if playerFilters.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 									{playerFilters.length}
 								</span>
 							{:else if playerFilters.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
 
@@ -736,11 +736,11 @@
 								<span>Platform</span>
 							</span>
 							{#if platformFilters.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
 									{platformFilters.length}
 								</span>
 							{:else if platformFilters.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
 					</DropdownMenu.Content>
@@ -811,7 +811,7 @@
 			role="region"
 			aria-label="Custom date range"
 			data-testid="history-custom-range-panel"
-			class="mt-2.5 flex flex-wrap items-end gap-2.5 rounded-lg border border-cyan/35 bg-elevated/65 px-3 py-2.5"
+			class="mt-2.5 flex flex-wrap items-end gap-2.5 rounded-lg border border-accent/35 bg-elevated/65 px-3 py-2.5"
 		>
 			<div class="flex flex-col gap-1">
 				<label for="history-custom-from" class="text-xs font-medium text-fg-secondary">From</label>
@@ -836,7 +836,7 @@
 			</div>
 			<div class="flex items-center gap-2">
 				<Button
-					variant="cyan"
+					variant="accent"
 					size="sm"
 					class="min-h-11 px-3 sm:min-h-9"
 					disabled={!customStartDate && !customEndDate}
@@ -867,25 +867,25 @@
 		>
 			{#if hasCustomWindowChip && customWindowLabel}
 				<span
-					class="inline-flex h-11 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs sm:h-8"
+					class="inline-flex h-11 items-center rounded-md border border-accent/35 bg-accent-soft/70 text-xs sm:h-8"
 					data-testid="history-time-window"
 				>
 					<span class="shrink-0 select-none pl-2.5 pr-2 font-medium text-fg-secondary">Stopped</span>
-					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
+					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-accent/25 sm:h-3.5"></span>
 					<button
 						type="button"
 						onclick={openCustomRangeEditor}
 						title="Edit custom date range"
-						class="inline-flex h-full cursor-pointer items-center px-2 font-mono font-semibold text-cyan-hi tabular-nums transition-colors hover:bg-cyan/15 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex h-full cursor-pointer items-center px-2 font-mono font-semibold text-accent-hi tabular-nums transition-colors hover:bg-accent/15 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						{customWindowLabel}
 					</button>
-					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
+					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-accent/25 sm:h-3.5"></span>
 					<button
 						type="button"
 						onclick={onClearTimeWindow}
 						aria-label="Remove time filter"
-						class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
+						class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-accent-hi/80 transition-colors hover:bg-accent/20 hover:text-accent-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
 					>
 						<X class="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
 					</button>

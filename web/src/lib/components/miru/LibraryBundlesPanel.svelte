@@ -208,7 +208,7 @@
 <section
 	id="library-bundles"
 	data-testid="library-bundles-panel"
-	class="overflow-hidden rounded-xl border {highlighted ? 'border-cyan/60' : 'border-border'} bg-surface shadow-xs dark:shadow-none"
+	class="overflow-hidden rounded-xl border {highlighted ? 'border-accent/60' : 'border-border'} bg-surface shadow-xs dark:shadow-none"
 >
 	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 		<div class="min-w-0 flex-1">
@@ -250,7 +250,7 @@
 					</Button>
 					<a
 						href="/libraries"
-						class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						View on Libraries
 						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -288,7 +288,7 @@
 		{#if suggestions.length > 0}
 			<div class="border-b border-border bg-elevated/40 px-4 py-3">
 				<div class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-					<Sparkles class="h-3.5 w-3.5 text-cyan" aria-hidden="true" />
+					<Sparkles class="h-3.5 w-3.5 text-accent" aria-hidden="true" />
 					<span>Detected overlapping libraries</span>
 				</div>
 				<div class="mt-2 divide-y divide-border">

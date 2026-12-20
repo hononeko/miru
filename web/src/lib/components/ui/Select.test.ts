@@ -60,7 +60,8 @@ describe('Select', () => {
 			}
 		});
 
-		const trigger = screen.getByLabelText('Timezone');
+		const trigger = screen.getByRole('button', { name: 'Timezone: Auto (Browser)' });
+		expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
 		await fireEvent.click(trigger);
 
 		const combobox = await screen.findByRole('combobox', { name: 'Search timezone…' });
@@ -117,7 +118,7 @@ describe('Select', () => {
 			}
 		});
 
-		await fireEvent.click(screen.getByLabelText('Timezone'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Timezone: Auto (Browser)' }));
 		const mobileSearch = await screen.findByRole('combobox', { name: 'Search timezone…' });
 		expect(document.activeElement).not.toBe(mobileSearch);
 	});

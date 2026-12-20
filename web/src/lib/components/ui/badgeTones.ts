@@ -2,7 +2,7 @@
 export const BADGE_FILLS = {
 	neutral: 'bg-elevated text-fg-secondary',
 	primary: 'bg-primary-soft text-primary-text',
-	cyan: 'bg-cyan-soft text-cyan-hi',
+	accent: 'bg-accent-soft text-accent-hi',
 	'direct-play': 'bg-direct-play-soft text-direct-play',
 	'direct-stream': 'bg-direct-stream-soft text-direct-stream',
 	'hw-transcode': 'bg-hw-transcode-soft text-hw-transcode',
@@ -18,7 +18,7 @@ export type BadgeTone = keyof typeof BADGE_FILLS;
 export const TAG_BORDERS: Record<BadgeTone, string> = {
 	neutral: 'border-border',
 	primary: 'border-primary/50',
-	cyan: 'border-cyan/50',
+	accent: 'border-accent/50',
 	'direct-play': 'border-direct-play/40',
 	'direct-stream': 'border-direct-stream/40',
 	'hw-transcode': 'border-hw-transcode/40',

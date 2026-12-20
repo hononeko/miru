@@ -61,6 +61,7 @@ describe('Settings page (/settings)', () => {
 		preferencesStore.clearLoadedAccount();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
+		themeStore.setPalette(DEFAULT_USER_PREFERENCES.palette);
 		delete document.documentElement.dataset.motion;
 	});
 
@@ -82,6 +83,7 @@ describe('Settings page (/settings)', () => {
 		preferencesStore.clearLoadedAccount();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
+		themeStore.setPalette(DEFAULT_USER_PREFERENCES.palette);
 		delete document.documentElement.dataset.motion;
 	});
 
@@ -141,7 +143,7 @@ describe('Settings page (/settings)', () => {
 		// Unlinked no-auth admin sees Manage Media Links in Account tab and no Live Activity highlights toggle
 		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 		await fireEvent.click(within(noAuthTablist).getByRole('tab', { name: 'Account' }));
-		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('No-auth admin');
+		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('Authentication disabled');
 		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).not.toContain('__miru_noauth_admin__');
 		expect(screen.getByRole('button', { name: 'Manage media links' })).toBeTruthy();
 		expect(within(screen.getByTestId('page-header')).getByRole('link', { name: /Server & system settings/i }).getAttribute('href')).toBe('/admin');
@@ -262,6 +264,7 @@ describe('Settings page (/settings)', () => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: {
 					theme: 'light',
+					palette: 'hononeko',
 					timeFormat: '12h',
 					dateFormat: 'mdy',
 					defaultStatsRange: '90d',
@@ -374,10 +377,10 @@ describe('Settings page (/settings)', () => {
 		await fireEvent.input(input, { target: { value: '' } });
 		expect(within(identity).getByRole('button', { name: 'Use server name' }).getAttribute('type')).toBe('submit');
 
-		// While editing an existing custom name, Reset replaces the secondary "Use server name" action
+		// While editing an existing custom name, Discard replaces the secondary "Use server name" action
 		await fireEvent.input(input, { target: { value: 'Typo' } });
 		expect(within(identity).queryByRole('button', { name: 'Use server name' })).toBeNull();
-		await fireEvent.click(within(identity).getByRole('button', { name: 'Reset' }));
+		await fireEvent.click(within(identity).getByRole('button', { name: 'Discard' }));
 		expect(input.value).toBe('Elena K');
 
 		// Reset custom display name via Use server name when pristine
@@ -743,5 +746,109 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(authStore.authenticated).toBe(true);
 		expect(within(security).getByRole('group', { name: 'Sign out of Miru?' })).toBeTruthy();
+	});
+
+	it('renders Color palette picker with roving tabindex, inline Telemetry Preview, Undo, Reset to default, and rollback Retry', async () => {
+		const putSpy = vi
+			.spyOn(api, 'PUT')
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
+				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
+				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
+				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
+				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never)
+			.mockResolvedValueOnce({
+				error: { title: 'Unavailable', detail: 'DB read-only', status: 503 },
+				response: new Response(null, { status: 503 })
+			} as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
+				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never);
+
+		render(SettingsPage);
+
+		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
+		expect(within(appearance).getByRole('radiogroup', { name: 'Mode' })).toBeTruthy();
+
+		const paletteGroup = within(appearance).getByRole('radiogroup', { name: 'Color palette' });
+		const radios = within(paletteGroup).getAllByRole('radio');
+		expect(radios).toHaveLength(8);
+		expect(paletteGroup.querySelector('[data-palette-option="kintsugi"]')).toBeTruthy();
+
+		// Roving tabindex: only checked Hononeko radio has tabindex=0
+		expect(radios[0].getAttribute('aria-checked')).toBe('true');
+		expect(radios[0].getAttribute('tabindex')).toBe('0');
+		for (const r of radios.slice(1)) {
+			expect(r.getAttribute('tabindex')).toBe('-1');
+		}
+		expect(within(appearance).queryByRole('button', { name: 'Reset to default' })).toBeNull();
+
+		// Inline Telemetry Preview renders all 4 invariant stream-delivery badges + Offline (full labels, no live glow)
+		const preview = within(appearance).getByTestId('palette-telemetry-preview');
+		expect(preview.className).not.toContain('stream-card-live');
+		expect(preview.textContent).toContain('Direct Play');
+		expect(preview.textContent).toContain('Direct Stream');
+		expect(preview.textContent).toContain('HW Transcode');
+		expect(preview.textContent).toContain('SW Transcode');
+		expect(preview.textContent).toContain('Offline');
+		expect(preview.textContent).not.toContain('Primary');
+		expect(within(appearance).getByTestId('active-palette-summary').textContent).not.toMatch(/\((dark|light)\)$/i);
+
+		// 1. Click OLED Cobalt -> persists, updates summary, exposes Reset to default and inline Undo
+		const oledRadio = paletteGroup.querySelector('[data-palette-option="oled-cobalt"]') as HTMLButtonElement;
+		await fireEvent.click(oledRadio);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+				body: expect.objectContaining({ palette: 'oled-cobalt' })
+			});
+			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
+		});
+		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
+		expect(within(appearance).getByTestId('active-palette-summary').textContent).toContain('OLED Cobalt');
+		expect(within(appearance).getByRole('button', { name: 'Reset to default' })).toBeTruthy();
+
+		// 2. Click Undo -> reverts back to Hononeko
+		await fireEvent.click(within(appearance).getByRole('button', { name: 'Undo' }));
+		await waitFor(() => {
+			expect(preferencesStore.prefs.palette).toBe('hononeko');
+		});
+		expect(document.documentElement.dataset.palette).toBeUndefined();
+
+		// 3. Rapid keyboard ArrowRight x2 debounces to a single PUT and preserves Hononeko as Undo origin
+		const callsBeforeArrows = putSpy.mock.calls.length;
+		radios[0].focus();
+		await fireEvent.keyDown(radios[0], { key: 'ArrowRight' });
+		await fireEvent.keyDown(radios[1], { key: 'ArrowRight' });
+		expect(document.activeElement).toBe(radios[2]);
+		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
+		await waitFor(() => {
+			expect(preferencesStore.prefs.palette).toBe('oled-cobalt');
+			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
+		});
+		expect(putSpy.mock.calls.length).toBe(callsBeforeArrows + 1);
+
+		// 4. Reset to default returns to Hononeko
+		await fireEvent.click(within(appearance).getByRole('button', { name: 'Reset to default' }));
+		await waitFor(() => {
+			expect(preferencesStore.prefs.palette).toBe('hononeko');
+		});
+
+		// 5. Failed palette PUT reverts visibly, names reverted palette, and offers working Retry
+		const nordRadio = paletteGroup.querySelector('[data-palette-option="nord"]') as HTMLButtonElement;
+		await fireEvent.click(nordRadio);
+		await waitFor(() => {
+			const alert = within(appearance).getByRole('alert');
+			expect(alert.textContent).toContain("Couldn't save palette — reverted to Hononeko.");
+			expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+		});
+		expect(preferencesStore.prefs.palette).toBe('hononeko');
+		expect(document.documentElement.dataset.palette).toBeUndefined();
+
+		await fireEvent.click(within(appearance).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => {
+			expect(preferencesStore.prefs.palette).toBe('nord');
+		});
+		expect(document.documentElement.dataset.palette).toBe('nord');
 	});
 });

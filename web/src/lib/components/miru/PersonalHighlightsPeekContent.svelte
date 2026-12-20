@@ -68,7 +68,7 @@
 					class={cn('h-4 w-4 shrink-0', getPatternThemeAccent(highlights.theme).metricClass)}
 				/>
 			{:else}
-				<Sparkles class="h-4 w-4 shrink-0 text-cyan-hi" aria-hidden="true" />
+				<Sparkles class="h-4 w-4 shrink-0 text-accent-hi" aria-hidden="true" />
 			{/if}
 			<h2
 				id="dashboard-highlights-heading"
@@ -82,7 +82,7 @@
 		<div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
 			<a
 				href="/profile"
-				class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-8 [-webkit-tap-highlight-color:transparent]"
+				class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-8 [-webkit-tap-highlight-color:transparent]"
 			>
 				<span>View in Profile</span>
 				<span aria-hidden="true">→</span>

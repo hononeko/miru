@@ -102,13 +102,14 @@ test.describe('Collapsible sidebar across desktop and tablet viewports', () => {
 			expect((await sidebar.boundingBox())?.width).toBeCloseTo(240, 0);
 			expect(await page.evaluate(() => window.localStorage.getItem('miru-sidebar-collapsed'))).toBe('false');
 
-			// Expanded sidebar links Settings to /settings and its BackLink returns to /profile
+			// Expanded sidebar links Settings to /settings (redundant mobile-only BackLink stays hidden on desktop) and profile card navigates to /profile
 			const expandedSettingsLink = sidebar.getByRole('link', { name: 'Settings' });
 			await expect(expandedSettingsLink).toHaveAttribute('href', '/settings');
 			await expandedSettingsLink.click();
 			await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
 			await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-			await page.getByTestId('page-header').getByRole('link', { name: 'Profile' }).click();
+			await expect(page.getByTestId('page-header').getByRole('link', { name: 'Profile' })).toBeHidden();
+			await sidebar.locator('a[href="/profile"]').click();
 			await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 			await expect(page.getByTestId('page-header')).toContainText(`@${E2E_ADMIN_USERNAME}`);
 		} finally {

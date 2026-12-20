@@ -306,7 +306,7 @@ describe('Multi-Plex / Multi-Jellyfin frontend defect coverage', () => {
 				value: 5,
 				ariaLabel: 'May 10: 5 plays',
 				segments: [
-					{ label: 'Alex', value: 3, colorClass: 'bg-cyan' },
+					{ label: 'Alex', value: 3, colorClass: 'bg-accent' },
 					{ label: 'Alex', value: 2, colorClass: 'bg-indigo' }
 				]
 			}

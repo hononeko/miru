@@ -180,7 +180,7 @@ describe('LiveSummaryCard', () => {
 		expect(delivery.textContent).toContain('Audio Transcode');
 		expect(delivery.textContent).toContain('1 stream · 320 kbps');
 		expect(delivery.textContent).not.toContain('SW Transcode');
-		expect(delivery.querySelector('.bg-cyan')).toBeNull();
+		expect(delivery.querySelector('.bg-accent')).toBeNull();
 		expect(delivery.querySelectorAll('.bg-direct-stream').length).toBeGreaterThanOrEqual(2);
 		// Full-opacity direct-stream token preserves >= 3:1 WCAG 1.4.11 contrast in light & dark themes
 		expect(delivery.querySelector('.opacity-65')).toBeNull();

@@ -16,7 +16,7 @@
 		title?: string;
 		subtitle?: string;
 		/** Where "back" goes, such as the list this page belongs to */
-		back?: { href: string; label: string };
+		back?: { href: string; label: string; mobileOnly?: boolean };
 		/** Shown before the title block, such as an avatar */
 		leading?: Snippet;
 		/** Replaces the plain title, such as an editable name. Use PAGE_TITLE_CLASS on its h1. */
@@ -35,7 +35,9 @@
 
 <div class="flex flex-col gap-2" data-testid="page-header">
 	{#if back}
-		<BackLink href={back.href} label={back.label} />
+		<div class={back.mobileOnly ? 'md:hidden' : undefined}>
+			<BackLink href={back.href} label={back.label} />
+		</div>
 	{/if}
 	<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
 		{#if leading}
@@ -55,7 +57,7 @@
 						{/if}
 					</div>
 					{#if subtitle}
-						<p class="text-xs text-fg-secondary sm:text-sm">{subtitle}</p>
+						<p class="text-xs text-fg-secondary text-pretty sm:text-sm">{subtitle}</p>
 					{/if}
 					{#if meta}
 						{@render meta()}
@@ -80,7 +82,7 @@
 					{/if}
 				</div>
 				{#if subtitle}
-					<p class="text-xs text-fg-secondary sm:text-sm">{subtitle}</p>
+					<p class="text-xs text-fg-secondary text-pretty sm:text-sm">{subtitle}</p>
 				{/if}
 				{#if meta}
 					{@render meta()}

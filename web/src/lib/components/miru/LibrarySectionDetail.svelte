@@ -616,7 +616,7 @@
 				<span class="text-fg-secondary">
 					Runtime: <span class="font-mono tabular-nums">{formatCatalogDuration(Math.floor(stats.section.totalDurationMs / 1000))}</span>
 				</span>
-				<span class="font-mono font-semibold text-cyan-hi tabular-nums">{formatBytes(stats.section.totalSizeBytes)}</span>
+				<span class="font-mono font-semibold text-accent-hi tabular-nums">{formatBytes(stats.section.totalSizeBytes)}</span>
 			</div>
 		</div>
 	</section>
@@ -662,7 +662,7 @@
 							)}
 						/>
 						<div class="flex w-full items-center justify-between gap-1">
-							<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
+							<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi group-hover:underline">
 								{displayTitle}
 							</p>
 							{#if item.videoResolution}
@@ -994,7 +994,7 @@
 													<button
 														type="button"
 														onclick={() => openStaleItemDetails(item)}
-														class="inline-flex min-h-6 cursor-pointer items-center text-left font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+														class="inline-flex min-h-6 cursor-pointer items-center text-left font-heading text-xs font-semibold text-fg-primary hover:text-accent-hi hover:underline"
 													>
 														{displayTitle}
 													</button>
@@ -1065,7 +1065,7 @@
 							<button
 								type="button"
 								onclick={() => openStaleItemDetails(item)}
-								class="group flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-colors hover:border-cyan/60 hover:bg-elevated/60 dark:shadow-none"
+								class="group flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-colors hover:border-accent/60 hover:bg-elevated/60 dark:shadow-none"
 							>
 								<ProxiedImage
 									src={item.thumbUrl}
@@ -1081,7 +1081,7 @@
 								/>
 								<div class="flex min-w-0 flex-1 flex-col gap-1">
 									<div class="flex items-start justify-between gap-2">
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
 											{formatStaleDisplayTitle(item)}
 										</p>
 										<span class="shrink-0 font-mono text-xs font-bold text-fg-primary tabular-nums">

@@ -294,7 +294,7 @@
 							class={cn(
 								'cursor-pointer rounded-md border px-2.5 py-1.5 text-xs transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
 								endpoint.trim() === preset.endpoint
-									? 'border-cyan bg-cyan-soft font-semibold text-cyan-hi'
+									? 'border-accent bg-accent-soft font-semibold text-accent-hi'
 									: 'border-border bg-elevated/50 text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 							)}
 						>
@@ -431,7 +431,7 @@
 					class={cn(
 						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
 						storageMode === 'mirror'
-							? 'border-cyan bg-cyan-soft text-cyan-hi'
+							? 'border-accent bg-accent-soft text-accent-hi'
 							: 'border-border bg-elevated/40 text-fg-secondary hover:border-border-strong'
 					)}
 				>
@@ -445,7 +445,7 @@
 					class={cn(
 						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
 						storageMode === 'upload_only'
-							? 'border-cyan bg-cyan-soft text-cyan-hi'
+							? 'border-accent bg-accent-soft text-accent-hi'
 							: 'border-border bg-elevated/40 text-fg-secondary hover:border-border-strong'
 					)}
 				>

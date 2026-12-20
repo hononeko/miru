@@ -501,7 +501,7 @@
 												? 'min-h-[2px] bg-border-strong/55 group-hover:bg-border-strong'
 												: isPeak
 													? 'min-h-[3px] bg-chart-1 group-hover:bg-chart-1/85'
-													: 'min-h-[3px] bg-cyan group-hover:bg-cyan-hi'
+													: 'min-h-[3px] bg-accent group-hover:bg-accent-hi'
 										)}
 										style:bottom={`${baselinePct}%`}
 										style:height={`${barHeightPct(point.value)}%`}
@@ -607,7 +607,7 @@
 						{@render detail(openEntry.point, openEntry.idx, closePopover)}
 					{:else}
 						<div class="flex flex-col gap-1">
-							<span class="font-mono text-xs font-semibold text-cyan-hi">
+							<span class="font-mono text-xs font-semibold text-accent-hi">
 								{openEntry.point.label}{openEntry.point.subLabel ? ` · ${openEntry.point.subLabel}` : ''}
 							</span>
 							<p class="text-xs text-fg-secondary">

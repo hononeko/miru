@@ -746,7 +746,7 @@
 							<span class="truncate">{item.label}</span>
 							{#if !isCollapsed}
 								{#if item.badge}
-									<span class="shrink-0 rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
+									<span class="shrink-0 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-accent-fg tabular-nums">
 										{item.badge}
 									</span>
 								{:else if item.seasonalYear}
@@ -776,7 +776,7 @@
 								<span
 									aria-hidden="true"
 									data-testid="collapsed-live-badge"
-									class="animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums motion-reduce:animate-none"
+									class="animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-xs leading-none font-bold text-accent-fg ring-2 ring-surface tabular-nums motion-reduce:animate-none"
 								>
 									{item.badge}
 								</span>
@@ -1251,7 +1251,7 @@
 						<Icon aria-hidden="true" class="h-[18px] w-[18px]" />
 						{#if item.badge}
 							<span
-								class="absolute -top-0.5 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums sm:right-1"
+								class="absolute -top-0.5 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-xs leading-none font-bold text-accent-fg ring-2 ring-surface tabular-nums sm:right-1"
 							>
 								{item.badge}
 							</span>

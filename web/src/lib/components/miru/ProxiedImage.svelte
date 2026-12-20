@@ -283,7 +283,7 @@
 			className
 		)}
 	>
-		<span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[42%] bg-cyan-soft/90"></span>
+		<span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[42%] bg-accent-soft/90"></span>
 		<span
 			aria-hidden="true"
 			class="pointer-events-none absolute left-1/2 top-[24%] h-7 w-7 -translate-x-1/2 rounded-full bg-primary/30"

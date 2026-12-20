@@ -289,7 +289,7 @@
 									)}
 								>
 									<div class="flex w-full items-center justify-between gap-2 text-xs">
-										<span class="truncate font-medium text-fg-primary transition-colors group-hover:text-cyan-hi">
+										<span class="truncate font-medium text-fg-primary transition-colors group-hover:text-accent-hi">
 											{item.name}
 										</span>
 										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
@@ -301,7 +301,7 @@
 											data-breakdown-bar={item.name}
 											class={cn(
 												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												idx === 0 ? 'bg-cyan-hi' : 'bg-cyan',
+												idx === 0 ? 'bg-accent-hi' : 'bg-accent',
 												item.percent > 0 && 'min-w-0.5'
 											)}
 											style:width={statBarWidth(item.percent)}
@@ -479,7 +479,7 @@
 				<div class="flex flex-col gap-2 text-xs" data-testid="breakdown-row-popover">
 					<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
 						<span class="truncate font-heading font-semibold text-fg-primary">{item.name}</span>
-						<span class="shrink-0 font-mono font-semibold text-cyan-hi tabular-nums">
+						<span class="shrink-0 font-mono font-semibold text-accent-hi tabular-nums">
 							{formatStatPercent(item.percent)}
 						</span>
 					</div>
@@ -502,7 +502,7 @@
 							<button
 								type="button"
 								onclick={inspectOpenRow}
-								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<span>Filter in Playback Log</span>
 								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />

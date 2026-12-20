@@ -548,15 +548,15 @@ const NEUTRAL_PATTERN_ACCENT: WrappedPatternThemeAccent = {
 	theme: null,
 	borderClass: 'border-border',
 	iconWrapClass: 'bg-elevated text-fg-secondary',
-	metricClass: 'text-cyan-hi'
+	metricClass: 'text-accent-hi'
 };
 
 const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPatternThemeAccent>> = {
 	festive: {
 		theme: 'festive',
-		borderClass: 'border-cyan/35',
-		iconWrapClass: 'bg-cyan-soft text-cyan-hi',
-		metricClass: 'text-cyan-hi'
+		borderClass: 'border-accent/35',
+		iconWrapClass: 'bg-accent-soft text-accent-hi',
+		metricClass: 'text-accent-hi'
 	},
 	halloween: {
 		theme: 'halloween',
@@ -578,9 +578,9 @@ const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPattern
 	},
 	spring: {
 		theme: 'spring',
-		borderClass: 'border-cyan/30',
-		iconWrapClass: 'bg-cyan-soft text-cyan-hi',
-		metricClass: 'text-cyan-hi'
+		borderClass: 'border-accent/30',
+		iconWrapClass: 'bg-accent-soft text-accent-hi',
+		metricClass: 'text-accent-hi'
 	},
 	summer: {
 		theme: 'summer',

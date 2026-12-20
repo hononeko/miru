@@ -8524,11 +8524,16 @@ components:
 
     UserPreferencesResponse:
       type: object
-      required: [theme, timeFormat, dateFormat, defaultStatsRange, relativeTimestamps, analyticsMetric, motionPreference, smoothLiveProgress, showDashboardHighlights]
+      required: [theme, palette, timeFormat, dateFormat, defaultStatsRange, relativeTimestamps, analyticsMetric, motionPreference, smoothLiveProgress, showDashboardHighlights]
       properties:
         theme:
           type: string
           enum: [system, dark, light]
+        palette:
+          type: string
+          enum: [hononeko, monochrome, oled-cobalt, kintsugi, catppuccin, nord, gruvbox, rose-pine]
+          default: hononeko
+          description: Selected color palette preset (orthogonal to light/dark/system theme mode).
         timeFormat:
           type: string
           enum: [24h, 12h]
@@ -8570,6 +8575,10 @@ components:
         theme:
           type: string
           enum: [system, dark, light]
+        palette:
+          type: string
+          enum: [hononeko, monochrome, oled-cobalt, kintsugi, catppuccin, nord, gruvbox, rose-pine]
+          description: Selected color palette preset. Omit to keep the existing value.
         timeFormat:
           type: string
           enum: [24h, 12h]

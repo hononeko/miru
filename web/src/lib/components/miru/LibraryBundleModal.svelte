@@ -385,7 +385,7 @@
 					maxlength={128}
 					disabled={submitting}
 					required
-					class="h-9 w-full rounded-lg border border-border-strong bg-elevated px-3 text-sm text-fg-primary placeholder:text-fg-muted focus-visible:border-cyan focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-50"
+					class="h-9 w-full rounded-lg border border-border-strong bg-elevated px-3 text-sm text-fg-primary placeholder:text-fg-muted focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-50"
 				/>
 			</div>
 

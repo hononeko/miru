@@ -36,7 +36,7 @@
 					? 'bg-fg-muted'
 					: statuses.some(({ status }) => status.kind === 'live')
 						? 'bg-success'
-						: 'bg-cyan'
+						: 'bg-accent'
 	);
 	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
@@ -53,7 +53,7 @@
 			'group inline-flex min-h-10 sm:h-8 sm:min-h-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 transition-[border-color,transform,translate,scale] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
 			degraded
 				? 'border-danger/60 bg-danger-soft hover:border-danger'
-				: 'border-input-border bg-elevated hover:border-cyan',
+				: 'border-input-border bg-elevated hover:border-accent',
 			className
 		)}
 	>

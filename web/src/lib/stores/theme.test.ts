@@ -63,6 +63,7 @@ describe('ThemeStore', () => {
 		vi.stubGlobal('localStorage', storage);
 		Object.defineProperty(window, 'localStorage', { value: storage, configurable: true });
 		document.documentElement.classList.remove('dark');
+		delete document.documentElement.dataset.palette;
 		document.head.innerHTML =
 			'<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#030705">';
 	});
@@ -70,6 +71,8 @@ describe('ThemeStore', () => {
 	afterEach(() => {
 		store?.destroy();
 		store = null;
+		delete document.documentElement.dataset.palette;
+		document.documentElement.classList.remove('dark');
 		vi.restoreAllMocks();
 	});
 
@@ -128,5 +131,49 @@ describe('ThemeStore', () => {
 		store.toggle();
 		expect(store.mode).toBe('dark');
 		expect(document.documentElement.classList.contains('dark')).toBe(true);
+	});
+
+	it('hydrates stored palette, toggles data-palette, and updates meta[name="theme-color"] across modes', () => {
+		localStorage.setItem('miru-theme', 'dark');
+		localStorage.setItem('miru-palette', 'oled-cobalt');
+
+		store = new ThemeStore();
+		expect(store.palette).toBe('oled-cobalt');
+		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#000000');
+
+		store.set('light');
+		expect(document.documentElement.classList.contains('dark')).toBe(false);
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#F4F6FB');
+
+		// Selecting default hononeko removes data-palette and miru-palette storage key
+		store.setPalette('hononeko');
+		expect(store.palette).toBe('hononeko');
+		expect(document.documentElement.dataset.palette).toBeUndefined();
+		expect(localStorage.getItem('miru-palette')).toBeNull();
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#F5F7F5');
+
+		// Unknown palette normalizes to hononeko
+		store.setPalette('not-a-palette');
+		expect(store.palette).toBe('hononeko');
+		expect(document.documentElement.dataset.palette).toBeUndefined();
+	});
+
+	it('syncs cross-tab storage events for both miru-theme and miru-palette', () => {
+		store = new ThemeStore();
+		store.set('dark');
+
+		window.dispatchEvent(new StorageEvent('storage', { key: 'miru-palette', newValue: 'catppuccin' }));
+		expect(store.palette).toBe('catppuccin');
+		expect(document.documentElement.dataset.palette).toBe('catppuccin');
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#0C0C14');
+
+		window.dispatchEvent(new StorageEvent('storage', { key: 'miru-theme', newValue: 'light' }));
+		expect(store.mode).toBe('light');
+		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#EFF1F5');
+
+		window.dispatchEvent(new StorageEvent('storage', { key: 'miru-palette', newValue: null }));
+		expect(store.palette).toBe('hononeko');
+		expect(document.documentElement.dataset.palette).toBeUndefined();
 	});
 });

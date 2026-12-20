@@ -1454,6 +1454,7 @@ class AuthRoutesTest :
                                 MiruJson.encodeToString(
                                     UpdateUserPreferencesRequest(
                                         theme = "dark",
+                                        palette = "oled-cobalt",
                                         timeFormat = "12h",
                                         dateFormat = "mdy",
                                         defaultStatsRange = "7d",
@@ -1473,6 +1474,7 @@ class AuthRoutesTest :
                     MiruJson.decodeFromString<UserPreferencesResponse>(initialAdmin.bodyAsText()) shouldBe
                         UserPreferencesResponse(
                             theme = "system",
+                            palette = "hononeko",
                             timeFormat = "24h",
                             dateFormat = "iso",
                             defaultStatsRange = "30d",
@@ -1490,6 +1492,7 @@ class AuthRoutesTest :
                                 MiruJson.encodeToString(
                                     UpdateUserPreferencesRequest(
                                         theme = "dark",
+                                        palette = "oled-cobalt",
                                         timeFormat = "12h",
                                         dateFormat = "mdy",
                                         defaultStatsRange = "7d",
@@ -1507,6 +1510,7 @@ class AuthRoutesTest :
                     val expectedViewer =
                         UserPreferencesResponse(
                             theme = "dark",
+                            palette = "oled-cobalt",
                             timeFormat = "12h",
                             dateFormat = "mdy",
                             defaultStatsRange = "7d",
@@ -1557,6 +1561,7 @@ class AuthRoutesTest :
                                 MiruJson.encodeToString(
                                     UpdateUserPreferencesRequest(
                                         theme = "neon",
+                                        palette = "prism-rose",
                                         timeFormat = "99h",
                                         dateFormat = "ymd",
                                         defaultStatsRange = "1y",
@@ -1575,6 +1580,7 @@ class AuthRoutesTest :
                     fieldErrors.keys shouldContainExactly
                         setOf(
                             "theme",
+                            "palette",
                             "timeFormat",
                             "dateFormat",
                             "defaultStatsRange",
@@ -1625,6 +1631,10 @@ class AuthRoutesTest :
                     val changes =
                         listOf<Pair<String, UserPreferencesResponse.() -> UserPreferencesResponse>>(
                             """{"theme":"light"}""" to { copy(theme = "light") },
+                            """{"palette":"kintsugi"}""" to { copy(palette = "kintsugi") },
+                            """{"palette":"rose-pine"}""" to { copy(palette = "rose-pine") },
+                            """{"palette":null}""" to { this },
+                            """{"palette":"  nord  "}""" to { copy(palette = "nord") },
                             """{"timeFormat":"24h"}""" to { copy(timeFormat = "24h") },
                             """{"dateFormat":"mdy"}""" to { copy(dateFormat = "mdy") },
                             """{"defaultStatsRange":"7d"}""" to { copy(defaultStatsRange = "7d") },

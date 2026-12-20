@@ -298,8 +298,8 @@
 
 	<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 		<div class="flex min-w-0 flex-1 items-center gap-3">
-			<label class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
-				<Upload class="h-3.5 w-3.5 text-cyan-hi" />
+			<label class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
+				<Upload class="h-3.5 w-3.5 text-accent-hi" />
 				<span>Choose .db File</span>
 				<input
 					type="file"
@@ -393,11 +393,11 @@
 			>
 				{#if uploadProgress?.percent !== null && uploadProgress?.percent !== undefined}
 					<div
-						class="h-full w-full origin-left rounded-full bg-cyan transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+						class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 						style:transform={`scaleX(${Math.min(1, Math.max(0, uploadProgress.percent / 100)).toFixed(4)})`}
 					></div>
 				{:else}
-					<div class="h-full w-2/5 rounded-full bg-cyan animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
+					<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
 				{/if}
 			</div>
 		</div>
@@ -417,7 +417,7 @@
 		<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex items-center gap-2">
-					<StatusBadge tone={importReport.dryRun ? 'cyan' : 'success'}>
+					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
 					<span class="font-mono text-xs text-fg-muted">

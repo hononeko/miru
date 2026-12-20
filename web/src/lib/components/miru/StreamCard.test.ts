@@ -704,8 +704,8 @@ describe('StreamCard layout with a long server name', () => {
 		const bufferBar = container.querySelector('[data-buffer-bar]');
 		expect(bufferBar).toBeTruthy();
 		expect(bufferBar?.className).toContain('bg-buffer-bar');
-		expect(bufferBar?.className).not.toContain('bg-cyan/65');
-		expect(bufferBar?.className).not.toContain('dark:bg-cyan/75');
+		expect(bufferBar?.className).not.toContain('bg-accent/65');
+		expect(bufferBar?.className).not.toContain('dark:bg-accent/75');
 		const progressbar = screen.getByRole('progressbar');
 		expect(progressbar.getAttribute('aria-valuetext')).toContain('transcoder buffered to 68%');
 

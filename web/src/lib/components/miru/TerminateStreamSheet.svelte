@@ -334,8 +334,8 @@
 							class={cn(
 								'inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 py-1.5 font-heading text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-50 sm:min-h-8 sm:px-2.5',
 								activePreset
-									? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-									: 'border-input-border bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
+									? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
+									: 'border-input-border bg-elevated font-medium text-fg-secondary hover:border-accent hover:text-fg-primary'
 							)}
 						>
 							{preset.label}
@@ -351,7 +351,7 @@
 						<button
 							type="button"
 							onclick={restoreCustomReason}
-							class="cursor-pointer font-heading font-semibold text-cyan-hi underline decoration-cyan/60 underline-offset-2 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="cursor-pointer font-heading font-semibold text-accent-hi underline decoration-accent/60 underline-offset-2 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							Undo overwrite
 						</button>

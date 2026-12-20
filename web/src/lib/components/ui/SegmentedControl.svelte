@@ -288,7 +288,7 @@
 			data-testid="segmented-indicator"
 			data-animate={animateIndicator ? 'true' : 'false'}
 			data-direction={indicatorDirection}
-			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-cyan/60 bg-cyan-soft"
+			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/60 bg-accent-soft"
 			style:left={`${indicator.x}px`}
 			style:right={`${indicator.right}px`}
 			style:top={`${indicator.y}px`}
@@ -314,7 +314,9 @@
 			class={cn(
 				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
 				size === 'md'
-					? 'min-h-[30px]'
+					? mobileTouchTarget
+						? 'min-h-11 sm:min-h-[30px]'
+						: 'min-h-[30px]'
 					: mobileTouchTarget
 						? 'min-h-11 sm:min-h-7'
 						: 'min-h-8 sm:min-h-7',
@@ -325,10 +327,10 @@
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active
 					? option.disabled
-						? 'border-cyan/35 bg-cyan-soft/75 font-semibold text-cyan-hi disabled:opacity-75'
+						? 'border-accent/35 bg-accent-soft/75 font-semibold text-accent-hi disabled:opacity-75'
 						: indicator
-							? 'border-transparent font-semibold text-cyan-hi'
-							: 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+							? 'border-transparent font-semibold text-accent-hi'
+							: 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-45'
 			)}
 		>

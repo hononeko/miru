@@ -228,6 +228,7 @@ data class CreateApiKeyResponse(
 @Serializable
 data class UserPreferencesResponse(
     val theme: String,
+    val palette: String = "hononeko",
     val timeFormat: String,
     val dateFormat: String,
     val defaultStatsRange: String,
@@ -244,6 +245,7 @@ data class UserPreferencesResponse(
 @Serializable
 data class UpdateUserPreferencesRequest(
     val theme: String? = null,
+    val palette: String? = null,
     val timeFormat: String? = null,
     val dateFormat: String? = null,
     val defaultStatsRange: String? = null,
@@ -324,6 +326,7 @@ fun ApiKeyRecord.toResponse(): ApiKeyResponse =
 fun UserPreferencesRecord.toResponse(): UserPreferencesResponse =
     UserPreferencesResponse(
         theme = theme,
+        palette = palette,
         timeFormat = timeFormat,
         dateFormat = dateFormat,
         defaultStatsRange = defaultStatsRange,

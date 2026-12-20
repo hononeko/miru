@@ -153,7 +153,7 @@
 							</span>
 							<div class="flex min-w-0 flex-1 flex-col gap-1">
 								<p
-									class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
+									class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-accent-hi"
 								>
 									{item.title}
 								</p>
@@ -167,7 +167,7 @@
 										data-share-bar
 										class={cn(
 											'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-											idx === 0 ? 'bg-cyan-hi' : 'bg-cyan'
+											idx === 0 ? 'bg-accent-hi' : 'bg-accent'
 										)}
 										style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
 									></div>
@@ -180,7 +180,7 @@
 										: formatCount(item.playCount, 'play', 'plays')}
 								</span>
 								<ChevronRight
-									class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+									class="h-3.5 w-3.5 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 									aria-hidden="true"
 								/>
 							</div>

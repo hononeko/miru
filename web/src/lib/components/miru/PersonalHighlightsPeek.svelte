@@ -138,7 +138,7 @@
 			<p class="text-fg-secondary">
 				<span class="font-heading font-semibold text-fg-primary">{sectionTitle}</span> hidden for this
 				period. Restore anytime in
-				<a href="/profile" class="font-heading font-semibold text-cyan-hi hover:underline">Profile</a>.
+				<a href="/profile" class="font-heading font-semibold text-accent-hi hover:underline">Profile</a>.
 			</p>
 			<div class="flex shrink-0 items-center gap-1.5">
 				<Button variant="outline" size="sm" onclick={handleUndoDismiss} class="min-h-11 sm:min-h-8">

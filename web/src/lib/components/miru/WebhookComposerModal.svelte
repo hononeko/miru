@@ -856,7 +856,7 @@
 						<button
 							type="button"
 							onclick={cancelReplaceUrl}
-							class="inline-flex min-h-8 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="inline-flex min-h-8 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							Keep existing URL
 						</button>
@@ -939,7 +939,7 @@
 									class={cn(
 										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left transition-[background-color,border-color,box-shadow,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 										selected
-											? 'border-cyan bg-surface text-fg-primary shadow-xs ring-1 ring-cyan/25 dark:bg-cyan-soft dark:ring-cyan/40'
+											? 'border-accent bg-surface text-fg-primary shadow-xs ring-1 ring-accent/25 dark:bg-accent-soft dark:ring-accent/40'
 											: cn(
 													'bg-transparent text-fg-secondary hover:border-border-strong hover:bg-surface/80 hover:text-fg-primary dark:bg-surface/75 dark:hover:bg-surface',
 													invalidField === 'servers' ? 'border-danger/70' : 'border-border-strong/75 dark:border-border/90'
@@ -951,7 +951,7 @@
 											class={cn(
 												'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors',
 												selected
-													? 'bg-cyan-soft text-cyan-hi dark:bg-cyan/25'
+													? 'bg-accent-soft text-accent-hi dark:bg-accent/25'
 													: 'bg-canvas/75 text-fg-secondary group-hover:text-fg-primary dark:bg-canvas/60 dark:text-fg-muted dark:group-hover:text-fg-secondary'
 											)}
 										>
@@ -982,7 +982,7 @@
 									<Check
 										aria-hidden="true"
 										class={cn(
-											'h-4 w-4 shrink-0 text-cyan-hi transition-[opacity,transform,translate,scale] duration-150 motion-reduce:transition-none',
+											'h-4 w-4 shrink-0 text-accent-hi transition-[opacity,transform,translate,scale] duration-150 motion-reduce:transition-none',
 											selected ? 'scale-100 opacity-100' : 'scale-75 opacity-0'
 										)}
 									/>
@@ -1478,7 +1478,7 @@
 														<Tag tone="neutral">All servers</Tag>
 													{/if}
 													{#each thresholdTags as rule (rule)}
-														<Tag tone="cyan">{rule}</Tag>
+														<Tag tone="accent">{rule}</Tag>
 													{/each}
 												</div>
 
@@ -1490,7 +1490,7 @@
 														<button
 															type="button"
 															onclick={() => (showAllReviewEvents = true)}
-															class="inline-flex min-h-7 cursor-pointer items-center rounded-md bg-surface px-2 font-mono text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-7 cursor-pointer items-center rounded-md bg-surface px-2 font-mono text-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															+{hiddenReviewEventCount} more
 														</button>
@@ -1498,7 +1498,7 @@
 														<button
 															type="button"
 															onclick={() => (showAllReviewEvents = false)}
-															class="inline-flex min-h-7 cursor-pointer items-center rounded-md bg-surface px-2 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+															class="inline-flex min-h-7 cursor-pointer items-center rounded-md bg-surface px-2 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 														>
 															Show less
 														</button>

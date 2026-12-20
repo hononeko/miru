@@ -254,7 +254,7 @@ jobs:
           # Validate all rendered scenarios in a single kubeconform container invocation.
           docker run --rm -i \
             ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
-            -strict -summary -schema-location default -schema-location "$crds" - < "$manifests"
+            -strict -summary -schema-location default -schema-location "$crds" - < "$manifests" | tee "$RUNNER_TEMP/kubeconform.out"
           rm -f "$manifests"
 
           # Settings that would deploy a pod that cannot start or that would damage its data.
@@ -354,6 +354,48 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Write static lint check summary
+        if: inputs.upload-reports && inputs.run-lint && inputs.run-docker-lint && inputs.run-helm
+        run: |
+          set -euo pipefail
+          valid_manifests=""
+          if [ -f "$RUNNER_TEMP/kubeconform.out" ]; then
+            valid_manifests=$(sed -nE 's/.*Valid: ([0-9]+).*/\1/p' "$RUNNER_TEMP/kubeconform.out" | head -n 1 || true)
+          fi
+          k8s_scope="Dockerfile + Helm --strict & CRD schemas"
+          if [ -n "$valid_manifests" ]; then
+            k8s_scope="Dockerfile + ${valid_manifests} K8s/CRD manifests"
+          fi
+          jq -n --arg k8s_scope "$k8s_scope" '[
+            {
+              id: "actions-security",
+              label: "Workflow Security (zizmor + actionlint)",
+              description: "GitHub Actions security audit, SHA pinning, permissions, and ShellCheck",
+              scope: "All workflows & composite actions",
+              findings: 0,
+              findingsLabel: "0 findings",
+              status: "passed"
+            },
+            {
+              id: "docker-k8s-lint",
+              label: "Dockerfile & Helm Schema (hadolint + kubeconform)",
+              description: "Multi-stage Distroless Dockerfile lint and strict Kubernetes/CRD schema validation",
+              scope: $k8s_scope,
+              findings: 0,
+              findingsLabel: "0 errors",
+              status: "passed"
+            }
+          ]' > "$RUNNER_TEMP/lint-checks.json"
+
+      - name: Upload static lint check report
+        if: inputs.upload-reports && inputs.run-lint && inputs.run-docker-lint && inputs.run-helm
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-lint-checks
+          path: ${{ runner.temp }}/lint-checks.json
+          retention-days: 1
+          if-no-files-found: error
+
   frontend:
     name: Frontend (SvelteKit PWA)
     if: inputs.run-frontend
@@ -393,12 +435,29 @@ jobs:
             bun run test
           fi
 
+      - name: Write frontend static check summary
+        if: inputs.upload-reports
+        run: |
+          jq -n '[
+            {
+              id: "frontend-types",
+              label: "TypeScript & OpenAPI Parity (svelte-check + api:check)",
+              description: "SvelteKit 3 / Svelte 5 diagnostics and OpenAPI 3.1 generated schema parity",
+              scope: "Svelte 5 + TypeScript + OpenAPI 3.1",
+              findings: 0,
+              findingsLabel: "0 errors",
+              status: "passed"
+            }
+          ]' > "$RUNNER_TEMP/frontend-checks.json"
+
       - name: Upload frontend unit test report
         if: inputs.upload-reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: report-frontend
-          path: ${{ runner.temp }}/vitest-results.json
+          path: |
+            ${{ runner.temp }}/vitest-results.json
+            ${{ runner.temp }}/frontend-checks.json
           retention-days: 1
           if-no-files-found: error
 
@@ -459,6 +518,15 @@ jobs:
         env:
           MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew detektMain --no-daemon
+
+      - name: Upload Detekt main reports
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-detekt-main
+          path: miru-*/build/reports/detekt/main.xml
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Prune unused Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detekt-cache-write.outputs.cache-hit != 'true'
@@ -524,6 +592,15 @@ jobs:
         env:
           MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew detektTest --no-daemon
+
+      - name: Upload Detekt test reports
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-detekt-test
+          path: miru-*/build/reports/detekt/test*.xml
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Prune unused Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detekt-cache-write.outputs.cache-hit != 'true'

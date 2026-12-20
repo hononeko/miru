@@ -218,6 +218,8 @@ jobs:
 
           publish_reports=false
           if [ "$REF_NAME" = "refs/heads/main" ] \
+            && [ "$run_lint" = "true" ] && [ "$run_docker_lint" = "true" ] \
+            && [ "$run_detekt_main" = "true" ] && [ "$run_detekt_test" = "true" ] \
             && [ "$run_helm" = "true" ] && [ "$run_unit_tests" = "true" ] \
             && [ "$run_integration" = "true" ] && [ "$run_frontend" = "true" ] \
             && [ "$run_e2e" = "true" ]; then
@@ -282,13 +284,14 @@ jobs:
   image:
     name: Image Build & Smoke Test
     needs: [plan, artifacts, version]
-    if: ${{ !cancelled() && needs.plan.outputs.build_rc == 'true' && needs.artifacts.result == 'success' }}
+    if: ${{ !cancelled() && (needs.plan.outputs.build_rc == 'true' || needs.plan.outputs.publish_reports == 'true') && needs.artifacts.result == 'success' }}
     uses: ./.github/workflows/image.yml
     with:
-      push: true
+      push: ${{ needs.plan.outputs.build_rc == 'true' }}
       version: ${{ needs.version.outputs.rc_version }}
       multi-arch: true
       prebuilt: true
+      upload-reports: ${{ needs.plan.outputs.publish_reports == 'true' }}
     permissions:
       contents: read
       packages: write
@@ -455,18 +458,20 @@ jobs:
   # off the critical path of release-candidate publishing.
   publish-reports:
     name: Publish Quality Report
-    needs: [plan, validate, e2e]
+    needs: [plan, validate, e2e, image]
     if: >-
       ${{ !cancelled()
       && github.ref == 'refs/heads/main'
       && needs.plan.outputs.publish_reports == 'true'
       && needs.validate.result == 'success'
-      && needs.e2e.result == 'success' }}
+      && needs.e2e.result == 'success'
+      && needs.image.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
       pages: write
       id-token: write
+      security-events: read
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -522,6 +527,41 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/reports/playwright-blobs
 
+      - name: Download Trivy CVE scan reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-trivy-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports/trivy
+
+      - name: Download Detekt static analysis reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-detekt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports/detekt
+
+      - name: Download static lint check report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-lint-checks
+          path: ${{ runner.temp }}/reports/lint-checks
+
+      - name: Query CodeQL status on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if alerts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100" --jq '.[] | .number' 2>/dev/null); then
+            open_count=$(printf '%s\n' "$alerts" | awk 'NF { c++ } END { print c + 0 }')
+            langs=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/analyses?ref=refs/heads/main&per_page=20" \
+              --jq '[.[] | select(.tool.name == "CodeQL") | (.category // "" | sub("^/language:"; "")) | select(length > 0)] | unique | sort' 2>/dev/null || echo '["actions","java-kotlin","javascript-typescript"]')
+            jq -n --argjson open "$open_count" --argjson langs "$langs" \
+              '{openAlerts: $open, languages: $langs}' > "$RUNNER_TEMP/reports/codeql.json"
+          else
+            echo "::warning::Could not query CodeQL alerts API; omitting CodeQL row from report."
+          fi
+
       - name: Merge Playwright E2E blob reports
         working-directory: web
         env:
@@ -544,9 +584,14 @@ jobs:
             --kover-xml "$RUNNER_TEMP/reports/kover/report.xml" \
             --kover-html-dir "$RUNNER_TEMP/reports/kover/html" \
             --frontend-json "$RUNNER_TEMP/reports/frontend/vitest-results.json" \
+            --frontend-checks-json "$RUNNER_TEMP/reports/frontend/frontend-checks.json" \
             --e2e-json "$RUNNER_TEMP/reports/playwright-results.json" \
             --e2e-html-dir "$RUNNER_TEMP/reports/playwright-html" \
             --helm-xml "$RUNNER_TEMP/reports/helm/helm-unittest.xml" \
+            --trivy-dir "$RUNNER_TEMP/reports/trivy" \
+            --detekt-dir "$RUNNER_TEMP/reports/detekt" \
+            --codeql-json "$RUNNER_TEMP/reports/codeql.json" \
+            --lint-checks-json "$RUNNER_TEMP/reports/lint-checks/lint-checks.json" \
             --web-dir web \
             --out-dir "$RUNNER_TEMP/site" \
             --summary-md "$GITHUB_STEP_SUMMARY" \

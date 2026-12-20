@@ -404,7 +404,8 @@ describe('StreamCard layout with a long server name', () => {
 					supportsRealtime: false,
 					supportsDeepLinks: false,
 					supportsMediaChildren: false,
-					supportedMediaTypes: ['live_tv']
+					supportedMediaTypes: ['live_tv'],
+					historyExportMode: 'NONE'
 				}
 			}
 		];

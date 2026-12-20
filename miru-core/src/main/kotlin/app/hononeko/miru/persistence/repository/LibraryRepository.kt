@@ -14,6 +14,7 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
+import app.hononeko.miru.persistence.model.MediaItemHistoryHydrationRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
@@ -361,4 +362,15 @@ interface LibraryRepository {
         mediaType: String,
         ratingKeys: Collection<String>,
     ): Either<MiruError.PersistenceError, Map<String, Long>> = Either.Right(emptyMap())
+
+    /**
+     * Loads a lightweight `ratingKey -> hydration metadata` map across all cached items in
+     * `media_items_cache` for [serverId] in a single read-only query (ADR-004).
+     */
+    suspend fun findHistoryHydrationByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> = Either.Right(emptyMap())
+
+    /** Counts cached media items in `media_items_cache` for [serverId]. */
+    suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long> = Either.Right(0L)
 }

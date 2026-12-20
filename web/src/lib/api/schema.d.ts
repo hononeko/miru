@@ -685,6 +685,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/servers/{serverRef}/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect pre-flight readiness for native media server watch-history import
+         * @description Resolves the target media server by UUID or persistent slug and returns its native history export fidelity tier, library deep-sync readiness, excluded library count, unlinked users, and contextual import ordering hints. Fails closed with `409 Conflict` if the server is disconnected or does not support history export (`historyExportMode = NONE`).
+         */
+        get: operations["inspectServerHistoryImportPreflight"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/servers/{serverRef}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous dry-run or full native media server watch-history import job */
+        post: operations["startServerHistoryImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, report, or failure details of an async native server history import job */
+        get: operations["getServerHistoryImportJob"];
+        put?: never;
+        post?: never;
+        /** Cancel a running native server history import job or remove a finished job snapshot */
+        delete: operations["cancelServerHistoryImportJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/guardrails": {
         parameters: {
             query?: never;
@@ -4150,6 +4205,119 @@ export interface components {
             finishedAtMs?: number | null;
         };
         /** @enum {string} */
+        ServerHistoryImportPhase: "PREFLIGHT" | "HYDRATING_MEDIA" | "BUILDING_DEDUP_INDEX" | "IMPORTING_HISTORY" | "DONE";
+        /** @enum {string} */
+        ServerHistoryImportJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        ServerHistoryPreflightUnlinkedUserDto: {
+            userId: string;
+            externalUserId: string;
+            username: string;
+            displayName: string;
+            serverType: string;
+        };
+        ServerHistoryPreflightUserDto: {
+            userId: string;
+            externalUserId: string;
+            username: string;
+            displayName: string;
+            linkedAccountId?: string | null;
+        };
+        ServerHistoryPreflightResponse: {
+            serverId: string;
+            serverSlug?: string | null;
+            serverName: string;
+            serverType: string;
+            /** @enum {string} */
+            historyExportMode: "NONE" | "PER_PLAY_LOG" | "LAST_PLAYED_ONLY";
+            fidelityNotice: string;
+            deepSynced: boolean;
+            /** Format: int64 */
+            cachedItemCount: number;
+            excludedSectionCount: number;
+            multiServerContext: boolean;
+            configuredServerCount: number;
+            unlinkedUsers: components["schemas"]["ServerHistoryPreflightUnlinkedUserDto"][];
+            users: components["schemas"]["ServerHistoryPreflightUserDto"][];
+            orderingHints: string[];
+        };
+        StartServerHistoryImportRequest: {
+            /** @default false */
+            dryRun: boolean;
+            /** Format: int64 */
+            sinceMs?: number | null;
+            userIds?: string[] | null;
+            /** @default true */
+            deduplicateCrossServer: boolean;
+        };
+        ServerHistoryImportProgress: {
+            phase: components["schemas"]["ServerHistoryImportPhase"];
+            pagesFetched: number;
+            totalEstimated?: number | null;
+            playsRead: number;
+            playsImported: number;
+            playsSkippedExactDuplicate: number;
+            playsSkippedSemanticDuplicate: number;
+            playsSkippedMissingTimestamp: number;
+            playsSkippedExcludedLibrary: number;
+            playsSkippedActiveSession: number;
+            playsSkippedUnsupportedMedia: number;
+            malformedPlays: number;
+            /** Format: int64 */
+            rateLimitWaitMs: number;
+        };
+        ServerHistoryImportUserReport: {
+            userId: string;
+            externalUserId: string;
+            username: string;
+            linkedAccountId?: string | null;
+            playsRead: number;
+            playsImported: number;
+            playsSkippedExactDuplicate: number;
+            playsSkippedSemanticDuplicate: number;
+            playsSkippedMissingTimestamp: number;
+            playsSkippedExcludedLibrary: number;
+            malformedPlays: number;
+        };
+        ServerHistoryImportReport: {
+            serverId: string;
+            serverSlug?: string | null;
+            serverName: string;
+            serverType: string;
+            /** @enum {string} */
+            historyExportMode: "NONE" | "PER_PLAY_LOG" | "LAST_PLAYED_ONLY";
+            dryRun: boolean;
+            deduplicateCrossServer: boolean;
+            usersDiscovered: number;
+            usersUpserted: number;
+            playsRead: number;
+            playsImported: number;
+            playsSkippedDuplicate: number;
+            playsSkippedExactDuplicate: number;
+            playsSkippedSemanticDuplicate: number;
+            playsSkippedMissingTimestamp: number;
+            playsSkippedExcludedLibrary: number;
+            playsSkippedActiveSession: number;
+            playsSkippedUnsupportedMedia: number;
+            malformedPlays: number;
+            users: components["schemas"]["ServerHistoryImportUserReport"][];
+            warnings: string[];
+        };
+        ServerHistoryImportJobResponse: {
+            jobId: string;
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            dryRun: boolean;
+            status: components["schemas"]["ServerHistoryImportJobStatus"];
+            progress: components["schemas"]["ServerHistoryImportProgress"];
+            report?: components["schemas"]["ServerHistoryImportReport"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
+        };
+        /** @enum {string} */
         PlexCredentialSource: "ENV_OVERRIDE" | "STORED_ENCRYPTED" | "NOT_CONFIGURED";
         /** @enum {string} */
         PlexOAuthPinStatus: "PENDING" | "AUTHORIZED" | "EXPIRED";
@@ -4363,6 +4531,12 @@ export interface components {
             supportsMediaChildren: boolean;
             /** @description Media types reported by this server provider. */
             supportedMediaTypes: ("movie" | "episode" | "season" | "show" | "artist" | "album" | "track" | "clip" | "live_tv")[];
+            /**
+             * @description Native watch-history export fidelity supported by this media server provider.
+             * @default NONE
+             * @enum {string}
+             */
+            historyExportMode: "NONE" | "PER_PLAY_LOG" | "LAST_PLAYED_ONLY";
         };
         MediaServerSummaryDto: {
             id: string;
@@ -8121,6 +8295,267 @@ export interface operations {
                 };
             };
             /** @description Tracearr import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    inspectServerHistoryImportPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server UUID or persistent slug. */
+                serverRef: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pre-flight readiness snapshot for native server history import */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerHistoryPreflightResponse"];
+                };
+            };
+            /** @description Invalid server reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server is disconnected or does not support watch-history export */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server authentication or availability failure */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    startServerHistoryImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server UUID or persistent slug. */
+                serverRef: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartServerHistoryImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Native media server history import job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerHistoryImportJobResponse"];
+                };
+            };
+            /** @description Invalid request parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Server unsupported/disconnected or another history import job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Outbound admin probe rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getServerHistoryImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server UUID or persistent slug. */
+                serverRef: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current native server history import job snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerHistoryImportJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Server history import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelServerHistoryImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server UUID or persistent slug. */
+                serverRef: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server history import job cancelled or deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Server history import job not found */
             404: {
                 headers: {
                     [name: string]: unknown;

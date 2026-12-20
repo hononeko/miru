@@ -2,6 +2,7 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.AdminImportRuntime
 import app.hononeko.miru.NamedShutdownTask
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
@@ -12,13 +13,18 @@ import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
+import app.hononeko.miru.importer.server.MediaServerHistoryImporterService
 import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImporterService
 import app.hononeko.miru.importer.tracearr.TracearrPublicApiClient
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -40,6 +46,8 @@ internal class ImportRuntime(
     val tautulliImportJobManager: TautulliImportJobManager,
     val tracearrImporterService: TracearrImporterService,
     val tracearrImportJobManager: TracearrImportJobManager,
+    val serverHistoryImporterService: MediaServerHistoryImporterService? = null,
+    val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
 ) : RuntimeBundle {
     override val name: String = "import"
 
@@ -48,6 +56,7 @@ internal class ImportRuntime(
             tautulliImporterService = tautulliImporterService,
             tautulliImportJobManager = tautulliImportJobManager,
             tracearrImportJobManager = tracearrImportJobManager,
+            serverHistoryImportJobManager = serverHistoryImportJobManager,
         )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
@@ -71,6 +80,7 @@ internal fun createImportRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     webhookEmitter: WebhookEmitter,
     onAccountProfileChanged: (String) -> Unit,
+    adapterResolver: ServerAdapterResolver? = null,
 ): ImportRuntime =
     createImportRuntime(
         appConfig = appConfig,
@@ -85,6 +95,10 @@ internal fun createImportRuntime(
         webhookEmitter = webhookEmitter,
         onAccountProfileChanged = onAccountProfileChanged,
         historyReadRepository = persistenceRuntime.historyReadRepository,
+        adapterResolver = adapterResolver,
+        libraryRepository = persistenceRuntime.libraryRepository,
+        libraryExclusionRepository = persistenceRuntime.libraryExclusionRepository,
+        activeSessionRepository = persistenceRuntime.activeSessionRepository,
     )
 
 @Suppress("LongParameterList")
@@ -101,6 +115,10 @@ internal fun createImportRuntime(
     webhookEmitter: WebhookEmitter,
     onAccountProfileChanged: (String) -> Unit,
     historyReadRepository: HistoryReadRepository? = null,
+    adapterResolver: ServerAdapterResolver? = null,
+    libraryRepository: LibraryRepository? = null,
+    libraryExclusionRepository: LibraryExclusionRepository? = null,
+    activeSessionRepository: ActiveSessionRepository? = null,
 ): ImportRuntime {
     val onHistoryOptimized: suspend () -> Unit = {
         databaseHandle.optimizeQueryPlanner().fold(
@@ -159,12 +177,42 @@ internal fun createImportRuntime(
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = webhookEmitter,
         )
+    val serverHistoryImporterService =
+        if (adapterResolver != null && libraryRepository != null) {
+            if (libraryExclusionRepository != null && activeSessionRepository != null) {
+                MediaServerHistoryImporterService(
+                    mediaServerRepository = mediaServerRepository,
+                    adapterResolver = adapterResolver,
+                    importPort = importPort,
+                    userRepository = userRepository,
+                    libraryRepository = libraryRepository,
+                    libraryExclusionRepository = libraryExclusionRepository,
+                    activeSessionRepository = activeSessionRepository,
+                    authAccountRepository = authAccountRepository,
+                    defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    val serverHistoryImportJobManager =
+        serverHistoryImporterService?.let { service ->
+            MediaServerHistoryImportJobManager(
+                importerService = service,
+                watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                webhookEmitter = webhookEmitter,
+            )
+        }
     return ImportRuntime(
         importPort = importPort,
         tautulliImporterService = tautulliImporterService,
         tautulliImportJobManager = tautulliImportJobManager,
         tracearrImporterService = tracearrImporterService,
         tracearrImportJobManager = tracearrImportJobManager,
+        serverHistoryImporterService = serverHistoryImporterService,
+        serverHistoryImportJobManager = serverHistoryImportJobManager,
     )
 }
 
@@ -174,10 +222,12 @@ internal fun Application.resolveEffectiveImportRuntime(
     tautulliImporterService: TautulliImporterService?,
     tautulliImportJobManager: TautulliImportJobManager?,
     tracearrImportJobManager: TracearrImportJobManager?,
+    serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
 ): AdminImportRuntime {
     val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
     val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
     val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
+    val resolvedServerHistoryJobManager = importRuntime?.serverHistoryImportJobManager ?: serverHistoryImportJobManager
     val effectiveTautulliJobManager =
         providedTautulliJobManager
             ?: resolvedTautulliImporterService?.let { service ->
@@ -199,5 +249,6 @@ internal fun Application.resolveEffectiveImportRuntime(
         tautulliImporterService = resolvedTautulliImporterService,
         tautulliImportJobManager = effectiveTautulliJobManager,
         tracearrImportJobManager = resolvedTracearrJobManager,
+        serverHistoryImportJobManager = resolvedServerHistoryJobManager,
     )
 }

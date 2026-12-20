@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
+import app.hononeko.miru.persistence.model.MediaItemHistoryHydrationRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
@@ -2094,6 +2095,58 @@ class ExposedLibraryRepository(
                     }
             }
             found
+        }
+    }
+
+    override suspend fun findHistoryHydrationByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> {
+        val normalizedServerId = serverId.trim()
+        if (normalizedServerId.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_find_history_hydration_by_server") {
+            val result = LinkedHashMap<String, MediaItemHistoryHydrationRecord>()
+            MediaItemsCacheTable
+                .select(
+                    MediaItemsCacheTable.ratingKey,
+                    MediaItemsCacheTable.sectionKey,
+                    MediaItemsCacheTable.durationMs,
+                    MediaItemsCacheTable.year,
+                    MediaItemsCacheTable.thumbPath,
+                    MediaItemsCacheTable.providerGuid,
+                    MediaItemsCacheTable.externalGuidsJson,
+                    MediaItemsCacheTable.grandparentProviderGuid,
+                ).where { MediaItemsCacheTable.serverId eq normalizedServerId }
+                .forEach { row ->
+                    val ratingKey = row[MediaItemsCacheTable.ratingKey]
+                    val externalGuids =
+                        row[MediaItemsCacheTable.externalGuidsJson]
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { raw -> Either.catch { MiruJson.decodeFromString<List<String>>(raw) }.getOrNull() }
+                            .orEmpty()
+                    result[ratingKey] =
+                        MediaItemHistoryHydrationRecord(
+                            ratingKey = ratingKey,
+                            sectionKey = row[MediaItemsCacheTable.sectionKey],
+                            durationMs = row[MediaItemsCacheTable.durationMs],
+                            year = row[MediaItemsCacheTable.year],
+                            thumbPath = row[MediaItemsCacheTable.thumbPath],
+                            providerGuid = row[MediaItemsCacheTable.providerGuid],
+                            externalGuids = externalGuids,
+                            grandparentProviderGuid = row[MediaItemsCacheTable.grandparentProviderGuid],
+                        )
+                }
+            result
+        }
+    }
+
+    override suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long> {
+        val normalizedServerId = serverId.trim()
+        if (normalizedServerId.isEmpty()) return Either.Right(0L)
+        return readDatabase.exposedReadQuery("library_count_cached_items_by_server") {
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.ratingKey)
+                .where { MediaItemsCacheTable.serverId eq normalizedServerId }
+                .count()
         }
     }
 

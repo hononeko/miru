@@ -1071,3 +1071,18 @@ data class CanonicalMediaEntityLookupInput(
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
 )
+
+/**
+ * Compact `media_items_cache` projection loaded in bulk for native media server history import
+ * hydration (external GUIDs, durations, years, artwork paths, and section keys).
+ */
+data class MediaItemHistoryHydrationRecord(
+    val ratingKey: String,
+    val sectionKey: String,
+    val durationMs: Long? = null,
+    val year: Int? = null,
+    val thumbPath: String? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
+)

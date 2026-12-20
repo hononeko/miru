@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.service.AdminServerLibrariesResult
 import app.hononeko.miru.service.AdminServerLibraryEntry
@@ -29,6 +30,7 @@ data class MediaServerCapabilitiesDto(
     val supportsDeepLinks: Boolean = true,
     val supportsMediaChildren: Boolean = true,
     val supportedMediaTypes: List<String> = emptyList(),
+    val historyExportMode: String = HistoryExportMode.NONE.name,
 )
 
 @Serializable
@@ -239,6 +241,7 @@ fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
         supportsDeepLinks = supportsDeepLinks,
         supportsMediaChildren = supportsMediaChildren,
         supportedMediaTypes = supportedMediaTypes.sortedBy { it.ordinal }.map { it.name.lowercase() },
+        historyExportMode = historyExportMode.name,
     )
 
 fun MediaServerSummary.toDto(): MediaServerSummaryDto =

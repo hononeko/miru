@@ -275,9 +275,14 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await dialog.getByRole('button', { name: 'Terminate Stream' }).click();
 		await expect(dialog).not.toBeVisible();
 
-		await expect(page.getByRole('status')).toContainText('Termination requested for Alice Admin — Spirited Away');
+		await expect(adminStreamCard.getByTestId('stream-card-termination-status')).toContainText(
+			'Termination sent — waiting for client check-in.'
+		);
 		await expect(adminStreamCard.getByRole('button', { name: 'Terminating…' })).toBeDisabled();
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible({ timeout: 5_000 });
+		await expect(page.getByTestId('termination-completed-notice')).toContainText(
+			'Stopped Alice Admin — Spirited Away'
+		);
 		await expect(page.getByRole('status')).toHaveCount(0);
 		expect(mockPlex.getTerminatedSessions()).toEqual([
 			{ sessionId: 'term-plex-id-1', reason: 'Please switch to 1080p for now' }

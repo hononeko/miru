@@ -5,6 +5,9 @@ import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerHistoryEntry
+import app.hononeko.miru.adapter.MediaServerHistoryPage
+import app.hononeko.miru.adapter.MediaServerHistoryPlayer
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -25,8 +28,10 @@ import app.hononeko.miru.domain.TranscodeCauseClassifier
 import arrow.core.Either
 import java.time.Instant
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private const val MILLIS_PER_SECOND = 1_000L
+private val SUPPORTED_HISTORY_MEDIA_TYPES = setOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK)
 private const val HEIGHT_8K_THRESHOLD = 4_320
 private const val HEIGHT_4K_THRESHOLD = 2_160
 private const val HEIGHT_1080P_THRESHOLD = 1_080
@@ -565,43 +570,273 @@ object SiloMapper {
         )
     }
 
-    private fun mapStreamTechnicalInfo(dto: SiloAdminSessionDto): StreamTechnicalInfo {
-        val overallDecision = mapStreamDecision(dto.effectivePlayMethod ?: dto.playMethod)
-        val videoDecision = mapStreamDecisionOrNull(dto.videoDecision)
-        val audioDecision =
-            mapStreamDecisionOrNull(dto.audioDecision)
-                ?: if (dto.transcodeAudio) StreamDecision.TRANSCODE else null
-        val hwAccel = dto.transcodeHwAccel?.trim()?.lowercase(Locale.ROOT)
-        val isHwTranscode = !hwAccel.isNullOrEmpty() && hwAccel !in SOFTWARE_HW_ACCEL_VALUES
-        val toneMap = dto.toneMapMode?.trim()?.lowercase(Locale.ROOT)
-        val hdrToneMapped = !toneMap.isNullOrEmpty() && toneMap !in DISABLED_TONE_MAP_VALUES
-        val subtitleDecision =
-            when (dto.subtitle?.delivery?.trim()?.lowercase(Locale.ROOT)) {
-                "burn_in" -> "burn"
-                "embedded" -> "copy"
-                "hls_rendition", "sidecar" -> "transcode"
+    fun mapPlaybackHistoryPage(
+        collection: SiloPlaybackHistoryCollectionDto,
+        excludedSectionKeys: Set<String> = emptySet(),
+        sinceMs: Long? = null,
+        nextCursor: String? = null,
+    ): MediaServerHistoryPage {
+        val entries = mutableListOf<MediaServerHistoryEntry>()
+        var skippedExcluded = 0
+        var skippedUnsupported = 0
+
+        for (dto in collection.items) {
+            val sectionKey = dto.libraryId?.trim()?.takeIf { it.isNotEmpty() }
+            if (sectionKey != null && sectionKey in excludedSectionKeys) {
+                skippedExcluded++
+                continue
+            }
+
+            val mediaType = mapMediaType(dto.mediaType)
+            if (mediaType !in SUPPORTED_HISTORY_MEDIA_TYPES) {
+                skippedUnsupported++
+                continue
+            }
+
+            val entry = mapPlaybackHistoryEntry(dto = dto, mediaType = mediaType, sectionKey = sectionKey) ?: continue
+            val entryStoppedAtMs = entry.stoppedAtMs
+            if (sinceMs != null && entryStoppedAtMs != null && entryStoppedAtMs < sinceMs) {
+                continue
+            }
+            entries += entry
+        }
+
+        return MediaServerHistoryPage(
+            items = entries,
+            nextCursor = nextCursor,
+            totalEstimated = null,
+            skippedExcludedLibrary = skippedExcluded,
+            skippedUnsupportedMedia = skippedUnsupported,
+        )
+    }
+
+    internal fun mapPlaybackHistoryEntry(
+        dto: SiloAdminPlaybackHistoryEntryDto,
+        mediaType: MediaType = mapMediaType(dto.mediaType),
+        sectionKey: String? = dto.libraryId?.trim()?.takeIf { it.isNotEmpty() },
+    ): MediaServerHistoryEntry? {
+        val title = dto.mediaTitle.trim().takeIf { it.isNotEmpty() } ?: return null
+        val ratingKey =
+            dto.mediaItemId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.mediaFileId.trim().takeIf { it.isNotEmpty() }
+                ?: return null
+
+        val userExternalId =
+            dto.profileId.trim().takeIf { it.isNotEmpty() }
+                ?: dto.userId.trim().takeIf { it.isNotEmpty() }
+                ?: "unknown"
+        val userName =
+            dto.profileName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.username.trim().takeIf { it.isNotEmpty() }
+
+        val durationMs =
+            dto.durationSeconds
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.times(MILLIS_PER_SECOND)
+                ?.toLong()
+                ?.takeIf { it > 0L }
+        val viewOffsetMs =
+            dto.endPositionSeconds
+                .takeIf { it.isFinite() && it >= 0.0 }
+                ?.times(MILLIS_PER_SECOND)
+                ?.toLong()
+                ?: 0L
+
+        val measuredPlayedSec =
+            if (dto.measured) {
+                dto.playedSeconds?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt()
+            } else {
+                null
+            }
+        val pausedSec = dto.pausedSeconds?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt() ?: 0
+
+        val rawStartedAtMs = parseEpochMillis(dto.startedAt)
+        val rawEndedAtMs = parseEpochMillis(dto.endedAt)
+        val missingTimestamp = rawStartedAtMs == null && rawEndedAtMs == null
+        val (startedAtMs, stoppedAtMs) =
+            resolveHistoryTimestamps(
+                rawStartedAtMs = rawStartedAtMs,
+                rawEndedAtMs = rawEndedAtMs,
+                measuredPlayedSec = measuredPlayedSec,
+            )
+
+        val watchedDurationSec =
+            when {
+                missingTimestamp -> null
+                measuredPlayedSec != null -> measuredPlayedSec
+                startedAtMs != null && stoppedAtMs != null ->
+                    ((stoppedAtMs - startedAtMs) / MILLIS_PER_SECOND).toInt().coerceAtLeast(0)
                 else -> null
             }
+
+        return MediaServerHistoryEntry(
+            sourcePlayId = dto.sessionId.trim().takeIf { it.isNotEmpty() },
+            userExternalId = userExternalId,
+            userName = userName,
+            media =
+                StreamMedia(
+                    ratingKey = ratingKey,
+                    mediaType = mediaType,
+                    title = title,
+                    parentTitle = if (mediaType == MediaType.EPISODE) dto.seasonNumber?.let { "Season $it" } else null,
+                    grandparentTitle = dto.seriesTitle?.trim()?.takeIf { it.isNotEmpty() },
+                    parentIndex = dto.seasonNumber,
+                    index = dto.episodeNumber,
+                    durationMs = durationMs,
+                    librarySectionId = sectionKey,
+                ),
+            player = mapHistoryPlayer(dto),
+            technical = mapHistoryTechnicalInfo(dto),
+            startedAtMs = startedAtMs,
+            stoppedAtMs = stoppedAtMs,
+            viewOffsetMs = viewOffsetMs,
+            watchedDurationSec = watchedDurationSec,
+            pausedDurationSec = pausedSec,
+            reportedWatched = dto.completed,
+            missingTimestamp = missingTimestamp,
+        )
+    }
+
+    private fun resolveHistoryTimestamps(
+        rawStartedAtMs: Long?,
+        rawEndedAtMs: Long?,
+        measuredPlayedSec: Int?,
+    ): Pair<Long?, Long?> =
+        when {
+            rawStartedAtMs != null && rawEndedAtMs != null ->
+                rawStartedAtMs to maxOf(rawStartedAtMs, rawEndedAtMs)
+
+            rawEndedAtMs != null -> {
+                val derivedStart =
+                    if (measuredPlayedSec != null && measuredPlayedSec > 0) {
+                        (rawEndedAtMs - measuredPlayedSec * MILLIS_PER_SECOND).coerceAtLeast(1L)
+                    } else {
+                        rawEndedAtMs
+                    }
+                derivedStart to rawEndedAtMs
+            }
+
+            rawStartedAtMs != null -> {
+                val derivedEnd =
+                    if (measuredPlayedSec != null && measuredPlayedSec > 0) {
+                        rawStartedAtMs + measuredPlayedSec * MILLIS_PER_SECOND
+                    } else {
+                        rawStartedAtMs
+                    }
+                rawStartedAtMs to derivedEnd
+            }
+
+            else -> null to null
+        }
+
+    private fun mapHistoryPlayer(dto: SiloAdminPlaybackHistoryEntryDto): MediaServerHistoryPlayer? {
+        val clientName = dto.clientName?.trim()?.takeIf { it.isNotEmpty() }
+        val platform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = dto.devicePlatform,
+                product = clientName,
+                device = clientName,
+                title = clientName,
+            ) ?: dto.devicePlatform?.trim()?.takeIf { it.isNotEmpty() }
+        val platformVersion = dto.clientVersion?.trim()?.takeIf { it.isNotEmpty() }
+        val deviceId = dto.deviceId?.trim()?.takeIf { it.isNotEmpty() }
+        val ipAddress = dto.clientIp?.trim()?.takeIf { it.isNotEmpty() }
+        val location = mapStreamLocationOrNull(dto.streamLocation)
+
+        val hasAnyField =
+            listOf(clientName, platform, platformVersion, deviceId, ipAddress, location).any { it != null }
+        if (!hasAnyField) {
+            return null
+        }
+        return MediaServerHistoryPlayer(
+            name = clientName,
+            product = clientName,
+            platform = platform,
+            platformVersion = platformVersion,
+            machineIdentifier = deviceId,
+            ipAddress = ipAddress,
+            location = location,
+        )
+    }
+
+    private fun hasHistoryTechnicalFields(dto: SiloAdminPlaybackHistoryEntryDto): Boolean {
+        val hasCore =
+            dto.playMethod.isNotBlank() ||
+                !dto.videoDecision.isNullOrBlank() ||
+                !dto.audioDecision.isNullOrBlank()
+        val hasRouteOrSubtitle = dto.subtitle != null || dto.routeFactsRecorded
+        val hasSourceText =
+            listOf(dto.sourceVideoCodec, dto.sourceResolution, dto.sourceAudioCodec, dto.sourceContainer)
+                .any { !it.isNullOrBlank() }
+        val hasSourceNumbers = (dto.sourceBitrateKbps ?: 0) > 0 || (dto.sourceAudioChannels ?: 0) > 0
+        return listOf(hasCore, hasRouteOrSubtitle, hasSourceText, hasSourceNumbers).any { it }
+    }
+
+    private fun mapHistoryTechnicalInfo(dto: SiloAdminPlaybackHistoryEntryDto): StreamTechnicalInfo? {
+        if (!hasHistoryTechnicalFields(dto)) {
+            return null
+        }
+
+        val overallDecision = mapStreamDecision(dto.playMethod)
+        val videoDecision = mapStreamDecisionOrNull(dto.videoDecision)
+        val audioDecision = mapStreamDecisionOrNull(dto.audioDecision)
+        val routeFacts = dto.routeFactsRecorded
+        val isHwTranscode = routeFacts && isHwTranscodeAccel(dto.transcodeHwAccel)
+        val hdrToneMapped = routeFacts && isHdrToneMapped(dto.toneMapMode)
+        val subtitleDecision = mapSubtitleDelivery(dto.subtitle?.delivery)
         val subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(dto.subtitle?.codec)
-        val mappedReasons =
-            dto.adaptationReasons
-                .orEmpty()
-                .mapNotNull { raw ->
-                    val cleaned = raw.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    ADAPTATION_REASON_MAP[cleaned] ?: raw.trim()
-                }.distinct()
+        val mappedReasons = if (routeFacts) mapAdaptationReasons(dto.adaptationReasons) else emptyList()
 
         return StreamTechnicalInfo(
             decision = overallDecision,
             videoDecision = videoDecision,
             audioDecision = audioDecision,
             isHwTranscode = isHwTranscode,
-            videoCodec = dto.sourceVideoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            transcodeVideoCodec = dto.targetVideoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            audioCodec = dto.sourceAudioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            transcodeAudioCodec = dto.targetAudioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            container = dto.sourceContainer?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            transcodeContainer = dto.outputContainer?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            videoCodec = normalizeLower(dto.sourceVideoCodec),
+            transcodeVideoCodec = if (routeFacts) normalizeLower(dto.targetVideoCodec) else null,
+            audioCodec = normalizeLower(dto.sourceAudioCodec),
+            transcodeAudioCodec = if (routeFacts) normalizeLower(dto.targetAudioCodec) else null,
+            container = normalizeLower(dto.sourceContainer),
+            transcodeContainer = if (routeFacts) normalizeLower(dto.outputContainer) else null,
+            subtitleDecision = subtitleDecision,
+            subtitleCodec = subtitleCodec,
+            videoResolution = normalizeResolution(dto.sourceResolution, height = null),
+            transcodeVideoResolution = if (routeFacts) normalizeResolution(dto.targetResolution, height = null) else null,
+            audioChannels = dto.sourceAudioChannels?.takeIf { it > 0 },
+            transcodeAudioChannels = if (routeFacts) dto.targetAudioChannels?.takeIf { it > 0 } else null,
+            hdrToneMapped = hdrToneMapped,
+            serverTranscodeReasons = mappedReasons,
+            bitrateKbps =
+                (if (routeFacts) dto.targetBitrateKbps?.takeIf { it > 0 } else null)
+                    ?: dto.sourceBitrateKbps?.takeIf { it > 0 },
+            transcodeProgress = null,
+            transcodeSpeed = null,
+        )
+    }
+
+    private fun mapStreamTechnicalInfo(dto: SiloAdminSessionDto): StreamTechnicalInfo {
+        val overallDecision = mapStreamDecision(dto.effectivePlayMethod ?: dto.playMethod)
+        val videoDecision = mapStreamDecisionOrNull(dto.videoDecision)
+        val audioDecision =
+            mapStreamDecisionOrNull(dto.audioDecision)
+                ?: if (dto.transcodeAudio) StreamDecision.TRANSCODE else null
+        val isHwTranscode = isHwTranscodeAccel(dto.transcodeHwAccel)
+        val hdrToneMapped = isHdrToneMapped(dto.toneMapMode)
+        val subtitleDecision = mapSubtitleDelivery(dto.subtitle?.delivery)
+        val subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(dto.subtitle?.codec)
+        val mappedReasons = mapAdaptationReasons(dto.adaptationReasons)
+
+        return StreamTechnicalInfo(
+            decision = overallDecision,
+            videoDecision = videoDecision,
+            audioDecision = audioDecision,
+            isHwTranscode = isHwTranscode,
+            videoCodec = normalizeLower(dto.sourceVideoCodec),
+            transcodeVideoCodec = normalizeLower(dto.targetVideoCodec),
+            audioCodec = normalizeLower(dto.sourceAudioCodec),
+            transcodeAudioCodec = normalizeLower(dto.targetAudioCodec),
+            container = normalizeLower(dto.sourceContainer),
+            transcodeContainer = normalizeLower(dto.outputContainer),
             subtitleDecision = subtitleDecision,
             subtitleCodec = subtitleCodec,
             videoResolution = normalizeResolution(dto.sourceVideoResolution, dto.sourceVideoHeight),
@@ -619,6 +854,35 @@ object SiloMapper {
         )
     }
 
+    private fun isHwTranscodeAccel(raw: String?): Boolean {
+        val hwAccel = raw?.trim()?.lowercase(Locale.ROOT)
+        return !hwAccel.isNullOrEmpty() && hwAccel !in SOFTWARE_HW_ACCEL_VALUES
+    }
+
+    private fun isHdrToneMapped(raw: String?): Boolean {
+        val toneMap = raw?.trim()?.lowercase(Locale.ROOT)
+        return !toneMap.isNullOrEmpty() && toneMap !in DISABLED_TONE_MAP_VALUES
+    }
+
+    private fun mapSubtitleDelivery(raw: String?): String? =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "burn_in" -> "burn"
+            "embedded" -> "copy"
+            "hls_rendition", "sidecar" -> "transcode"
+            else -> null
+        }
+
+    private fun mapAdaptationReasons(reasons: List<String>?): List<String> =
+        reasons
+            .orEmpty()
+            .mapNotNull { raw ->
+                val cleaned = raw.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                ADAPTATION_REASON_MAP[cleaned] ?: raw.trim()
+            }.distinct()
+
+    private fun normalizeLower(raw: String?): String? =
+        raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+
     private fun mapStreamDecision(raw: String?): StreamDecision =
         mapStreamDecisionOrNull(raw) ?: StreamDecision.DIRECT_PLAY
 
@@ -634,6 +898,13 @@ object SiloMapper {
         when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "lan", "local" -> StreamLocation.LAN
             else -> StreamLocation.WAN
+        }
+
+    private fun mapStreamLocationOrNull(raw: String?): StreamLocation? =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "lan", "local" -> StreamLocation.LAN
+            "wan", "remote" -> StreamLocation.WAN
+            else -> null
         }
 
     private fun extractExternalGuids(dto: SiloAdminCatalogItemDto): List<String> {
@@ -678,6 +949,11 @@ object SiloMapper {
     private fun parseEpochSeconds(raw: String?): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
+    }
+
+    private fun parseEpochMillis(raw: String?): Long? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.takeIf { it > 0L }
     }
 
     private fun parseYearPrefix(raw: String?): Int? =

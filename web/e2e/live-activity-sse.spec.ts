@@ -164,12 +164,12 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(overviewMetrics).toContainText('Direct Play (90d)');
 
 		// Viewing Heatmap, Clients/Codecs/Transcode analytics & Playback Log below on /history
-		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
-		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
-		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
-		await heatmapRangeGroup.getByRole('radio', { name: '7d' }).click();
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
+		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
+		await heatmapRangeGroup.getByRole('radio', { name: '30d' }).click();
+		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
+		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Transcode Root Causes' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();

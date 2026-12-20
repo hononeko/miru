@@ -18,7 +18,6 @@
 	import AlertCircle from '@lucide/svelte/icons/alert-circle';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import X from '@lucide/svelte/icons/x';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -688,17 +687,9 @@
 				>
 					<div class="h-1 w-10 rounded-full bg-input-border"></div>
 				</div>
-				<button
-					type="button"
-					onclick={() => mediaDetailsModal.close()}
-					aria-label="Close media details"
-					class="absolute top-2 right-2 z-20 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:top-2.5 sm:right-2.5 sm:h-8 sm:w-8"
-				>
-					<X class="h-4 w-4" aria-hidden="true" />
-				</button>
 				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
 					<Skeleton rounded="lg" class="h-[114px] w-[76px] shrink-0 sm:h-[152px] sm:w-[102px]" />
-					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-11">
+					<div class="flex min-w-0 flex-1 flex-col gap-2.5">
 						{#if mediaDetailsModal.pendingTitle}
 							<h2
 								id={titleId}
@@ -780,14 +771,6 @@
 					{errorDisplay.heading}
 				</h2>
 			</div>
-			<button
-				type="button"
-				onclick={() => mediaDetailsModal.close()}
-				aria-label="Close media details"
-				class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
-			>
-				<X class="h-4 w-4" aria-hidden="true" />
-			</button>
 		</div>
 		<div
 			role="alert"
@@ -854,7 +837,7 @@
 			</div>
 		</div>
 	{:else if data}
-		<!-- Persistent top chrome: stays pinned above scroll so mobile drag pill, Back button, scrolled title, and Close X never scroll off-screen -->
+		<!-- Persistent top chrome: stays pinned above scroll for mobile drag pill, Back button, scrolled title, and refresh indicator -->
 		<div
 			data-testid="media-details-top-bar"
 			class={cn(
@@ -877,52 +860,46 @@
 			>
 				<div class="h-1 w-10 rounded-full bg-input-border"></div>
 			</div>
-			<div class="flex items-center justify-between gap-2 px-2.5 pb-1.5 md:pt-2.5 md:pb-2">
-				<div class="flex min-w-0 items-center gap-2">
-					{#if mediaDetailsModal.canGoBack}
-						<button
-							type="button"
-							data-testid="media-details-back"
-							onclick={() => void mediaDetailsModal.back()}
-							title={mediaDetailsModal.previousItem ? `Back to ${mediaDetailsModal.previousItem.title}` : 'Back'}
-							class="pointer-events-auto inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface/90 px-2.5 font-heading text-xs font-semibold text-fg-primary backdrop-blur-sm transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-8"
-						>
-							<ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
-							<span>Back</span>
-							{#if mediaDetailsModal.previousItem}
-								<span class="sr-only"> to {mediaDetailsModal.previousItem.title}</span>
-							{/if}
-						</button>
-					{/if}
-					{#if bodyScrolled}
-						<span
-							data-testid="media-details-sticky-title"
-							class="truncate font-heading text-sm font-semibold text-fg-primary"
-						>
-							{data.title}
-						</span>
-					{/if}
-				</div>
-				<div class="flex shrink-0 items-center gap-2">
+			{#if mediaDetailsModal.canGoBack || bodyScrolled || mediaDetailsModal.refreshing}
+				<div class="flex items-center justify-between gap-2 px-2.5 pb-1.5 md:pt-2.5 md:pb-2">
+					<div class="flex min-w-0 items-center gap-2">
+						{#if mediaDetailsModal.canGoBack}
+							<button
+								type="button"
+								data-testid="media-details-back"
+								onclick={() => void mediaDetailsModal.back()}
+								title={mediaDetailsModal.previousItem ? `Back to ${mediaDetailsModal.previousItem.title}` : 'Back'}
+								class="pointer-events-auto inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-surface/90 px-2.5 font-heading text-xs font-semibold text-fg-primary backdrop-blur-sm transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-8"
+							>
+								<ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Back</span>
+								{#if mediaDetailsModal.previousItem}
+									<span class="sr-only"> to {mediaDetailsModal.previousItem.title}</span>
+								{/if}
+							</button>
+						{/if}
+						{#if bodyScrolled}
+							<span
+								data-testid="media-details-sticky-title"
+								class="truncate font-heading text-sm font-semibold text-fg-primary"
+							>
+								{data.title}
+							</span>
+						{/if}
+					</div>
 					{#if mediaDetailsModal.refreshing}
-						<span
-							role="status"
-							data-testid="media-details-refreshing-badge"
-							class="pointer-events-auto inline-flex items-center rounded-md border border-border-strong bg-surface px-2 py-1 font-heading text-xs font-semibold text-fg-primary"
-						>
-							Loading…
-						</span>
+						<div class="flex shrink-0 items-center gap-2">
+							<span
+								role="status"
+								data-testid="media-details-refreshing-badge"
+								class="pointer-events-auto inline-flex items-center rounded-md border border-border-strong bg-surface px-2 py-1 font-heading text-xs font-semibold text-fg-primary"
+							>
+								Loading…
+							</span>
+						</div>
 					{/if}
-					<button
-						type="button"
-						onclick={() => mediaDetailsModal.close()}
-						aria-label="Close media details"
-						class="pointer-events-auto inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
-					>
-						<X class="h-4 w-4" aria-hidden="true" />
-					</button>
 				</div>
-			</div>
+			{/if}
 		</div>
 
 		<!-- Scrollable body: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
@@ -976,7 +953,7 @@
 				<div
 					class={cn(
 						'relative flex flex-row items-start gap-3.5 p-4 sm:items-end sm:gap-5 sm:p-6',
-						mediaDetailsModal.canGoBack ? 'pt-14 sm:pt-12' : 'pt-9 sm:pt-7 md:pt-6'
+						mediaDetailsModal.canGoBack ? 'pt-14 sm:pt-12' : 'pt-7 sm:pt-7 md:pt-6'
 					)}
 				>
 					{#if !isArchived}
@@ -1004,7 +981,7 @@
 					<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 						<h2
 							id={titleId}
-							class="pr-11 font-display text-xl font-bold leading-tight tracking-wide text-balance wrap-anywhere text-fg-primary sm:text-[1.75rem]"
+							class="font-display text-xl font-bold leading-tight tracking-wide text-balance wrap-anywhere text-fg-primary sm:text-[1.75rem]"
 						>
 							{data.title}
 						</h2>

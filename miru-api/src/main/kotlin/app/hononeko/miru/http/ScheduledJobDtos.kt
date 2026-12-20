@@ -46,6 +46,8 @@ data class ScheduledJobRunDto(
 @Serializable
 data class ScheduledJobRunsResponse(
     val runs: List<ScheduledJobRunDto>,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
 )
 
 @Serializable

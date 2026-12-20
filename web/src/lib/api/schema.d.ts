@@ -5174,6 +5174,10 @@ export interface components {
         };
         ScheduledJobRunsResponse: {
             runs: components["schemas"]["ScheduledJobRunDto"][];
+            /** @description Opaque cursor to request the next (older) page of runs; omitted or null when no further pages exist. */
+            nextCursor?: string | null;
+            /** @description True when older runs exist beyond this page. */
+            hasMore: boolean;
         };
         UpdateScheduledJobRequest: {
             enabled?: boolean | null;
@@ -9625,6 +9629,8 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                /** @description Opaque keyset pagination cursor returned as `nextCursor` by a previous response. */
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -9634,7 +9640,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Recent job runs ordered newest first */
+            /** @description Paginated job runs ordered newest first */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9643,7 +9649,7 @@ export interface operations {
                     "application/json": components["schemas"]["ScheduledJobRunsResponse"];
                 };
             };
-            /** @description Invalid limit query parameter */
+            /** @description Invalid limit or cursor query parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

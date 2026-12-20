@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { Dialog } from 'bits-ui';
-	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -289,14 +288,6 @@
 								Link media-server users across servers under one shared name and avatar without creating a Miru sign-in
 							</Dialog.Description>
 						</div>
-						<button
-							type="button"
-							aria-label="Close panel"
-							onclick={requestClose}
-							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							<X class="h-4 w-4" />
-						</button>
 					</div>
 				</div>
 

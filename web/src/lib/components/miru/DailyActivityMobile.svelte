@@ -471,7 +471,7 @@
 													? 'bg-border-strong/55'
 													: isPeak
 														? 'bg-chart-1'
-														: 'bg-chart-2/85'
+														: 'bg-accent'
 											)}
 											style:height={`${barHeightPct(val)}%`}
 										></div>

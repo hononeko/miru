@@ -4,6 +4,8 @@ import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.ScheduledJobRecord
+import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
+import app.hononeko.miru.persistence.model.ScheduledJobRunPage
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
@@ -129,16 +131,23 @@ class ScheduledJobService(
             }
         }
 
-    suspend fun listRuns(
+    suspend fun listRunsPage(
         jobId: String,
         limit: Int = ScheduledJobRepository.DEFAULT_RUNS_LIMIT,
-    ): Either<MiruError, List<ScheduledJobRunRecord>> =
+        cursor: ScheduledJobRunCursor? = null,
+    ): Either<MiruError, ScheduledJobRunPage> =
         either {
             ensure(jobId in definitionsById) {
                 MiruError.NotFound(resource = "Scheduled job", id = jobId)
             }
-            repository.listRunsForJob(jobId, limit).bind()
+            repository.listRunsPageForJob(jobId = jobId, limit = limit, cursor = cursor).bind()
         }
+
+    suspend fun listRuns(
+        jobId: String,
+        limit: Int = ScheduledJobRepository.DEFAULT_RUNS_LIMIT,
+    ): Either<MiruError, List<ScheduledJobRunRecord>> =
+        listRunsPage(jobId = jobId, limit = limit, cursor = null).map { it.runs }
 
     suspend fun updateJob(
         jobId: String,

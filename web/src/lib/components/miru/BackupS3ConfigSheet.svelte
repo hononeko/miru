@@ -231,6 +231,7 @@
 	onOpenChange={(next) => {
 		if (!saving) onOpenChange(next);
 	}}
+	showCloseButton={false}
 	title="Off-Site S3 Backup Target"
 	description={envManaged
 		? 'This S3 target is declared via environment variables and is read-only in the Admin UI.'

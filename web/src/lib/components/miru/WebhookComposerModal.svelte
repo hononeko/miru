@@ -11,7 +11,6 @@
 	import Lock from '@lucide/svelte/icons/lock';
 	import Send from '@lucide/svelte/icons/send';
 	import Server from '@lucide/svelte/icons/server';
-	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		WebhookDeliveryDto,
@@ -1223,15 +1222,6 @@
 									: 'Set your endpoint, pick events with inline rules, and test before saving'}
 							</Dialog.Description>
 						</div>
-
-						<button
-							type="button"
-							aria-label="Close panel"
-							onclick={requestClose}
-							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							<X class="h-4 w-4" />
-						</button>
 					</div>
 
 					{#if isEdit}

@@ -24,6 +24,8 @@
 		size?: ModalSize;
 		/** When true, prevents dismissal via backdrop, Escape, swipe, or close button while a request is in flight. */
 		busy?: boolean;
+		/** Show the header close (`X`) button; defaults to true only when no footer (with Close/Cancel) is provided. */
+		showCloseButton?: boolean;
 		/** Optional submit handler; wraps header, banners, body, and footer in a single form so Enter and Cmd/Ctrl+Enter submit cleanly. */
 		onsubmit?: (e: SubmitEvent) => void;
 		novalidate?: boolean;
@@ -43,6 +45,7 @@
 		description,
 		size = 'md',
 		busy = false,
+		showCloseButton,
 		onsubmit,
 		novalidate = false,
 		autoFocusSelector,
@@ -51,6 +54,8 @@
 		children,
 		footer
 	}: Props = $props();
+
+	const resolvedShowCloseButton = $derived(showCloseButton ?? !footer);
 
 	let contentEl = $state<HTMLDivElement | null>(null);
 	let overlayEl = $state<HTMLDivElement | null>(null);
@@ -117,15 +122,17 @@
 					</Dialog.Description>
 				{/if}
 			</div>
-			<button
-				type="button"
-				aria-label="Close panel"
-				disabled={busy}
-				onclick={requestClose}
-				class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 disabled:pointer-events-none disabled:opacity-45 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-			>
-				<X class="h-4 w-4" />
-			</button>
+			{#if resolvedShowCloseButton}
+				<button
+					type="button"
+					aria-label="Close panel"
+					disabled={busy}
+					onclick={requestClose}
+					class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 disabled:pointer-events-none disabled:opacity-45 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-4 w-4" />
+				</button>
+			{/if}
 		</div>
 		{#if headerExtra}
 			<div class="mt-3">

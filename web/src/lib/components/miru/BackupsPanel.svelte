@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
@@ -30,7 +31,8 @@
 		BackupS3ConfigResponse,
 		BackupS3TestResponse,
 		BackupVerificationResponse,
-		ScheduledJobRunDto
+		ScheduledJobRunDto,
+		ScheduledJobRunsResponse
 	} from '$api/types';
 	import BackupS3ConfigSheet from '$components/miru/BackupS3ConfigSheet.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
@@ -154,7 +156,31 @@ docker compose start miru`;
 		fetcher: (signal) => api.GET('/api/v1/admin/backups/s3', { signal }).then(unwrap)
 	}));
 
-	const historyQuery = createMiruQuery<ScheduledJobRunDto[]>(() => ({
+	const RUN_HISTORY_PAGE_SIZE = 25;
+	let extraHistoryRuns = $state<ScheduledJobRunDto[]>([]);
+	let extraHistoryCursor = $state<string | null>(null);
+	let extraHistoryHasMore = $state<boolean | null>(null);
+	let loadingMoreHistory = $state(false);
+	let loadMoreHistoryError = $state<string | null>(null);
+	let historyLoadMoreEl = $state<HTMLDivElement | null>(null);
+	let historyLoadMoreController: AbortController | null = null;
+
+	function resetHistoryPagination() {
+		historyLoadMoreController?.abort();
+		historyLoadMoreController = null;
+		extraHistoryRuns = [];
+		extraHistoryCursor = null;
+		extraHistoryHasMore = null;
+		loadingMoreHistory = false;
+		loadMoreHistoryError = null;
+	}
+
+	onDestroy(() => {
+		historyLoadMoreController?.abort();
+		historyLoadMoreController = null;
+	});
+
+	const historyQuery = createMiruQuery<ScheduledJobRunsResponse>(() => ({
 		key: historySheetOpen ? queryKeys.adminJobRuns(DATABASE_BACKUP_JOB_ID) : null,
 		enabled: historySheetOpen,
 		cache: false,
@@ -163,11 +189,10 @@ docker compose start miru`;
 		fetcher: (signal) =>
 			api
 				.GET('/api/v1/admin/jobs/{id}/runs', {
-					params: { path: { id: DATABASE_BACKUP_JOB_ID }, query: { limit: 30 } },
+					params: { path: { id: DATABASE_BACKUP_JOB_ID }, query: { limit: RUN_HISTORY_PAGE_SIZE } },
 					signal
 				})
 				.then(unwrap)
-				.then((res) => res.runs)
 	}));
 
 	const overview = $derived(backupsQuery.data);
@@ -180,9 +205,91 @@ docker compose start miru`;
 	const schedule = $derived(overview?.schedule ?? null);
 	const retention = $derived(overview?.retention ?? null);
 	const isBusy = $derived(creating || overview?.backupInProgress === true || schedule?.isRunning === true);
-	const historyRuns = $derived(historyQuery.data ?? []);
+	const historyRuns = $derived.by<ScheduledJobRunDto[]>(() => {
+		const firstPage = historyQuery.data?.runs ?? [];
+		if (extraHistoryRuns.length === 0) return firstPage;
+		const seen = new Set(firstPage.map((run) => run.id));
+		const merged = [...firstPage];
+		for (const run of extraHistoryRuns) {
+			if (!seen.has(run.id)) {
+				seen.add(run.id);
+				merged.push(run);
+			}
+		}
+		return merged;
+	});
+	const historyNextCursor = $derived(
+		extraHistoryHasMore !== null ? extraHistoryCursor : (historyQuery.data?.nextCursor ?? null)
+	);
+	const historyHasMore = $derived(
+		extraHistoryHasMore !== null
+			? extraHistoryHasMore
+			: Boolean(historyQuery.data?.hasMore && historyQuery.data?.nextCursor)
+	);
 	const historyLoading = $derived(historyQuery.loading);
 	const historyError = $derived(historyQuery.error);
+
+	async function loadMoreHistory() {
+		const cursor = historyNextCursor;
+		if (!historySheetOpen || !cursor || !historyHasMore || loadingMoreHistory) return;
+
+		historyLoadMoreController?.abort();
+		const controller = new AbortController();
+		historyLoadMoreController = controller;
+		loadingMoreHistory = true;
+		loadMoreHistoryError = null;
+
+		try {
+			const page = unwrap(
+				await api.GET('/api/v1/admin/jobs/{id}/runs', {
+					params: {
+						path: { id: DATABASE_BACKUP_JOB_ID },
+						query: { limit: RUN_HISTORY_PAGE_SIZE, cursor }
+					},
+					signal: controller.signal
+				})
+			);
+			if (historyLoadMoreController !== controller || controller.signal.aborted) return;
+			const existingIds = new Set(historyRuns.map((run) => run.id));
+			const appended = page.runs.filter((run) => !existingIds.has(run.id));
+			extraHistoryRuns = [...extraHistoryRuns, ...appended];
+			extraHistoryCursor = page.nextCursor ?? null;
+			extraHistoryHasMore = Boolean(page.hasMore && page.nextCursor);
+		} catch (err) {
+			if (historyLoadMoreController !== controller || controller.signal.aborted) return;
+			loadMoreHistoryError = err instanceof MiruApiError ? err.detail : 'Failed to load older runs.';
+		} finally {
+			if (historyLoadMoreController === controller) {
+				historyLoadMoreController = null;
+				loadingMoreHistory = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const sentinel = historyLoadMoreEl;
+		if (
+			!historySheetOpen ||
+			!sentinel ||
+			!historyHasMore ||
+			loadingMoreHistory ||
+			loadMoreHistoryError !== null ||
+			typeof IntersectionObserver === 'undefined'
+		) {
+			return;
+		}
+		const scrollRoot = sentinel.closest<HTMLElement>('[data-sheet-body]');
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) {
+					void loadMoreHistory();
+				}
+			},
+			{ root: scrollRoot, rootMargin: '120px 0px' }
+		);
+		observer.observe(sentinel);
+		return () => observer.disconnect();
+	});
 
 	const lowDiskSpace = $derived.by(() => {
 		if (!overview?.supported || overview.usableSpaceBytes == null) return false;
@@ -1548,6 +1655,7 @@ docker compose start miru`;
 			if (!next) policyError = null;
 		}
 	}}
+	showCloseButton={false}
 	title="Automatic Backup Policy"
 	description="Configure UTC schedule and automatic retention pruning for scheduled SQLite backups."
 >
@@ -1715,7 +1823,10 @@ docker compose start miru`;
 <!-- Scheduled Backup Run History Sheet -->
 <Sheet
 	bind:open={historySheetOpen}
-	onOpenChange={(next) => (historySheetOpen = next)}
+	onOpenChange={(next) => {
+		historySheetOpen = next;
+		if (!next) resetHistoryPagination();
+	}}
 	title="Automatic Backup Run History"
 	description="Recent scheduled and manual executions recorded for database_backup."
 >
@@ -1774,6 +1885,38 @@ docker compose start miru`;
 					</li>
 				{/each}
 			</ul>
+
+			{#if historyHasMore}
+				<div bind:this={historyLoadMoreEl} class="flex flex-col items-center gap-2 pt-1">
+					{#if loadMoreHistoryError}
+						<div
+							role="alert"
+							class="flex w-full items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+						>
+							<span>{loadMoreHistoryError}</span>
+							<Button variant="outline" size="sm" onclick={() => void loadMoreHistory()}>
+								Retry
+							</Button>
+						</div>
+					{:else}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="min-h-11 w-full sm:min-h-8"
+							disabled={loadingMoreHistory}
+							onclick={() => void loadMoreHistory()}
+						>
+							{#if loadingMoreHistory}
+								<Loader2 aria-hidden="true" class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+								Loading more…
+							{:else}
+								Load more runs
+							{/if}
+						</Button>
+					{/if}
+				</div>
+			{/if}
 		{/if}
 	</div>
 </Sheet>

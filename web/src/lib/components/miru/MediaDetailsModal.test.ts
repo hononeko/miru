@@ -226,7 +226,7 @@ describe('MediaDetailsModal', () => {
 		}
 	});
 
-	it('provides a top-right close icon button in hero state, uses h2 for modal title, and title-cases mediaType', async () => {
+	it('omits the redundant header close icon button when footer Close is present, uses h2 for modal title, and title-cases mediaType', async () => {
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.loading = false;
 		mediaDetailsModal.error = null;
@@ -237,9 +237,10 @@ describe('MediaDetailsModal', () => {
 
 		expect(screen.getByRole('heading', { level: 2, name: 'Ozymandias' })).toBeTruthy();
 		expect(screen.getByText('Episode')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Close media details' })).toBeNull();
 
-		const closeIconBtn = screen.getByRole('button', { name: 'Close media details' });
-		await fireEvent.click(closeIconBtn);
+		const closeBtn = screen.getByRole('button', { name: 'Close' });
+		await fireEvent.click(closeBtn);
 		expect(closeSpy).toHaveBeenCalledTimes(1);
 		closeSpy.mockRestore();
 	});
@@ -410,7 +411,7 @@ describe('MediaDetailsModal', () => {
 		await tick();
 
 		expect(document.activeElement).toBe(dialog);
-		expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close media details' }));
+		expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close' }));
 	});
 
 	it('collapses long subtitle lists behind a toggle and resets expansion when switching items', async () => {

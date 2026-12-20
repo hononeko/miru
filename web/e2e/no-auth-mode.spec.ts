@@ -45,12 +45,13 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await expect(profileHeader).not.toContainText('__miru_noauth_admin__');
 		await expect(page.getByRole('heading', { name: 'Link your media server profile' })).toBeVisible();
 
-		// Navigate via Account Settings CTA to /settings#account; Security tab is omitted in AUTH_MODE=none
-		await page.getByRole('link', { name: 'Account Settings' }).click();
-		await expect(page).toHaveURL(`${miru.baseUrl}/settings#account`);
+		// Navigate via header Settings CTA to /settings and open Account tab; Security tab is omitted in AUTH_MODE=none
+		await profileHeader.getByRole('link', { name: 'Settings' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
 		await expect(page.getByRole('tab', { name: 'Security' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: 'Security & Session' })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Sign Out' })).toHaveCount(0);
+		await page.getByRole('tab', { name: 'Account' }).click();
 
 		const identitySection = page.getByRole('region', { name: 'Identity & Account' });
 		await expect(identitySection).toBeVisible();

@@ -19,6 +19,7 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Sun from '@lucide/svelte/icons/sun';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
@@ -99,13 +100,20 @@
 	let restoredHighlightsWindowKey = $state<string | null>(null);
 
 	let personalRequestsRange = $state<PersonalRequestRange>('all');
+	let personalRequestsExpanded = $state(false);
+	const PERSONAL_REQUESTS_DEFAULT_LIMIT = 5;
+	const PERSONAL_REQUESTS_EXPANDED_LIMIT = 100;
+	const personalRequestsLimit = $derived(
+		personalRequestsExpanded ? PERSONAL_REQUESTS_EXPANDED_LIMIT : PERSONAL_REQUESTS_DEFAULT_LIMIT
+	);
 
 	const personalRequestsQuery = createMiruQuery<PersonalRequestFunnelResponse>(() => {
 		const scopeKey = highlightsScopeKey;
 		const range = personalRequestsRange;
+		const limit = personalRequestsLimit;
 		const scopePrefix = scopeKey ? `stats:request-funnel-me:${scopeKey}:` : null;
 		return {
-			key: scopeKey ? queryKeys.personalRequestFunnel(scopeKey, range) : null,
+			key: scopeKey ? queryKeys.personalRequestFunnel(scopeKey, range, limit) : null,
 			enabled:
 				!authStore.loading &&
 				scopeKey !== null &&
@@ -115,13 +123,14 @@
 				? (prevKey, nextKey) => prevKey.startsWith(scopePrefix) && nextKey.startsWith(scopePrefix)
 				: false,
 			clearOnError: false,
-			fallbackError: "Couldn't load your Seerr requests.",
+			fallbackError: "Couldn't load your requests.",
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/request-funnel/me', {
 						params: {
 							query: {
-								range
+								range,
+								...(limit !== PERSONAL_REQUESTS_DEFAULT_LIMIT ? { limit } : {})
 							}
 						},
 						signal
@@ -177,6 +186,7 @@
 	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
 	let mediaLinksLoading = $state(false);
 	let mediaLinksError = $state<string | null>(null);
+	let mediaLinksNotice = $state<string | null>(null);
 	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
 	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
 	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
@@ -267,18 +277,38 @@
 	const showRequestsError = $derived(requestsFailed && !bothHubSectionsFailed);
 	const anyHubSectionFailed = $derived(highlightsFailed || requestsFailed);
 
-	const hubQueriesLoading = $derived(
+	const watchPulseLoading = $derived(
+		personalViewerId !== null &&
+			!showWatchPulse &&
+			(watchPulseQuery.loading || (!watchPulseQuery.hasLoaded && !watchPulseQuery.error))
+	);
+
+	const highlightsLoading = $derived(
 		highlightsScopeKey !== null &&
 			!showHighlightsSection &&
-			!showPersonalRequestsSection &&
-			(highlightsQuery.loading ||
-				(capabilitiesStore.seerrIntegrationEnabled && personalRequestsQuery.loading))
+			(highlightsQuery.loading || (!highlightsQuery.hasLoaded && !highlightsQuery.error))
+	);
+
+	const requestsLoading = $derived(
+		highlightsScopeKey !== null &&
+			capabilitiesStore.seerrIntegrationEnabled &&
+			!personalRequests &&
+			(personalRequestsQuery.loading ||
+				(!personalRequestsQuery.hasLoaded && !personalRequestsQuery.error))
+	);
+
+	const capabilitiesPending = $derived(
+		highlightsScopeKey !== null && capabilitiesStore.loading
+	);
+
+	const hubQueriesLoading = $derived(
+		highlightsLoading || requestsLoading || capabilitiesPending
 	);
 
 	const combinedHubError = $derived.by(() => {
 		if (!bothHubSectionsFailed) return null;
 		const hErr = highlightsQuery.error?.trim() || "Couldn't load your personal highlights.";
-		const rErr = personalRequestsQuery.error?.trim() || "Couldn't load your Seerr requests.";
+		const rErr = personalRequestsQuery.error?.trim() || "Couldn't load your requests.";
 		return hErr === rErr ? hErr : `${hErr} ${rErr}`;
 	});
 
@@ -295,6 +325,7 @@
 		!authStore.loading &&
 			authStore.authenticated &&
 			!showWatchPulse &&
+			!watchPulseLoading &&
 			!showHighlightsSection &&
 			!showPersonalRequestsSection &&
 			!hubQueriesLoading &&
@@ -305,7 +336,28 @@
 		highlights?.theme ? getPatternThemeAccent(highlights.theme) : null
 	);
 	const highlightsTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
-	const highlightsSubtitle = 'Highlights from your recent watch history';
+	const highlightsSubtitle = $derived.by(() => {
+		switch (highlights?.window) {
+			case 'halloween':
+				return 'Seasonal watch patterns for October';
+			case 'festive':
+				return 'Holiday watch patterns from your history';
+			case 'new_year':
+				return 'New Year watch patterns from your history';
+			case 'valentines':
+				return 'Seasonal watch patterns for February';
+			case 'spring':
+				return 'Spring watch patterns from your history';
+			case 'summer':
+				return 'Summer watch patterns from your history';
+			case 'autumn':
+				return 'Autumn watch patterns from your history';
+			case 'winter':
+				return 'Winter watch patterns from your history';
+			default:
+				return 'Highlights from your watch history';
+		}
+	});
 
 	function retryHubQueries() {
 		void highlightsQuery.refetch();
@@ -396,6 +448,7 @@
 		if (!principal || !authStore.isAdmin || mediaLinksLoading) return;
 		mediaLinksLoading = true;
 		mediaLinksError = null;
+		mediaLinksNotice = null;
 		try {
 			const [accRes, usersRes, sheetMod] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
@@ -427,11 +480,11 @@
 		}
 	}
 
-	async function handleMediaLinksUpdated(updated: AccountResponse) {
+	function handleMediaLinksUpdated(updated: AccountResponse, notice?: string) {
 		mediaLinksAccount = updated;
 		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
-		await authStore.refreshPrincipal();
-		await invalidateMiruQueries(
+		mediaLinksNotice = notice?.trim() || 'Updated your media server links.';
+		void invalidateMiruQueries(
 			'users:',
 			'user:',
 			'history:users:',
@@ -462,7 +515,7 @@
 		{/snippet}
 
 		{#snippet badges()}
-			{#if authStore.principal?.role === 'ADMIN'}
+			{#if authStore.principal?.role === 'ADMIN' && !(isNoAuthPrincipal && !authStore.principal.hasCustomDisplayName)}
 				<Tag tone="primary">Admin</Tag>
 			{/if}
 		{/snippet}
@@ -552,6 +605,27 @@
 			</div>
 		{/snippet}
 	</PageHeader>
+
+	{#if mediaLinksNotice}
+		<div
+			role="status"
+			aria-live="polite"
+			class="animate-fade-in flex items-center justify-between gap-3 rounded-xl border border-success/35 bg-success-soft px-4 py-3 text-sm text-success"
+		>
+			<div class="flex min-w-0 items-center gap-2.5">
+				<Check class="h-4 w-4 shrink-0" aria-hidden="true" />
+				<span class="font-medium text-pretty">{mediaLinksNotice}</span>
+			</div>
+			<button
+				type="button"
+				aria-label="Dismiss confirmation"
+				onclick={() => (mediaLinksNotice = null)}
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-success/80 transition-colors hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				<X class="h-4 w-4" aria-hidden="true" />
+			</button>
+		</div>
+	{/if}
 
 	{#if showWatchPulse && watchPulseData}
 		{@const lastPlay = watchPulseData.recentPlays[0] ?? null}
@@ -683,7 +757,7 @@
 					{:else if showRestoredHighlightsConfirmation}
 						<span
 							role="status"
-							class="animate-fade-in inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-success/35 bg-success-soft px-2.5 py-1.5 font-heading text-xs font-semibold text-success"
+							class="animate-fade-in inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-success/35 bg-success-soft px-2.5 font-heading text-xs font-semibold text-success"
 						>
 							<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 							<span>Shown on Live Activity</span>
@@ -719,9 +793,26 @@
 				{/each}
 			</div>
 		</section>
-	{/if}
-
-	{#if showHighlightsError && highlightsQuery.error}
+	{:else if highlightsLoading}
+		<section
+			aria-label="Loading profile highlights"
+			aria-busy="true"
+			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex items-center gap-3.5">
+				<Skeleton class="h-10 w-10 rounded-lg" />
+				<div class="flex flex-col gap-1.5">
+					<Skeleton class="h-4 w-40" />
+					<Skeleton class="h-3 w-56" />
+				</div>
+			</div>
+			<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+				<Skeleton class="h-24 w-full rounded-lg" />
+				<Skeleton class="h-24 w-full rounded-lg" />
+				<Skeleton class="h-24 w-full rounded-lg" />
+			</div>
+		</section>
+	{:else if showHighlightsError && highlightsQuery.error}
 		<section
 			role="alert"
 			aria-labelledby="profile-highlights-error-heading"
@@ -756,14 +847,42 @@
 		<PersonalRequestsCard
 			data={personalRequests}
 			range={personalRequestsRange}
+			expanded={personalRequestsExpanded}
 			refreshing={personalRequestsQuery.refreshing}
 			error={personalRequestsQuery.error}
 			onRangeChange={(next) => {
 				personalRequestsRange = next;
+				personalRequestsExpanded = false;
+			}}
+			onToggleExpanded={() => {
+				personalRequestsExpanded = !personalRequestsExpanded;
 			}}
 			onSelectItem={openWaitingRequestMedia}
 			onRetry={() => void personalRequestsQuery.refetch()}
 		/>
+	{:else if requestsLoading}
+		<section
+			aria-label="Loading your requests"
+			aria-busy="true"
+			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex items-center gap-3.5">
+					<Skeleton class="h-10 w-10 rounded-lg" />
+					<div class="flex flex-col gap-1.5">
+						<Skeleton class="h-4 w-32" />
+						<Skeleton class="h-3 w-48" />
+					</div>
+				</div>
+				<Skeleton class="h-8 w-36 rounded-lg" />
+			</div>
+			<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+				<Skeleton class="h-20 w-full rounded-lg" />
+			</div>
+		</section>
 	{:else if showRequestsError && personalRequestsQuery.error}
 		<section
 			role="alert"
@@ -800,26 +919,7 @@
 		</section>
 	{/if}
 
-	{#if hubQueriesLoading}
-		<section
-			aria-label="Loading profile highlights"
-			aria-busy="true"
-			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-		>
-			<div class="flex items-center gap-3.5">
-				<Skeleton class="h-10 w-10 rounded-lg" />
-				<div class="flex flex-col gap-1.5">
-					<Skeleton class="h-4 w-40" />
-					<Skeleton class="h-3 w-56" />
-				</div>
-			</div>
-			<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-				<Skeleton class="h-24 w-full rounded-lg" />
-				<Skeleton class="h-24 w-full rounded-lg" />
-				<Skeleton class="h-24 w-full rounded-lg" />
-			</div>
-		</section>
-	{:else if bothHubSectionsFailed && combinedHubError}
+	{#if bothHubSectionsFailed && combinedHubError}
 		<section
 			role="alert"
 			aria-labelledby="profile-error-heading"
@@ -895,9 +995,9 @@
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
 							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
+								Connect your media server profile to unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
 							{:else}
-								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights and Year in Review (Dec–Jan).
+								Connect your media server profile to unlock Personal Highlights and Year in Review (Dec–Jan).
 							{/if}
 						</p>
 					</div>
@@ -918,19 +1018,17 @@
 						onclick={() => void openManageMediaLinks()}
 					>
 						<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-						{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
+						{mediaLinksLoading ? 'Loading…' : 'Manage media links'}
 					</Button>
-					<a href="/settings#account" class={buttonVariants({ variant: 'ghost', size: 'sm' })}>
-						Account Settings
-					</a>
 				</div>
 			</section>
 		{:else if authStore.isUnlinkedUser}
+			{@const unlinkedUsername = authStore.principal?.username?.trim() || ''}
 			<section
 				aria-labelledby="profile-empty-heading"
 				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
 			>
-				<div class="flex items-start gap-3.5">
+				<div role="status" class="flex items-start gap-3.5">
 					<span
 						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
 					>
@@ -942,9 +1040,15 @@
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
 							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Once a server administrator links your Plex, Jellyfin, or Silo profile, your Personal Highlights and Your Requests will appear here.
+								{#if unlinkedUsername}
+									Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights and Your Requests can appear here.
+								{:else}
+									Ask a server administrator to link your media server profile so your Personal Highlights and Your Requests can appear here.
+								{/if}
+							{:else if unlinkedUsername}
+								Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights can appear here.
 							{:else}
-								Once a server administrator links your Plex, Jellyfin, or Silo profile, your Personal Highlights will appear here.
+								Ask a server administrator to link your media server profile so your Personal Highlights can appear here.
 							{/if}
 						</p>
 					</div>
@@ -1056,7 +1160,7 @@
 		accounts={mediaLinksAccounts}
 		mediaUsers={mediaLinksUsers}
 		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
-		initialTab="links"
+		linksOnly
 		onupdated={handleMediaLinksUpdated}
 	/>
 {/if}

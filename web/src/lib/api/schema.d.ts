@@ -1969,7 +1969,7 @@ export interface paths {
         };
         /**
          * Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
-         * @description Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you, completed by you, median time from availability to first play) and up to 5 most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+         * @description Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you, completed by you, median time from availability to first play) and up to `limit` (default 5, max 100) most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
          */
         get: operations["getPersonalRequestFunnel"];
         put?: never;
@@ -12976,6 +12976,8 @@ export interface operations {
             query?: {
                 /** @description Optional request date range window (defaults to `all`) */
                 range?: components["schemas"]["RequestFunnelRange"];
+                /** @description Maximum number of waiting-to-watch items to return (defaults to 5, range 1–100) */
+                limit?: number;
             };
             header?: never;
             path?: never;

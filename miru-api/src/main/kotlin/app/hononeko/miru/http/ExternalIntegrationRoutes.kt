@@ -238,14 +238,22 @@ private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: Reque
     route("/api/v1/stats/request-funnel") {
         get("/me") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
+            val query = call.request.queryParameters
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     val service = requireRequestFunnelService(requestFunnelService).bind()
+                    val limit =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "limit",
+                            defaultValue = RequestFunnelService.DEFAULT_PERSONAL_WAITING_LIMIT,
+                        ).bind()
                     service
                         .getPersonalRequestFunnelEncoded(
                             principal = principal,
-                            rangeRaw = call.request.queryParameters["range"],
+                            rangeRaw = query["range"],
+                            limit = limit,
                         ).bind()
                 }
             call.respondCachedStats(result)

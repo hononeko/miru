@@ -591,11 +591,39 @@ class RequestFunnelServiceTest :
             service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
             seerrRepo.personalQueryCount shouldBe 2
 
-            // ADMIN bypasses section filtering -> sees all 7 accessible (capped at 5)
+            // Explicit limit=10 returns all 6 accessible waiting items without colliding with limit=5 cache entry
+            val expandedUserResult = service.getPersonalRequestFunnel(linkedViewer, limit = 10).shouldBeRight()
+            expandedUserResult.waitingToWatchTotalCount shouldBe 6
+            expandedUserResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L, 4L, 5L, 6L, 7L)
+            seerrRepo.personalQueryCount shouldBe 3
+
+            // Encoded endpoint with limit=10 hits cache for limit=10 and limit=2 computes separately
+            service.getPersonalRequestFunnelEncoded(linkedViewer, limit = 10).shouldBeRight()
+                .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<PersonalRequestFunnelResult>>()
+            seerrRepo.personalQueryCount shouldBe 3
+            val narrowUserResult = service.getPersonalRequestFunnel(linkedViewer, limit = 2).shouldBeRight()
+            narrowUserResult.waitingToWatchTotalCount shouldBe 6
+            narrowUserResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L)
+
+            // Out-of-bounds limits return ValidationError on limit
+            val zeroLimitErr =
+                service.getPersonalRequestFunnel(linkedViewer, limit = 0).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            zeroLimitErr.fieldErrors.keys shouldContainExactly setOf("limit")
+            val overMaxLimitErr =
+                service.getPersonalRequestFunnelEncoded(linkedViewer, limit = 101).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            overMaxLimitErr.fieldErrors.keys shouldContainExactly setOf("limit")
+
+            // ADMIN bypasses section filtering -> sees all 7 accessible (capped at 5 by default, or all 7 with limit=100)
             val adminResult = service.getPersonalRequestFunnel(linkedAdmin, rangeRaw = "90d").shouldBeRight()
             seerrRepo.lastPersonalFilter?.fromMs shouldBe nowMs - 90L * dayMs
             adminResult.waitingToWatchTotalCount shouldBe 7
             adminResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L)
+            val adminExpanded =
+                service.getPersonalRequestFunnel(linkedAdmin, rangeRaw = "90d", limit = 100).shouldBeRight()
+            adminExpanded.waitingToWatchTotalCount shouldBe 7
+            adminExpanded.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
 
             // Narrowed range with 0 requests preserves hasAnyRequests = true
             seerrRepo.personalReport = PersonalRequestFunnelReportRecord.EMPTY.copy(hasAnyRequests = true)
@@ -603,6 +631,35 @@ class RequestFunnelServiceTest :
             emptyWindow.hasAnyRequests shouldBe true
             emptyWindow.requestedCount shouldBe 0
             emptyWindow.waitingToWatch shouldBe emptyList()
+
+            // Uncached encoded path also respects explicit limit
+            val uncachedService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository =
+                        FunnelFakeSeerrRepo(
+                            personalReport =
+                                PersonalRequestFunnelReportRecord(
+                                    hasAnyRequests = true,
+                                    requestedCount = 7,
+                                    availableCount = 7,
+                                    watchedByYouCount = 0,
+                                    completedByYouCount = 0,
+                                    unwatchedAvailableCount = 7,
+                                    waitingCandidates = waitingItems,
+                                ),
+                        ),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    statsCache = null,
+                    sectionAccessCheckerProvider = { checker },
+                    clock = { nowMs },
+                )
+            val uncachedEncoded =
+                uncachedService.getPersonalRequestFunnelEncoded(linkedAdmin, limit = 7).shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.Direct<PersonalRequestFunnelResult>>()
+            uncachedEncoded.value.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
 
             // Missing checker fails closed for USER (waitingToWatch empty)
             val noCheckerService =

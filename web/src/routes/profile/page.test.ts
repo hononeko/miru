@@ -710,7 +710,8 @@ describe('Profile Personal Hub (/profile)', () => {
 					supportsRealtime: true,
 					supportsDeepLinks: true,
 					supportsMediaChildren: true,
-					supportedMediaTypes: ['movie', 'show']
+					supportedMediaTypes: ['movie', 'show'],
+					historyExportMode: 'PER_PLAY_LOG'
 				}
 			}
 		];

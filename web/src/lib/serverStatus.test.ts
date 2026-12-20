@@ -68,7 +68,8 @@ describe('getServerStatus', () => {
 			supportsRealtime: false,
 			supportsDeepLinks: false,
 			supportsMediaChildren: false,
-			supportedMediaTypes: ['live_tv'] as const
+			supportedMediaTypes: ['live_tv'] as const,
+			historyExportMode: 'NONE' as const
 		};
 		const status = getServerStatus({
 			reachable: true,

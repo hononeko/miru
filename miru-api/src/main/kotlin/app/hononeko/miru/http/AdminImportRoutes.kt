@@ -10,6 +10,8 @@ import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
+import app.hononeko.miru.importer.server.ServerHistoryImportJobPort
+import app.hononeko.miru.importer.server.StartServerHistoryImportRequest
 import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
 import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
 import app.hononeko.miru.importer.tracearr.TracearrImportJobPort
@@ -62,6 +64,7 @@ fun Route.adminImportRoutes(
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobPort? = null,
     tracearrImportJobManager: TracearrImportJobPort? = null,
+    serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     tempDir: Path? = null,
@@ -152,6 +155,98 @@ fun Route.adminImportRoutes(
                     jobManager = tracearrImportJobManager,
                     probeRateLimiter = probeRateLimiter,
                     leadershipState = leadershipState,
+                )
+            }
+
+            if (serverHistoryImportJobManager != null) {
+                serverHistoryImportRoutes(
+                    jobManager = serverHistoryImportJobManager,
+                    probeRateLimiter = probeRateLimiter,
+                    leadershipState = leadershipState,
+                )
+            }
+        }
+    }
+}
+
+private fun Route.serverHistoryImportRoutes(
+    jobManager: ServerHistoryImportJobPort,
+    probeRateLimiter: AdminProbeRateLimiter,
+    leadershipState: LeadershipState,
+) {
+    route("/servers/{serverRef}") {
+        get("/preflight") {
+            val serverRef = call.parameters["serverRef"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (serverRef == null) {
+                call.respondError(
+                    MiruError.ValidationError("serverRef is required", fieldErrors = mapOf("serverRef" to "is required")),
+                )
+                return@get
+            }
+            call.respondEither(jobManager.inspectPreflight(serverRef))
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Media server history import jobs are temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/jobs") {
+                val serverRef = call.parameters["serverRef"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (serverRef == null) {
+                    call.respondError(
+                        MiruError.ValidationError("serverRef is required", fieldErrors = mapOf("serverRef" to "is required")),
+                    )
+                    return@post
+                }
+                val request = call.receive<StartServerHistoryImportRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("server-history-job", principal.accountId).bind()
+                        jobManager.startJob(serverRef, request).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Accepted)
+            }
+
+            get("/jobs/{jobId}") {
+                val serverRef = call.parameters["serverRef"]?.trim()?.takeIf { it.isNotEmpty() }
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (serverRef == null || jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError(
+                            "serverRef and jobId are required",
+                            fieldErrors =
+                                buildMap {
+                                    if (serverRef == null) put("serverRef", "is required")
+                                    if (jobId == null) put("jobId", "is required")
+                                },
+                        ),
+                    )
+                    return@get
+                }
+                call.respondEither(jobManager.getJob(serverRef, jobId))
+            }
+
+            delete("/jobs/{jobId}") {
+                val serverRef = call.parameters["serverRef"]?.trim()?.takeIf { it.isNotEmpty() }
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (serverRef == null || jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError(
+                            "serverRef and jobId are required",
+                            fieldErrors =
+                                buildMap {
+                                    if (serverRef == null) put("serverRef", "is required")
+                                    if (jobId == null) put("jobId", "is required")
+                                },
+                        ),
+                    )
+                    return@delete
+                }
+                jobManager.cancelOrDeleteJob(serverRef, jobId).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
                 )
             }
         }

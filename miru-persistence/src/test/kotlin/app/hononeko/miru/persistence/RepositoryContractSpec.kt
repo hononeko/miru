@@ -12565,5 +12565,33 @@ private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> Co
             resolved[8] shouldBe null
             countMediaEntities(ctx) shouldBe entitiesBefore
         }
+
+        test("findHistoryHydrationByServer and countCachedItemsByServer project media_items_cache per server") {
+            val ctx = ctxProvider()
+            seedSemanticDedupFixture(ctx)
+            val libRepo = ctx.library
+
+            libRepo.countCachedItemsByServer("   ").shouldBeRight() shouldBe 0L
+            libRepo.findHistoryHydrationByServer("   ").shouldBeRight() shouldBe emptyMap()
+            libRepo.countCachedItemsByServer("srv-unknown").shouldBeRight() shouldBe 0L
+
+            libRepo.countCachedItemsByServer("srv-plex").shouldBeRight() shouldBe 2L
+            libRepo.countCachedItemsByServer("srv-silo").shouldBeRight() shouldBe 1L
+
+            val plexHydration = libRepo.findHistoryHydrationByServer("srv-plex").shouldBeRight()
+            plexHydration.keys shouldBe setOf("p-mov-inception", "p-ep-101")
+            val inception = plexHydration["p-mov-inception"].shouldNotBeNull()
+            inception.sectionKey shouldBe "1"
+            inception.providerGuid shouldBe "tmdb://27205"
+            inception.externalGuids shouldBe listOf("tmdb://27205", "imdb://tt1375666")
+            inception.year shouldBe 2010
+
+            val andor = plexHydration["p-ep-101"].shouldNotBeNull()
+            andor.grandparentProviderGuid shouldBe "tvdb://393189"
+
+            val siloHydration = libRepo.findHistoryHydrationByServer("srv-silo").shouldBeRight()
+            siloHydration.keys shouldBe setOf("s-ep-101")
+            siloHydration["s-ep-101"].shouldNotBeNull().grandparentProviderGuid shouldBe "tvdb://393189"
+        }
     }
 }

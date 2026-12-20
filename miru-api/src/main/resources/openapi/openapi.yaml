@@ -2019,6 +2019,231 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/servers/{serverRef}/preflight:
+    get:
+      tags: [Admin]
+      operationId: inspectServerHistoryImportPreflight
+      summary: Inspect pre-flight readiness for native media server watch-history import
+      description: >-
+        Resolves the target media server by UUID or persistent slug and returns its native history
+        export fidelity tier, library deep-sync readiness, excluded library count, unlinked users,
+        and contextual import ordering hints. Fails closed with `409 Conflict` if the server is
+        disconnected or does not support history export (`historyExportMode = NONE`).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverRef
+          in: path
+          required: true
+          description: Media server UUID or persistent slug.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pre-flight readiness snapshot for native server history import
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerHistoryPreflightResponse'
+        '400':
+          description: Invalid server reference
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media server is disconnected or does not support watch-history export
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server authentication or availability failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/imports/servers/{serverRef}/jobs:
+    post:
+      tags: [Admin]
+      operationId: startServerHistoryImportJob
+      summary: Start an asynchronous dry-run or full native media server watch-history import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverRef
+          in: path
+          required: true
+          description: Media server UUID or persistent slug.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartServerHistoryImportRequest'
+      responses:
+        '202':
+          description: Native media server history import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerHistoryImportJobResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Server unsupported/disconnected or another history import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Outbound admin probe rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getServerHistoryImportJob
+      summary: Poll status, progress, report, or failure details of an async native server history import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverRef
+          in: path
+          required: true
+          description: Media server UUID or persistent slug.
+          schema:
+            type: string
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current native server history import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerHistoryImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Server history import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelServerHistoryImportJob
+      summary: Cancel a running native server history import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverRef
+          in: path
+          required: true
+          description: Media server UUID or persistent slug.
+          schema:
+            type: string
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Server history import job cancelled or deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Server history import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/guardrails:
     get:
       tags: [Admin]
@@ -12289,6 +12514,309 @@ components:
           format: int64
           nullable: true
 
+    ServerHistoryImportPhase:
+      type: string
+      enum: [PREFLIGHT, HYDRATING_MEDIA, BUILDING_DEDUP_INDEX, IMPORTING_HISTORY, DONE]
+
+    ServerHistoryImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    ServerHistoryPreflightUnlinkedUserDto:
+      type: object
+      required: [userId, externalUserId, username, displayName, serverType]
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        serverType:
+          type: string
+
+    ServerHistoryPreflightUserDto:
+      type: object
+      required: [userId, externalUserId, username, displayName]
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        linkedAccountId:
+          type: string
+          nullable: true
+
+    ServerHistoryPreflightResponse:
+      type: object
+      required:
+        - serverId
+        - serverName
+        - serverType
+        - historyExportMode
+        - fidelityNotice
+        - deepSynced
+        - cachedItemCount
+        - excludedSectionCount
+        - multiServerContext
+        - configuredServerCount
+        - unlinkedUsers
+        - users
+        - orderingHints
+      properties:
+        serverId:
+          type: string
+        serverSlug:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+        serverType:
+          type: string
+        historyExportMode:
+          type: string
+          enum: [NONE, PER_PLAY_LOG, LAST_PLAYED_ONLY]
+        fidelityNotice:
+          type: string
+        deepSynced:
+          type: boolean
+        cachedItemCount:
+          type: integer
+          format: int64
+        excludedSectionCount:
+          type: integer
+        multiServerContext:
+          type: boolean
+        configuredServerCount:
+          type: integer
+        unlinkedUsers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServerHistoryPreflightUnlinkedUserDto'
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServerHistoryPreflightUserDto'
+        orderingHints:
+          type: array
+          items:
+            type: string
+
+    StartServerHistoryImportRequest:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          default: false
+        sinceMs:
+          type: integer
+          format: int64
+          nullable: true
+        userIds:
+          type: array
+          nullable: true
+          items:
+            type: string
+        deduplicateCrossServer:
+          type: boolean
+          default: true
+
+    ServerHistoryImportProgress:
+      type: object
+      required:
+        - phase
+        - pagesFetched
+        - playsRead
+        - playsImported
+        - playsSkippedExactDuplicate
+        - playsSkippedSemanticDuplicate
+        - playsSkippedMissingTimestamp
+        - playsSkippedExcludedLibrary
+        - playsSkippedActiveSession
+        - playsSkippedUnsupportedMedia
+        - malformedPlays
+        - rateLimitWaitMs
+      properties:
+        phase:
+          $ref: '#/components/schemas/ServerHistoryImportPhase'
+        pagesFetched:
+          type: integer
+        totalEstimated:
+          type: integer
+          nullable: true
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedMissingTimestamp:
+          type: integer
+        playsSkippedExcludedLibrary:
+          type: integer
+        playsSkippedActiveSession:
+          type: integer
+        playsSkippedUnsupportedMedia:
+          type: integer
+        malformedPlays:
+          type: integer
+        rateLimitWaitMs:
+          type: integer
+          format: int64
+
+    ServerHistoryImportUserReport:
+      type: object
+      required:
+        - userId
+        - externalUserId
+        - username
+        - playsRead
+        - playsImported
+        - playsSkippedExactDuplicate
+        - playsSkippedSemanticDuplicate
+        - playsSkippedMissingTimestamp
+        - playsSkippedExcludedLibrary
+        - malformedPlays
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        linkedAccountId:
+          type: string
+          nullable: true
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedMissingTimestamp:
+          type: integer
+        playsSkippedExcludedLibrary:
+          type: integer
+        malformedPlays:
+          type: integer
+
+    ServerHistoryImportReport:
+      type: object
+      required:
+        - serverId
+        - serverName
+        - serverType
+        - historyExportMode
+        - dryRun
+        - deduplicateCrossServer
+        - usersDiscovered
+        - usersUpserted
+        - playsRead
+        - playsImported
+        - playsSkippedDuplicate
+        - playsSkippedExactDuplicate
+        - playsSkippedSemanticDuplicate
+        - playsSkippedMissingTimestamp
+        - playsSkippedExcludedLibrary
+        - playsSkippedActiveSession
+        - playsSkippedUnsupportedMedia
+        - malformedPlays
+        - users
+        - warnings
+      properties:
+        serverId:
+          type: string
+        serverSlug:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+        serverType:
+          type: string
+        historyExportMode:
+          type: string
+          enum: [NONE, PER_PLAY_LOG, LAST_PLAYED_ONLY]
+        dryRun:
+          type: boolean
+        deduplicateCrossServer:
+          type: boolean
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsSkippedDuplicate:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedMissingTimestamp:
+          type: integer
+        playsSkippedExcludedLibrary:
+          type: integer
+        playsSkippedActiveSession:
+          type: integer
+        playsSkippedUnsupportedMedia:
+          type: integer
+        malformedPlays:
+          type: integer
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServerHistoryImportUserReport'
+        warnings:
+          type: array
+          items:
+            type: string
+
+    ServerHistoryImportJobResponse:
+      type: object
+      required: [jobId, serverId, serverName, serverType, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/ServerHistoryImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/ServerHistoryImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/ServerHistoryImportReport'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
     PlexCredentialSource:
       type: string
       enum: [ENV_OVERRIDE, STORED_ENCRYPTED, NOT_CONFIGURED]
@@ -12773,6 +13301,11 @@ components:
             type: string
             enum: [movie, episode, season, show, artist, album, track, clip, live_tv]
           description: Media types reported by this server provider.
+        historyExportMode:
+          type: string
+          enum: [NONE, PER_PLAY_LOG, LAST_PLAYED_ONLY]
+          default: NONE
+          description: Native watch-history export fidelity supported by this media server provider.
 
     MediaServerSummaryDto:
       type: object

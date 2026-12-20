@@ -425,7 +425,11 @@ class MediaServerAdapterContractTest :
             providers.sortedBy { it.sortOrder }.map { it.serverType } shouldBe listOf("plex", "jellyfin", "silo")
             plex.capabilities shouldBe MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
             jellyfin.capabilities shouldBe MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY)
-            silo.capabilities shouldBe MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
+            silo.capabilities shouldBe
+                MediaServerCapabilities.FULL.copy(
+                    supportsMediaChildren = false,
+                    historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+                )
 
             fun serverRecord(
                 type: String,
@@ -904,7 +908,11 @@ private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
     override val supportsMusicHierarchy = false
     override val supportsExactTotalCount = false
     override val supportsStandaloneSeasons = false
-    override val expectedCapabilities: MediaServerCapabilities = MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
+    override val expectedCapabilities: MediaServerCapabilities =
+        MediaServerCapabilities.FULL.copy(
+            supportsMediaChildren = false,
+            historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+        )
     override val supportsShowCounts = false
 
     override fun assertAuthHeader(request: HttpRequestData) {
@@ -968,6 +976,7 @@ private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
             "/api/v2/system/info" -> respondJson("""{"server_version":"1.2.0","api_major":2}""")
             "/api/v2/theme/branding" -> respondJson("""{"server_name":"Contract Silo"}""")
             "/api/v2/admin/sessions" -> respondJson(SILO_CONTRACT_SESSIONS_JSON)
+            "/api/v2/admin/playback-history" -> respondJson(SILO_CONTRACT_HISTORY_JSON)
             "/api/v2/admin/users" -> respondJson(SILO_CONTRACT_USERS_JSON)
             "/api/v2/admin/users/u-1/profiles" -> respond("", status = HttpStatusCode.NotFound)
             "/api/v2/admin/users/u-2/profiles" -> respond("", status = HttpStatusCode.NotFound)
@@ -1115,6 +1124,34 @@ private val SILO_CONTRACT_SESSIONS_JSON =
           "is_paused": false,
           "stream_location": "lan",
           "play_method": "direct"
+        }
+      ],
+      "page": { "has_more": false }
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_HISTORY_JSON =
+    """
+    {
+      "items": [
+        {
+          "session_id": "silo-hist-1",
+          "user_id": "u-1",
+          "username": "alice",
+          "profile_id": "u-1",
+          "profile_name": "alice",
+          "media_item_id": "silo-movie-101",
+          "media_title": "Dune",
+          "media_type": "movie",
+          "play_method": "direct_play",
+          "started_at": "2026-06-15T18:00:00Z",
+          "ended_at": "2026-06-15T20:35:00Z",
+          "end_position_seconds": 9300,
+          "duration_seconds": 9300,
+          "completed": true,
+          "measured": true,
+          "played_seconds": 9300,
+          "library_id": "silo-movies"
         }
       ],
       "page": { "has_more": false }

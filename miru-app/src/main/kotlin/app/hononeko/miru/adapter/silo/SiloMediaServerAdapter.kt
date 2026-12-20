@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
@@ -61,6 +62,7 @@ import org.slf4j.LoggerFactory
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -85,6 +87,8 @@ private const val RATE_LIMIT_MIN_DELAY_MS = 100L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_SESSION_ID_LENGTH = 256
 private const val MAX_TERMINATE_REASON_LENGTH = 500
+private const val MAX_HISTORY_CURSOR_LENGTH = 4_096
+private const val HISTORY_CURSOR_PREFIX = "silo:v1:"
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 private const val ARTWORK_ACCEPT_HEADER = "image/jpeg, image/png, image/webp, image/*;q=0.8"
@@ -702,6 +706,96 @@ class SiloMediaServerAdapter(
                 contentType(ContentType.Application.Json)
                 setBody(SiloTerminateSessionRequestDto(reason = trimmedReason.takeIf { it.isNotEmpty() }))
             }.bind()
+        }
+
+    override suspend fun fetchPlaybackHistory(
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, MediaServerHistoryPage> =
+        either {
+            ensure(pageSize > 0) {
+                MiruError.ValidationError(
+                    message = "Invalid history page size",
+                    fieldErrors = mapOf("pageSize" to "must be greater than 0"),
+                )
+            }
+            val rawCursor = parseHistoryCursor(cursor).bind()
+            val limit = pageSize.coerceAtMost(SILO_MAX_PAGE_LIMIT)
+            val normalizedExcluded =
+                excludedSectionKeys
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
+
+            val collection =
+                executeJsonGet<SiloPlaybackHistoryCollectionDto>(
+                    url = "$baseUrl/api/v2/admin/playback-history",
+                    operation = "fetch playback history",
+                    notFoundResource = "Silo playback history",
+                ) {
+                    parameter("limit", limit)
+                    if (rawCursor != null) {
+                        parameter("cursor", rawCursor)
+                    }
+                    if (sinceMs != null) {
+                        parameter("ended_after", Instant.ofEpochMilli(sinceMs).toString())
+                    }
+                }.mapLeft(::mapPlaybackHistoryError).bind()
+
+            val rawNextCursor =
+                collection.page
+                    ?.takeIf { it.hasMore }
+                    ?.nextCursor
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && it != rawCursor }
+
+            SiloMapper.mapPlaybackHistoryPage(
+                collection = collection,
+                excludedSectionKeys = normalizedExcluded,
+                sinceMs = sinceMs,
+                nextCursor = rawNextCursor?.let { "$HISTORY_CURSOR_PREFIX$it" },
+            )
+        }
+
+    suspend fun fetchPlaybackHistoryCapabilities(): Either<MiruError, SiloPlaybackHistoryCapabilitiesDto> =
+        executeJsonGet<SiloPlaybackHistoryCapabilitiesDto>(
+            url = "$baseUrl/api/v2/admin/playback-history/capabilities",
+            operation = "fetch playback history capabilities",
+            notFoundResource = "Silo playback history capabilities",
+        ).mapLeft(::mapPlaybackHistoryError)
+
+    private fun parseHistoryCursor(cursor: String?): Either<MiruError.ValidationError, String?> =
+        either {
+            val trimmed = cursor?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+            ensure(
+                trimmed.startsWith(HISTORY_CURSOR_PREFIX) &&
+                    trimmed.length <= MAX_HISTORY_CURSOR_LENGTH &&
+                    !hasControlChars(trimmed),
+            ) {
+                invalidHistoryCursorError()
+            }
+            val rawToken = trimmed.removePrefix(HISTORY_CURSOR_PREFIX).trim()
+            ensure(rawToken.isNotEmpty()) { invalidHistoryCursorError() }
+            rawToken
+        }
+
+    private fun invalidHistoryCursorError(): MiruError.ValidationError =
+        MiruError.ValidationError(
+            message = "Invalid history pagination cursor",
+            fieldErrors = mapOf("cursor" to "must be an opaque Silo history cursor token"),
+        )
+
+    private fun mapPlaybackHistoryError(error: MiruError): MiruError =
+        if (error is MiruError.UpstreamAuthError && error.message.contains("403")) {
+            MiruError.UpstreamAuthError(
+                provider = PROVIDER_NAME,
+                message =
+                    "Silo denied access to watch history (HTTP 403): the API key lacks the 'admin:monitor:read' " +
+                        "scope or is profile-bound. Update the API key in Silo and reconnect this server.",
+            )
+        } else {
+            error
         }
 
     override fun events(): Flow<MediaServerEvent> =

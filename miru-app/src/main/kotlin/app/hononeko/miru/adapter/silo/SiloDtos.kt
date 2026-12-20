@@ -270,3 +270,71 @@ data class SiloWsCatalogItemChangedDto(
     @SerialName("content_id") val contentId: String? = null,
     val change: String? = null,
 )
+
+@Serializable
+data class SiloPlaybackHistoryCollectionDto(
+    val items: List<SiloAdminPlaybackHistoryEntryDto> = emptyList(),
+    val page: SiloPageInfoDto? = null,
+)
+
+@Serializable
+data class SiloAdminPlaybackHistoryEntryDto(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val username: String = "",
+    @SerialName("profile_id") val profileId: String = "",
+    @SerialName("profile_name") val profileName: String? = null,
+    @SerialName("media_item_id") val mediaItemId: String? = null,
+    @SerialName("media_file_id") val mediaFileId: String = "",
+    @SerialName("media_title") val mediaTitle: String = "",
+    @SerialName("media_type") val mediaType: String = "",
+    @SerialName("play_method") val playMethod: String = "",
+    @SerialName("started_at") val startedAt: String? = null,
+    @SerialName("ended_at") val endedAt: String? = null,
+    @SerialName("end_position_seconds") val endPositionSeconds: Double = 0.0,
+    @SerialName("duration_seconds") val durationSeconds: Double? = null,
+    val completed: Boolean? = null,
+    @SerialName("played_seconds") val playedSeconds: Double? = null,
+    @SerialName("series_title") val seriesTitle: String? = null,
+    @SerialName("season_number") val seasonNumber: Int? = null,
+    @SerialName("episode_number") val episodeNumber: Int? = null,
+    val measured: Boolean = false,
+    @SerialName("start_position_seconds") val startPositionSeconds: Double? = null,
+    @SerialName("paused_seconds") val pausedSeconds: Double? = null,
+    @SerialName("client_ip") val clientIp: String? = null,
+    @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("device_platform") val devicePlatform: String? = null,
+    @SerialName("client_name") val clientName: String? = null,
+    @SerialName("client_version") val clientVersion: String? = null,
+    @SerialName("video_decision") val videoDecision: String? = null,
+    @SerialName("audio_decision") val audioDecision: String? = null,
+    @SerialName("end_reason") val endReason: String? = null,
+    val subtitle: SiloSessionSubtitleDto? = null,
+    @SerialName("route_facts_recorded") val routeFactsRecorded: Boolean = false,
+    @SerialName("target_video_codec") val targetVideoCodec: String? = null,
+    @SerialName("target_resolution") val targetResolution: String? = null,
+    @SerialName("target_audio_codec") val targetAudioCodec: String? = null,
+    @SerialName("target_audio_channels") val targetAudioChannels: Int? = null,
+    @SerialName("output_container") val outputContainer: String? = null,
+    @SerialName("target_bitrate_kbps") val targetBitrateKbps: Int? = null,
+    @SerialName("transcode_hw_accel") val transcodeHwAccel: String? = null,
+    @SerialName("tone_map_mode") val toneMapMode: String? = null,
+    @SerialName("adaptation_reasons") val adaptationReasons: List<String>? = null,
+    @SerialName("stream_location") val streamLocation: String? = null,
+    @SerialName("source_video_codec") val sourceVideoCodec: String? = null,
+    @SerialName("source_resolution") val sourceResolution: String? = null,
+    @SerialName("source_audio_codec") val sourceAudioCodec: String? = null,
+    @SerialName("source_audio_channels") val sourceAudioChannels: Int? = null,
+    @SerialName("source_container") val sourceContainer: String? = null,
+    @SerialName("source_bitrate_kbps") val sourceBitrateKbps: Int? = null,
+    @SerialName("source_hdr") val sourceHdr: Boolean? = null,
+    @SerialName("library_id") val libraryId: String? = null,
+    @SerialName("library_name") val libraryName: String? = null,
+)
+
+@Serializable
+data class SiloPlaybackHistoryCapabilitiesDto(
+    val available: Boolean = false,
+    @SerialName("watch_measurement") val watchMeasurement: Boolean = false,
+    @SerialName("route_facts") val routeFacts: Boolean = false,
+)

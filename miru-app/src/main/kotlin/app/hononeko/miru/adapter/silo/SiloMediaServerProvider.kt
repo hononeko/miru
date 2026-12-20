@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.silo
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
@@ -113,7 +114,11 @@ class SiloMediaServerProvider(
     companion object {
         const val DISPLAY_NAME = "Silo"
         const val SORT_ORDER = 2
-        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
+        val CAPABILITIES: MediaServerCapabilities =
+            MediaServerCapabilities.FULL.copy(
+                supportsMediaChildren = false,
+                historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+            )
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

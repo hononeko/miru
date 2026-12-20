@@ -68,6 +68,8 @@
 		preselectMediaUserId?: string | null;
 		/** Optional initial tab when opening without a preselected media user. */
 		initialTab?: ManageTab;
+		/** When true, opens directly to Media Links and hides the tab strip and account/security controls. */
+		linksOnly?: boolean;
 		/** Called whenever the account changes (profile, role, links, status, or password). */
 		onupdated?: (updated: AccountResponse, notice: string) => void | Promise<void>;
 		/** Called after the account is permanently deleted. */
@@ -82,6 +84,7 @@
 		emailLinkingEnabled = false,
 		preselectMediaUserId = null,
 		initialTab = 'profile',
+		linksOnly = false,
 		onupdated,
 		ondeleted
 	}: Props = $props();
@@ -179,9 +182,16 @@
 		);
 	});
 	const isPromotingToAdmin = $derived(
-		target !== null && !isUnclaimed && !hideSecurityTab && target.role !== 'ADMIN' && manageRole === 'ADMIN'
+		!linksOnly &&
+			target !== null &&
+			!isUnclaimed &&
+			!hideSecurityTab &&
+			target.role !== 'ADMIN' &&
+			manageRole === 'ADMIN'
 	);
-	const hasUnsavedDraftChanges = $derived(profileDirty || linksChanged || securityDirty);
+	const hasUnsavedDraftChanges = $derived(
+		linksOnly ? linksChanged : profileDirty || linksChanged || securityDirty
+	);
 
 	const tabOptions = $derived<ReadonlyArray<SegmentOption<ManageTab>>>(
 		isUnclaimed
@@ -295,7 +305,7 @@
 			(initialTab === 'actions' && isUnclaimedAccount(acc)) ||
 			(initialTab === 'security' && !isUnclaimedAccount(acc) && !isNoAuthAccount(acc) && authStore.authMode !== 'none');
 		activeTab =
-			preselectId || hasLegacyServerConflict(nextSelectedIds)
+			linksOnly || preselectId || hasLegacyServerConflict(nextSelectedIds)
 				? 'links'
 				: canUseInitialTab
 					? initialTab
@@ -585,35 +595,37 @@
 		confirmDiscardOpen = false;
 
 		const patchBody: UpdateAccountRequest = {};
-		if (!isUnclaimed && !hideSecurityTab) {
-			if (manageRole !== roleChoice(target)) {
-				if (manageRole === 'AUTO') patchBody.roleMode = 'AUTO';
-				else patchBody.role = manageRole;
+		if (!linksOnly) {
+			if (!isUnclaimed && !hideSecurityTab) {
+				if (manageRole !== roleChoice(target)) {
+					if (manageRole === 'AUTO') patchBody.roleMode = 'AUTO';
+					else patchBody.role = manageRole;
+				}
+				if (manageDisabled !== target.disabled) {
+					patchBody.disabled = manageDisabled;
+				}
 			}
-			if (manageDisabled !== target.disabled) {
-				patchBody.disabled = manageDisabled;
+			const trimmedDisplayName = manageDisplayName.trim();
+			const existingDisplayName = target.displayName ?? '';
+			if (trimmedDisplayName !== existingDisplayName) {
+				if (trimmedDisplayName.length > 0) {
+					patchBody.displayName = trimmedDisplayName;
+				} else if (existingDisplayName.length > 0) {
+					patchBody.clearDisplayName = true;
+				}
 			}
-		}
-		const trimmedDisplayName = manageDisplayName.trim();
-		const existingDisplayName = target.displayName ?? '';
-		if (trimmedDisplayName !== existingDisplayName) {
-			if (trimmedDisplayName.length > 0) {
-				patchBody.displayName = trimmedDisplayName;
-			} else if (existingDisplayName.length > 0) {
-				patchBody.clearDisplayName = true;
+			if (!isUnclaimed && !hideSecurityTab && managePassword.length > 0) {
+				const pwdError = validatePassword(managePassword);
+				if (pwdError) {
+					formError = pwdError;
+					invalidField = 'password';
+					activeTab = 'security';
+					await tick();
+					passwordInputEl?.focus();
+					return;
+				}
+				patchBody.password = managePassword;
 			}
-		}
-		if (!isUnclaimed && !hideSecurityTab && managePassword.length > 0) {
-			const pwdError = validatePassword(managePassword);
-			if (pwdError) {
-				formError = pwdError;
-				invalidField = 'password';
-				activeTab = 'security';
-				await tick();
-				passwordInputEl?.focus();
-				return;
-			}
-			patchBody.password = managePassword;
 		}
 
 		if (isPromotingToAdmin && !confirmAdminPromotion) {
@@ -661,11 +673,15 @@
 			target = latest;
 			managePassword = '';
 			await syncSelfPrincipalIfNeeded(latest.id);
-			const updatedNotice = formatAccountUpdateNotice(before, latest, {
-				passwordReset: didResetPassword,
-				linksChanged: hasLinkChanges,
-				displayNameChanged: didChangeDisplayName
-			});
+			const updatedNotice = linksOnly
+				? latest.linkedMediaUserIds.length > 0
+					? `Linked ${latest.linkedMediaUserIds.length} ${latest.linkedMediaUserIds.length === 1 ? 'media server profile' : 'media server profiles'}.`
+					: 'Removed all media server links.'
+				: formatAccountUpdateNotice(before, latest, {
+						passwordReset: didResetPassword,
+						linksChanged: hasLinkChanges,
+						displayNameChanged: didChangeDisplayName
+					});
 			await onupdated?.(latest, updatedNotice);
 			open = false;
 			resetTransientOnClose();
@@ -1008,18 +1024,22 @@
 									<Dialog.Title
 										class="font-heading text-base leading-snug font-semibold text-fg-primary sm:truncate"
 									>
-										{isUnclaimed
-											? `Manage Unclaimed Profile · ${targetLabel}`
-											: isNoAuth
-												? `Manage Admin Profile · ${targetLabel}`
-												: `Manage Account · ${target.displayName || target.username}`}
+										{linksOnly
+											? 'Manage Media Links'
+											: isUnclaimed
+												? `Manage Unclaimed Profile · ${targetLabel}`
+												: isNoAuth
+													? `Manage Admin Profile · ${targetLabel}`
+													: `Manage Account · ${target.displayName || target.username}`}
 									</Dialog.Title>
 									<Dialog.Description class="mt-0.5 hidden text-xs text-fg-secondary sm:block">
-										{isUnclaimed
-											? 'Links media-server users across servers without Miru sign-in. Activate or merge into a real account later.'
-											: hideSecurityTab
-												? 'Update display name, avatar, and linked media-server profiles.'
-												: 'Update profile, linked media-server users, Miru role, and account security'}
+										{linksOnly
+											? 'Choose the media-server profiles linked to your Miru account.'
+											: isUnclaimed
+												? 'Links media-server users across servers without Miru sign-in. Activate or merge into a real account later.'
+												: hideSecurityTab
+													? 'Update display name, avatar, and linked media-server profiles.'
+													: 'Update profile, linked media-server users, Miru role, and account security'}
 									</Dialog.Description>
 									<div class="mt-2 flex flex-wrap items-center gap-1.5">
 										{#if isUnclaimed}
@@ -1054,16 +1074,18 @@
 							</button>
 						</div>
 
-						<div class="mt-3">
-							<SegmentedControl
-								role="tablist"
-								idPrefix="manage-account"
-								options={tabOptions}
-								value={activeTab}
-								onchange={selectTab}
-								label="Manage account sections"
-							/>
-						</div>
+						{#if !linksOnly}
+							<div class="mt-3">
+								<SegmentedControl
+									role="tablist"
+									idPrefix="manage-account"
+									options={tabOptions}
+									value={activeTab}
+									onchange={selectTab}
+									label="Manage account sections"
+								/>
+							</div>
+						{/if}
 					</div>
 
 					<!-- Unsaved Changes Discard Guard -->
@@ -1078,7 +1100,7 @@
 							class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
 						>
 							<span class="font-heading font-semibold text-warning">
-								Discard unsaved changes to this account?
+								{linksOnly ? 'Discard unsaved media link changes?' : 'Discard unsaved changes to this account?'}
 							</span>
 							<div class="flex items-center gap-2">
 								<Button
@@ -1342,9 +1364,9 @@
 								</div>
 							{:else if activeTab === 'links'}
 								<div
-									role="tabpanel"
+									role={linksOnly ? undefined : 'tabpanel'}
 									id="manage-account-panel-links"
-									aria-labelledby="manage-account-tab-links"
+									aria-labelledby={linksOnly ? undefined : 'manage-account-tab-links'}
 									class={cn('flex flex-col gap-3.5', tabTransitionClass)}
 								>
 									{#if preselectMediaUserId && linksChanged}
@@ -2154,9 +2176,11 @@
 								>
 									{submitting
 										? 'Saving…'
-										: isUnclaimed
-											? 'Save Profile Changes'
-											: 'Save Account Changes'}
+										: linksOnly
+											? 'Save media links'
+											: isUnclaimed
+												? 'Save Profile Changes'
+												: 'Save Account Changes'}
 								</Button>
 							{/if}
 						</div>

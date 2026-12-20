@@ -1127,9 +1127,18 @@ class ExternalIntegrationRoutesTest :
                     // 401 unauthenticated
                     client.get("/api/v1/stats/request-funnel/me").status shouldBe HttpStatusCode.Unauthorized
 
-                    // 400 invalid range
+                    // 400 invalid range & invalid limit
                     client
                         .get("/api/v1/stats/request-funnel/me?range=7d") { header("X-Api-Key", aliceKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/stats/request-funnel/me?limit=abc") { header("X-Api-Key", aliceKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/stats/request-funnel/me?limit=0") { header("X-Api-Key", aliceKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/stats/request-funnel/me?limit=101") { header("X-Api-Key", aliceKey) }
                         .shouldBeProblem(HttpStatusCode.BadRequest)
 
                     // Unlinked user fails closed
@@ -1143,7 +1152,7 @@ class ExternalIntegrationRoutesTest :
 
                     // Linked USER gets only their own requests and restricted section is stripped from waitingToWatch
                     val aliceRes =
-                        client.get("/api/v1/stats/request-funnel/me") { header("X-Api-Key", aliceKey) }
+                        client.get("/api/v1/stats/request-funnel/me?limit=100") { header("X-Api-Key", aliceKey) }
                     aliceRes.status shouldBe HttpStatusCode.OK
                     aliceRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
                     val aliceBody = MiruJson.decodeFromString<PersonalRequestFunnelResult>(aliceRes.bodyAsText())

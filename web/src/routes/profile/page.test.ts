@@ -368,7 +368,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(within(explore).getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
 		expect(within(explore).getByRole('link', { name: /Playback History/ }).getAttribute('href')).toBe('/history');
 
-		// 2. Unlinked regular USER -> calm unlinked empty state without firing highlights/user requests or showing Explore hub
+		// 2. Unlinked regular USER -> calm unlinked empty state with role="status", @username handoff, and viewer-neutral copy
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
@@ -376,11 +376,15 @@ describe('Profile Personal Hub (/profile)', () => {
 		render(ProfilePage);
 		expect(getSpy).not.toHaveBeenCalled();
 		const unlinkedUserEmpty = screen.getByRole('region', { name: 'Account not linked yet' });
+		expect(within(unlinkedUserEmpty).getByRole('status')).toBeTruthy();
+		expect(unlinkedUserEmpty.textContent).toContain('@elena');
+		expect(unlinkedUserEmpty.textContent).toContain('media server profile');
+		expect(unlinkedUserEmpty.textContent).not.toContain('Plex, Jellyfin, or Silo');
 		expect(within(unlinkedUserEmpty).queryByRole('link', { name: /Settings/ })).toBeNull();
 		expect(screen.queryByRole('region', { name: 'Explore your activity' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Manage Media Links' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Manage media links' })).toBeNull();
 
-		// 3. Unlinked AUTH_MODE=none persisted admin with servers -> onboarding CTA with Manage Media Links & seasonal qualification
+		// 3. Unlinked AUTH_MODE=none persisted admin with servers -> onboarding CTA with Manage media links, no duplicate Admin tag, no redundant Account Settings link
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
@@ -402,15 +406,36 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(getSpy).not.toHaveBeenCalled();
 		const header = screen.getByTestId('page-header');
 		expect(within(header).getByRole('heading', { level: 1, name: 'Admin' })).toBeTruthy();
+		expect(header.querySelectorAll('[data-badge="tag"]')).toHaveLength(0);
 		expect(header.textContent).toContain('No-auth admin');
 		expect(header.textContent).not.toContain('__miru_noauth_admin__');
 
 		const adminEmpty = screen.getByRole('region', { name: 'Link your media server profile' });
+		expect(adminEmpty.textContent).toContain('media server profile');
+		expect(adminEmpty.textContent).not.toContain('Plex, Jellyfin, or Silo');
 		expect(adminEmpty.textContent).toContain('Year in Review (Dec–Jan)');
-		expect(within(adminEmpty).getByRole('button', { name: 'Manage Media Links' })).toBeTruthy();
-		expect(within(adminEmpty).getByRole('link', { name: 'Account Settings' }).getAttribute('href')).toBe(
-			'/settings#account'
-		);
+		expect(within(adminEmpty).getByRole('button', { name: 'Manage media links' })).toBeTruthy();
+		expect(within(adminEmpty).queryByRole('link', { name: 'Account Settings' })).toBeNull();
+
+		// 3-custom. No-auth admin WITH custom display name keeps the Admin tag
+		cleanup();
+		clearRouteCache();
+		authStore.principal = {
+			...authStore.principal,
+			displayName: 'Home Owner',
+			hasCustomDisplayName: true
+		};
+		render(ProfilePage);
+		const customNoAuthHeader = screen.getByTestId('page-header');
+		expect(within(customNoAuthHeader).getByRole('heading', { level: 1, name: 'Home Owner' })).toBeTruthy();
+		expect(
+			Array.from(customNoAuthHeader.querySelectorAll('[data-badge="tag"]'), (t) => t.textContent?.trim())
+		).toEqual(['Admin']);
+		authStore.principal = {
+			...authStore.principal,
+			displayName: null,
+			hasCustomDisplayName: false
+		};
 
 		// 3a. Fresh 0-server admin (serversStore.loaded && configuredServers.length === 0) sees Connect a media server first
 		cleanup();
@@ -423,7 +448,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(within(noServerCard).getByRole('link', { name: 'Connect Media Server' }).getAttribute('href')).toBe(
 			'/admin#servers'
 		);
-		expect(within(noServerCard).queryByRole('button', { name: 'Manage Media Links' })).toBeNull();
+		expect(within(noServerCard).queryByRole('button', { name: 'Manage media links' })).toBeNull();
 
 		// 3b. AUTH_MODE=none backed by a local admin record shows "Auth disabled" instead of "Local"
 		cleanup();
@@ -511,6 +536,7 @@ describe('Profile Personal Hub (/profile)', () => {
 
 		const region = await screen.findByRole('region', { name: /Spooky Season/ });
 		expect(region.getAttribute('data-highlights-window')).toBe('halloween');
+		expect(region.textContent).toContain('Seasonal watch patterns for October');
 		expect(highlightsCalls).toBe(1);
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
 			params: {
@@ -547,6 +573,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		render(ProfilePage);
 		const evergreenRegion = await screen.findByRole('region', { name: /Highlights & Patterns/ });
 		expect(evergreenRegion.getAttribute('data-highlights-window')).toBe('evergreen');
+		expect(evergreenRegion.textContent).toContain('Highlights from your watch history');
 		expect(highlightsCalls).toBe(2);
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
 			params: {
@@ -648,7 +675,9 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 		await waitFor(() => {
 			expect(within(highlightsRegion).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
-			expect(within(highlightsRegion).getByRole('status').textContent).toContain('Shown on Live Activity');
+			const pill = within(highlightsRegion).getByRole('status');
+			expect(pill.textContent).toContain('Shown on Live Activity');
+			expect(pill.className).toContain('h-8');
 		});
 
 		// When showDashboardHighlights preference is false, restore button stays hidden even if dismissed key exists
@@ -1043,13 +1072,13 @@ describe('Profile Personal Hub (/profile)', () => {
 		vi.spyOn(api, 'GET').mockRejectedValueOnce(new Error('accounts load failed'));
 		render(ProfilePage);
 
-		const manageBtn = screen.getByRole('button', { name: 'Manage Media Links' });
+		const manageBtn = screen.getByRole('button', { name: 'Manage media links' });
 		await fireEvent.click(manageBtn);
 		const errBanner = await screen.findByRole('alert');
 		expect(errBanner.textContent).toContain('Failed to load media server users');
 		expect((manageBtn as HTMLButtonElement).disabled).toBe(false);
 
-		// 2. Success awaits Promise.all (API + lazy sheet import) before clearing Loading… and opening sheet
+		// 2. Success awaits Promise.all (API + lazy sheet import) before clearing Loading… and opening linksOnly sheet
 		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
 			if (path === '/api/v1/admin/accounts') {
 				return accountsPromise;
@@ -1066,9 +1095,134 @@ describe('Profile Personal Hub (/profile)', () => {
 
 		resolveAccounts(ok({ accounts: [selfAccount], emailLinkingEnabled: false }));
 
-		expect(await screen.findByRole('dialog')).toBeTruthy();
+		const dialog = await screen.findByRole('dialog');
+		expect(within(dialog).getByRole('heading', { name: 'Manage Media Links' })).toBeTruthy();
+		expect(within(dialog).queryByRole('tablist')).toBeNull();
 		await waitFor(() => {
 			expect((manageBtn as HTMLButtonElement).disabled).toBe(false);
+		});
+
+		// 3. F8: Saving links shows polite status banner, calls refreshPrincipal once (from sheet only), and closes without waiting on query invalidation
+		const refreshSpy = vi.spyOn(authStore, 'refreshPrincipal').mockResolvedValue(null);
+		vi.spyOn(api, 'PUT').mockResolvedValue(
+			ok({ ...selfAccount, linkedMediaUserIds: ['u-plex'], updatedAtMs: Date.now() })
+		);
+		const userCard = within(dialog)
+			.getAllByRole('button')
+			.find((b) => b.hasAttribute('aria-pressed')) as HTMLButtonElement;
+		await fireEvent.click(userCard);
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save media links' }));
+
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+		const confirmation = screen.getByRole('status');
+		expect(confirmation.textContent).toContain('Linked 1 media server profile.');
+		await fireEvent.click(within(confirmation).getByRole('button', { name: 'Dismiss confirmation' }));
+		expect(screen.queryByRole('status')).toBeNull();
+	});
+
+	it('gates hub empty state on capabilitiesStore readiness and renders independent Highlights and Requests skeletons (F7)', async () => {
+		capabilitiesStore.loading = true;
+		capabilitiesStore.loaded = false;
+
+		let resolveRequests!: (value: unknown) => void;
+		const requestsPromise = new Promise((resolve) => {
+			resolveRequests = resolve;
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: [] }));
+			}
+			if (path === '/api/v1/users/{id}') {
+				return ok(makeUserDetailResponse());
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				return requestsPromise;
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		render(ProfilePage);
+
+		// While capabilitiesStore is still loading, empty highlights must NOT flicker "Your personal hub is ready"
+		await waitFor(() => {
+			expect(screen.queryByRole('region', { name: 'Loading profile highlights' })).toBeNull();
+		});
+		expect(screen.queryByRole('region', { name: 'Your personal hub is ready' })).toBeNull();
+
+		// When capabilities resolves with Seerr enabled, independent Requests skeleton renders while waiting
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.loaded = true;
+		capabilitiesStore.loading = false;
+
+		const requestsSkeleton = await screen.findByRole('region', { name: 'Loading your requests' });
+		expect(requestsSkeleton.getAttribute('aria-busy')).toBe('true');
+		expect(screen.queryByRole('region', { name: 'Your personal hub is ready' })).toBeNull();
+
+		resolveRequests(ok(makePersonalRequestsResponse()));
+		expect(await screen.findByRole('region', { name: 'Your Requests' })).toBeTruthy();
+		expect(screen.queryByRole('region', { name: 'Loading your requests' })).toBeNull();
+	});
+
+	it('expands Waiting to watch via limit=100 when clicking Show all and collapses back with Show fewer (F10)', async () => {
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.loaded = true;
+
+		const sixItems = Array.from({ length: 6 }, (_, i) => ({
+			requestId: 500 + i,
+			mediaType: 'movie' as const,
+			title: `Waiting Movie ${i + 1}`,
+			year: 2024,
+			is4k: false,
+			serverId: 'srv-plex',
+			ratingKey: `rk-m-${i + 1}`,
+			thumbUrl: null,
+			requestedAtMs: Date.now() - (30 - i) * 86_400_000,
+			availableAtMs: Date.now() - (20 - i) * 86_400_000
+		}));
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			path: string,
+			opts?: { params?: { query?: { range?: string; limit?: number } } }
+		) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: [] }));
+			}
+			if (path === '/api/v1/users/{id}') {
+				return ok(makeUserDetailResponse());
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				const limit = opts?.params?.query?.limit ?? 5;
+				return ok(
+					makePersonalRequestsResponse({
+						waitingToWatchTotalCount: 6,
+						waitingToWatch: sixItems.slice(0, limit)
+					})
+				);
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		render(ProfilePage);
+
+		const requestsRegion = await screen.findByRole('region', { name: 'Your Requests' });
+		expect(within(requestsRegion).queryByText('Waiting Movie 6')).toBeNull();
+
+		await fireEvent.click(within(requestsRegion).getByRole('button', { name: 'Show all (6)' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/stats/request-funnel/me',
+				expect.objectContaining({ params: { query: { range: 'all', limit: 100 } } })
+			);
+		});
+		expect(await within(requestsRegion).findByText('Waiting Movie 6')).toBeTruthy();
+
+		await fireEvent.click(within(requestsRegion).getByRole('button', { name: 'Show fewer' }));
+		await waitFor(() => {
+			expect(within(requestsRegion).queryByText('Waiting Movie 6')).toBeNull();
 		});
 	});
 });

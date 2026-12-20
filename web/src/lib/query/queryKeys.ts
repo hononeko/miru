@@ -120,8 +120,10 @@ export const queryKeys = {
 		sort: RequestFunnelRequesterSort
 	) => `stats:request-funnel-requesters:${range}:${serverId ?? 'all'}:${mediaType ?? 'all'}:${sort}`,
 
-	personalRequestFunnel: (scopeKey: string, range: RequestFunnelRange) =>
-		`stats:request-funnel-me:${scopeKey}:${range}`,
+	personalRequestFunnel: (scopeKey: string, range: RequestFunnelRange, limit = 5) =>
+		limit === 5
+			? `stats:request-funnel-me:${scopeKey}:${range}`
+			: `stats:request-funnel-me:${scopeKey}:${range}:limit-${limit}`,
 
 	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null, bundled = true) =>
 		`libraries:storage-roi:${range}:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,

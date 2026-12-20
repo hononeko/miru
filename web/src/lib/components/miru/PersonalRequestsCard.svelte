@@ -12,6 +12,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		formatFunnelDuration,
@@ -21,15 +22,18 @@
 	import { cn, formatDateTime, formatRelativeTime } from '$lib/utils';
 	import { clock } from '$stores/clock.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 
 	export type PersonalRequestRange = '90d' | '365d' | 'all';
 
 	type Props = {
 		data: PersonalRequestFunnelResponse;
 		range: PersonalRequestRange;
+		expanded?: boolean;
 		refreshing?: boolean;
 		error?: string | null;
 		onRangeChange: (next: PersonalRequestRange) => void;
+		onToggleExpanded?: () => void;
 		onSelectItem: (item: PersonalWaitingRequestDto, anchorEl: HTMLElement | null) => void;
 		onRetry?: () => void;
 	};
@@ -37,9 +41,11 @@
 	let {
 		data,
 		range,
+		expanded = false,
 		refreshing = false,
 		error = null,
 		onRangeChange,
+		onToggleExpanded,
 		onSelectItem,
 		onRetry
 	}: Props = $props();
@@ -95,12 +101,12 @@
 			<div class="flex min-w-0 flex-col gap-0.5">
 				<h2
 					id="profile-requests-heading"
-					class="font-heading text-sm font-semibold text-fg-primary"
+					class="font-heading text-base font-semibold text-fg-primary"
 				>
 					Your Requests
 				</h2>
 				<p class="text-xs text-fg-secondary">
-					Your Seerr request follow-through
+					Track your requested movies and shows
 				</p>
 			</div>
 		</div>
@@ -137,11 +143,15 @@
 	{/if}
 
 	<div
+		aria-busy={refreshing ? 'true' : undefined}
 		class={cn(
 			'flex min-w-0 flex-col gap-4 transition-opacity duration-150 motion-reduce:transition-none',
 			refreshing && 'opacity-70'
 		)}
 	>
+		<span class="sr-only" role="status" aria-live="polite">
+			{refreshing ? 'Updating requests…' : ''}
+		</span>
 		{#if data.requestedCount === 0}
 			<div
 				class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-3"
@@ -195,12 +205,12 @@
 							{data.watchedByYouCount.toLocaleString('en-US')}
 						</span>
 						{#if data.watchedByYouRatePercent != null}
-							<span class="font-mono text-xs font-semibold text-fg-secondary tabular-nums">
-								{formatFunnelPercent(data.watchedByYouRatePercent)}
+							<span class="text-xs text-fg-secondary">
+								<span class="font-mono font-semibold tabular-nums">{formatFunnelPercent(data.watchedByYouRatePercent)}</span> of available
 							</span>
 						{/if}
 					</div>
-					{#if data.completedByYouCount > 0}
+					{#if data.watchedByYouCount > 0}
 						<span class="text-xs text-fg-secondary">
 							<span class="font-mono font-medium tabular-nums">{data.completedByYouCount.toLocaleString('en-US')}</span> completed
 						</span>
@@ -231,7 +241,7 @@
 
 			{#if data.waitingToWatch.length > 0}
 				<div class="flex min-w-0 flex-col gap-2.5 border-t border-border/70 pt-3.5">
-					<div class="flex flex-wrap items-baseline justify-between gap-2">
+					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex items-baseline gap-2">
 							<h3 class="font-heading text-xs font-semibold text-fg-primary">
 								Waiting to watch
@@ -240,11 +250,27 @@
 								{data.waitingToWatchTotalCount.toLocaleString('en-US')}
 							</span>
 						</div>
-						{#if data.waitingToWatchTotalCount > data.waitingToWatch.length}
-							<span class="text-xs text-fg-secondary">
-								Showing {data.waitingToWatch.length} most recent
-							</span>
-						{/if}
+						<div class="flex flex-wrap items-center gap-2">
+							{#if data.waitingToWatchTotalCount > data.waitingToWatch.length}
+								<span class="text-xs text-fg-secondary">
+									Showing {data.waitingToWatch.length} most recent
+								</span>
+							{/if}
+							{#if onToggleExpanded && data.waitingToWatchTotalCount > 5}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									aria-expanded={expanded}
+									disabled={refreshing}
+									onclick={onToggleExpanded}
+								>
+									{expanded
+										? 'Show fewer'
+										: `Show all (${data.waitingToWatchTotalCount.toLocaleString('en-US')})`}
+								</Button>
+							{/if}
+						</div>
 					</div>
 
 					<ul class="flex min-w-0 flex-col gap-1.5">
@@ -296,8 +322,13 @@
 												<Tag tone="neutral" mono class="shrink-0 px-1.5 py-0.5">4K</Tag>
 											{/if}
 										</div>
-										<div class="flex min-w-0 items-center justify-between gap-2 text-xs text-fg-secondary">
-											<span>{item.mediaType === 'tv' ? 'TV Show' : 'Movie'}</span>
+										<div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-fg-secondary">
+											<span class="inline-flex min-w-0 items-center gap-1.5">
+												<span>{item.mediaType === 'tv' ? 'TV Show' : 'Movie'}</span>
+												{#if serversStore.hasMultipleServers && item.serverId}
+													<ServerBadge serverId={item.serverId} compact class="bg-surface" />
+												{/if}
+											</span>
 											<time
 												datetime={new Date(item.availableAtMs).toISOString()}
 												title={formatFullAvailabilityTitle(item.availableAtMs)}

@@ -310,21 +310,26 @@ class RequestFunnelService(
     suspend fun getPersonalRequestFunnel(
         principal: MiruPrincipal,
         rangeRaw: String? = null,
+        limit: Int = DEFAULT_PERSONAL_WAITING_LIMIT,
     ): Either<MiruError, PersonalRequestFunnelResult> =
         either {
-            val range = validatePersonalRange(rangeRaw).bind()
+            val params = validatePersonalParams(rangeRaw, limit).bind()
             if (principal.linkedMediaUserIds.isEmpty()) {
-                return@either PersonalRequestFunnelResult.empty(range = range)
+                return@either PersonalRequestFunnelResult.empty(range = params.range)
             }
             val nowMs = clock()
             val cache = statsCache?.takeIf { it.enabled }
             val generation = cache?.currentGeneration()
-            measureFunnel("personal_request_funnel", range.wireValue) {
+            measureFunnel("personal_request_funnel", params.range.wireValue) {
                 if (cache == null || generation == null) {
-                    runGuarded("personal_request_funnel") { computePersonalFunnel(principal, range, nowMs) }
+                    runGuarded("personal_request_funnel") {
+                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
+                    }
                 } else {
-                    val key = personalFunnelCacheKey(generation, principal, range, nowMs)
-                    cache.getOrCompute(key, nowMs = nowMs) { computePersonalFunnel(principal, range, nowMs) }
+                    val key = personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs)
+                    cache.getOrCompute(key, nowMs = nowMs) {
+                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
+                    }
                 }
             }.bind()
         }
@@ -332,22 +337,26 @@ class RequestFunnelService(
     suspend fun getPersonalRequestFunnelEncoded(
         principal: MiruPrincipal,
         rangeRaw: String? = null,
+        limit: Int = DEFAULT_PERSONAL_WAITING_LIMIT,
     ): Either<MiruError, StatsHttpResponse<PersonalRequestFunnelResult>> =
         either {
-            val range = validatePersonalRange(rangeRaw).bind()
+            val params = validatePersonalParams(rangeRaw, limit).bind()
             if (principal.linkedMediaUserIds.isEmpty()) {
-                return@either StatsHttpResponse.Direct(PersonalRequestFunnelResult.empty(range = range))
+                return@either StatsHttpResponse.Direct(PersonalRequestFunnelResult.empty(range = params.range))
             }
             val nowMs = clock()
             val cache = statsCache?.takeIf { it.enabled }
             val generation = cache?.currentGeneration()
-            measureFunnel("personal_request_funnel", range.wireValue) {
+            measureFunnel("personal_request_funnel", params.range.wireValue) {
                 if (cache == null || generation == null) {
-                    runGuarded("personal_request_funnel") { computePersonalFunnel(principal, range, nowMs) }
-                        .map { StatsHttpResponse.Direct(it) }
+                    runGuarded("personal_request_funnel") {
+                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
+                    }.map { StatsHttpResponse.Direct(it) }
                 } else {
-                    val key = personalFunnelCacheKey(generation, principal, range, nowMs)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) { computePersonalFunnel(principal, range, nowMs) }
+                    val key = personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs)
+                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
+                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
+                    }
                 }
             }.bind()
         }
@@ -355,6 +364,7 @@ class RequestFunnelService(
     private suspend fun computePersonalFunnel(
         principal: MiruPrincipal,
         range: RequestFunnelRange,
+        limit: Int,
         nowMs: Long,
     ): Either<MiruError, PersonalRequestFunnelResult> =
         either {
@@ -389,7 +399,7 @@ class RequestFunnelService(
             val accessibleWaiting = filterAccessibleWaitingCandidates(principal, report.waitingCandidates)
             val previewItems =
                 accessibleWaiting
-                    .take(DEFAULT_PERSONAL_WAITING_LIMIT)
+                    .take(limit)
                     .map { candidate ->
                         PersonalWaitingRequestItem(
                             requestId = candidate.requestId,
@@ -684,19 +694,30 @@ class RequestFunnelService(
             ?: UNKNOWN_REQUESTER_LABEL
     }
 
-    private fun validatePersonalRange(rangeRaw: String?): Either<MiruError.ValidationError, RequestFunnelRange> =
+    private fun validatePersonalParams(
+        rangeRaw: String?,
+        limit: Int,
+    ): Either<MiruError.ValidationError, ValidatedPersonalParams> =
         either {
-            if (rangeRaw.isNullOrBlank()) {
-                DEFAULT_PERSONAL_RANGE
-            } else {
-                RequestFunnelRange.parse(rangeRaw)
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Invalid range parameter",
-                            fieldErrors = mapOf("range" to "must be one of 30d, 90d, 365d, all"),
-                        ),
-                    )
+            val range =
+                if (rangeRaw.isNullOrBlank()) {
+                    DEFAULT_PERSONAL_RANGE
+                } else {
+                    RequestFunnelRange.parse(rangeRaw)
+                        ?: raise(
+                            MiruError.ValidationError(
+                                message = "Invalid range parameter",
+                                fieldErrors = mapOf("range" to "must be one of 30d, 90d, 365d, all"),
+                            ),
+                        )
+                }
+            ensure(limit in 1..MAX_PERSONAL_WAITING_LIMIT) {
+                MiruError.ValidationError(
+                    message = "Invalid limit parameter",
+                    fieldErrors = mapOf("limit" to "must be between 1 and $MAX_PERSONAL_WAITING_LIMIT"),
+                )
             }
+            ValidatedPersonalParams(range = range, limit = limit)
         }
 
     private fun validateFunnelParams(
@@ -781,9 +802,11 @@ class RequestFunnelService(
         generation: Long,
         principal: MiruPrincipal,
         range: RequestFunnelRange,
+        limit: Int,
         nowMs: Long,
-    ): StatsCacheKey<PersonalRequestFunnelResult> =
-        StatsCacheKey(
+    ): StatsCacheKey<PersonalRequestFunnelResult> {
+        val roleVariant = if (principal.isAdmin()) "admin" else "user"
+        return StatsCacheKey(
             generation = generation,
             endpoint = StatsCacheEndpoint.PersonalRequestFunnel,
             serverId = null,
@@ -792,8 +815,9 @@ class RequestFunnelService(
             period = range.wireValue,
             metric = AnalyticsMetric.PLAYS,
             utcDay = if (range == RequestFunnelRange.ALL) null else nowMs / MILLIS_PER_DAY,
-            variant = if (principal.isAdmin()) "admin" else "user",
+            variant = "$roleVariant:$limit",
         )
+    }
 
     private fun funnelCacheKey(
         generation: Long,
@@ -859,6 +883,11 @@ class RequestFunnelService(
             sharePercent = sharePercent,
         )
 
+    private data class ValidatedPersonalParams(
+        val range: RequestFunnelRange,
+        val limit: Int,
+    )
+
     private data class ValidatedFunnelParams(
         val range: RequestFunnelRange,
         val mediaType: ExternalMediaType?,
@@ -881,6 +910,7 @@ class RequestFunnelService(
         val DEFAULT_RANGE: RequestFunnelRange = RequestFunnelRange.DAYS_90
         val DEFAULT_PERSONAL_RANGE: RequestFunnelRange = RequestFunnelRange.ALL
         const val DEFAULT_PERSONAL_WAITING_LIMIT = 5
+        const val MAX_PERSONAL_WAITING_LIMIT = 100
         const val DEFAULT_LIMIT = 50
         const val MAX_LIMIT = 500
         private const val MILLIS_PER_DAY = 86_400_000L

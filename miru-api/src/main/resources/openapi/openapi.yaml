@@ -6841,10 +6841,10 @@ paths:
       summary: Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
       description: >-
         Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you,
-        completed by you, median time from availability to first play) and up to 5 most recent available unwatched
-        requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for
-        unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true`
-        (`409 Conflict` when disabled).
+        completed by you, median time from availability to first play) and up to `limit` (default 5, max 100)
+        most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media
+        profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires
+        `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -6856,6 +6856,15 @@ paths:
           description: Optional request date range window (defaults to `all`)
           schema:
             $ref: '#/components/schemas/RequestFunnelRange'
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of waiting-to-watch items to return (defaults to 5, range 1–100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 5
       responses:
         '200':
           description: Strictly personal Seerr request follow-through summary

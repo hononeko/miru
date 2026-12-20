@@ -1257,4 +1257,57 @@ describe('ManageAccountSheet', () => {
 		expect(document.activeElement).toBe(pInput);
 		expect(postSpy).not.toHaveBeenCalled();
 	});
+
+	it('supports linksOnly mode for self-linking without tabs or account/security controls', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const onupdated = vi.fn();
+		const patchSpy = vi.spyOn(api, 'PATCH');
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: {
+				...admin,
+				linkedMediaUserIds: ['u-plex-alice'],
+				updatedAtMs: 1_700_000_999_000
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+		const refreshSpy = vi.spyOn(authStore, 'refreshPrincipal').mockResolvedValue(null);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: admin,
+				accounts: [admin, bob, carol],
+				mediaUsers: makeMediaUsers(),
+				linksOnly: true,
+				onupdated
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Manage Media Links' })).toBeTruthy();
+		expect(screen.queryByRole('tablist')).toBeNull();
+		expect(screen.queryByRole('tabpanel')).toBeNull();
+		expect(screen.queryByLabelText('Display Name')).toBeNull();
+		expect(screen.queryByRole('switch', { name: 'Disable Account' })).toBeNull();
+
+		const aliceCard = screen
+			.getAllByRole('button')
+			.find((b) => b.hasAttribute('aria-pressed') && b.textContent?.includes('#10')) as HTMLButtonElement;
+		await fireEvent.click(aliceCard);
+
+		const saveBtn = screen.getByRole('button', { name: 'Save media links' });
+		await fireEvent.click(saveBtn);
+
+		await waitFor(() => {
+			expect(patchSpy).not.toHaveBeenCalled();
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/media-users', {
+				params: { path: { id: 'acc-1' } },
+				body: { linkedMediaUserIds: ['u-plex-alice'] }
+			});
+			expect(refreshSpy).toHaveBeenCalledTimes(1);
+			expect(onupdated).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'acc-1', linkedMediaUserIds: ['u-plex-alice'] }),
+				'Linked 1 media server profile.'
+			);
+		});
+	});
 });

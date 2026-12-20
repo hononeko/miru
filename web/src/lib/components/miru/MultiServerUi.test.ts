@@ -283,10 +283,20 @@ describe('Multi-server UI components', () => {
 		);
 	});
 
-	it('uses server-agnostic copy in UnlinkedUserEmptyState', () => {
-		render(UnlinkedUserEmptyState, { props: { context: 'playback history' } });
+	it('uses server-agnostic, viewer-neutral copy in UnlinkedUserEmptyState and includes @username handoff hint', () => {
+		const { unmount } = render(UnlinkedUserEmptyState, {
+			props: { context: 'playback history', username: 'maya' }
+		});
 		expect(screen.getByRole('status')).toBeTruthy();
 		expect(screen.getByText('No media user linked to your account')).toBeTruthy();
-		expect(screen.queryByText(/Plex/i)).toBeNull();
+		expect(screen.getByText(/link your media server profile to @maya/i)).toBeTruthy();
+		expect(screen.queryByText(/Plex|Jellyfin|Silo/i)).toBeNull();
+		expect(screen.queryByText(/\bin Users\b/)).toBeNull();
+		unmount();
+
+		render(UnlinkedUserEmptyState, { props: { context: 'live streams' } });
+		expect(
+			screen.getByText(/Ask your server administrator to link your media server profile so your live streams/i)
+		).toBeTruthy();
 	});
 });

@@ -1105,4 +1105,27 @@ describe('ManageAccountSheet', () => {
 			})
 		);
 	});
+
+	it('uses SegmentedControl dot indicators instead of literal bullet characters on dirty tabs', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bob,
+				accounts: [admin, bob, carol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		const profileTab = within(tabs).getByRole('tab', { name: 'Profile' });
+		expect(profileTab.textContent).not.toContain('•');
+
+		const displayNameInput = screen.getByLabelText('Display Name');
+		await fireEvent.input(displayNameInput, { target: { value: 'Bob Updated' } });
+
+		const dirtyProfileTab = within(tabs).getByRole('tab', { name: 'Profile (unsaved changes)' });
+		expect(dirtyProfileTab.textContent).not.toContain('•');
+		expect(dirtyProfileTab.querySelector('[aria-hidden="true"]')).not.toBeNull();
+	});
 });

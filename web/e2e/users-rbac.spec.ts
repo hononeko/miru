@@ -192,7 +192,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		expect(unlinkedServersBody.servers).toHaveLength(0);
 
 		await expect(page.getByText('No media user linked to your account')).toBeVisible();
-		await expect(page.getByText(/administrator must link your media user/i)).toBeVisible();
+		await expect(page.getByText(/administrator to link your media server profile/i)).toBeVisible();
 
 		await page.goto(`${miru.baseUrl}/users`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);

@@ -260,6 +260,21 @@
 			)}
 		/>
 	</span>
+{:else if isCompactPoster}
+	<span
+		data-compact-poster-fallback=""
+		aria-label={alt || undefined}
+		class={cn(
+			'relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border-strong bg-elevated',
+			className
+		)}
+	>
+		{#if aspect === 'square'}
+			<Music class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+		{:else}
+			<Film class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+		{/if}
+	</span>
 {:else}
 	<span
 		aria-label={alt || undefined}

@@ -397,4 +397,48 @@ describe('BarChart', () => {
 		expect(status.textContent).toContain('Loading stats…');
 		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
 	});
+
+	it('uses full-column focus rings, accessible popover labels, fine-pointer hover readouts, and pine-to-tabby single-series bars', async () => {
+		const points: BarPoint[] = [
+			{ id: 'm1', label: 'Jan', value: 0, tooltip: 'Jan: 0 plays', ariaLabel: 'Jan: 0 plays' },
+			{ id: 'm2', label: 'Feb', value: 1, tooltip: 'Feb: 1 play', ariaLabel: 'Feb: 1 play' },
+			{ id: 'm3', label: 'Mar', value: 100, tooltip: 'Mar: 100 plays', ariaLabel: 'Mar: 100 plays' }
+		];
+
+		const { container } = render(BarChart, { props: { points } });
+
+		const zeroBar = screen.getByRole('button', { name: 'Jan: 0 plays' });
+		const tinyBar = screen.getByRole('button', { name: 'Feb: 1 play' });
+		const peakBar = screen.getByRole('button', { name: 'Mar: 100 plays' });
+
+		// Full-column keyboard focus outline (including zero-value bars)
+		expect(zeroBar.className).toContain('focus-visible:outline-2');
+		expect(zeroBar.className).toContain('focus-visible:outline-focus-ring');
+
+		// Pine-to-tabby single-series colors + honest non-inflated heights
+		const bars = container.querySelectorAll<HTMLElement>('.rounded-t-sm:not([data-testid])');
+		expect(bars[0].style.height).toBe('0%');
+		expect(bars[1].style.height).toBe('2%');
+		expect(bars[1].className).toContain('bg-cyan');
+		expect(bars[1].className).not.toContain('bg-chart-2');
+		expect(bars[2].className).toContain('bg-chart-1');
+
+		// Fine-pointer hover preview appears on mouse hover, hides on leave and touch
+		await fireEvent.pointerEnter(tinyBar, { pointerType: 'touch' });
+		expect(screen.queryByTestId('bar-chart-hover-readout')).toBeNull();
+
+		await fireEvent.pointerEnter(tinyBar, { pointerType: 'mouse' });
+		expect(screen.getByTestId('bar-chart-hover-readout').textContent?.trim()).toBe('Feb: 1 play');
+
+		await fireEvent.pointerLeave(tinyBar);
+		expect(screen.queryByTestId('bar-chart-hover-readout')).toBeNull();
+
+		// Clicking hides hover readout and opens a labeled popover
+		await fireEvent.pointerEnter(peakBar, { pointerType: 'mouse' });
+		expect(screen.getByTestId('bar-chart-hover-readout')).toBeTruthy();
+		await fireEvent.click(peakBar);
+		expect(screen.queryByTestId('bar-chart-hover-readout')).toBeNull();
+		const popover = document.querySelector('[aria-label="Mar details"]');
+		expect(popover).not.toBeNull();
+	});
 });

@@ -37,10 +37,19 @@ export interface PollTautulliImportJobOptions {
 	onProgress?: (job: TautulliImportJobResponse) => void;
 	signal?: AbortSignal;
 	intervalMs?: number;
+	maxTransientRetries?: number;
 }
 
 const GZIP_MAGIC_BYTE_1 = 0x1f;
 const GZIP_MAGIC_BYTE_2 = 0x8b;
+const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
+const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
+
+function isTransientPollError(err: unknown): boolean {
+	if (err instanceof Error && err.name === 'AbortError') return false;
+	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
+	return true;
+}
 
 function createAbortError(): Error {
 	if (typeof DOMException !== 'undefined') {
@@ -214,6 +223,7 @@ export async function uploadTautulliInChunks({
 			}
 		);
 		const finalized = await parseJsonOrThrow<FinalizeTautulliUploadResponse>(finalizeRes);
+		throwIfAborted(signal);
 		return {
 			...finalized,
 			contentEncoding,
@@ -290,10 +300,16 @@ async function uploadCompressedStream(options: {
 		});
 	};
 
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal?.addEventListener('abort', onAbort, { once: true });
+
 	try {
 		while (true) {
 			throwIfAborted(signal);
 			const { done, value } = await reader.read();
+			throwIfAborted(signal);
 			if (done) break;
 			if (value && value.byteLength > 0) {
 				pending.push(value);
@@ -311,6 +327,7 @@ async function uploadCompressedStream(options: {
 		await reader.cancel().catch(() => {});
 		throw err;
 	} finally {
+		signal?.removeEventListener('abort', onAbort);
 		reader.releaseLock();
 	}
 }
@@ -389,16 +406,29 @@ export async function pollTautulliImportJob({
 	jobId,
 	onProgress,
 	signal,
-	intervalMs = 1000
+	intervalMs = 1000,
+	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollTautulliImportJobOptions): Promise<TautulliImportJobResponse> {
+	let consecutiveTransientErrors = 0;
 	while (true) {
 		throwIfAborted(signal);
-		const res = await fetch(`/api/v1/admin/imports/tautulli/jobs/${encodeURIComponent(jobId)}`, {
-			method: 'GET',
-			credentials: 'include',
-			signal
-		});
-		const job = await parseJsonOrThrow<TautulliImportJobResponse>(res);
+		let job: TautulliImportJobResponse;
+		try {
+			const res = await fetch(`/api/v1/admin/imports/tautulli/jobs/${encodeURIComponent(jobId)}`, {
+				method: 'GET',
+				credentials: 'include',
+				signal
+			});
+			job = await parseJsonOrThrow<TautulliImportJobResponse>(res);
+			consecutiveTransientErrors = 0;
+		} catch (err) {
+			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
+				consecutiveTransientErrors += 1;
+				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
+				continue;
+			}
+			throw err;
+		}
 		onProgress?.(job);
 		if (job.status === 'COMPLETED') {
 			return job;

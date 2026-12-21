@@ -34,13 +34,13 @@ object TautulliCli {
             err.println(USAGE)
             return 1
         }
-        val subcommand = args.first()
+        val subcommand = args.first().trim().lowercase()
         if (subcommand in setOf("--help", "-h", "help")) {
             out.println(USAGE)
             return 0
         }
         if (subcommand != "tautulli") {
-            err.println("Unsupported import source '$subcommand'. Expected 'tautulli'.")
+            err.println("Unsupported import source '${args.first()}'. Expected 'tautulli'.")
             err.println(USAGE)
             return 1
         }

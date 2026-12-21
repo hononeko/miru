@@ -383,8 +383,8 @@ object JellyfinMapper {
         val watchedDurationSec =
             when {
                 lastPlayedMs == null -> null
-                durationMs > 0L -> (durationMs / MILLIS_PER_SECOND).toInt()
-                else -> 0
+                durationMs > 0L -> (durationMs / MILLIS_PER_SECOND).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                else -> null
             }
 
         return MediaServerHistoryEntry(

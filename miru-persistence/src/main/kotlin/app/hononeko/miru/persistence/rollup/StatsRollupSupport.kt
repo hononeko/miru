@@ -484,7 +484,7 @@ internal class MediaRollupDelta(
     var mediaEntityId: Long? = null,
 ) {
     fun isZero(): Boolean =
-        playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && watchRatioBp == 0L
+        playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && watchRatioBp == 0L && mediaEntityId == null
 }
 
 internal class StatsRollupDeltaBatch {
@@ -688,7 +688,7 @@ internal class StatsRollupDeltaBatch {
         monthlyDelta.watchDurationSec += duration
         monthlyDelta.completedPlays += completedDelta
         monthlyDelta.watchRatioBp += watchRatioBpDelta
-        if (mediaEntityId != null) monthlyDelta.mediaEntityId = mediaEntityId
+        if (factor > 0L && mediaEntityId != null) monthlyDelta.mediaEntityId = mediaEntityId
 
         val serverMonthlyDelta =
             serverMonthlyMedia.getOrPut(ServerMonthlyMediaKey(utcMonth, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
@@ -696,14 +696,14 @@ internal class StatsRollupDeltaBatch {
         serverMonthlyDelta.watchDurationSec += duration
         serverMonthlyDelta.completedPlays += completedDelta
         serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
-        if (mediaEntityId != null) serverMonthlyDelta.mediaEntityId = mediaEntityId
+        if (factor > 0L && mediaEntityId != null) serverMonthlyDelta.mediaEntityId = mediaEntityId
 
         val yearlyDelta = yearlyMedia.getOrPut(YearlyMediaKey(utcYear, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
         yearlyDelta.playCount += factor
         yearlyDelta.watchDurationSec += duration
         yearlyDelta.completedPlays += completedDelta
         yearlyDelta.watchRatioBp += watchRatioBpDelta
-        if (mediaEntityId != null) yearlyDelta.mediaEntityId = mediaEntityId
+        if (factor > 0L && mediaEntityId != null) yearlyDelta.mediaEntityId = mediaEntityId
     }
 
     @Suppress("LongParameterList")
@@ -1508,18 +1508,18 @@ private fun applyRollupMergeDuringRebuild(
     }
     batch.applyToDatabase()
 
+    val newProcessed = (currentState[StatsRollupStateTable.rebuildProcessedRows] + deltaRows).coerceAtLeast(0L)
     val currentMax = currentState[StatsRollupStateTable.rebuildMaxStoppedAtMs]
     val newMax =
         when {
+            newProcessed == 0L -> null
             afterCovered && (currentMax == null || after.stoppedAtMs >= currentMax) -> after.stoppedAtMs
-            prevCovered && previous.stoppedAtMs == currentMax && (!afterCovered || after.stoppedAtMs < previous.stoppedAtMs) -> {
-                val maxExpr = PlaybackHistoryTable.stoppedAtMs.max()
-                PlaybackHistoryTable.select(maxExpr).singleOrNull()?.get(maxExpr)
-            }
+            prevCovered && previous.stoppedAtMs == currentMax && (!afterCovered || after.stoppedAtMs < previous.stoppedAtMs) ->
+                queryMaxStoppedAtMsCoveredByCursor(cursorStoppedAtMs, cursorId)
             else -> currentMax
         }
     StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
-        it[rebuildProcessedRows] = (currentState[StatsRollupStateTable.rebuildProcessedRows] + deltaRows).coerceAtLeast(0L)
+        it[rebuildProcessedRows] = newProcessed
         it[rebuildMaxStoppedAtMs] = newMax
         it[rebuildSumWatchedSec] = (currentState[StatsRollupStateTable.rebuildSumWatchedSec] + deltaWatched).coerceAtLeast(0L)
         it[rebuildSumCompletionBp] = (currentState[StatsRollupStateTable.rebuildSumCompletionBp] + deltaBp).coerceAtLeast(0L)

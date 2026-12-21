@@ -252,9 +252,7 @@ object SemanticDeduplicator {
             return true
         }
         val pad = proportionalBoundaryTolerance(effectiveToleranceMs, minOf(intSpan, ptSpan))
-        val lo = (intStart - pad).coerceAtLeast(0L)
-        val hi = intStop + pad
-        return ptStop in lo..hi
+        return abs(ptStart - intStart) <= pad || abs(ptStop - intStop) <= pad
     }
 }
 

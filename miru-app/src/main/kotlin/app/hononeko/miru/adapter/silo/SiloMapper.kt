@@ -660,12 +660,19 @@ object SiloMapper {
                 measuredPlayedSec = measuredPlayedSec,
             )
 
+        val hasUnmeasuredSpan =
+            !dto.measured &&
+                rawStartedAtMs != null &&
+                rawEndedAtMs != null &&
+                rawEndedAtMs > rawStartedAtMs
         val watchedDurationSec =
             when {
                 missingTimestamp -> null
                 measuredPlayedSec != null -> measuredPlayedSec
-                startedAtMs != null && stoppedAtMs != null ->
-                    ((stoppedAtMs - startedAtMs) / MILLIS_PER_SECOND).toInt().coerceAtLeast(0)
+                hasUnmeasuredSpan && startedAtMs != null && stoppedAtMs != null ->
+                    (((stoppedAtMs - startedAtMs) / MILLIS_PER_SECOND) - pausedSec.toLong())
+                        .coerceIn(0L, Int.MAX_VALUE.toLong())
+                        .toInt()
                 else -> null
             }
 
@@ -694,7 +701,7 @@ object SiloMapper {
             pausedDurationSec = pausedSec,
             reportedWatched = dto.completed,
             missingTimestamp = missingTimestamp,
-            hasMeasuredDuration = !missingTimestamp && watchedDurationSec != null,
+            hasMeasuredDuration = !missingTimestamp && dto.measured && measuredPlayedSec != null,
         )
     }
 

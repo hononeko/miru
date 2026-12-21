@@ -419,16 +419,37 @@ class TautulliImportJobManager(
 
             entry.deleted = true
             val runningJob = entry.activeJobId?.let { jobs[it] }
-            runningJob?.coroutineJob?.let { job ->
-                job.cancel()
-                withTimeoutOrNull(DELETE_JOIN_TIMEOUT) {
-                    job.join()
+            val coroutineJob = runningJob?.coroutineJob
+            var stillActive = false
+            if (coroutineJob != null) {
+                if (coroutineJob.isActive) {
+                    coroutineJob.cancel()
+                    withTimeoutOrNull(DELETE_JOIN_TIMEOUT) {
+                        coroutineJob.join()
+                    }
                 }
+                stillActive = !coroutineJob.isCompleted
             }
-            runningJob?.lease?.release()
 
-            entry.mutex.withLock {
-                removeAndDeleteEntry(entry)
+            if (stillActive && coroutineJob != null) {
+                val gzFile = entry.gzFile
+                val dbFile = entry.dbFile
+                entry.mutex.withLock {
+                    entry.deleted = true
+                    entry.activeJobId = null
+                    entry.gzFile = null
+                    entry.dbFile = null
+                    uploads.remove(entry.uploadId, entry)
+                }
+                coroutineJob.invokeOnCompletion {
+                    deleteFileQuietly(gzFile)
+                    deleteFileQuietly(dbFile)
+                }
+            } else {
+                runningJob?.lease?.release()
+                entry.mutex.withLock {
+                    removeAndDeleteEntry(entry)
+                }
             }
         }
 

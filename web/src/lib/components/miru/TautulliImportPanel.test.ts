@@ -1,0 +1,258 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { AdminServerStatusDto } from '$api/types';
+import TautulliImportPanel from './TautulliImportPanel.svelte';
+
+function makePlexServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {
+	return {
+		id: 'srv-plex-1',
+		slug: 'plex-home',
+		name: 'Home Plex',
+		serverType: 'plex',
+		configured: true,
+		reachable: true,
+		baseUrl: 'http://plex.local:32400',
+		credentialSource: 'STORED_ENCRYPTED',
+		machineId: 'mach-plex-1',
+		websocketEnabled: true,
+		websocketState: 'CONNECTED',
+		capabilities: {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: true,
+			supportsMediaChildren: true,
+			historyExportMode: 'PER_PLAY_LOG',
+			supportedMediaTypes: ['movie', 'episode']
+		},
+		envManaged: false,
+		canDisconnect: true,
+		canRemove: false,
+		...overrides
+	};
+}
+
+describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it('disables file input during active import and preserves server-side import on unmount (B-18)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const deletedUploadIds: string[] = [];
+		let pollStarted!: () => void;
+		const pollStartedPromise = new Promise<void>((resolve) => {
+			pollStarted = resolve;
+		});
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
+			if (url.endsWith('/uploads') && method === 'POST') {
+				return new Response(
+					JSON.stringify({
+						uploadId: 'up-active',
+						maxChunkBytes: 8 * 1024 * 1024,
+						maxUncompressedBytes: 1024 * 1024 * 1024,
+						expiresAtMs: Date.now() + 60_000
+					}),
+					{ status: 201 }
+				);
+			}
+			if (url.includes('/chunks/') && method === 'PUT') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-active', chunkIndex: 0, receivedBytes: 16 }),
+					{ status: 200 }
+				);
+			}
+			if (url.endsWith('/finalize') && method === 'POST') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-active', ready: true, uncompressedBytes: 16 }),
+					{ status: 200 }
+				);
+			}
+			if (url.endsWith('/run') && method === 'POST') {
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-active',
+						uploadId: 'up-active',
+						dryRun: false,
+						status: 'RUNNING',
+						progress: {
+							phase: 'IMPORTING_HISTORY',
+							rowsRead: 10,
+							historyImported: 5,
+							historySkippedDuplicate: 0,
+							malformedRows: 0
+						},
+						startedAtMs: 1_000
+					}),
+					{ status: 202 }
+				);
+			}
+			if (url.includes('/jobs/job-active') && method === 'GET') {
+				pollStarted();
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener(
+						'abort',
+						() => reject(new DOMException('Aborted', 'AbortError')),
+						{ once: true }
+					);
+				});
+			}
+			if (url.includes('/uploads/up-active') && method === 'DELETE') {
+				deletedUploadIds.push('up-active');
+				return new Response(null, { status: 204 });
+			}
+			throw new Error(`Unexpected fetch ${method} ${url}`);
+		}) as never);
+
+		const { container, unmount } = render(TautulliImportPanel, {
+			props: { servers: [makePlexServer()] }
+		});
+
+		const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+		const dbFile = new File([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], 'tautulli.db.gz');
+		Object.defineProperty(fileInput, 'files', { value: [dbFile], configurable: true });
+		await fireEvent.change(fileInput);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Run Import' }));
+		await pollStartedPromise;
+
+		// File input must be disabled while import is actively running
+		expect(fileInput.disabled).toBe(true);
+
+		// Unmounting (e.g., switching admin sub-tab) must abort polling WITHOUT deleting the active server upload/job
+		unmount();
+		expect(deletedUploadIds).toEqual([]);
+	});
+
+	it('clears previous dry-run report when selecting a different valid database file (B-27)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
+			if (url.endsWith('/uploads') && method === 'POST') {
+				return new Response(
+					JSON.stringify({
+						uploadId: 'up-dry',
+						maxChunkBytes: 8 * 1024 * 1024,
+						maxUncompressedBytes: 1024 * 1024 * 1024,
+						expiresAtMs: Date.now() + 60_000
+					}),
+					{ status: 201 }
+				);
+			}
+			if (url.includes('/chunks/') && method === 'PUT') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-dry', chunkIndex: 0, receivedBytes: 4 }),
+					{ status: 200 }
+				);
+			}
+			if (url.endsWith('/finalize') && method === 'POST') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-dry', ready: true, uncompressedBytes: 16 }),
+					{ status: 200 }
+				);
+			}
+			if (url.endsWith('/run') && method === 'POST') {
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-dry',
+						uploadId: 'up-dry',
+						dryRun: true,
+						status: 'COMPLETED',
+						progress: {
+							phase: 'DONE',
+							rowsRead: 12,
+							historyImported: 9,
+							historySkippedDuplicate: 3,
+							malformedRows: 0
+						},
+						report: {
+							dryRun: true,
+							serverId: 'srv-plex-1',
+							usersDiscovered: 2,
+							usersUpserted: 0,
+							historyRowsRead: 12,
+							historyImported: 9,
+							historySkippedDuplicate: 3,
+							malformedRows: 0,
+							warnings: []
+						},
+						startedAtMs: 1_000,
+						finishedAtMs: 1_500
+					}),
+					{ status: 202 }
+				);
+			}
+			if (url.includes('/jobs/job-dry') && method === 'GET') {
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-dry',
+						uploadId: 'up-dry',
+						dryRun: true,
+						status: 'COMPLETED',
+						progress: {
+							phase: 'DONE',
+							rowsRead: 12,
+							historyImported: 9,
+							historySkippedDuplicate: 3,
+							malformedRows: 0
+						},
+						report: {
+							dryRun: true,
+							serverId: 'srv-plex-1',
+							usersDiscovered: 2,
+							usersUpserted: 0,
+							historyRowsRead: 12,
+							historyImported: 9,
+							historySkippedDuplicate: 3,
+							malformedRows: 0,
+							warnings: []
+						},
+						startedAtMs: 1_000,
+						finishedAtMs: 1_500
+					}),
+					{ status: 200 }
+				);
+			}
+			if (method === 'DELETE') {
+				return new Response(null, { status: 204 });
+			}
+			throw new Error(`Unexpected fetch ${method} ${url}`);
+		}) as never);
+
+		const { container } = render(TautulliImportPanel, {
+			props: { servers: [makePlexServer()] }
+		});
+		const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+		const fileA = new File([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], 'file-a.db.gz');
+		Object.defineProperty(fileInput, 'files', { value: [fileA], configurable: true });
+		await fireEvent.change(fileInput);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
+		await waitFor(() => {
+			expect(screen.getByText('Dry-run preview')).toBeTruthy();
+		});
+
+		// Picking a different valid file must immediately clear the stale report
+		const fileB = new File([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], 'file-b.db.gz');
+		Object.defineProperty(fileInput, 'files', { value: [fileB], configurable: true });
+		await fireEvent.change(fileInput);
+
+		expect(screen.queryByText('Dry-run preview')).toBeNull();
+	});
+});

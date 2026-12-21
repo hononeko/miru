@@ -16,8 +16,10 @@ import app.hononeko.miru.importer.core.ImportPlayNormalizer
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.time.Instant
 
@@ -137,38 +139,52 @@ class TracearrImporterService(
             val warnings = mutableListOf<String>()
             val serverReports = mutableListOf<TracearrServerImportReport>()
 
-            for ((index, plan) in resolvedPlans.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                tracker.serversCompleted = index
-                tracker.currentServerName = plan.tracearrServer.name
-                tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+            var notifiedImport = false
+            try {
+                for ((index, plan) in resolvedPlans.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    tracker.serversCompleted = index
+                    tracker.currentServerName = plan.tracearrServer.name
+                    tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
 
-                val report =
-                    importServerHistory(
-                        dataSource = dataSource,
-                        plan = plan,
-                        tracearrVersion = snapshot.tracearrVersion,
-                        accountLookup = accountLookup,
-                        dryRun = options.dryRun,
-                        sinceMs = options.sinceMs,
-                        upgradeSparsePlays = options.upgradeSparsePlays,
-                        deduplicateExistingPlays = options.deduplicateExistingPlays,
-                        watchedThresholdPercent = thresholdPercent,
-                        batchSize = batchSize,
-                        nowMs = nowMs,
-                        warnings = warnings,
-                        tracker = tracker,
-                    ).bind()
-                serverReports += report
-                tracker.serversCompleted = index + 1
-                tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+                    val report =
+                        importServerHistory(
+                            dataSource = dataSource,
+                            plan = plan,
+                            tracearrVersion = snapshot.tracearrVersion,
+                            accountLookup = accountLookup,
+                            dryRun = options.dryRun,
+                            sinceMs = options.sinceMs,
+                            upgradeSparsePlays = options.upgradeSparsePlays,
+                            deduplicateExistingPlays = options.deduplicateExistingPlays,
+                            watchedThresholdPercent = thresholdPercent,
+                            batchSize = batchSize,
+                            nowMs = nowMs,
+                            warnings = warnings,
+                            tracker = tracker,
+                        ).bind()
+                    serverReports += report
+                    tracker.serversCompleted = index + 1
+                    tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+                }
+
+                val totalImported = serverReports.sumOf { it.historyImported }
+                val totalUpgraded = serverReports.sumOf { it.historyUpgraded }
+                if (!options.dryRun && (totalImported > 0 || totalUpgraded > 0)) {
+                    importPort.notifyHistoryImported()
+                    notifiedImport = true
+                }
+            } finally {
+                val hasCommittedWrites = tracker.historyImported > 0 || tracker.historyUpgraded > 0
+                if (!notifiedImport && !options.dryRun && hasCommittedWrites) {
+                    withContext(NonCancellable) {
+                        importPort.notifyHistoryImported()
+                    }
+                }
             }
 
             val totalImported = serverReports.sumOf { it.historyImported }
             val totalUpgraded = serverReports.sumOf { it.historyUpgraded }
-            if (!options.dryRun && (totalImported > 0 || totalUpgraded > 0)) {
-                importPort.notifyHistoryImported()
-            }
 
             val report =
                 TracearrImportReport(

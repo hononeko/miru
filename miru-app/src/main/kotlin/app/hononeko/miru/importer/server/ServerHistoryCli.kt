@@ -181,7 +181,12 @@ object ServerHistoryCli {
     ): Either<MiruError, OpenedCliAdapter> =
         either {
             val sharedHttpEngine = SharedMediaServerHttpEngine()
-            val providers: Map<String, MediaServerProvider> = createBuiltInMediaServerProviders(sharedHttpEngine)
+            val plexTvBaseUrl =
+                env["PLEX_TV_BASE_URL"]?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: hocon?.stringOrNull("miru.plex.plexTvBaseUrl")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: hocon?.stringOrNull("miru.mediaServers.plexTvBaseUrl")?.trim()?.takeIf { it.isNotEmpty() }
+            val providers: Map<String, MediaServerProvider> =
+                createBuiltInMediaServerProviders(sharedHttpEngine = sharedHttpEngine, plexTvBaseUrl = plexTvBaseUrl)
 
             val provider =
                 providers[record.serverType.trim().lowercase(Locale.ROOT)]
@@ -201,18 +206,24 @@ object ServerHistoryCli {
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val connection: OpenedServerConnection =
-                provider.openConnection(
-                    config =
-                        ServerInstanceConnectionConfig(
-                            baseUrl = record.baseUrl,
-                            secret = secret,
-                            pollIntervalSeconds = record.pollIntervalSeconds ?: DEFAULT_CLI_POLL_INTERVAL_SECONDS,
-                            websocketEnabled = false,
-                            clientIdentifier = record.clientIdentifier,
-                            requestTimeoutSeconds = DEFAULT_CLI_REQUEST_TIMEOUT_SECONDS,
-                        ),
-                    pipelineScope = scope,
-                )
+                try {
+                    provider.openConnection(
+                        config =
+                            ServerInstanceConnectionConfig(
+                                baseUrl = record.baseUrl,
+                                secret = secret,
+                                pollIntervalSeconds = record.pollIntervalSeconds ?: DEFAULT_CLI_POLL_INTERVAL_SECONDS,
+                                websocketEnabled = false,
+                                clientIdentifier = record.clientIdentifier,
+                                requestTimeoutSeconds = DEFAULT_CLI_REQUEST_TIMEOUT_SECONDS,
+                            ),
+                        pipelineScope = scope,
+                    )
+                } catch (ex: Throwable) {
+                    scope.cancel()
+                    Either.catch { sharedHttpEngine.close() }
+                    throw ex
+                }
             OpenedCliAdapter(
                 resolver = ServerAdapterResolver.single(connection.adapter, serverId = record.id, provider = provider),
                 onClose = {
@@ -251,6 +262,7 @@ object ServerHistoryCli {
             val encryptionKey =
                 env["MIRU_ENCRYPTION_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: loadedFull?.security?.encryptionKey
+                    ?: hocon?.stringOrNull("miru.security.encryptionKey")?.trim()?.takeIf { it.isNotEmpty() }
             CredentialCrypto
                 .decrypt(
                     encrypted = encrypted,
@@ -305,12 +317,20 @@ object ServerHistoryCli {
                         return null
                     }
                     val value = args[++index].trim()
-                    if (value.isNotEmpty()) userIds += value
+                    if (value.isEmpty()) {
+                        err.println("Invalid --user: value must not be blank.")
+                        return null
+                    }
+                    userIds += value
                 }
 
                 arg.startsWith("--user=") -> {
                     val value = arg.substringAfter("=").trim()
-                    if (value.isNotEmpty()) userIds += value
+                    if (value.isEmpty()) {
+                        err.println("Invalid --user: value must not be blank.")
+                        return null
+                    }
+                    userIds += value
                 }
 
                 arg == "--min-duration" -> {
@@ -367,8 +387,8 @@ object ServerHistoryCli {
     ): Long? {
         val trimmed = raw.trim()
         val parsed = Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
-        if (parsed == null) {
-            err.println("Invalid --since timestamp '$trimmed': expected ISO-8601 UTC timestamp (e.g. 2025-01-01T00:00:00Z).")
+        if (parsed == null || parsed <= 0L) {
+            err.println("Invalid --since timestamp '$trimmed': expected ISO-8601 UTC timestamp after 1970-01-01T00:00:00Z.")
             return null
         }
         return parsed

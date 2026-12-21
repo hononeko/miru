@@ -20,6 +20,7 @@ import app.hononeko.miru.persistence.rollup.applyRollupBatchMerge
 import app.hononeko.miru.persistence.rollup.applyRollupDeleteForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupMerge
+import app.hononeko.miru.persistence.rollup.loadStatsRollupStateForWrite
 import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsChunked
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
@@ -141,13 +142,17 @@ class ExposedPlaybackWriteRepository(
             return Either.Right(0)
         }
         return database.exposedQuery("playback_history_insert_batch_if_absent") {
+            loadStatsRollupStateForWrite()
             val seenIds = HashSet<String>(records.size)
             val seenImportKeys = HashSet<String>(records.size)
+            val seenLiveKeys = HashSet<LiveSessionCompositeKey>()
             val deduped = ArrayList<PlaybackHistoryRecord>(records.size)
             for (record in records) {
                 val key = record.externalImportKey
                 if (!seenIds.add(record.id)) continue
                 if (key != null && !seenImportKeys.add(key)) continue
+                val liveKey = record.liveSessionCompositeKey()
+                if (liveKey != null && !seenLiveKeys.add(liveKey)) continue
                 deduped += record
             }
 
@@ -183,11 +188,25 @@ class ExposedPlaybackWriteRepository(
                     .forEach { row -> existingIds.add(row[PlaybackHistoryTable.id]) }
             }
 
-            val toInsert =
+            val candidatesAfterIdFilter =
                 if (existingIds.isEmpty()) {
                     candidatesAfterKeyFilter
                 } else {
                     candidatesAfterKeyFilter.filter { it.id !in existingIds }
+                }
+            if (candidatesAfterIdFilter.isEmpty()) {
+                return@exposedQuery 0 to PendingDimensionCacheUpdates()
+            }
+
+            val existingLiveKeys = findExistingLiveSessionKeys(candidatesAfterIdFilter)
+            val toInsert =
+                if (existingLiveKeys.isEmpty()) {
+                    candidatesAfterIdFilter
+                } else {
+                    candidatesAfterIdFilter.filter { record ->
+                        val liveKey = record.liveSessionCompositeKey()
+                        liveKey == null || liveKey !in existingLiveKeys
+                    }
                 }
             if (toInsert.isEmpty()) {
                 return@exposedQuery 0 to PendingDimensionCacheUpdates()
@@ -209,8 +228,10 @@ class ExposedPlaybackWriteRepository(
                     )
                 }
             }
+            val persistedIds = findExistingHistoryIds(resolvedBatch.records.map { it.record.id })
+            val actuallyInserted = resolvedBatch.records.filter { it.record.id in persistedIds }
             applyRollupInsertForRecords(
-                resolvedBatch.records.map { item ->
+                actuallyInserted.map { item ->
                     RollupHistoryEntry(
                         record = item.record,
                         deviceDimId = item.deviceDimId,
@@ -219,7 +240,7 @@ class ExposedPlaybackWriteRepository(
                     )
                 },
             )
-            toInsert.size to resolvedBatch.pendingUpdates
+            actuallyInserted.size to resolvedBatch.pendingUpdates
         }.map { (insertedCount, pending) ->
             commitDimensionUpdates(pending)
             insertedCount
@@ -456,18 +477,24 @@ class ExposedPlaybackWriteRepository(
         upgrades: List<PlaybackHistoryUpgrade>,
     ): Either<MiruError.PersistenceError, Int> {
         if (upgrades.isEmpty()) return Either.Right(0)
-        val deduped = dedupeSparseUpgrades(upgrades)
-        if (deduped.isEmpty()) return Either.Right(0)
+        val dedupedByTarget = dedupeSparseUpgradeTargets(upgrades)
+        if (dedupedByTarget.isEmpty()) return Either.Right(0)
 
         return database
             .exposedQuery("playback_history_upgrade_sparse_batch") {
-                val existingById = loadExistingHistoryRowsByIds(deduped.map { it.targetId })
+                loadStatsRollupStateForWrite()
+                val existingById = loadExistingHistoryRowsByIds(dedupedByTarget.map { it.targetId })
                 if (existingById.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
 
+                val seenIncomingKeys = HashSet<String>(dedupedByTarget.size)
                 val eligible =
-                    deduped.mapNotNull { spec ->
+                    dedupedByTarget.mapNotNull { spec ->
                         val existing = existingById[spec.targetId] ?: return@mapNotNull null
                         val incoming = spec.upgradedRecord
+                        val rawIncomingKey = incoming.externalImportKey
+                        if (rawIncomingKey != null && rawIncomingKey.isBlank()) {
+                            return@mapNotNull null
+                        }
                         val ok =
                             PlayRichness.canUpgrade(
                                 existingServerId = existing.record.serverId,
@@ -475,9 +502,13 @@ class ExposedPlaybackWriteRepository(
                                 existingExternalImportKey = existing.record.externalImportKey,
                                 incomingServerId = incoming.serverId,
                                 incomingUserId = incoming.userId,
-                                incomingExternalImportKey = incoming.externalImportKey,
+                                incomingExternalImportKey = rawIncomingKey,
                             )
-                        if (ok) existing to incoming else null
+                        if (!ok) return@mapNotNull null
+                        if (rawIncomingKey != null && !seenIncomingKeys.add(rawIncomingKey)) {
+                            return@mapNotNull null
+                        }
+                        existing to incoming
                     }
                 if (eligible.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
 
@@ -512,6 +543,7 @@ class ExposedPlaybackWriteRepository(
         if (nonOverlapping.isEmpty()) return Either.Right(0)
 
         return database.exposedQuery("playback_history_delete_duplicates_batch") {
+            loadStatsRollupStateForWrite()
             val keeperIds = nonOverlapping.mapTo(LinkedHashSet()) { it.keeperId }
             val existingKeeperIds = findExistingHistoryIds(keeperIds)
             val verifiedLoserIds =
@@ -524,21 +556,90 @@ class ExposedPlaybackWriteRepository(
             if (loadedLosers.isEmpty()) return@exposedQuery 0
 
             val idsToDelete = loadedLosers.keys.toList()
+            val actuallyDeletedIds = HashSet<String>(idsToDelete.size)
             for (chunk in idsToDelete.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
-                PlaybackHistoryTable.deleteWhere { PlaybackHistoryTable.id inList chunk }
+                val deletedInChunk = PlaybackHistoryTable.deleteWhere { PlaybackHistoryTable.id inList chunk }
+                if (deletedInChunk == chunk.size) {
+                    actuallyDeletedIds.addAll(chunk)
+                } else if (deletedInChunk > 0) {
+                    val surviving = findExistingHistoryIds(chunk)
+                    for (id in chunk) {
+                        if (id !in surviving) {
+                            actuallyDeletedIds += id
+                        }
+                    }
+                }
             }
+            if (actuallyDeletedIds.isEmpty()) return@exposedQuery 0
             applyRollupDeleteForRecords(
-                loadedLosers.values.map { row ->
-                    RollupHistoryEntry(
-                        record = row.record,
-                        deviceDimId = row.deviceDimId,
-                        streamProfileDimId = row.streamProfileDimId,
-                        mediaEntityId = row.mediaEntityId,
-                    )
+                actuallyDeletedIds.mapNotNull { id ->
+                    loadedLosers[id]?.let { row ->
+                        RollupHistoryEntry(
+                            record = row.record,
+                            deviceDimId = row.deviceDimId,
+                            streamProfileDimId = row.streamProfileDimId,
+                            mediaEntityId = row.mediaEntityId,
+                        )
+                    }
                 },
             )
-            loadedLosers.size
+            actuallyDeletedIds.size
         }
+    }
+
+    private data class LiveSessionCompositeKey(
+        val serverId: String,
+        val liveSessionKey: String,
+        val ratingKey: String,
+        val startedAtMs: Long,
+    )
+
+    private fun PlaybackHistoryRecord.liveSessionCompositeKey(): LiveSessionCompositeKey? {
+        val sessionKey = liveSessionKey ?: return null
+        return LiveSessionCompositeKey(
+            serverId = serverId,
+            liveSessionKey = sessionKey,
+            ratingKey = media.ratingKey,
+            startedAtMs = startedAtMs,
+        )
+    }
+
+    private fun findExistingLiveSessionKeys(
+        records: List<PlaybackHistoryRecord>,
+    ): Set<LiveSessionCompositeKey> {
+        val candidateKeys = records.mapNotNull { it.liveSessionCompositeKey() }.toSet()
+        if (candidateKeys.isEmpty()) return emptySet()
+        val existing = HashSet<LiveSessionCompositeKey>()
+        val byServer = candidateKeys.groupBy { it.serverId }
+        for ((serverId, serverKeys) in byServer) {
+            val sessionKeys = serverKeys.map { it.liveSessionKey }.distinct()
+            for (chunk in sessionKeys.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable
+                    .innerJoin(HistoryMediaDimTable)
+                    .select(
+                        PlaybackHistoryTable.serverId,
+                        PlaybackHistoryTable.liveSessionKey,
+                        HistoryMediaDimTable.ratingKey,
+                        PlaybackHistoryTable.startedAtMs,
+                    ).where {
+                        (PlaybackHistoryTable.serverId eq serverId) and
+                            (PlaybackHistoryTable.liveSessionKey inList chunk)
+                    }.forEach { row ->
+                        val sessionKey = row[PlaybackHistoryTable.liveSessionKey] ?: return@forEach
+                        val key =
+                            LiveSessionCompositeKey(
+                                serverId = row[PlaybackHistoryTable.serverId],
+                                liveSessionKey = sessionKey,
+                                ratingKey = row[HistoryMediaDimTable.ratingKey],
+                                startedAtMs = row[PlaybackHistoryTable.startedAtMs],
+                            )
+                        if (key in candidateKeys) {
+                            existing += key
+                        }
+                    }
+            }
+        }
+        return existing
     }
 
     private data class LoadedHistoryRow(
@@ -549,14 +650,11 @@ class ExposedPlaybackWriteRepository(
         val mediaEntityId: Long?,
     )
 
-    private fun dedupeSparseUpgrades(upgrades: List<PlaybackHistoryUpgrade>): List<PlaybackHistoryUpgrade> {
+    private fun dedupeSparseUpgradeTargets(upgrades: List<PlaybackHistoryUpgrade>): List<PlaybackHistoryUpgrade> {
         val seenTargets = HashSet<String>(upgrades.size)
-        val seenIncomingKeys = HashSet<String>(upgrades.size)
         val result = ArrayList<PlaybackHistoryUpgrade>(upgrades.size)
         for (spec in upgrades) {
             if (spec.targetId.isBlank() || !seenTargets.add(spec.targetId)) continue
-            val key = spec.upgradedRecord.externalImportKey
-            if (key != null && !seenIncomingKeys.add(key)) continue
             result += spec
         }
         return result
@@ -610,7 +708,12 @@ class ExposedPlaybackWriteRepository(
         ready: List<Pair<LoadedHistoryRow, PlaybackHistoryRecord>>,
     ): Pair<Int, PendingDimensionCacheUpdates> {
         val deviceKeys = ready.map { (_, incoming) -> HistoryDeviceDimKey.fromPlayer(incoming.player) }
-        val profileKeys = ready.map { (_, incoming) -> HistoryStreamProfileDimKey.fromRecord(incoming) }
+        val profileKeys =
+            ready.map { (existing, incoming) ->
+                HistoryStreamProfileDimKey.fromRecord(
+                    incoming.copy(media = incoming.media.copy(mediaType = existing.record.media.mediaType)),
+                )
+            }
         val (deviceIds, pendingDevices) = dimensionStore.resolveDeviceIds(deviceKeys)
         val (profileIds, pendingProfiles) = dimensionStore.resolveStreamProfileIds(profileKeys)
 
@@ -660,37 +763,43 @@ class ExposedPlaybackWriteRepository(
                     transcodeCauses = incoming.transcodeCauses,
                 )
 
-            PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq existing.record.id }) { stmt ->
-                populateSparseUpgradeUpdate(
-                    stmt = stmt,
-                    record = afterRecord,
-                    deviceDimId = newDeviceDimId,
-                    streamProfileDimId = newProfileDimId,
-                    mediaDimId = newMediaDimId,
-                    updateMediaDim = upgradedMediaPair != null,
-                )
+            val updatedRows =
+                PlaybackHistoryTable.update({
+                    (PlaybackHistoryTable.id eq existing.record.id) and
+                        (PlaybackHistoryTable.externalImportKey eq existing.record.externalImportKey)
+                }) { stmt ->
+                    populateSparseUpgradeUpdate(
+                        stmt = stmt,
+                        record = afterRecord,
+                        deviceDimId = newDeviceDimId,
+                        streamProfileDimId = newProfileDimId,
+                        mediaDimId = newMediaDimId,
+                        updateMediaDim = upgradedMediaPair != null,
+                    )
+                }
+            if (updatedRows > 0) {
+                rollupMerges +=
+                    RollupMergeEntry(
+                        previous =
+                            RollupHistoryEntry(
+                                record = existing.record,
+                                deviceDimId = existing.deviceDimId,
+                                streamProfileDimId = existing.streamProfileDimId,
+                                mediaEntityId = existing.mediaEntityId,
+                            ),
+                        after =
+                            RollupHistoryEntry(
+                                record = afterRecord,
+                                deviceDimId = newDeviceDimId,
+                                streamProfileDimId = newProfileDimId,
+                                mediaEntityId = newMediaEntityId,
+                            ),
+                    )
             }
-            rollupMerges +=
-                RollupMergeEntry(
-                    previous =
-                        RollupHistoryEntry(
-                            record = existing.record,
-                            deviceDimId = existing.deviceDimId,
-                            streamProfileDimId = existing.streamProfileDimId,
-                            mediaEntityId = existing.mediaEntityId,
-                        ),
-                    after =
-                        RollupHistoryEntry(
-                            record = afterRecord,
-                            deviceDimId = newDeviceDimId,
-                            streamProfileDimId = newProfileDimId,
-                            mediaEntityId = newMediaEntityId,
-                        ),
-                )
         }
 
         applyRollupBatchMerge(rollupMerges)
-        return ready.size to PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles)
+        return rollupMerges.size to PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles)
     }
 
     private fun needsMediaDimUpgrade(
@@ -700,11 +809,17 @@ class ExposedPlaybackWriteRepository(
     ): Boolean =
         (existing.durationMs == 0L && incoming.durationMs > 0L) ||
             (existing.librarySectionKey.isNullOrBlank() && !incoming.librarySectionKey.isNullOrBlank()) ||
+            (existing.parentTitle.isNullOrBlank() && !incoming.parentTitle.isNullOrBlank()) ||
+            (existing.grandparentTitle.isNullOrBlank() && !incoming.grandparentTitle.isNullOrBlank()) ||
             (existing.parentIndex == null && incoming.parentIndex != null) ||
             (existing.mediaIndex == null && incoming.mediaIndex != null) ||
             (existing.year == null && incoming.year != null) ||
             (existing.thumbPath.isNullOrBlank() && !incoming.thumbPath.isNullOrBlank()) ||
-            (existing.ratingKey.startsWith("plex-deleted:") && !incoming.ratingKey.startsWith("plex-deleted:")) ||
+            (
+                existing.ratingKey.startsWith("plex-deleted:") &&
+                    incoming.ratingKey.isNotBlank() &&
+                    !incoming.ratingKey.startsWith("plex-deleted:")
+            ) ||
             (
                 existingMediaEntityId == null &&
                     (!incoming.providerGuid.isNullOrBlank() || !incoming.grandparentProviderGuid.isNullOrBlank())
@@ -716,13 +831,17 @@ class ExposedPlaybackWriteRepository(
     ): MediaMetadataRecord =
         existing.copy(
             ratingKey =
-                if (existing.ratingKey.startsWith("plex-deleted:") && incoming.ratingKey.isNotBlank()) {
+                if (
+                    existing.ratingKey.startsWith("plex-deleted:") &&
+                    incoming.ratingKey.isNotBlank() &&
+                    !incoming.ratingKey.startsWith("plex-deleted:")
+                ) {
                     incoming.ratingKey
                 } else {
                     existing.ratingKey
                 },
-            parentTitle = existing.parentTitle ?: incoming.parentTitle,
-            grandparentTitle = existing.grandparentTitle ?: incoming.grandparentTitle,
+            parentTitle = existing.parentTitle?.takeIf { it.isNotBlank() } ?: incoming.parentTitle,
+            grandparentTitle = existing.grandparentTitle?.takeIf { it.isNotBlank() } ?: incoming.grandparentTitle,
             parentIndex = existing.parentIndex ?: incoming.parentIndex,
             mediaIndex = existing.mediaIndex ?: incoming.mediaIndex,
             year = existing.year ?: incoming.year,

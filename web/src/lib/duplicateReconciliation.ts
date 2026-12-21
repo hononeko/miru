@@ -13,6 +13,7 @@ export interface PollReconcilePreviewOptions {
 	onProgress?: (preview: ReconcilePreviewResponse) => void;
 	signal?: AbortSignal;
 	intervalMs?: number;
+	maxTransientRetries?: number;
 }
 
 export interface PollReconcileApplyJobOptions {
@@ -20,6 +21,16 @@ export interface PollReconcileApplyJobOptions {
 	onProgress?: (job: ReconcileApplyJobResponse) => void;
 	signal?: AbortSignal;
 	intervalMs?: number;
+	maxTransientRetries?: number;
+}
+
+const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
+const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
+
+function isTransientPollError(err: unknown): boolean {
+	if (err instanceof Error && err.name === 'AbortError') return false;
+	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
+	return true;
 }
 
 function createAbortError(): Error {
@@ -77,16 +88,29 @@ export async function pollReconcilePreview({
 	previewId,
 	onProgress,
 	signal,
-	intervalMs = 600
+	intervalMs = 600,
+	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollReconcilePreviewOptions): Promise<ReconcilePreviewResponse> {
+	let consecutiveTransientErrors = 0;
 	while (true) {
 		throwIfAborted(signal);
-		const preview = unwrap(
-			await api.GET('/api/v1/admin/imports/reconcile/previews/{previewId}', {
-				params: { path: { previewId } },
-				signal
-			})
-		);
+		let preview: ReconcilePreviewResponse;
+		try {
+			preview = unwrap(
+				await api.GET('/api/v1/admin/imports/reconcile/previews/{previewId}', {
+					params: { path: { previewId } },
+					signal
+				})
+			);
+			consecutiveTransientErrors = 0;
+		} catch (err) {
+			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
+				consecutiveTransientErrors += 1;
+				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
+				continue;
+			}
+			throw err;
+		}
 		onProgress?.(preview);
 		if (preview.status === 'COMPLETED') {
 			return preview;
@@ -145,16 +169,29 @@ export async function pollReconcileApplyJob({
 	jobId,
 	onProgress,
 	signal,
-	intervalMs = 600
+	intervalMs = 600,
+	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollReconcileApplyJobOptions): Promise<ReconcileApplyJobResponse> {
+	let consecutiveTransientErrors = 0;
 	while (true) {
 		throwIfAborted(signal);
-		const job = unwrap(
-			await api.GET('/api/v1/admin/imports/reconcile/jobs/{jobId}', {
-				params: { path: { jobId } },
-				signal
-			})
-		);
+		let job: ReconcileApplyJobResponse;
+		try {
+			job = unwrap(
+				await api.GET('/api/v1/admin/imports/reconcile/jobs/{jobId}', {
+					params: { path: { jobId } },
+					signal
+				})
+			);
+			consecutiveTransientErrors = 0;
+		} catch (err) {
+			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
+				consecutiveTransientErrors += 1;
+				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
+				continue;
+			}
+			throw err;
+		}
 		onProgress?.(job);
 		if (job.status === 'COMPLETED') {
 			return job;

@@ -271,4 +271,139 @@ describe('DuplicateReconciliationPanel', () => {
 			expect(screen.getByRole('button', { name: /scan same-server overlaps/i })).toBeTruthy();
 		});
 	});
+
+	it('preserves multi-loser exclusion KPI counts across pagination and hits 0 when all clusters excluded (B-14)', async () => {
+		const multiPagePreview = makeCompletedPreview({
+			previewId: 'prev-multi',
+			summary: {
+				scannedPlays: 120,
+				duplicateClusterCount: 51,
+				playsToRemoveCount: 53, // cluster-1 has 3 losers, rest have 1 each
+				watchDurationSecToRemove: 108_000,
+				ambiguousClusterCount: 0,
+				linkedMultiServerAccountCount: 1,
+				unlinkedMultiServerUserCount: 0,
+				serverBreakdown: [],
+				ambiguousSamples: []
+			}
+		});
+		const page1: ReconcilePairsPageResponse = {
+			previewId: 'prev-multi',
+			offset: 0,
+			limit: 50,
+			total: 51,
+			items: [
+				{
+					clusterId: 'dup-3losers',
+					keeper: makePlay({ historyId: 'k-1', title: 'Trilogy Cut' }),
+					losers: [
+						makePlay({ historyId: 'l-1', serverId: 'srv-silo', title: 'Trilogy Cut' }),
+						makePlay({ historyId: 'l-2', serverId: 'srv-silo', title: 'Trilogy Cut' }),
+						makePlay({ historyId: 'l-3', serverId: 'srv-silo', title: 'Trilogy Cut' })
+					],
+					watchDurationSecToRemove: 18_000
+				}
+			]
+		};
+		const page2: ReconcilePairsPageResponse = {
+			previewId: 'prev-multi',
+			offset: 50,
+			limit: 50,
+			total: 51,
+			items: [
+				{
+					clusterId: 'dup-page2',
+					keeper: makePlay({ historyId: 'k-2', title: 'Page Two Movie' }),
+					losers: [makePlay({ historyId: 'l-4', serverId: 'srv-silo', title: 'Page Two Movie' })],
+					watchDurationSecToRemove: 3_600
+				}
+			]
+		};
+
+		vi.spyOn(api, 'POST').mockResolvedValueOnce(
+			okResult({ ...multiPagePreview, status: 'RUNNING', summary: null }, 202) as never
+		);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { params?: { query?: { offset?: number } } }) => {
+			if (path.endsWith('/pairs')) {
+				return okResult(opts?.params?.query?.offset === 50 ? page2 : page1);
+			}
+			return okResult(multiPagePreview);
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /scan for duplicates/i }));
+		await waitFor(() => expect(screen.getByText('Trilogy Cut (2010)')).toBeTruthy());
+
+		// Exclude the 3-loser cluster on Page 1 -> 53 - 3 = 50 plays to remove
+		await fireEvent.click(screen.getByRole('checkbox', { name: /remove duplicate plays for trilogy cut/i }));
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: /remove 50 duplicate plays/i })).toBeTruthy();
+		});
+
+		// Navigate to Page 2 -> off-page 3-loser exclusion MUST remain 50 (not jump back to 52!)
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+		await waitFor(() => expect(screen.getByText('Page Two Movie (2010)')).toBeTruthy());
+		expect(screen.getByRole('button', { name: /remove 50 duplicate plays/i })).toBeTruthy();
+	});
+
+	it('clears dead preview when pair pagination returns 404 (expired snapshot) (B-27)', async () => {
+		const completed = makeCompletedPreview({ previewId: 'prev-exp' });
+		let pairsCalls = 0;
+		vi.spyOn(api, 'POST').mockResolvedValueOnce(
+			okResult({ ...completed, status: 'RUNNING', summary: null }, 202) as never
+		);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path.endsWith('/pairs')) {
+				pairsCalls += 1;
+				if (pairsCalls === 1) {
+					return okResult({
+						previewId: 'prev-exp',
+						offset: 0,
+						limit: 50,
+						total: 60,
+						items: [
+							{
+								clusterId: 'dup-1',
+								keeper: makePlay({ historyId: 'k-1', title: 'Expired Movie' }),
+								losers: [makePlay({ historyId: 'l-1', serverId: 'srv-silo', title: 'Expired Movie' })],
+								watchDurationSecToRemove: 3_600
+							}
+						]
+					});
+				}
+				return {
+					data: undefined,
+					error: { title: 'Not Found', status: 404, detail: 'Preview not found' },
+					response: new Response(null, { status: 404 })
+				};
+			}
+			return okResult(completed);
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /scan for duplicates/i }));
+		await waitFor(() => expect(screen.getByText('Expired Movie (2010)')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+		await waitFor(() => expect(screen.getByText(/preview has expired/i)).toBeTruthy());
+		expect(screen.queryByText('Expired Movie (2010)')).toBeNull();
+	});
 });

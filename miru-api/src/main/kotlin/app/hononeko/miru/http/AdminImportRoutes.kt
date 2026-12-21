@@ -10,6 +10,7 @@ import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.reconcile.DEFAULT_RECONCILE_PAIRS_LIMIT
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobPort
 import app.hononeko.miru.importer.reconcile.MAX_RECONCILE_PAIRS_LIMIT
@@ -21,6 +22,7 @@ import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
 import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
 import app.hononeko.miru.importer.tracearr.TracearrImportJobPort
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -46,6 +48,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import java.util.UUID
 
 /** Largest Tautulli database the admin import endpoint accepts. */
 const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
@@ -71,6 +74,7 @@ fun Route.adminImportRoutes(
     tracearrImportJobManager: TracearrImportJobPort? = null,
     serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobPort? = null,
+    importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     tempDir: Path? = null,
@@ -78,92 +82,109 @@ fun Route.adminImportRoutes(
     requireAdmin {
         route("/api/v1/admin/imports") {
             if (tautulliImporterService != null) {
-                post("/tautulli") {
-                val query = call.request.queryParameters
-                val queryDryRun =
-                    parseOptionalBoolean(query, "dryRun").fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryUpgradeSparse =
-                    parseOptionalBoolean(query, "upgradeSparsePlays").fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryDedupExisting =
-                    parseOptionalBoolean(query, "deduplicateExistingPlays").fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+                leaderOnly(
+                    leadershipState = leadershipState,
+                    detail =
+                        "Tautulli imports are temporarily unavailable while this instance is standing by " +
+                            "during a rolling update; please retry shortly.",
+                ) {
+                    post("/tautulli") {
+                        val query = call.request.queryParameters
+                        val queryDryRun =
+                            parseOptionalBoolean(query, "dryRun").fold(
+                                ifLeft = {
+                                    call.respondError(it)
+                                    return@post
+                                },
+                                ifRight = { it },
+                            )
+                        val queryUpgradeSparse =
+                            parseOptionalBoolean(query, "upgradeSparsePlays").fold(
+                                ifLeft = {
+                                    call.respondError(it)
+                                    return@post
+                                },
+                                ifRight = { it },
+                            )
+                        val queryDedupExisting =
+                            parseOptionalBoolean(query, "deduplicateExistingPlays").fold(
+                                ifLeft = {
+                                    call.respondError(it)
+                                    return@post
+                                },
+                                ifRight = { it },
+                            )
+                        val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
 
-                if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
-                    call.respondError(
-                        MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"),
-                    )
-                    return@post
-                }
+                        if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
+                            call.respondError(
+                                MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"),
+                            )
+                            return@post
+                        }
 
-                // Ktor's multipart limit (50 MiB by default) must stay looser than Miru's file limit.
-                val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
-                val declaredLength = call.request.contentLength()
-                if (declaredLength != null && declaredLength > requestLimit) {
-                    call.respondError(tautulliUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
-                    return@post
-                }
+                        // Ktor's multipart limit (50 MiB by default) must stay looser than Miru's file limit.
+                        val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+                        val declaredLength = call.request.contentLength()
+                        if (declaredLength != null && declaredLength > requestLimit) {
+                            call.respondError(tautulliUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
+                            return@post
+                        }
 
-                var tempFile: Path? = null
-                try {
-                    val upload =
-                        readMultipartUpload(
-                            multipart = call.receiveMultipart(formFieldLimit = requestLimit),
-                            maxUploadBytes = maxUploadBytes,
-                        ) {
-                            val created =
-                                if (tempDir != null) {
-                                    Files.createDirectories(tempDir)
-                                    Files.createTempFile(tempDir, "miru-tautulli-", ".db")
-                                } else {
-                                    Files.createTempFile("miru-tautulli-", ".db")
+                        var tempFile: Path? = null
+                        var lease: ImportOperationCoordinator.Lease? = null
+                        try {
+                            val upload =
+                                readMultipartUpload(
+                                    multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                                    maxUploadBytes = maxUploadBytes,
+                                ) {
+                                    val created =
+                                        if (tempDir != null) {
+                                            Files.createDirectories(tempDir)
+                                            Files.createTempFile(tempDir, "miru-tautulli-", ".db")
+                                        } else {
+                                            Files.createTempFile("miru-tautulli-", ".db")
+                                        }
+                                    created.also { tempFile = it }
                                 }
-                            created.also { tempFile = it }
+                            val result =
+                                either {
+                                    val parsedUpload = upload.bind()
+                                    val effectiveDryRun = queryDryRun ?: parsedUpload.formDryRun ?: false
+                                    val effectiveServerId = queryServerId ?: parsedUpload.formServerId
+                                    val effectiveUpgradeSparse = queryUpgradeSparse ?: parsedUpload.formUpgradeSparsePlays ?: true
+                                    val effectiveDedupExisting = queryDedupExisting ?: parsedUpload.formDeduplicateExistingPlays ?: true
+                                    if (!effectiveDryRun) {
+                                        lease =
+                                            importCoordinator
+                                                .tryAcquire("Tautulli import", "tautulli-direct:${UUID.randomUUID()}")
+                                                .bind()
+                                    }
+                                    withBackgroundWritePriority {
+                                        tautulliImporterService
+                                            .import(
+                                                file = parsedUpload.file,
+                                                options =
+                                                    TautulliImportOptions(
+                                                        dryRun = effectiveDryRun,
+                                                        serverId = effectiveServerId,
+                                                        watchedThresholdPercent = watchedThresholdPercent,
+                                                        upgradeSparsePlays = effectiveUpgradeSparse,
+                                                        deduplicateExistingPlays = effectiveDedupExisting,
+                                                    ),
+                                            )
+                                    }.bind()
+                                }
+                            call.respondEither(result)
+                        } finally {
+                            lease?.release()
+                            tempFile?.let { path ->
+                                runCatching { Files.deleteIfExists(path) }
+                            }
                         }
-                    val result =
-                        either {
-                            val parsedUpload = upload.bind()
-                            val effectiveDryRun = queryDryRun ?: parsedUpload.formDryRun ?: false
-                            val effectiveServerId = queryServerId ?: parsedUpload.formServerId
-                            val effectiveUpgradeSparse = queryUpgradeSparse ?: parsedUpload.formUpgradeSparsePlays ?: true
-                            val effectiveDedupExisting = queryDedupExisting ?: parsedUpload.formDeduplicateExistingPlays ?: true
-                            tautulliImporterService
-                                .import(
-                                    file = parsedUpload.file,
-                                    options =
-                                        TautulliImportOptions(
-                                            dryRun = effectiveDryRun,
-                                            serverId = effectiveServerId,
-                                            watchedThresholdPercent = watchedThresholdPercent,
-                                            upgradeSparsePlays = effectiveUpgradeSparse,
-                                            deduplicateExistingPlays = effectiveDedupExisting,
-                                        ),
-                                ).bind()
-                        }
-                    call.respondEither(result)
-                } finally {
-                    tempFile?.let { path ->
-                        runCatching { Files.deleteIfExists(path) }
                     }
                 }
-            }
             }
 
             if (tautulliImportJobManager != null) {

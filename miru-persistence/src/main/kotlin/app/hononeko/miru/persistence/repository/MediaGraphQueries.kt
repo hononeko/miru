@@ -1016,10 +1016,11 @@ internal object MediaGraphQueries {
             val byRatingKey = loadKeyEntityResolutionRows(conn, serverId, uniqueKeys)
             for ((idx, rk) in entries) {
                 val row = byRatingKey[rk] ?: continue
-                val isEpisode = inputs[idx].mediaType.trim().equals("episode", ignoreCase = true)
+                val expectedType = inputs[idx].mediaType.trim().lowercase(Locale.ROOT)
                 val targetEntityId =
                     when {
-                        !isEpisode -> row.entityId
+                        expectedType != "episode" ->
+                            if (row.entityMediaType == expectedType) row.entityId else null
                         row.entityMediaType == "show" -> row.entityId
                         row.entityMediaType == "episode" && row.parentEntityId != null -> row.parentEntityId
                         else -> null

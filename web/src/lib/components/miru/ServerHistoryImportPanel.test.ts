@@ -687,4 +687,76 @@ describe('ServerHistoryImportPanel', () => {
 		await waitFor(() => expect(postBodies).toHaveLength(2));
 		expect(postBodies[1]).toMatchObject({ minPlayDurationSeconds: 0 });
 	});
+
+	it('clears previous server preflight immediately on server switch (keepPreviousData: false) and includes --user in CLI command (B-15, B-27)', async () => {
+		const silo = makeServer({
+			id: 'srv-silo-1',
+			slug: 'silo-home',
+			name: 'Home Silo',
+			serverType: 'silo'
+		});
+		const plex = makeServer({
+			id: 'srv-plex-1',
+			slug: 'plex-home',
+			name: 'Home Plex',
+			serverType: 'plex'
+		});
+
+		let resolvePlexPreflight!: (val: unknown) => void;
+		const plexPreflightPromise = new Promise((resolve) => {
+			resolvePlexPreflight = resolve;
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation((async (_path: string, opts?: { params?: { path?: { serverRef?: string } } }) => {
+			const ref = opts?.params?.path?.serverRef;
+			if (ref === 'silo-home') {
+				return okResult(
+					makePreflight({
+						serverId: 'srv-silo-1',
+						serverSlug: 'silo-home',
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						deepSynced: false,
+						cachedItemCount: 0,
+						fidelityNotice: 'Silo fidelity notice unique'
+					})
+				);
+			}
+			return plexPreflightPromise;
+		}) as never);
+
+		const { rerender } = render(ServerHistoryImportPanel, {
+			props: { servers: [silo, plex], initialServerRef: 'silo-home' }
+		});
+
+		await waitFor(() => expect(screen.getByText('Silo fidelity notice unique')).toBeTruthy());
+
+		// Enable user filter and confirm CLI helper includes --user flags
+		await fireEvent.click(screen.getByRole('button', { name: /Import options/i }));
+		await fireEvent.click(screen.getByRole('switch', { name: 'Limit to specific users' }));
+		await fireEvent.click(screen.getByRole('button', { name: /CLI import for large histories/i }));
+		expect(screen.getByText(/--user ext-1 --user ext-2/)).toBeTruthy();
+
+		// Switch to Plex while Plex preflight is still pending -> Silo preflight & Run Deep Sync must vanish immediately
+		await rerender({ servers: [silo, plex], initialServerRef: 'plex-home' });
+		await waitFor(() => {
+			expect(screen.queryByText('Silo fidelity notice unique')).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Run Deep Sync' })).toBeNull();
+		});
+
+		// Resolve Plex preflight cleanly
+		resolvePlexPreflight(
+			okResult(
+				makePreflight({
+					serverId: 'srv-plex-1',
+					serverSlug: 'plex-home',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					deepSynced: true,
+					fidelityNotice: 'Plex fidelity notice unique'
+				})
+			)
+		);
+		await waitFor(() => expect(screen.getByText('Plex fidelity notice unique')).toBeTruthy());
+	});
 });

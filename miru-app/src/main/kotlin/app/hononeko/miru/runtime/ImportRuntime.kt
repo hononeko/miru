@@ -64,6 +64,7 @@ internal class ImportRuntime(
             tracearrImportJobManager = tracearrImportJobManager,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
             duplicateReconciliationJobManager = duplicateReconciliationJobManager,
+            importOperationCoordinator = importOperationCoordinator,
         )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =

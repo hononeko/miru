@@ -69,7 +69,13 @@
 	$effect(() => {
 		const list = eligibleServers;
 		if (list.length === 0) {
-			selectedServerRef = '';
+			if (selectedServerRef) {
+				selectedServerRef = '';
+				resetServerScopedState();
+			}
+			return;
+		}
+		if (submitting || deepSyncing) {
 			return;
 		}
 		const requested = initialServerRef?.trim() || null;
@@ -94,7 +100,12 @@
 		if (requested && matched) {
 			lastAppliedInitialRef = requested;
 		}
-		selectedServerRef = serverHistoryRef(matched ?? list[0]);
+		const nextRef = serverHistoryRef(matched ?? list[0]);
+		const changed = selectedServerRef !== '' && nextRef !== selectedServerRef;
+		selectedServerRef = nextRef;
+		if (changed) {
+			resetServerScopedState();
+		}
 	});
 
 	const selectedServer = $derived(
@@ -112,6 +123,7 @@
 		key: selectedServerRef ? `admin:server-history-preflight:${selectedServerRef}` : null,
 		enabled: Boolean(selectedServerRef),
 		cache: false,
+		keepPreviousData: false,
 		clearOnError: true,
 		fetcher: (signal) => inspectServerHistoryPreflight(selectedServerRef, signal)
 	}));
@@ -119,7 +131,10 @@
 	const preflight = $derived(preflightQuery.data);
 	const preflightError = $derived(
 		preflightQuery.errorObject
-			? formatServerHistoryError(preflightQuery.errorObject, selectedServer?.name)
+			? formatServerHistoryError(preflightQuery.errorObject, selectedServer?.name, {
+					serverType: selectedServer?.serverType,
+					isPreflight: true
+				})
 			: null
 	);
 
@@ -147,10 +162,12 @@
 	let cliCmdCopied = $state(false);
 
 	let activeAbortController: AbortController | null = null;
+	let deepSyncAbortController: AbortController | null = null;
 	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
 	onDestroy(() => {
 		activeAbortController?.abort();
+		deepSyncAbortController?.abort();
 		if (cliCopyTimer) {
 			clearTimeout(cliCopyTimer);
 			cliCopyTimer = null;
@@ -203,6 +220,14 @@
 		if (sinceDate.trim()) {
 			parts.push(`--since ${sinceDate.trim()}T00:00:00Z`);
 		}
+		if (filterByUsers && preflight && selectedUserIdList && selectedUserIdList.length > 0) {
+			const selectedSet = new Set(selectedUserIdList);
+			for (const u of preflight.users) {
+				if (selectedSet.has(u.userId)) {
+					parts.push(`--user ${u.externalUserId}`);
+				}
+			}
+		}
 		if (!deduplicateCrossServer) {
 			parts.push('--no-cross-server-dedup');
 		}
@@ -240,6 +265,9 @@
 	});
 
 	function resetServerScopedState() {
+		deepSyncAbortController?.abort();
+		deepSyncAbortController = null;
+		deepSyncing = false;
 		importReport = null;
 		reportOptionsSignature = null;
 		importError = null;
@@ -281,16 +309,27 @@
 	}
 
 	async function handleRunDeepSync() {
-		if (!preflight || deepSyncing || submitting) return;
+		const currentPreflight = preflight;
+		if (!currentPreflight || preflightQuery.fetching || deepSyncing || submitting) return;
+		const controller = new AbortController();
+		deepSyncAbortController = controller;
 		deepSyncing = true;
 		deepSyncError = null;
 		try {
-			await triggerServerDeepLibrarySync(preflight.serverId);
-			await preflightQuery.refetch();
+			await triggerServerDeepLibrarySync(currentPreflight.serverId, controller.signal);
+			if (!controller.signal.aborted) {
+				await preflightQuery.refetch();
+			}
 		} catch (err) {
-			deepSyncError = formatServerHistoryError(err, preflight.serverName);
+			if (err instanceof Error && err.name === 'AbortError') return;
+			deepSyncError = formatServerHistoryError(err, currentPreflight.serverName, {
+				serverType: currentPreflight.serverType
+			});
 		} finally {
-			deepSyncing = false;
+			if (deepSyncAbortController === controller) {
+				deepSyncAbortController = null;
+				deepSyncing = false;
+			}
 		}
 	}
 
@@ -306,7 +345,8 @@
 	}
 
 	async function runImport(dryRun: boolean) {
-		if (!preflight) return;
+		const currentPreflight = preflight;
+		if (!currentPreflight) return;
 		if (dryRun ? !canRunDryRun : !canRunCommit) return;
 
 		const ref = selectedServerRef;
@@ -348,6 +388,12 @@
 				},
 				controller.signal
 			);
+			if (controller.signal.aborted) {
+				void cancelServerHistoryImportJob(ref, started.jobId);
+				const abortErr = new Error('The operation was aborted.');
+				abortErr.name = 'AbortError';
+				throw abortErr;
+			}
 			activeJobId = started.jobId;
 			jobProgress = started.progress;
 
@@ -373,7 +419,9 @@
 						? `Import cancelled after committing ${committed.toLocaleString()} play${committed === 1 ? '' : 's'}. Safe to re-run — committed plays will be skipped automatically.`
 						: 'Import cancelled before any plays were committed. Safe to re-run anytime.';
 			} else {
-				importError = formatServerHistoryError(err, preflight.serverName);
+				importError = formatServerHistoryError(err, currentPreflight.serverName, {
+					serverType: currentPreflight.serverType
+				});
 			}
 		} finally {
 			activeAbortController = null;
@@ -594,7 +642,7 @@
 							<Button
 								variant="outline"
 								size="sm"
-								disabled={deepSyncing || submitting}
+								disabled={deepSyncing || submitting || preflightQuery.fetching}
 								onclick={handleRunDeepSync}
 								class="shrink-0 self-start sm:self-auto"
 							>
@@ -912,12 +960,21 @@
 				importReport.playsSkippedMissingTimestamp > 0 ||
 				importReport.historyExportMode === 'LAST_PLAYED_ONLY'}
 			{@const showShortPlayKpi = importReport.playsSkippedShort > 0}
-			{@const extraKpiCount = (showNoPlayDateKpi ? 1 : 0) + (showShortPlayKpi ? 1 : 0)}
+			{@const showExcludedLibraryKpi = importReport.playsSkippedExcludedLibrary > 0}
+			{@const showActiveSessionKpi = importReport.playsSkippedActiveSession > 0}
+			{@const showUnsupportedMediaKpi = importReport.playsSkippedUnsupportedMedia > 0}
+			{@const extraKpiCount =
+				(showNoPlayDateKpi ? 1 : 0) +
+				(showShortPlayKpi ? 1 : 0) +
+				(showExcludedLibraryKpi ? 1 : 0) +
+				(showActiveSessionKpi ? 1 : 0) +
+				(showUnsupportedMediaKpi ? 1 : 0)}
 			{@const hasNonDuplicateSkips =
 				importReport.playsSkippedShort > 0 ||
 				importReport.playsSkippedMissingTimestamp > 0 ||
 				importReport.playsSkippedExcludedLibrary > 0 ||
 				importReport.playsSkippedActiveSession > 0 ||
+				importReport.playsSkippedUnsupportedMedia > 0 ||
 				importReport.malformedPlays > 0}
 			<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 				<div class="flex flex-wrap items-center justify-between gap-2">
@@ -945,7 +1002,9 @@
 
 				{#if isZeroChangeDryRun}
 					<div class="rounded-lg bg-elevated/55 px-3 py-2.5 text-xs text-fg-secondary">
-						{#if hasNonDuplicateSkips}
+						{#if importReport.playsRead === 0 && !hasNonDuplicateSkips}
+							No matching plays found on {importReport.serverName} for the selected filters.
+						{:else if hasNonDuplicateSkips}
 							No new plays to import from {importReport.serverName} — all
 							<span class="font-mono font-semibold text-fg-primary tabular-nums">
 								{importReport.playsRead.toLocaleString()}
@@ -1005,6 +1064,30 @@
 							<p class="text-xs font-medium text-fg-muted">No Play Date</p>
 							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
 								{importReport.playsSkippedMissingTimestamp.toLocaleString()}
+							</p>
+						</div>
+					{/if}
+					{#if showExcludedLibraryKpi}
+						<div>
+							<p class="text-xs font-medium text-fg-muted">Excluded Library</p>
+							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+								{importReport.playsSkippedExcludedLibrary.toLocaleString()}
+							</p>
+						</div>
+					{/if}
+					{#if showActiveSessionKpi}
+						<div>
+							<p class="text-xs font-medium text-fg-muted">Active Stream</p>
+							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+								{importReport.playsSkippedActiveSession.toLocaleString()}
+							</p>
+						</div>
+					{/if}
+					{#if showUnsupportedMediaKpi}
+						<div>
+							<p class="text-xs font-medium text-fg-muted">Unsupported Media</p>
+							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+								{importReport.playsSkippedUnsupportedMedia.toLocaleString()}
 							</p>
 						</div>
 					{/if}

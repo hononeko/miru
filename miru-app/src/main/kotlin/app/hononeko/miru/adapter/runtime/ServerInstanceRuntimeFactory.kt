@@ -31,9 +31,14 @@ import java.util.UUID
  */
 fun createBuiltInMediaServerProviders(
     sharedHttpEngine: SharedMediaServerHttpEngine,
+    plexTvBaseUrl: String? = null,
 ): Map<String, MediaServerProvider> =
     listOf(
-        PlexMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
+        if (plexTvBaseUrl != null) {
+            PlexMediaServerProvider(sharedHttpEngine = sharedHttpEngine, plexTvBaseUrl = plexTvBaseUrl)
+        } else {
+            PlexMediaServerProvider(sharedHttpEngine = sharedHttpEngine)
+        },
         JellyfinMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
         SiloMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
     ).associateBy { it.serverType.lowercase(Locale.ROOT) }

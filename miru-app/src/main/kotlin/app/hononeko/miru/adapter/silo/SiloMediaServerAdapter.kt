@@ -1101,7 +1101,7 @@ class SiloMediaServerAdapter(
         redirectDepth: Int = 0,
     ): Either<MiruError, ArtworkData> {
         val url = "$baseUrl$path"
-        if (Either.catch { validateHttpOriginBeforeCredentials(url, allowedOrigins) }.isLeft()) {
+        if (validateHttpOriginBeforeCredentials(url, allowedOrigins) != null) {
             return MiruError
                 .ValidationError(
                     message = "Artwork URL target is outside the configured Silo origin",
@@ -1303,10 +1303,12 @@ class SiloMediaServerAdapter(
         var attempt = 0
         while (true) {
             awaitRateLimitCooldown()
+            validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
+                return mapCaughtException(violation, operation, notFoundResource, notFoundId).left()
+            }
             val response =
                 Either
                     .catch {
-                        validateHttpOriginBeforeCredentials(url, allowedOrigins)
                         httpClient.request(url) {
                             this.method = method
                             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
@@ -1360,7 +1362,7 @@ class SiloMediaServerAdapter(
         val parsedSeconds = retryAfterHeader?.trim()?.toLongOrNull()
         val rawDelayMs =
             if (parsedSeconds != null && parsedSeconds > 0L) {
-                parsedSeconds * MILLIS_PER_SECOND
+                parsedSeconds.coerceAtMost(RATE_LIMIT_MAX_DELAY_MS / MILLIS_PER_SECOND) * MILLIS_PER_SECOND
             } else {
                 RATE_LIMIT_BASE_DELAY_MS shl attempt.coerceAtMost(MAX_RATE_LIMIT_BACKOFF_SHIFT)
             }

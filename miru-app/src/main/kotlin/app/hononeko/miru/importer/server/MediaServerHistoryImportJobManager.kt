@@ -225,15 +225,16 @@ class MediaServerHistoryImportJobManager(
                 jobs[jobId]?.takeIf { it.matchesServerRef(serverRef) }
                     ?: raise(MiruError.NotFound("ServerHistoryImportJob", jobId))
 
-            entry.coroutineJob?.let { job ->
-                if (job.isActive) {
-                    job.cancel()
-                    withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) {
-                        job.join()
-                    }
+            val coroutineJob = entry.coroutineJob
+            if (coroutineJob != null && coroutineJob.isActive) {
+                coroutineJob.cancel()
+                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) {
+                    coroutineJob.join()
                 }
             }
-            entry.lease?.release()
+            if (coroutineJob == null || coroutineJob.isCompleted) {
+                entry.lease?.release()
+            }
             synchronized(stateLock) {
                 jobs.remove(jobId, entry)
             }

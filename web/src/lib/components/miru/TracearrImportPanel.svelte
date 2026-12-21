@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -67,6 +68,17 @@
 	let cliCmdCopied = $state(false);
 
 	let activeAbortController: AbortController | null = null;
+	let inspectAbortController: AbortController | null = null;
+	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onDestroy(() => {
+		activeAbortController?.abort();
+		inspectAbortController?.abort();
+		if (cliCopyTimer) {
+			clearTimeout(cliCopyTimer);
+			cliCopyTimer = null;
+		}
+	});
 
 	const supportedServers = $derived(inspectResult?.servers.filter((server) => server.supported) ?? []);
 	const unsupportedServers = $derived(inspectResult?.servers.filter((server) => !server.supported) ?? []);
@@ -147,12 +159,16 @@
 		return options;
 	}
 
-	function resolveTargetServerLabel(miruServerId: string): string {
-		if (miruServerId.startsWith('dry-run-server:')) {
+	function resolveTargetServerLabel(srv: TracearrImportReport['servers'][number]): string {
+		if (srv.miruServerId.startsWith('dry-run-server:')) {
 			return 'New offline historical server (dry-run)';
 		}
-		const match = inspectResult?.miruServers.find((srv) => srv.id === miruServerId);
-		return match ? match.name : miruServerId;
+		const match = inspectResult?.miruServers.find((item) => item.id === srv.miruServerId);
+		if (match) return match.name;
+		if (srv.createdPlaceholder) {
+			return `${srv.tracearrServerName} (new offline server)`;
+		}
+		return srv.miruServerId;
 	}
 
 	function parseSinceMs(dateValue: string): number | null {
@@ -195,16 +211,23 @@
 			return;
 		}
 
+		inspectAbortController?.abort();
+		const controller = new AbortController();
+		inspectAbortController = controller;
 		inspecting = true;
 		inspectError = null;
 		importError = null;
 		importReport = null;
 
 		try {
-			const response = await inspectTracearrInstance({
-				baseUrl: trimmedUrl,
-				apiToken: trimmedToken
-			});
+			const response = await inspectTracearrInstance(
+				{
+					baseUrl: trimmedUrl,
+					apiToken: trimmedToken
+				},
+				controller.signal
+			);
+			if (controller.signal.aborted) return;
 			inspectResult = response;
 
 			const nextSelected: Record<string, boolean> = {};
@@ -227,19 +250,26 @@
 			selectedByServerId = nextSelected;
 			targetByServerId = nextTargets;
 		} catch (err) {
+			if (err instanceof Error && err.name === 'AbortError') return;
 			if (err instanceof MiruApiError) {
 				inspectError = err.detail;
 			} else {
 				inspectError = 'Could not connect to Tracearr. Verify the URL and network connectivity.';
 			}
 		} finally {
-			inspecting = false;
+			if (inspectAbortController === controller) {
+				inspectAbortController = null;
+				inspecting = false;
+			}
 		}
 	}
 
 	function resetConnection() {
 		if (submitting) return;
+		inspectAbortController?.abort();
 		inspectResult = null;
+		apiToken = '';
+		sinceDate = '';
 		inspectError = null;
 		importError = null;
 		importReport = null;
@@ -282,6 +312,10 @@
 				},
 				controller.signal
 			);
+			if (controller.signal.aborted) {
+				void cancelTracearrImportJob(started.jobId);
+				return;
+			}
 			activeJobId = started.jobId;
 			jobProgress = started.progress;
 
@@ -323,7 +357,11 @@
 	async function copyCliCommand() {
 		if (await copyToClipboard(TRACEARR_CLI_COMMAND)) {
 			cliCmdCopied = true;
-			setTimeout(() => (cliCmdCopied = false), 2000);
+			if (cliCopyTimer) clearTimeout(cliCopyTimer);
+			cliCopyTimer = setTimeout(() => {
+				cliCmdCopied = false;
+				cliCopyTimer = null;
+			}, 2000);
 		}
 	}
 </script>
@@ -489,7 +527,7 @@
 						{/each}
 					</div>
 
-					{#if selectedSparsePlayCount > 0}
+					{#if selectedSparsePlayCount > 0 && upgradeSparsePlays}
 						<div class="flex items-start gap-2 rounded-lg bg-accent-soft/50 px-3 py-2 text-xs text-fg-secondary">
 							<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
 							<p class="text-pretty">
@@ -764,7 +802,7 @@
 										{srv.tracearrServerName}
 									</td>
 									<td class="py-2 pr-3 text-fg-secondary">
-										{resolveTargetServerLabel(srv.miruServerId)}
+										{resolveTargetServerLabel(srv)}
 									</td>
 									<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
 										{srv.historyImported}

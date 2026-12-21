@@ -2043,6 +2043,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             tracearrImportJobManager = importRuntime.tracearrImportJobManager,
             serverHistoryImportJobManager = importRuntime.serverHistoryImportJobManager,
             duplicateReconciliationJobManager = importRuntime.duplicateReconciliationJobManager,
+            importCoordinator = importRuntime.importOperationCoordinator,
             leadershipState = leadershipState,
             tempDir = tautulliTempDir,
         )

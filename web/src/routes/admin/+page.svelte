@@ -24,6 +24,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import KeyRound from '@lucide/svelte/icons/key-round';
+	import Layers from '@lucide/svelte/icons/layers';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Plug from '@lucide/svelte/icons/plug';
@@ -146,15 +147,21 @@
 		'integrations'
 	]);
 
-	const adminSections = $derived<ReadonlyArray<SegmentOption<AdminSectionId>>>(
-		capabilitiesStore.seerrIntegrationEnabled
+	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
+		const base = capabilitiesStore.seerrIntegrationEnabled
 			? [
 					...BASE_ADMIN_SECTIONS.slice(0, 4),
 					INTEGRATIONS_SECTION_OPTION,
 					...BASE_ADMIN_SECTIONS.slice(4)
 				]
-			: BASE_ADMIN_SECTIONS
-	);
+			: BASE_ADMIN_SECTIONS;
+		if (!anyImportActivity) return base;
+		return base.map((section) =>
+			section.value === 'import'
+				? { ...section, dot: true, dotLabel: '(active import or duplicate preview)' }
+				: section
+		);
+	});
 
 	function isLegacyAccountsUrl(): boolean {
 		if (typeof window === 'undefined') return false;
@@ -191,6 +198,7 @@
 	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
+	let importMounted = $state(initialSection === 'import');
 	let AddServerModalComponent = $state.raw(cachedAddServerModal);
 	let WebhooksPanelComponent = $state.raw(cachedWebhooksPanel);
 	let IntegrationsPanelComponent = $state.raw(cachedIntegrationsPanel);
@@ -215,6 +223,8 @@
 			tasksMounted = true;
 		} else if (activeSection === 'backups') {
 			backupsMounted = true;
+		} else if (activeSection === 'import') {
+			importMounted = true;
 		}
 	});
 
@@ -298,6 +308,8 @@
 			tasksMounted = true;
 		} else if (section === 'backups') {
 			backupsMounted = true;
+		} else if (section === 'import') {
+			importMounted = true;
 		}
 		if (typeof window === 'undefined') return;
 		const nextUrl =
@@ -897,12 +909,12 @@
 
 	// Data Import
 	type ImportSource = 'server' | 'tautulli' | 'tracearr' | 'reconcile';
-	const IMPORT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<ImportSource>> = [
+	const IMPORT_SOURCE_TABS: ReadonlyArray<{ value: ImportSource; label: string }> = [
 		{ value: 'server', label: 'Media Server' },
 		{ value: 'tautulli', label: 'Tautulli' },
-		{ value: 'tracearr', label: 'Tracearr' },
-		{ value: 'reconcile', label: 'Deduplicate' }
+		{ value: 'tracearr', label: 'Tracearr' }
 	];
+	const ALL_IMPORT_TABS: ReadonlyArray<ImportSource> = ['server', 'tautulli', 'tracearr', 'reconcile'];
 
 	function parseImportSource(raw: string | null | undefined): ImportSource | null {
 		if (!raw) return null;
@@ -933,27 +945,90 @@
 	let importSourceExplicit = $state(initialUrlImportSource !== null);
 	let importSource = $state<ImportSource>(initialUrlImportSource ?? 'server');
 	let importServerRef = $state<string | null>(readImportServerFromUrl());
+	let importTabButtons = $state<(HTMLButtonElement | null)[]>([]);
+	let visitedImportSources = $state<Record<ImportSource, boolean>>({
+		server: initialUrlImportSource === 'server',
+		tautulli: initialUrlImportSource === 'tautulli',
+		tracearr: initialUrlImportSource === 'tracearr',
+		reconcile: initialUrlImportSource === 'reconcile'
+	});
+	let importActivityBySource = $state<Record<ImportSource, boolean>>({
+		server: false,
+		tautulli: false,
+		tracearr: false,
+		reconcile: false
+	});
+
+	const anyImportActivity = $derived(
+		importActivityBySource.server ||
+			importActivityBySource.tautulli ||
+			importActivityBySource.tracearr ||
+			importActivityBySource.reconcile
+	);
 
 	const hasEligibleHistoryExportServer = $derived(
 		adminServers.some((srv) => isHistoryExportEligible(srv))
 	);
 
+	const importDefaultResolved = $derived(importSourceExplicit || adminServersQuery.hasLoaded);
+
 	$effect(() => {
 		if (!importSourceExplicit && adminServersQuery.hasLoaded) {
-			importSource = hasEligibleHistoryExportServer ? 'server' : 'tautulli';
+			const resolved: ImportSource = hasEligibleHistoryExportServer ? 'server' : 'tautulli';
+			importSource = resolved;
+			if (importMounted && !visitedImportSources[resolved]) {
+				visitedImportSources = { ...visitedImportSources, [resolved]: true };
+			}
 		}
 	});
 
+	$effect(() => {
+		if (importMounted && importDefaultResolved && !visitedImportSources[importSource]) {
+			visitedImportSources = { ...visitedImportSources, [importSource]: true };
+		}
+	});
+
+	function setImportSourceActivity(source: ImportSource, active: boolean) {
+		if (importActivityBySource[source] === active) return;
+		importActivityBySource = { ...importActivityBySource, [source]: active };
+	}
+
 	function selectImportSource(next: ImportSource) {
+		const changed = next !== importSource;
 		importSourceExplicit = true;
 		importSource = next;
-		if (typeof window !== 'undefined' && activeSection === 'import') {
-			window.history.replaceState(
-				window.history.state,
-				'',
-				buildImportUrl(next, next === 'server' ? importServerRef : null)
-			);
+		if (!visitedImportSources[next]) {
+			visitedImportSources = { ...visitedImportSources, [next]: true };
 		}
+		if (typeof window !== 'undefined' && activeSection === 'import') {
+			const targetUrl = buildImportUrl(next, next === 'server' ? importServerRef : null);
+			if (changed) {
+				window.history.pushState(window.history.state, '', targetUrl);
+			} else {
+				window.history.replaceState(window.history.state, '', targetUrl);
+			}
+		}
+	}
+
+	function handleImportTabKeydown(event: KeyboardEvent, current: ImportSource) {
+		const index = ALL_IMPORT_TABS.indexOf(current);
+		if (index < 0) return;
+		const last = ALL_IMPORT_TABS.length - 1;
+		const nextIndex =
+			event.key === 'ArrowRight' || event.key === 'ArrowDown'
+				? (index + 1) % ALL_IMPORT_TABS.length
+				: event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+					? (index - 1 + ALL_IMPORT_TABS.length) % ALL_IMPORT_TABS.length
+					: event.key === 'Home'
+						? 0
+						: event.key === 'End'
+							? last
+							: -1;
+		if (nextIndex < 0) return;
+		event.preventDefault();
+		const target = ALL_IMPORT_TABS[nextIndex];
+		selectImportSource(target);
+		importTabButtons[nextIndex]?.focus();
 	}
 
 	function handleImportServerRefChange(nextRef: string) {
@@ -1681,7 +1756,7 @@
 		/>
 	</div>
 
-	{#if activeSection !== 'webhooks' && activeSection !== 'integrations' && activeSection !== 'tasks' && activeSection !== 'backups'}
+	{#if activeSection !== 'webhooks' && activeSection !== 'integrations' && activeSection !== 'tasks' && activeSection !== 'backups' && activeSection !== 'import'}
 	{#key activeSection}
 	<div
 		role="tabpanel"
@@ -2802,31 +2877,136 @@
 					{/if}
 				{/if}
 			</section>
-		{:else if activeSection === 'import'}
-			<div class="flex flex-col gap-4">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<SegmentedControl
-						options={IMPORT_SOURCE_OPTIONS}
-						value={importSource}
-						onchange={selectImportSource}
-						label="Import source"
-					/>
+		{/if}
+	</div>
+	{/key}
+	{/if}
+
+	{#if importMounted}
+		<div
+			role="tabpanel"
+			id="admin-panel-import"
+			aria-labelledby="admin-tab-import"
+			hidden={activeSection !== 'import'}
+			class={activeSection === 'import'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-4'
+					: 'flex flex-col gap-4'
+				: 'hidden'}
+		>
+			<div class="flex flex-col gap-2">
+				<div
+					role="tablist"
+					aria-label="History import and cleanup"
+					class="miru-no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border"
+				>
+					{#each IMPORT_SOURCE_TABS as tab, idx (tab.value)}
+						{@const active = importSource === tab.value}
+						{@const hasActivity = importActivityBySource[tab.value]}
+						<button
+							bind:this={importTabButtons[idx]}
+							type="button"
+							id={`import-tab-${tab.value}`}
+							role="tab"
+							aria-selected={active}
+							aria-controls={`import-panel-${tab.value}`}
+							tabindex={active ? 0 : -1}
+							onclick={() => selectImportSource(tab.value)}
+							onkeydown={(e) => handleImportTabKeydown(e, tab.value)}
+							class={active
+								? 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-accent px-3 py-2 font-heading text-xs font-semibold whitespace-nowrap text-accent-hi transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'
+								: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
+						>
+							<span>{tab.label}</span>
+							{#if hasActivity}
+								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+								<span class="sr-only">(active job)</span>
+							{/if}
+						</button>
+					{/each}
+
+					<span aria-hidden="true" class="mx-1.5 h-5 w-px shrink-0 bg-border"></span>
+
+					<button
+						bind:this={importTabButtons[3]}
+						type="button"
+						id="import-tab-reconcile"
+						role="tab"
+						aria-selected={importSource === 'reconcile'}
+						aria-controls="import-panel-reconcile"
+						tabindex={importSource === 'reconcile' ? 0 : -1}
+						onclick={() => selectImportSource('reconcile')}
+						onkeydown={(e) => handleImportTabKeydown(e, 'reconcile')}
+						class={importSource === 'reconcile'
+							? 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-accent px-3 py-2 font-heading text-xs font-semibold whitespace-nowrap text-accent-hi transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'
+							: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
+					>
+						<Layers aria-hidden="true" class="h-3.5 w-3.5 shrink-0" />
+						<span>Deduplicate</span>
+						{#if importActivityBySource.reconcile}
+							<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+							<span class="sr-only">(active preview or cleanup)</span>
+						{/if}
+					</button>
 				</div>
 
-				{#if importSource === 'server'}
+				<p class="text-xs text-fg-muted text-pretty">
+					Recommended order: import Tautulli or Tracearr first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
+				</p>
+			</div>
+
+			{#if !importDefaultResolved}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading import options…</span>
+					<Skeleton class="h-4 w-44" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+					<Skeleton tone="muted" class="h-9 w-64" />
+				</div>
+			{/if}
+
+			{#if visitedImportSources.server}
+				<div
+					role="tabpanel"
+					id="import-panel-server"
+					aria-labelledby="import-tab-server"
+					hidden={importSource !== 'server'}
+					class={importSource === 'server' ? '' : 'hidden'}
+				>
 					<ServerHistoryImportPanel
 						servers={adminServers}
 						initialServerRef={importServerRef}
 						onServerRefChange={handleImportServerRefChange}
 						onSwitchSource={(next) => selectImportSource(next)}
 						onImportCompleted={invalidatePostImportQueries}
+						onActivityChange={(active) => setImportSourceActivity('server', active)}
 					/>
-				{:else if importSource === 'tautulli'}
+				</div>
+			{/if}
+
+			{#if visitedImportSources.tautulli}
+				<div
+					role="tabpanel"
+					id="import-panel-tautulli"
+					aria-labelledby="import-tab-tautulli"
+					hidden={importSource !== 'tautulli'}
+					class={importSource === 'tautulli' ? '' : 'hidden'}
+				>
 					<TautulliImportPanel
 						servers={adminServers}
 						onImportCompleted={invalidatePostImportQueries}
+						onActivityChange={(active) => setImportSourceActivity('tautulli', active)}
 					/>
-				{:else if importSource === 'tracearr'}
+				</div>
+			{/if}
+
+			{#if visitedImportSources.tracearr}
+				<div
+					role="tabpanel"
+					id="import-panel-tracearr"
+					aria-labelledby="import-tab-tracearr"
+					hidden={importSource !== 'tracearr'}
+					class={importSource === 'tracearr' ? '' : 'hidden'}
+				>
 					<TracearrImportPanel
 						onImportCompleted={async (report) => {
 							if (
@@ -2837,18 +3017,28 @@
 								await invalidatePostImportQueries();
 							}
 						}}
+						onActivityChange={(active) => setImportSourceActivity('tracearr', active)}
 					/>
-				{:else}
+				</div>
+			{/if}
+
+			{#if visitedImportSources.reconcile}
+				<div
+					role="tabpanel"
+					id="import-panel-reconcile"
+					aria-labelledby="import-tab-reconcile"
+					hidden={importSource !== 'reconcile'}
+					class={importSource === 'reconcile' ? '' : 'hidden'}
+				>
 					<DuplicateReconciliationPanel
 						servers={adminServers}
 						onReconcileCompleted={invalidatePostImportQueries}
 						onNavigateToBackups={() => selectSection('backups')}
+						onActivityChange={(active) => setImportSourceActivity('reconcile', active)}
 					/>
-				{/if}
-			</div>
-		{/if}
-	</div>
-	{/key}
+				</div>
+			{/if}
+		</div>
 	{/if}
 
 	{#if webhooksMounted && WebhooksPanelComponent}

@@ -383,4 +383,103 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 		expect(screen.getByText('980')).toBeTruthy();
 		expect(onImportCompleted).toHaveBeenCalledTimes(1);
 	});
+
+	it('keeps Run Import label unchanged during dry run, warns on stale options, and submits Live API via form Enter', async () => {
+		let releasePoll!: () => void;
+		const pollPaused = new Promise<void>((resolve) => {
+			releasePoll = resolve;
+		});
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+			data: {
+				jobId: 'job-dry-1',
+				dryRun: true,
+				status: 'RUNNING',
+				progress: {
+					phase: 'FETCHING_HISTORY',
+					rowsRead: 5,
+					totalRows: 10,
+					historyImported: 0,
+					historySkippedDuplicate: 0,
+					malformedRows: 0
+				},
+				startedAtMs: 1_000
+			},
+			response: new Response(null, { status: 202 })
+		} as never);
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes('/jobs/job-dry-1')) {
+				await pollPaused;
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-dry-1',
+						dryRun: true,
+						status: 'COMPLETED',
+						progress: {
+							phase: 'DONE',
+							rowsRead: 10,
+							totalRows: 10,
+							historyImported: 4,
+							historySkippedDuplicate: 6,
+							malformedRows: 0
+						},
+						report: {
+							dryRun: true,
+							serverId: 'srv-plex-1',
+							usersDiscovered: 2,
+							usersUpserted: 0,
+							historyRowsRead: 10,
+							historyImported: 4,
+							historySkippedDuplicate: 6,
+							malformedRows: 0,
+							warnings: []
+						},
+						startedAtMs: 1_000,
+						finishedAtMs: 1_500
+					}),
+					{ status: 200 }
+				);
+			}
+			throw new Error(`Unexpected fetch ${url}`);
+		}) as never);
+
+		render(TautulliImportPanel, {
+			props: { servers: [makePlexServer()] }
+		});
+
+		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
+		const urlInput = screen.getByLabelText('Tautulli Base URL') as HTMLInputElement;
+		const keyInput = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
+		await fireEvent.input(urlInput, { target: { value: 'http://tautulli.lan:8181' } });
+		await fireEvent.input(keyInput, { target: { value: 'secret-key' } });
+
+		// Submitting the <form> triggers Dry Run Preview
+		await fireEvent.submit(urlInput.closest('form') as HTMLFormElement);
+
+		// While dry run is in progress, Dry Run button says Previewing… and Run Import stays Run Import (never Importing…)
+		await waitFor(() => expect(screen.getByRole('button', { name: /Previewing…/ })).toBeTruthy());
+		expect(screen.getByRole('button', { name: 'Run Import' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Importing…/ })).toBeNull();
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/imports/tautulli/api/jobs',
+			expect.objectContaining({
+				body: expect.objectContaining({ dryRun: true })
+			})
+		);
+
+		releasePoll();
+		await waitFor(() => expect(screen.getByText('Dry-run preview')).toBeTruthy());
+
+		// Toggling an import option after dry run surfaces a stale-preview warning
+		await fireEvent.click(screen.getByRole('button', { name: /Import options/i }));
+		await fireEvent.click(screen.getByRole('switch', { name: 'Upgrade basic server history plays' }));
+		await waitFor(() => expect(screen.getByText(/Options changed since this preview/i)).toBeTruthy());
+	});
+
+	it('shows a clear notice when no Plex servers are connected', () => {
+		render(TautulliImportPanel, { props: { servers: [] } });
+		expect(screen.getByText(/No Plex server is connected yet/i)).toBeTruthy();
+	});
 });

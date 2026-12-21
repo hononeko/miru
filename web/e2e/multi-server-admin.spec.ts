@@ -225,7 +225,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		// 8. Tautulli Import tab shows Target Plex Server selector with both disambiguated Plex servers
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await page.getByRole('tab', { name: 'Import' }).click();
-		await page.getByRole('radiogroup', { name: 'Import source' }).getByRole('radio', { name: 'Tautulli' }).click();
+		await page.getByRole('tablist', { name: 'History import and cleanup' }).getByRole('tab', { name: 'Tautulli' }).click();
 		const importSection = page.locator('section').filter({ hasText: 'Import from Tautulli' });
 		await expect(importSection).toContainText('Target Plex Server');
 		await importSection.locator('#tautulli-target-server').click();

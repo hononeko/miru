@@ -648,8 +648,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 		async function openTautulliImport() {
 			await openTab('Import');
-			const importSourceGroup = await screen.findByRole('radiogroup', { name: 'Import source' });
-			await fireEvent.click(within(importSourceGroup).getByRole('radio', { name: 'Tautulli' }));
+			const importSourceGroup = await screen.findByRole('tablist', { name: 'History import and cleanup' });
+			await fireEvent.click(within(importSourceGroup).getByRole('tab', { name: 'Tautulli' }));
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
 		}
 
@@ -661,8 +661,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			render(AdminPage);
 			await openTab('Import');
 
-			const importSourceGroup = await screen.findByRole('radiogroup', { name: 'Import source' });
-			expect(within(importSourceGroup).getByRole('radio', { name: 'Media Server' }).getAttribute('aria-checked')).toBe(
+			const importSourceGroup = await screen.findByRole('tablist', { name: 'History import and cleanup' });
+			expect(within(importSourceGroup).getByRole('tab', { name: 'Media Server' }).getAttribute('aria-selected')).toBe(
 				'true'
 			);
 			await waitFor(() =>
@@ -671,7 +671,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(window.location.search).toContain('section=import');
 			expect(window.location.search).toContain('source=server');
 
-			await fireEvent.click(within(importSourceGroup).getByRole('radio', { name: 'Tracearr' }));
+			await fireEvent.click(within(importSourceGroup).getByRole('tab', { name: 'Tracearr' }));
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tracearr' })).toBeTruthy());
 			expect(window.location.search).toContain('source=tracearr');
 		});
@@ -807,8 +807,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			render(AdminPage);
 			await openTautulliImport();
 
-			// Large database tips collapsible helper + copy buttons
-			const tipsToggle = within(importSection()).getByRole('button', { name: 'Large database tips' });
+			// Large database & CLI tips collapsible helper + copy buttons
+			const tipsToggle = within(importSection()).getByRole('button', { name: 'Large database & CLI tips' });
 			const tipsPanel = document.getElementById('import-large-db-tips')!;
 			expect(tipsToggle.getAttribute('aria-expanded')).toBe('false');
 			expect(tipsPanel.getAttribute('data-open')).toBe('false');
@@ -937,6 +937,37 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			await waitFor(() =>
 				expect(within(importSection()).getByRole('alert').textContent).toContain('Upload failed before Miru responded')
 			);
+		});
+
+		it('preserves mounted import state across sub-tab and Backups tab switches and separates Deduplicate', async () => {
+			const pushStateSpy = vi.spyOn(window.history, 'pushState');
+			render(AdminPage);
+			await openTautulliImport();
+
+			// Stage a file choice inside Tautulli panel
+			await chooseFile(sizedFile(2048));
+			expect(importSection().textContent).toContain('tautulli.db');
+
+			// Switch to Deduplicate tab inside the same tablist, then away to Backups, then back to Import -> Tautulli
+			const importTablist = screen.getByRole('tablist', { name: 'History import and cleanup' });
+			const deduplicateTab = within(importTablist).getByRole('tab', { name: 'Deduplicate' });
+			await fireEvent.click(deduplicateTab);
+			await waitFor(() =>
+				expect(screen.getByRole('heading', { name: 'Duplicate History Reconciliation' })).toBeTruthy()
+			);
+			expect(pushStateSpy).toHaveBeenCalledWith(null, '', expect.stringContaining('source=reconcile'));
+
+			await openTab('Backups');
+			await openTab('Import');
+			// Deduplicate stays selected and mounted
+			expect(deduplicateTab.getAttribute('aria-selected')).toBe('true');
+
+			// Switching back to Tautulli keeps the chosen file intact (never unmounted)
+			await fireEvent.click(within(importTablist).getByRole('tab', { name: 'Tautulli' }));
+			await waitFor(() => expect(importSection().textContent).toContain('tautulli.db'));
+			for (const button of importButtons()) {
+				expect(button.disabled).toBe(false);
+			}
 		});
 	});
 });

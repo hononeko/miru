@@ -48,6 +48,7 @@
 		onServerRefChange?: (serverRef: string) => void;
 		onSwitchSource?: (source: 'tautulli' | 'tracearr') => void;
 		onImportCompleted?: (report: ServerHistoryImportReport) => void | Promise<void>;
+		onActivityChange?: (active: boolean) => void;
 	};
 
 	let {
@@ -55,7 +56,8 @@
 		initialServerRef = null,
 		onServerRefChange,
 		onSwitchSource,
-		onImportCompleted
+		onImportCompleted,
+		onActivityChange
 	}: Props = $props();
 
 	const MAX_VISIBLE_UNLINKED_USERS = 5;
@@ -148,6 +150,19 @@
 	let skipShortPlays = $state(true);
 	let filterByUsers = $state(false);
 	let selectedUserIds = $state<Record<string, boolean>>({});
+
+	$effect(() => {
+		onActivityChange?.(submitting || deepSyncing);
+	});
+
+	function setAllUsersSelected(selected: boolean) {
+		const users = preflight?.users ?? [];
+		const next: Record<string, boolean> = {};
+		for (const u of users) {
+			next[u.userId] = selected;
+		}
+		selectedUserIds = next;
+	}
 
 	let submitting = $state(false);
 	let activeJobId = $state<string | null>(null);
@@ -549,6 +564,14 @@
 								class="cursor-pointer rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>Tracearr</button>{:else}Tautulli or Tracearr{/if}? Import their history first for full codec and transcode details.
 					</p>
+				{:else if selectedServer?.serverType.toLowerCase() === 'jellyfin'}
+					<p class="text-xs text-fg-muted text-pretty">
+						Already use {#if onSwitchSource}<button
+								type="button"
+								onclick={() => onSwitchSource('tracearr')}
+								class="cursor-pointer rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>Tracearr</button>{:else}Tracearr{/if}? Import its history first for full codec and transcode details.
+					</p>
 				{:else if preflight?.multiServerContext}
 					<p class="text-xs text-fg-muted text-pretty">
 						Migrating servers? Import your older server first, then link matching users in <a
@@ -628,7 +651,7 @@
 								<span class="font-mono font-semibold text-fg-primary tabular-nums">
 									{preflight.cachedItemCount.toLocaleString()}
 								</span>
-								cached item{preflight.cachedItemCount === 1 ? '' : 's'} ready for external ID and duration hydration.
+								cached item{preflight.cachedItemCount === 1 ? '' : 's'} ready for cross-server title matching and missing durations.
 							</span>
 						</div>
 					{:else}
@@ -706,7 +729,7 @@
 					aria-expanded={optionsOpen}
 					aria-controls="server-history-import-options"
 					onclick={() => (optionsOpen = !optionsOpen)}
-					class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:py-0.5"
+					class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 				>
 					<span>Import options{activeOptionsSummary}</span>
 					<ChevronDown
@@ -810,6 +833,24 @@
 									</div>
 
 									{#if filterByUsers}
+										<div class="flex items-center justify-end gap-2">
+											<Button
+												variant="outline"
+												size="sm"
+												disabled={submitting}
+												onclick={() => setAllUsersSelected(true)}
+											>
+												Select all
+											</Button>
+											<Button
+												variant="outline"
+												size="sm"
+												disabled={submitting}
+												onclick={() => setAllUsersSelected(false)}
+											>
+												Clear
+											</Button>
+										</div>
 										<div class="grid grid-cols-1 gap-1.5 rounded-lg bg-elevated/45 p-2.5 sm:grid-cols-2">
 											{#each preflight.users as user (user.userId)}
 												{@const checked = Boolean(selectedUserIds[user.userId])}
@@ -868,7 +909,7 @@
 							onclick={() => void runImport(true)}
 						>
 							<FileSpreadsheet class="h-3.5 w-3.5" />
-							Preview Dry Run
+							Dry Run Preview
 						</Button>
 						<Button
 							variant="primary"
@@ -877,7 +918,7 @@
 							onclick={() => void runImport(false)}
 						>
 							<Upload class="h-3.5 w-3.5" />
-							Import History
+							Run Import
 						</Button>
 					{/if}
 				</div>
@@ -1197,7 +1238,7 @@
 							aria-expanded={warningsOpen}
 							aria-controls="server-history-warnings-list"
 							onclick={() => (warningsOpen = !warningsOpen)}
-							class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+							class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
 						>
 							<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
 							<ChevronDown
@@ -1236,7 +1277,7 @@
 				aria-expanded={cliTipsOpen}
 				aria-controls="server-history-cli-tips"
 				onclick={() => (cliTipsOpen = !cliTipsOpen)}
-				class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:py-0.5"
+				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 			>
 				<span>CLI import for large histories</span>
 				<ChevronDown

@@ -406,4 +406,90 @@ describe('DuplicateReconciliationPanel', () => {
 		await waitFor(() => expect(screen.getByText(/preview has expired/i)).toBeTruthy());
 		expect(screen.queryByText('Expired Movie (2010)')).toBeNull();
 	});
+
+	it('validates Match window inline without silent clamping and supports bulk Deselect/Select all on page', async () => {
+		const completed = makeCompletedPreview({
+			previewId: 'prev-bulk',
+			summary: {
+				scannedPlays: 20,
+				duplicateClusterCount: 2,
+				playsToRemoveCount: 2,
+				watchDurationSecToRemove: 7200,
+				ambiguousClusterCount: 0,
+				linkedMultiServerAccountCount: 1,
+				unlinkedMultiServerUserCount: 0,
+				serverBreakdown: [],
+				ambiguousSamples: []
+			}
+		});
+		const pairsPage: ReconcilePairsPageResponse = {
+			previewId: 'prev-bulk',
+			offset: 0,
+			limit: 50,
+			total: 2,
+			items: [
+				{
+					clusterId: 'dup-a',
+					keeper: makePlay({ historyId: 'k-a', title: 'Movie Alpha' }),
+					losers: [makePlay({ historyId: 'l-a', serverId: 'srv-silo', title: 'Movie Alpha' })],
+					watchDurationSecToRemove: 3600
+				},
+				{
+					clusterId: 'dup-b',
+					keeper: makePlay({ historyId: 'k-b', title: 'Movie Beta' }),
+					losers: [makePlay({ historyId: 'l-b', serverId: 'srv-silo', title: 'Movie Beta' })],
+					watchDurationSecToRemove: 3600
+				}
+			]
+		};
+
+		vi.spyOn(api, 'POST').mockResolvedValueOnce(
+			okResult({ ...completed, status: 'RUNNING', summary: null }, 202) as never
+		);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path.endsWith('/pairs')) return okResult(pairsPage);
+			return okResult(completed);
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		const toleranceInput = screen.getByLabelText('Match window (seconds)') as HTMLInputElement;
+		const scanBtn = screen.getByRole('button', { name: /scan for duplicates/i }) as HTMLButtonElement;
+
+		// Out-of-range value shows explicit inline validation and blocks Scan
+		await fireEvent.input(toleranceInput, { target: { value: '5000' } });
+		expect(screen.getByText(/whole number between 1 and 3,600 seconds/i)).toBeTruthy();
+		expect(scanBtn.disabled).toBe(true);
+
+		// Restore valid value -> error clears and scan runs
+		await fireEvent.input(toleranceInput, { target: { value: '120' } });
+		expect(screen.queryByText(/whole number between 1 and 3,600 seconds/i)).toBeNull();
+		expect(scanBtn.disabled).toBe(false);
+
+		await fireEvent.click(scanBtn);
+		await waitFor(() => expect(screen.getByText('Movie Alpha (2010)')).toBeTruthy());
+		expect(screen.getByText('Movie Beta (2010)')).toBeTruthy();
+
+		// Bulk deselect all on page -> 0 plays to remove
+		await fireEvent.click(screen.getByRole('button', { name: 'Deselect all on page' }));
+		await waitFor(() => {
+			const removeBtn = screen.getByRole('button', { name: /remove 0 duplicate plays/i }) as HTMLButtonElement;
+			expect(removeBtn.disabled).toBe(true);
+		});
+
+		// Bulk select all on page -> back to 2 plays to remove
+		await fireEvent.click(screen.getByRole('button', { name: 'Select all on page' }));
+		await waitFor(() => {
+			const removeBtn = screen.getByRole('button', { name: /remove 2 duplicate plays/i }) as HTMLButtonElement;
+			expect(removeBtn.disabled).toBe(false);
+		});
+	});
 });

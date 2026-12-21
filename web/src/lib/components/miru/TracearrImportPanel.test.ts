@@ -282,7 +282,9 @@ describe('TracearrImportPanel', () => {
 
 		// Real import creating a placeholder server shows friendly label, NOT raw UUID
 		await fireEvent.click(screen.getByRole('button', { name: /Run Import/ }));
-		await waitFor(() => expect(screen.getByText('Retired Plex (new offline server)')).toBeTruthy());
+		await waitFor(() =>
+			expect(screen.getAllByText('Retired Plex (new offline server)').length).toBeGreaterThan(0)
+		);
 		expect(screen.queryByText('11111111-2222-3333-4444-555555555555')).toBeNull();
 
 		// Start a second import and unmount -> polling signal MUST be aborted by onDestroy
@@ -306,5 +308,80 @@ describe('TracearrImportPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Change Connection' }));
 		const tokenInput = screen.getByLabelText('Public API Token') as HTMLInputElement;
 		expect(tokenInput.value).toBe('');
+	});
+
+	it('keeps Run Import label unchanged during dry run and announces cancellation cleanly', async () => {
+		let releasePoll!: () => void;
+		const pollPaused = new Promise<void>((resolve) => {
+			releasePoll = resolve;
+		});
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/tracearr/inspect') {
+				return okResult({
+					tracearrVersion: '2.5.0',
+					servers: [
+						{
+							tracearrServerId: 't-plex',
+							name: 'Home Plex',
+							serverType: 'plex',
+							historical: false,
+							version: '1.41',
+							supported: true,
+							unsupportedReason: null,
+							suggestedMiruServerId: 'miru-plex-1'
+						}
+					],
+					miruServers: [{ id: 'miru-plex-1', name: 'Home Plex', serverType: 'plex' }]
+				});
+			}
+			return okResult(
+				{
+					jobId: 'job-dry-cancel',
+					dryRun: true,
+					status: 'RUNNING',
+					progress: {
+						phase: 'IMPORTING_SERVER',
+						serversCompleted: 0,
+						serversTotal: 1,
+						currentServerName: 'Home Plex',
+						rowsRead: 12,
+						historyImported: 0,
+						historySkippedDuplicate: 0,
+						historySkippedUnsupportedMedia: 0,
+						historySkippedActive: 0,
+						malformedRows: 0,
+						rateLimitWaitMs: 0
+					},
+					startedAtMs: 1_000
+				},
+				202
+			);
+		}) as never);
+
+		vi.spyOn(api, 'GET').mockImplementation((async () => {
+			await pollPaused;
+			return okResult({ jobId: 'job-dry-cancel', dryRun: true, status: 'CANCELLED', progress: null });
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(TracearrImportPanel);
+		await fireEvent.input(screen.getByLabelText('Tracearr Base URL'), {
+			target: { value: 'http://tracearr:3000' }
+		});
+		await fireEvent.input(screen.getByLabelText('Public API Token'), {
+			target: { value: 'trr_pub_123' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Connect & Inspect/ }));
+		await waitFor(() => expect(screen.getByText('Map Tracearr Servers')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
+		await waitFor(() => expect(screen.getByRole('button', { name: /Previewing…/ })).toBeTruthy());
+		expect(screen.getByRole('button', { name: 'Run Import' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Importing…/ })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Cancel/ }));
+		releasePoll();
+		await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/dry-run preview cancelled/i));
 	});
 });

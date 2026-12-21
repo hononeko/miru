@@ -418,7 +418,7 @@ describe('ServerHistoryImportPanel', () => {
 		expect(screen.getByText('Cross-server & live deduplication')).toBeTruthy();
 
 		// Dry Run Preview
-		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
 		await waitFor(() => expect(screen.getByText('Dry-run preview')).toBeTruthy());
 
 		// Split Tier 1 vs Tier 2 KPIs (appear in summary cards and per-user breakdown headers)
@@ -429,7 +429,7 @@ describe('ServerHistoryImportPanel', () => {
 		expect(onImportCompleted).not.toHaveBeenCalled();
 
 		// Commit Import
-		await fireEvent.click(screen.getByRole('button', { name: 'Import History' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Run Import' }));
 		await waitFor(() => expect(screen.getByText('Import complete')).toBeTruthy());
 		expect(onImportCompleted).toHaveBeenCalledTimes(1);
 
@@ -533,12 +533,12 @@ describe('ServerHistoryImportPanel', () => {
 		});
 
 		await waitFor(() => expect(screen.getByText('Per-play log')).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
 
 		await waitFor(() => {
 			expect(screen.getByText(/nothing new to import/i)).toBeTruthy();
 		});
-		expect((screen.getByRole('button', { name: 'Import History' }) as HTMLButtonElement).disabled).toBe(
+		expect((screen.getByRole('button', { name: 'Run Import' }) as HTMLButtonElement).disabled).toBe(
 			true
 		);
 	});
@@ -673,7 +673,7 @@ describe('ServerHistoryImportPanel', () => {
 		const skipShortSwitch = screen.getByRole('switch', { name: 'Skip plays under 120s' });
 		expect(skipShortSwitch.getAttribute('aria-checked')).toBe('true');
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
 		await waitFor(() => expect(screen.getByText('Below Min Duration')).toBeTruthy());
 		expect(screen.getAllByText('30').length).toBeGreaterThan(0);
 		expect(postBodies[0]).not.toHaveProperty('minPlayDurationSeconds');
@@ -683,7 +683,7 @@ describe('ServerHistoryImportPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /CLI import for large histories/i }));
 		expect(screen.getByText(/--min-duration 0/)).toBeTruthy();
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
 		await waitFor(() => expect(postBodies).toHaveLength(2));
 		expect(postBodies[1]).toMatchObject({ minPlayDurationSeconds: 0 });
 	});
@@ -758,5 +758,47 @@ describe('ServerHistoryImportPanel', () => {
 			)
 		);
 		await waitFor(() => expect(screen.getByText('Plex fidelity notice unique')).toBeTruthy());
+	});
+
+	it('supports Clear and Select all in Limit to specific users and shows Tracearr ordering tip for Jellyfin', async () => {
+		const jellyfin = makeServer({
+			id: 'srv-jf-1',
+			slug: 'jellyfin-home',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin'
+		});
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResult(
+				makePreflight({
+					serverId: 'srv-jf-1',
+					serverSlug: 'jellyfin-home',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					historyExportMode: 'LAST_PLAYED_ONLY'
+				})
+			) as never
+		);
+
+		render(ServerHistoryImportPanel, {
+			props: { servers: [jellyfin] }
+		});
+
+		await waitFor(() => expect(screen.getByText('Latest play only')).toBeTruthy());
+		// Jellyfin shows the Tracearr recommendation tip
+		expect(screen.getByText(/Already use Tracearr\?/i)).toBeTruthy();
+
+		// Open Import options -> Limit to specific users -> Clear / Select all
+		await fireEvent.click(screen.getByRole('button', { name: /Import options/i }));
+		await fireEvent.click(screen.getByRole('switch', { name: 'Limit to specific users' }));
+
+		const userCheckboxes = () => screen.getAllByRole('checkbox') as HTMLInputElement[];
+		expect(userCheckboxes().every((cb) => cb.checked)).toBe(true);
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+		expect(userCheckboxes().every((cb) => !cb.checked)).toBe(true);
+		expect((screen.getByRole('button', { name: 'Dry Run Preview' }) as HTMLButtonElement).disabled).toBe(true);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+		expect(userCheckboxes().every((cb) => cb.checked)).toBe(true);
+		expect((screen.getByRole('button', { name: 'Dry Run Preview' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 });

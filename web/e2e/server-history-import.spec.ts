@@ -106,13 +106,13 @@ test.describe('Native Media Server history import (ADR-004)', () => {
 		await expect(panel.getByText('Libraries synced')).toBeVisible({ timeout: 20_000 });
 
 		// 3. Dry-run preview for Plex
-		await panel.getByRole('button', { name: 'Preview Dry Run' }).click();
+		await panel.getByRole('button', { name: 'Dry Run Preview' }).click();
 		await expect(panel.getByText('Dry-run preview')).toBeVisible({ timeout: 20_000 });
 		await expect(panel.getByText('Already Imported').first()).toBeVisible();
 		await expect(panel.getByText('Matched Existing').first()).toBeVisible();
 
 		// 4. Commit Plex import & follow View History handoff
-		await panel.getByRole('button', { name: 'Import History' }).click();
+		await panel.getByRole('button', { name: 'Run Import' }).click();
 		await expect(panel.getByText('Import complete')).toBeVisible({ timeout: 20_000 });
 		const viewHistoryLink = panel.getByRole('link', { name: /View History/i });
 		await expect(viewHistoryLink).toBeVisible();
@@ -129,16 +129,16 @@ test.describe('Native Media Server history import (ADR-004)', () => {
 		await page.getByRole('option', { name: /Studio Jellyfin/ }).click();
 
 		await expect(panel.getByText('Latest play only')).toBeVisible({ timeout: 15_000 });
-		await panel.getByRole('button', { name: 'Preview Dry Run' }).click();
+		await panel.getByRole('button', { name: 'Dry Run Preview' }).click();
 		await expect(panel.getByText('Dry-run preview')).toBeVisible({ timeout: 20_000 });
 
-		await panel.getByRole('button', { name: 'Import History' }).click();
+		await panel.getByRole('button', { name: 'Run Import' }).click();
 		await expect(panel.getByText('Import complete')).toBeVisible({ timeout: 20_000 });
 
-		// Re-running dry-run should detect all plays already imported and disable Import History
-		await panel.getByRole('button', { name: 'Preview Dry Run' }).click();
+		// Re-running dry-run should detect all plays already imported and disable Run Import
+		await panel.getByRole('button', { name: 'Dry Run Preview' }).click();
 		await expect(panel.getByText(/nothing new to import/i)).toBeVisible({ timeout: 20_000 });
-		await expect(panel.getByRole('button', { name: 'Import History' })).toBeDisabled();
+		await expect(panel.getByRole('button', { name: 'Run Import' })).toBeDisabled();
 
 		// 6. Verify 375px mobile viewport has zero horizontal overflow on Media Server import panel
 		await page.setViewportSize({ width: 375, height: 812 });

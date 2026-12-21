@@ -216,6 +216,7 @@ data class CanonicalImportUserSummary(
     val linkedAccountId: String? = null,
     val playsRead: Int = 0,
     val playsImported: Int = 0,
+    val playsUpgraded: Int = 0,
     val playsSkippedExactDuplicate: Int = 0,
     val playsSkippedSemanticDuplicate: Int = 0,
     val playsSkippedMissingTimestamp: Int = 0,
@@ -230,8 +231,17 @@ data class CanonicalImportOptions(
     val watchedThresholdPercent: Int = DEFAULT_CANONICAL_WATCHED_THRESHOLD_PERCENT,
     val batchSize: Int = DEFAULT_CANONICAL_BATCH_SIZE,
     val legacyKeyResolver: LegacyImportKeyResolver? = null,
+    /** Whether to upgrade matching same-server sparse native plays in place with richer telemetry (ADR-005). */
+    val upgradeSparsePlays: Boolean = false,
     /** Whether to enable Tier-2 semantic cross-server and live-play deduplication (ADR-004). */
     val deduplicateCrossServer: Boolean = false,
+    /**
+     * Whether Tier-2 semantic deduplication also deduplicates overlapping plays emitted within
+     * the same import stream (`true` for native media-server history exports; `false` for
+     * Tautulli/Tracearr where distinct rows inside the source DB should only be checked against
+     * plays already stored in Miru).
+     */
+    val deduplicateWithinImport: Boolean = true,
     /** Time-window tolerance in milliseconds for Tier-2 semantic deduplication. */
     val semanticDedupToleranceMs: Long = DEFAULT_SEMANTIC_DEDUP_TOLERANCE_MS,
     /** Optional lower bound (epoch ms) narrowing preloaded existing plays for semantic deduplication. */
@@ -256,6 +266,7 @@ data class CanonicalImportResult(
     val playsSkippedDuplicate: Int,
     val malformedPlays: Int,
     val warnings: List<String>,
+    val playsUpgraded: Int = 0,
     val playsSkippedExactDuplicate: Int = playsSkippedDuplicate,
     val playsSkippedSemanticDuplicate: Int = 0,
     val playsSkippedMissingTimestamp: Int = 0,

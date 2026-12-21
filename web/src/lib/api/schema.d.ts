@@ -705,6 +705,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/servers/{serverRef}/sparse-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count sparse native watch-history rows eligible for rich upgrade on a target server */
+        get: operations["countServerSparseNativePlays"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/imports/servers/{serverRef}/jobs": {
         parameters: {
             query?: never;
@@ -4043,7 +4060,11 @@ export interface components {
             usersUpserted: number;
             historyRowsRead: number;
             historyImported: number;
+            /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
+            historyUpgraded?: number;
             historySkippedDuplicate: number;
+            /** @description Count of plays skipped by Tier-2 semantic deduplication against existing history */
+            historySkippedSemanticDuplicate?: number;
             malformedRows: number;
             warnings: string[];
         };
@@ -4080,6 +4101,10 @@ export interface components {
             /** @default false */
             dryRun: boolean;
             serverId?: string | null;
+            /** @description Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true) */
+            upgradeSparsePlays?: boolean;
+            /** @description Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true) */
+            deduplicateExistingPlays?: boolean;
         };
         /** @enum {string} */
         TautulliImportPhase: "OPENING" | "READING_USERS" | "IMPORTING_HISTORY" | "DONE";
@@ -4087,7 +4112,11 @@ export interface components {
             phase: components["schemas"]["TautulliImportPhase"];
             rowsRead: number;
             historyImported: number;
+            /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
+            historyUpgraded?: number;
             historySkippedDuplicate: number;
+            /** @description Count of plays skipped by Tier-2 semantic deduplication against existing history */
+            historySkippedSemanticDuplicate?: number;
             malformedRows: number;
         };
         /** @enum {string} */
@@ -4129,6 +4158,11 @@ export interface components {
             id: string;
             name: string;
             serverType: string;
+            /**
+             * Format: int64
+             * @description Count of sparse native plays on this server eligible for rich upgrade (defaults to 0)
+             */
+            sparseNativePlayCount?: number;
         };
         InspectTracearrResponse: {
             tracearrVersion?: string | null;
@@ -4148,6 +4182,10 @@ export interface components {
             /** Format: int64 */
             sinceMs?: number | null;
             serverMappings: components["schemas"]["TracearrServerMappingRequest"][];
+            /** @description Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true) */
+            upgradeSparsePlays?: boolean;
+            /** @description Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true) */
+            deduplicateExistingPlays?: boolean;
         };
         TracearrImportProgress: {
             phase: components["schemas"]["TracearrImportPhase"];
@@ -4156,7 +4194,11 @@ export interface components {
             currentServerName?: string | null;
             rowsRead: number;
             historyImported: number;
+            /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
+            historyUpgraded?: number;
             historySkippedDuplicate: number;
+            /** @description Count of plays skipped by Tier-2 semantic deduplication against existing history */
+            historySkippedSemanticDuplicate?: number;
             historySkippedUnsupportedMedia: number;
             historySkippedActive: number;
             malformedRows: number;
@@ -4173,7 +4215,11 @@ export interface components {
             usersUpserted: number;
             historyRowsRead: number;
             historyImported: number;
+            /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
+            historyUpgraded?: number;
             historySkippedDuplicate: number;
+            /** @description Count of plays skipped by Tier-2 semantic deduplication against existing history */
+            historySkippedSemanticDuplicate?: number;
             historySkippedUnsupportedMedia: number;
             historySkippedActive: number;
             malformedRows: number;
@@ -4185,7 +4231,11 @@ export interface components {
             usersUpserted: number;
             historyRowsRead: number;
             historyImported: number;
+            /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
+            historyUpgraded?: number;
             historySkippedDuplicate: number;
+            /** @description Count of plays skipped by Tier-2 semantic deduplication against existing history */
+            historySkippedSemanticDuplicate?: number;
             historySkippedUnsupportedMedia: number;
             historySkippedActive: number;
             malformedRows: number;
@@ -4221,6 +4271,11 @@ export interface components {
             username: string;
             displayName: string;
             linkedAccountId?: string | null;
+        };
+        SparseNativePlayCountResponse: {
+            serverId: string;
+            /** Format: int64 */
+            sparseNativePlayCount: number;
         };
         ServerHistoryPreflightResponse: {
             serverId: string;
@@ -7616,6 +7671,10 @@ export interface operations {
                 dryRun?: boolean;
                 /** @description Optional target Miru media server ID */
                 serverId?: string;
+                /** @description Upgrade matching same-server sparse native plays in place with richer telemetry (default true) */
+                upgradeSparsePlays?: boolean;
+                /** @description Skip plays that semantically overlap existing live or cross-server Miru history (default true) */
+                deduplicateExistingPlays?: boolean;
             };
             header?: never;
             path?: never;
@@ -7633,6 +7692,10 @@ export interface operations {
                     dryRun?: boolean;
                     /** @description Optional target Miru media server ID when serverId query parameter is omitted */
                     serverId?: string;
+                    /** @description Optional form field override when upgradeSparsePlays query parameter is omitted */
+                    upgradeSparsePlays?: boolean;
+                    /** @description Optional form field override when deduplicateExistingPlays query parameter is omitted */
+                    deduplicateExistingPlays?: boolean;
                 };
             };
         };
@@ -8374,6 +8437,65 @@ export interface operations {
             };
             /** @description Upstream media server authentication or availability failure */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    countServerSparseNativePlays: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server UUID or persistent slug. */
+                serverRef: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Count of sparse native plays on the target media server */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SparseNativePlayCountResponse"];
+                };
+            };
+            /** @description Invalid server reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

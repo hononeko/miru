@@ -85,6 +85,22 @@ class MediaServerHistoryImporterService(
             ResolvedImportServer(record = server, adapter = adapter, historyExportMode = mode)
         }
 
+    suspend fun countSparseNativePlays(serverRef: String): Either<MiruError, SparseNativePlayCountResponse> =
+        either {
+            val trimmed = serverRef.trim()
+            ensure(trimmed.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "serverRef must not be blank",
+                    fieldErrors = mapOf("serverRef" to "must not be blank"),
+                )
+            }
+            val server =
+                mediaServerRepository.findByIdOrSlug(trimmed).bind()
+                    ?: raise(MiruError.NotFound("MediaServer", trimmed))
+            val count = importPort.countSparseNativePlays(server.id).bind()
+            SparseNativePlayCountResponse(serverId = server.id, sparseNativePlayCount = count)
+        }
+
     suspend fun inspectPreflight(serverRef: String): Either<MiruError, ServerHistoryPreflightResponse> =
         either {
             val resolved = resolveImportableServer(serverRef).bind()

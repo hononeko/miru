@@ -10,6 +10,9 @@ import arrow.core.Either
 interface ServerHistoryImportJobPort {
     suspend fun inspectPreflight(serverRef: String): Either<MiruError, ServerHistoryPreflightResponse>
 
+    suspend fun countSparseNativePlays(serverRef: String): Either<MiruError, SparseNativePlayCountResponse> =
+        Either.Right(SparseNativePlayCountResponse(serverId = serverRef, sparseNativePlayCount = 0L))
+
     suspend fun startJob(
         serverRef: String,
         request: StartServerHistoryImportRequest,

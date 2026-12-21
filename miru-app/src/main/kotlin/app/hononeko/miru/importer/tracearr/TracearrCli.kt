@@ -22,7 +22,7 @@ object TracearrCli {
     private const val USAGE =
         "Usage: import tracearr --url <baseUrl> [--token-env <VAR> | --token <TOKEN>] " +
             "[--list-servers | --map <tracearrServerId>=<miruServerId|placeholder>... | --auto-map] " +
-            "[--since <ISO-8601>] [--dry-run]"
+            "[--since <ISO-8601>] [--dry-run] [--no-upgrade-sparse] [--no-semantic-dedup]"
 
     private data class ParsedCliArgs(
         val help: Boolean = false,
@@ -32,6 +32,8 @@ object TracearrCli {
         val listServers: Boolean = false,
         val autoMap: Boolean = false,
         val dryRun: Boolean = false,
+        val upgradeSparsePlays: Boolean = true,
+        val deduplicateExistingPlays: Boolean = true,
         val sinceMs: Long? = null,
         val mappings: List<TracearrServerMappingRequest> = emptyList(),
     )
@@ -105,6 +107,8 @@ object TracearrCli {
                                 sinceMs = parsed.sinceMs,
                                 serverMappings = effectiveMappings,
                                 watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                upgradeSparsePlays = parsed.upgradeSparsePlays,
+                                deduplicateExistingPlays = parsed.deduplicateExistingPlays,
                             ),
                     )
                 }
@@ -151,7 +155,13 @@ object TracearrCli {
                 }
                 out.println("Configured Miru target servers (${inspect.miruServers.size}):")
                 for (target in inspect.miruServers) {
-                    out.println("  - ${target.id}  [${target.serverType}]  ${target.name}")
+                    val sparseHint =
+                        if (target.sparseNativePlayCount > 0L) {
+                            " (${target.sparseNativePlayCount} sparse native plays eligible for upgrade)"
+                        } else {
+                            ""
+                        }
+                    out.println("  - ${target.id}  [${target.serverType}]  ${target.name}$sparseHint")
                 }
                 0
             },
@@ -238,6 +248,8 @@ object TracearrCli {
         var listServers = false
         var autoMap = false
         var dryRun = false
+        var upgradeSparsePlays = true
+        var deduplicateExistingPlays = true
         var sinceMs: Long? = null
         val mappings = mutableListOf<TracearrServerMappingRequest>()
         var index = 0
@@ -249,6 +261,8 @@ object TracearrCli {
                 arg == "--list-servers" -> listServers = true
                 arg == "--auto-map" -> autoMap = true
                 arg == "--dry-run" -> dryRun = true
+                arg == "--no-upgrade-sparse" -> upgradeSparsePlays = false
+                arg == "--no-semantic-dedup" -> deduplicateExistingPlays = false
                 arg == "--url" -> {
                     baseUrl = nextValue(args, index, arg, err) ?: return null
                     index++
@@ -304,6 +318,8 @@ object TracearrCli {
             listServers = listServers,
             autoMap = autoMap,
             dryRun = dryRun,
+            upgradeSparsePlays = upgradeSparsePlays,
+            deduplicateExistingPlays = deduplicateExistingPlays,
             sinceMs = sinceMs,
             mappings = mappings,
         )
@@ -392,7 +408,9 @@ object TracearrCli {
         out.println("  usersUpserted:                  ${report.usersUpserted}")
         out.println("  historyRowsRead:                ${report.historyRowsRead}")
         out.println("  historyImported:                ${report.historyImported}")
+        out.println("  historyUpgraded:                ${report.historyUpgraded}")
         out.println("  historySkippedDuplicate:        ${report.historySkippedDuplicate}")
+        out.println("  historySkippedSemantic:         ${report.historySkippedSemanticDuplicate}")
         out.println("  historySkippedUnsupportedMedia: ${report.historySkippedUnsupportedMedia}")
         out.println("  historySkippedActive:           ${report.historySkippedActive}")
         out.println("  malformedRows:                  ${report.malformedRows}")
@@ -400,7 +418,8 @@ object TracearrCli {
             val placeholderSuffix = if (srv.createdPlaceholder) " (placeholder)" else ""
             out.println(
                 "  - ${srv.tracearrServerName} [${srv.serverType}] -> ${srv.miruServerId}$placeholderSuffix: " +
-                    "imported=${srv.historyImported}, duplicates=${srv.historySkippedDuplicate}, " +
+                    "imported=${srv.historyImported}, upgraded=${srv.historyUpgraded}, " +
+                    "duplicates=${srv.historySkippedDuplicate}, semanticDup=${srv.historySkippedSemanticDuplicate}, " +
                     "unsupported=${srv.historySkippedUnsupportedMedia}, active=${srv.historySkippedActive}, " +
                     "malformed=${srv.malformedRows}",
             )

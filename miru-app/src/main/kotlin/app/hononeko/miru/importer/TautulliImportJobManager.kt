@@ -7,6 +7,7 @@ import app.hononeko.miru.http.formatBinarySize
 import app.hononeko.miru.http.tautulliUploadTooLarge
 import app.hononeko.miru.http.toProblemDetails
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -66,6 +67,7 @@ class TautulliImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle, TautulliImportJobPort {
     override val shutdownTaskName: String = "tautulli-import-jobs"
     private val logger = LoggerFactory.getLogger(TautulliImportJobManager::class.java)
@@ -138,6 +140,7 @@ class TautulliImportJobManager(
         val dryRun: Boolean,
         val requestedServerId: String?,
         val startedAtMs: Long,
+        val lease: ImportOperationCoordinator.Lease? = null,
     ) {
         @Volatile
         var status: TautulliImportJobStatus = TautulliImportJobStatus.RUNNING
@@ -422,6 +425,7 @@ class TautulliImportJobManager(
                     job.join()
                 }
             }
+            runningJob?.lease?.release()
 
             entry.mutex.withLock {
                 removeAndDeleteEntry(entry)
@@ -433,6 +437,8 @@ class TautulliImportJobManager(
         uploadId: String,
         dryRun: Boolean,
         serverId: String?,
+        upgradeSparsePlays: Boolean,
+        deduplicateExistingPlays: Boolean,
     ): Either<MiruError, TautulliImportJobResponse> =
         either {
             ensure(!stopped) {
@@ -459,6 +465,12 @@ class TautulliImportJobManager(
 
                 val nowMs = clock()
                 val jobId = idGenerator()
+                val lease =
+                    if (!dryRun) {
+                        importCoordinator.tryAcquire("Tautulli import", "tautulli:$jobId").bind()
+                    } else {
+                        null
+                    }
                 val jobEntry =
                     ImportJobEntry(
                         jobId = jobId,
@@ -466,23 +478,32 @@ class TautulliImportJobManager(
                         dryRun = dryRun,
                         requestedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() },
                         startedAtMs = nowMs,
+                        lease = lease,
                     )
 
                 val lazyJob =
                     synchronized(stateLock) {
                         if (stopped || !activeScope.isActive) {
+                            lease?.release()
                             raise(MiruError.Conflict("Tautulli import manager is shutting down"))
                         }
                         val created =
                             activeScope.launch(start = CoroutineStart.LAZY) {
-                                executeImportJob(
-                                    jobEntry = jobEntry,
-                                    upload = entry,
-                                    stagedDbPath = stagedDbPath,
-                                    dryRun = dryRun,
-                                    serverId = serverId,
-                                )
+                                try {
+                                    executeImportJob(
+                                        jobEntry = jobEntry,
+                                        upload = entry,
+                                        stagedDbPath = stagedDbPath,
+                                        dryRun = dryRun,
+                                        serverId = serverId,
+                                        upgradeSparsePlays = upgradeSparsePlays,
+                                        deduplicateExistingPlays = deduplicateExistingPlays,
+                                    )
+                                } finally {
+                                    lease?.release()
+                                }
                             }
+                        created.invokeOnCompletion { lease?.release() }
                         jobs[jobId] = jobEntry
                         entry.activeJobId = jobId
                         entry.expiresAtMs = nowMs + uploadIdleTtlMs
@@ -566,6 +587,7 @@ class TautulliImportJobManager(
                 } else {
                     val snapshot = uploads.values.toList()
                     snapshot.forEach { it.deleted = true }
+                    jobs.values.forEach { it.lease?.release() }
                     uploads.clear()
                     jobs.clear()
                     snapshot
@@ -577,12 +599,15 @@ class TautulliImportJobManager(
         }
     }
 
+    @Suppress("LongParameterList")
     private suspend fun executeImportJob(
         jobEntry: ImportJobEntry,
         upload: StagedUploadEntry,
         stagedDbPath: Path,
         dryRun: Boolean,
         serverId: String?,
+        upgradeSparsePlays: Boolean,
+        deduplicateExistingPlays: Boolean,
     ) {
         val result: Either<MiruError, TautulliImportReport> =
             try {
@@ -593,6 +618,8 @@ class TautulliImportJobManager(
                             dryRun = dryRun,
                             serverId = serverId?.trim()?.takeIf { it.isNotEmpty() },
                             watchedThresholdPercent = watchedThresholdPercent,
+                            upgradeSparsePlays = upgradeSparsePlays,
+                            deduplicateExistingPlays = deduplicateExistingPlays,
                         ),
                     onProgress = { progress ->
                         jobEntry.progress = progress
@@ -666,11 +693,14 @@ class TautulliImportJobManager(
                             phase = TautulliImportPhase.DONE,
                             rowsRead = report.historyRowsRead,
                             historyImported = report.historyImported,
+                            historyUpgraded = report.historyUpgraded,
                             historySkippedDuplicate = report.historySkippedDuplicate,
+                            historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
                             malformedRows = report.malformedRows,
                         )
                     jobEntry.report = report
                     jobEntry.finishedAtMs = finishedAtMs
+                    jobEntry.lease?.release()
                     jobEntry.status = TautulliImportJobStatus.COMPLETED
                     evictExcessFinishedJobs()
                 }
@@ -706,6 +736,7 @@ class TautulliImportJobManager(
             }
             jobEntry.error = problem
             jobEntry.finishedAtMs = finishedAtMs
+            jobEntry.lease?.release()
             jobEntry.status = TautulliImportJobStatus.FAILED
         }
         evictExcessFinishedJobs()

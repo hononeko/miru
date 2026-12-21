@@ -94,6 +94,9 @@ interface CanonicalHistoryImportPort {
 
     suspend fun listExistingUsers(serverId: String): Either<MiruError, List<CanonicalExistingUserHint>>
 
+    /** Counts sparse native plays (`plex-native:` / `jellyfin-native:`) on [serverId] via partial index. */
+    suspend fun countSparseNativePlays(serverId: String): Either<MiruError, Long> = Either.Right(0L)
+
     /**
      * Opens a streaming canonical import session for [manifest] and [options].
      *

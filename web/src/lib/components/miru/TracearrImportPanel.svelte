@@ -41,7 +41,7 @@
 		'TRACEARR_API_TOKEN=trr_pub_... miru import tracearr --url http://tracearr:3000 --auto-map';
 
 	type Props = {
-		onImportCompleted?: (report: TracearrImportReport) => void | Promise<void>;
+		onImportCompleted?: (report?: TracearrImportReport) => void | Promise<void>;
 		onActivityChange?: (active: boolean) => void;
 	};
 
@@ -81,6 +81,7 @@
 	});
 
 	onDestroy(() => {
+		apiToken = '';
 		activeAbortController?.abort();
 		inspectAbortController?.abort();
 		if (cliCopyTimer) {
@@ -373,6 +374,29 @@
 			reportOptionsSignature = optionsSig;
 			if (!dryRun && completed.report) {
 				await onImportCompleted?.(completed.report);
+				if (baseUrl.trim() && apiToken.trim()) {
+					const refreshController = new AbortController();
+					inspectAbortController?.abort();
+					inspectAbortController = refreshController;
+					try {
+						const refreshed = await inspectTracearrInstance(
+							{
+								baseUrl: baseUrl.trim(),
+								apiToken: apiToken.trim()
+							},
+							refreshController.signal
+						);
+						if (!refreshController.signal.aborted) {
+							inspectResult = refreshed;
+						}
+					} catch {
+						// Best-effort refresh of sparse native play counts and target servers
+					} finally {
+						if (inspectAbortController === refreshController) {
+							inspectAbortController = null;
+						}
+					}
+				}
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
@@ -395,14 +419,17 @@
 		const jobId = activeJobId;
 		const wasDryRun = activeRunDryRun === true;
 		const importedSoFar = jobProgress?.historyImported ?? 0;
+		if (jobId) {
+			await cancelTracearrImportJob(jobId);
+		}
 		activeAbortController?.abort();
 		cancelledNotice = wasDryRun
 			? 'Dry-run preview cancelled.'
 			: importedSoFar > 0
 				? `Tracearr import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 				: 'Tracearr import cancelled. Re-running skips any plays already saved.';
-		if (jobId) {
-			await cancelTracearrImportJob(jobId);
+		if (!wasDryRun && importedSoFar > 0) {
+			await onImportCompleted?.();
 		}
 	}
 

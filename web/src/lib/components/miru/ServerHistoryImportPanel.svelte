@@ -47,7 +47,7 @@
 		initialServerRef?: string | null;
 		onServerRefChange?: (serverRef: string) => void;
 		onSwitchSource?: (source: 'tautulli' | 'tracearr') => void;
-		onImportCompleted?: (report: ServerHistoryImportReport) => void | Promise<void>;
+		onImportCompleted?: (report?: ServerHistoryImportReport) => void | Promise<void>;
 		onActivityChange?: (active: boolean) => void;
 	};
 
@@ -70,14 +70,14 @@
 	// Initialize or reconcile selected server from eligible list and external URL/handoff prop.
 	$effect(() => {
 		const list = eligibleServers;
+		if (submitting || deepSyncing) {
+			return;
+		}
 		if (list.length === 0) {
 			if (selectedServerRef) {
 				selectedServerRef = '';
 				resetServerScopedState();
 			}
-			return;
-		}
-		if (submitting || deepSyncing) {
 			return;
 		}
 		const requested = initialServerRef?.trim() || null;
@@ -433,6 +433,9 @@
 					: committed > 0
 						? `Import cancelled after committing ${committed.toLocaleString()} play${committed === 1 ? '' : 's'}. Safe to re-run — committed plays will be skipped automatically.`
 						: 'Import cancelled before any plays were committed. Safe to re-run anytime.';
+				if (!activeJobDryRun && committed > 0) {
+					await onImportCompleted?.();
+				}
 			} else {
 				importError = formatServerHistoryError(err, currentPreflight.serverName, {
 					serverType: currentPreflight.serverType
@@ -449,10 +452,10 @@
 	async function handleCancelImport() {
 		const jobId = activeJobId;
 		const ref = selectedServerRef;
-		activeAbortController?.abort();
 		if (jobId && ref) {
 			await cancelServerHistoryImportJob(ref, jobId);
 		}
+		activeAbortController?.abort();
 	}
 
 	async function handleCopyCliCommand() {

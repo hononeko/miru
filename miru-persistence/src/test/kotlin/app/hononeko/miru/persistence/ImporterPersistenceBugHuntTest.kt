@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -419,6 +420,180 @@ class ImporterPersistenceBugHuntTest :
                             .single()[MediaEntitiesTable.providerGuid]
                     savedGuid shouldBe "tmdb://83867"
                 }
+            }
+        }
+
+        test("upgradeSparseBatch preserves existing playerMachineId and non-blank player fields when incoming lacks them") {
+            withPersistenceTempDb { handle ->
+                seedBasicServerAndUser(handle)
+                val writeRepo = ExposedPlaybackWriteRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+
+                val sparse =
+                    samplePlay(
+                        id = "ph-sparse-player",
+                        externalImportKey = "plex-native:srv-1:901",
+                    ).copy(
+                        player =
+                            PlayerRecord(
+                                playerName = "Living Room Apple TV",
+                                playerProduct = "Plex for Apple TV",
+                                playerPlatform = "tvOS",
+                                playerMachineId = "plex-dev-abc123",
+                                ipAddress = "10.0.0.12",
+                                location = "lan",
+                            ),
+                    )
+                writeRepo.insert(sparse).shouldBeRight()
+
+                val incomingFromTracearr =
+                    sparse.copy(
+                        id = "incoming-tracearr",
+                        externalImportKey = "tracearr:srv-1:tr-901",
+                        streamTech =
+                            StreamTechRecord(
+                                streamDecision = "direct play",
+                                videoDecision = "direct play",
+                                audioDecision = "direct play",
+                                videoCodec = "hevc",
+                                audioCodec = "eac3",
+                                videoResolution = "4k",
+                                audioChannels = 6,
+                            ),
+                        player =
+                            PlayerRecord(
+                                playerName = "Apple TV",
+                                playerProduct = "Plex for Apple TV",
+                                playerPlatform = "tvOS",
+                                playerMachineId = null,
+                                ipAddress = null,
+                                location = null,
+                            ),
+                    )
+                writeRepo
+                    .upgradeSparseBatch(listOf(PlaybackHistoryUpgrade(targetId = sparse.id, upgradedRecord = incomingFromTracearr)))
+                    .shouldBeRight() shouldBe 1
+
+                val upgraded = readRepo.findById(sparse.id).shouldBeRight().shouldNotBeNull()
+                upgraded.externalImportKey shouldBe "tracearr:srv-1:tr-901"
+                upgraded.player.playerMachineId shouldBe "plex-dev-abc123"
+                upgraded.player.ipAddress shouldBe "10.0.0.12"
+                upgraded.player.location shouldBe "lan"
+                upgraded.player.playerName shouldBe "Apple TV"
+            }
+        }
+
+        test("MediaGraphStore resolveByAnyProviderGuid propagates assignedGuidToId across a batch without duplicating entities") {
+            withPersistenceTempDb { handle ->
+                seedBasicServerAndUser(handle)
+                val existingSpec =
+                    MediaEntitySpec(
+                        mediaType = "movie",
+                        providerGuid = "tmdb://78",
+                        title = "Blade Runner",
+                        normTitle = "blade runner",
+                        year = 1982,
+                        externalGuids = listOf("tmdb://78"),
+                    )
+                val existingId =
+                    transaction(handle.database) {
+                        val conn = connection.connection as java.sql.Connection
+                        MediaGraphStore
+                            .resolveOrCreateEntities(conn, isPostgres = false, listOf(existingSpec), nowMs = 1_000L)
+                            .getValue(existingSpec)
+                    }
+
+                val specA =
+                    MediaEntitySpec(
+                        mediaType = "movie",
+                        providerGuid = "tmdb://78",
+                        title = "Blade Runner",
+                        normTitle = "blade runner",
+                        year = 1982,
+                        externalGuids = listOf("tmdb://78", "imdb://tt0083658"),
+                    )
+                val specB =
+                    MediaEntitySpec(
+                        mediaType = "movie",
+                        providerGuid = "imdb://tt0083658",
+                        title = "Blade Runner: The Final Cut",
+                        normTitle = "blade runner the final cut",
+                        year = 2007,
+                        externalGuids = listOf("imdb://tt0083658"),
+                    )
+
+                transaction(handle.database) {
+                    val conn = connection.connection as java.sql.Connection
+                    val resolved =
+                        MediaGraphStore.resolveOrCreateEntities(
+                            conn,
+                            isPostgres = false,
+                            listOf(specA, specB),
+                            nowMs = 2_000L,
+                        )
+                    resolved[specA] shouldBe existingId
+                    resolved[specB] shouldBe existingId
+                    MediaEntitiesTable.selectAll().where { MediaEntitiesTable.mediaType eq "movie" }.toList() shouldHaveSize 1
+                }
+            }
+        }
+
+        test("deleteDuplicatesBatch returns exact deleted count via RETURNING id and keeps rollups in sync") {
+            withPersistenceTempDb { handle ->
+                seedBasicServerAndUser(handle)
+                val writeRepo = ExposedPlaybackWriteRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+
+                val keeper = samplePlay(id = "ph-keep-1", externalImportKey = "tautulli:srv-1:k1")
+                val loser = samplePlay(id = "ph-lose-1", externalImportKey = "plex-native:srv-1:l1")
+                writeRepo.insert(keeper).shouldBeRight()
+                writeRepo.insert(loser).shouldBeRight()
+
+                val deleted =
+                    writeRepo
+                        .deleteDuplicatesBatch(
+                            listOf(
+                                DuplicateRemovalSpec(loserId = loser.id, keeperId = keeper.id),
+                                DuplicateRemovalSpec(loserId = "ph-missing", keeperId = keeper.id),
+                            ),
+                        ).shouldBeRight()
+                deleted shouldBe 1
+                readRepo.findById(keeper.id).shouldBeRight().shouldNotBeNull()
+                readRepo.findById(loser.id).shouldBeRight() shouldBe null
+                transaction(handle.database) {
+                    isStatsRollupStateInSync() shouldBe true
+                }
+            }
+        }
+
+        test("streamReconcileCandidates exposes normalized_platform for V50 legacy raw player_platform rows") {
+            withPersistenceTempDb { handle ->
+                seedBasicServerAndUser(handle)
+                val writeRepo = ExposedPlaybackWriteRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+
+                val play =
+                    samplePlay(
+                        id = "ph-legacy-plat",
+                        externalImportKey = "tautulli:srv-1:p1",
+                    ).copy(
+                        player =
+                            PlayerRecord(
+                                playerName = "Living Room",
+                                playerProduct = "Plex for Apple TV",
+                                playerPlatform = "Apple TV",
+                            ),
+                    )
+                writeRepo.insert(play).shouldBeRight()
+
+                val candidates = mutableListOf<app.hononeko.miru.persistence.model.ReconcileCandidateRecord>()
+                readRepo
+                    .streamReconcileCandidates(userIds = setOf("u-1"), serverIds = null, sinceMs = null, untilMs = null) {
+                        candidates += it
+                    }.shouldBeRight()
+                candidates shouldHaveSize 1
+                candidates.single().playerPlatform shouldBe "tvOS"
+                candidates.single().hasPlatformOrOrigin shouldBe true
             }
         }
     })

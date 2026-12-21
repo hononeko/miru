@@ -20,8 +20,10 @@ import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.slf4j.LoggerFactory
 
@@ -376,21 +378,46 @@ class DuplicateReconciliationService(
                     yield()
                 }
 
-            for (cluster in clustersToApply) {
-                currentCoroutineContext().ensureActive()
-                for (loserId in cluster.loserIds) {
-                    chunkSpecs += DuplicateRemovalSpec(loserId = loserId, keeperId = cluster.keeperId)
+            var completedNormally = false
+            try {
+                for (cluster in clustersToApply) {
+                    currentCoroutineContext().ensureActive()
+                    for (loserId in cluster.loserIds) {
+                        chunkSpecs += DuplicateRemovalSpec(loserId = loserId, keeperId = cluster.keeperId)
+                    }
+                    chunkClusters++
+                    chunkEstimatedDurationSec += cluster.watchDurationSecToRemove
+                    if (chunkSpecs.size >= RECONCILE_APPLY_CHUNK_SIZE) {
+                        flushChunk().bind()
+                    }
                 }
-                chunkClusters++
-                chunkEstimatedDurationSec += cluster.watchDurationSecToRemove
-                if (chunkSpecs.size >= RECONCILE_APPLY_CHUNK_SIZE) {
-                    flushChunk().bind()
+                flushChunk().bind()
+                completedNormally = true
+            } finally {
+                if (totalRemoved > 0) {
+                    withContext(NonCancellable) {
+                        onHistoryReconciled()
+                        if (!completedNormally) {
+                            logger.info(
+                                "Duplicate reconciliation partially applied before interruption " +
+                                    "(auditEvent=duplicate_reconciliation_applied, previewId={}, " +
+                                    "actorAccountId={}, actorUsername={}, includeSameServer={}, preferredServerId={}, " +
+                                    "clustersApplied={}, clustersExcluded={}, playsRemoved={}, playsSkipped={}, " +
+                                    "watchDurationSecRemoved={})",
+                                snapshot.previewId,
+                                actorAccountId ?: "cli",
+                                actorUsername ?: "cli",
+                                snapshot.includeSameServer,
+                                snapshot.preferredServerId ?: "none",
+                                clustersProcessed,
+                                clustersExcluded,
+                                totalRemoved,
+                                totalSkipped,
+                                totalDurationRemovedSec,
+                            )
+                        }
+                    }
                 }
-            }
-            flushChunk().bind()
-
-            if (totalRemoved > 0) {
-                onHistoryReconciled()
             }
 
             // Structured JSON audit log only (per ADR-005 §5: no outbound webhook)

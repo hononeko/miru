@@ -13,7 +13,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { flip } from 'svelte/animate';
-	import { goto } from '$app/navigation';
+	import { goto, pushState } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
@@ -1003,7 +1003,9 @@
 		if (typeof window !== 'undefined' && activeSection === 'import') {
 			const targetUrl = buildImportUrl(next, next === 'server' ? importServerRef : null);
 			if (changed) {
-				window.history.pushState(window.history.state, '', targetUrl);
+				if (typeof pushState === 'function') {
+					void Promise.resolve(pushState(targetUrl, {})).catch(() => {});
+				}
 			} else {
 				window.history.replaceState(window.history.state, '', targetUrl);
 			}
@@ -1052,17 +1054,20 @@
 	}
 
 	async function invalidatePostImportQueries() {
-		await invalidateMiruQueries(
-			'history:',
-			'stats:',
-			'users:',
-			'user:',
-			'libraries:',
-			'wrapped:',
-			'highlights:',
-			'live:recent:',
-			'admin:console'
-		);
+		await Promise.all([
+			invalidateMiruQueries(
+				'history:',
+				'stats:',
+				'users:',
+				'user:',
+				'libraries:',
+				'wrapped:',
+				'highlights:',
+				'live:recent:',
+				'admin:console'
+			),
+			serversStore.refresh(true)
+		]);
 	}
 
 	function openAddServerModal(
@@ -3010,6 +3015,7 @@
 					<TracearrImportPanel
 						onImportCompleted={async (report) => {
 							if (
+								!report ||
 								report.historyImported > 0 ||
 								(report.historyUpgraded ?? 0) > 0 ||
 								report.servers.some((srv) => srv.createdPlaceholder)

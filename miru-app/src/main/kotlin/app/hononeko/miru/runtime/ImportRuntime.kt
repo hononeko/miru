@@ -268,6 +268,7 @@ internal fun Application.resolveEffectiveImportRuntime(
     val resolvedServerHistoryJobManager = importRuntime?.serverHistoryImportJobManager ?: serverHistoryImportJobManager
     val resolvedReconcileJobManager =
         importRuntime?.duplicateReconciliationJobManager ?: duplicateReconciliationJobManager
+    val resolvedImportCoordinator = importRuntime?.importOperationCoordinator ?: ImportOperationCoordinator()
     val effectiveTautulliJobManager =
         providedTautulliJobManager
             ?: resolvedTautulliImporterService?.let { service ->
@@ -276,6 +277,7 @@ internal fun Application.resolveEffectiveImportRuntime(
                     stagingDir = resolveTautulliImportStagingDir(config),
                     maxUncompressedBytes = config.tautulliImport.maxUploadBytes,
                     watchedThresholdPercent = config.session.watchedThresholdPercent,
+                    importCoordinator = resolvedImportCoordinator,
                 )
             }
     if (providedTautulliJobManager == null && effectiveTautulliJobManager != null) {
@@ -291,5 +293,6 @@ internal fun Application.resolveEffectiveImportRuntime(
         tracearrImportJobManager = resolvedTracearrJobManager,
         serverHistoryImportJobManager = resolvedServerHistoryJobManager,
         duplicateReconciliationJobManager = resolvedReconcileJobManager,
+        importOperationCoordinator = resolvedImportCoordinator,
     )
 }

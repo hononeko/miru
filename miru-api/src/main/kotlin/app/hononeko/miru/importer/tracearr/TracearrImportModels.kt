@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.tracearr
 
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.http.ProblemDetails
 import kotlinx.serialization.Serializable
 
@@ -35,7 +36,7 @@ data class InspectTracearrRequest(
     val baseUrl: String,
     val apiToken: String,
 ) {
-    override fun toString(): String = "InspectTracearrRequest(baseUrl=$baseUrl, apiToken=***)"
+    override fun toString(): String = "InspectTracearrRequest(baseUrl=${UrlRedactor.redactUrl(baseUrl)}, apiToken=***)"
 }
 
 @Serializable
@@ -83,7 +84,7 @@ data class StartTracearrImportRequest(
     val deduplicateExistingPlays: Boolean = true,
 ) {
     override fun toString(): String =
-        "StartTracearrImportRequest(baseUrl=$baseUrl, apiToken=***, dryRun=$dryRun, " +
+        "StartTracearrImportRequest(baseUrl=${UrlRedactor.redactUrl(baseUrl)}, apiToken=***, dryRun=$dryRun, " +
             "sinceMs=$sinceMs, upgradeSparsePlays=$upgradeSparsePlays, " +
             "deduplicateExistingPlays=$deduplicateExistingPlays, serverMappings=$serverMappings)"
 }

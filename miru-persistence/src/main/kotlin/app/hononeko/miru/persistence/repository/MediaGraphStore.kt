@@ -535,9 +535,13 @@ object MediaGraphStore {
             unresolved = unresolved,
             resolved = resolved,
             guidsToPersist = guidsToPersist,
+            assignedGuidToId = assignedGuidToId,
             updateDisplayTitle = updateDisplayTitle,
             nowMs = nowMs,
         )
+        if (unresolved.isNotEmpty()) {
+            drainAssignedGuidMatches(unresolved, resolved, guidsToPersist, assignedGuidToId)
+        }
         if (unresolved.isNotEmpty()) {
             resolveByFallbackCanonicalKey(
                 conn = conn,
@@ -590,6 +594,7 @@ object MediaGraphStore {
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
+        assignedGuidToId: MutableMap<Pair<String, String>, Long>,
         updateDisplayTitle: Boolean,
         nowMs: Long,
     ) {
@@ -631,6 +636,7 @@ object MediaGraphStore {
             updates += id to spec
             for (g in spec.allGuids) {
                 val typeGuid = spec.mediaType to g
+                assignedGuidToId.putIfAbsent(typeGuid, id)
                 if (typeGuid !in fetched.presentInGuidsTable) {
                     guidsToPersist += Triple(spec.mediaType, g, id)
                 }

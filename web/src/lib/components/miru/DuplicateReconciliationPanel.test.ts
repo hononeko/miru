@@ -497,5 +497,65 @@ describe('DuplicateReconciliationPanel', () => {
 			const removeBtn = screen.getByRole('button', { name: /remove 2 duplicate plays/i }) as HTMLButtonElement;
 			expect(removeBtn.disabled).toBe(false);
 		});
+
+		// Changing scan options marks preview stale and disables Apply until re-scanned
+		await fireEvent.input(toleranceInput, { target: { value: '600' } });
+		await waitFor(() => {
+			expect(screen.getByText(/Scan options changed/i)).toBeTruthy();
+			const removeBtn = screen.getByRole('button', { name: /remove 2 duplicate plays/i }) as HTMLButtonElement;
+			expect(removeBtn.disabled).toBe(true);
+		});
+	});
+
+	it('keeps Apply disabled when pairs fail to load for review', async () => {
+		const completed: ReconcilePreviewResponse = {
+			previewId: 'prev-fail-pairs',
+			status: 'COMPLETED',
+			includeSameServer: false,
+			toleranceSeconds: 300,
+			progress: { viewersScanned: 1, viewersTotal: 1, playsScanned: 10, clustersFound: 1 },
+			summary: {
+				scannedPlays: 10,
+				duplicateClusterCount: 1,
+				playsToRemoveCount: 1,
+				watchDurationSecToRemove: 3600,
+				ambiguousClusterCount: 0,
+				linkedMultiServerAccountCount: 1,
+				unlinkedMultiServerUserCount: 0,
+				serverBreakdown: [],
+				ambiguousSamples: []
+			},
+			startedAtMs: 1_000,
+			finishedAtMs: 2_000
+		};
+
+		vi.spyOn(api, 'POST').mockResolvedValueOnce(okResult(completed, 202) as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path.endsWith('/pairs')) {
+				return {
+					data: undefined,
+					error: { title: 'Internal Error', status: 500, detail: 'Pairs query failed' },
+					response: new Response(null, { status: 500 })
+				};
+			}
+			return okResult(completed);
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /scan for duplicates/i }));
+		await waitFor(() =>
+			expect(screen.getByText(/Duplicate pairs failed to load/i)).toBeTruthy()
+		);
+		const removeBtn = screen.getByRole('button', { name: /remove 1 duplicate play/i }) as HTMLButtonElement;
+		expect(removeBtn.disabled).toBe(true);
 	});
 });

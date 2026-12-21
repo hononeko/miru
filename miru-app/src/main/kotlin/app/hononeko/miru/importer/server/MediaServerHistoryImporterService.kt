@@ -32,6 +32,7 @@ import java.util.Locale
 
 private const val MAX_HISTORY_PAGES = 10_000
 private const val MILLIS_PER_SECOND = 1_000L
+internal const val MAX_VALID_HISTORY_EPOCH_MS = 253_402_300_799_999L
 
 /**
  * Provider-agnostic orchestration service for native media server watch-history imports (ADR-004).
@@ -172,6 +173,14 @@ class MediaServerHistoryImporterService(
     ): Either<MiruError, ServerHistoryImportReport> =
         either {
             currentCoroutineContext().ensureActive()
+            options.sinceMs?.let { sinceMs ->
+                ensure(sinceMs in 1L..MAX_VALID_HISTORY_EPOCH_MS) {
+                    MiruError.ValidationError(
+                        message = "sinceMs must be a valid positive epoch millisecond timestamp",
+                        fieldErrors = mapOf("sinceMs" to "must be a valid positive epoch millisecond timestamp"),
+                    )
+                }
+            }
             onProgress(ServerHistoryImportProgress(phase = ServerHistoryImportPhase.PREFLIGHT))
 
             val resolved = resolveImportableServer(serverRef).bind()
@@ -183,7 +192,12 @@ class MediaServerHistoryImporterService(
             onProgress(ServerHistoryImportProgress(phase = ServerHistoryImportPhase.HYDRATING_MEDIA))
             val excludedSectionKeys = libraryExclusionRepository.findByServer(server.id).bind()
             val hydrationByRatingKey = libraryRepository.findHistoryHydrationByServer(server.id).bind()
-            val activeSessionPairs = loadActiveSessionPairs(server.id, existingUsers).bind()
+            val activeSessionPairs =
+                loadActiveSessionPairs(
+                    serverId = server.id,
+                    isJellyfin = server.serverType.trim().equals("jellyfin", ignoreCase = true),
+                    existingUsers = existingUsers,
+                ).bind()
 
             onProgress(ServerHistoryImportProgress(phase = ServerHistoryImportPhase.BUILDING_DEDUP_INDEX))
 
@@ -308,7 +322,7 @@ class MediaServerHistoryImporterService(
                         continue
                     }
                     val ratingKey = entry.media.ratingKey.trim()
-                    if ((ratingKey to extUserId) in activeSessionPairs) {
+                    if ((ratingKey to userMatchKey) in activeSessionPairs) {
                         stats.skippedActiveSession++
                         continue
                     }
@@ -338,6 +352,7 @@ class MediaServerHistoryImporterService(
 
     private suspend fun loadActiveSessionPairs(
         serverId: String,
+        isJellyfin: Boolean,
         existingUsers: List<UserRecord>,
     ): Either<MiruError.PersistenceError, Set<Pair<String, String>>> =
         activeSessionRepository.findByServer(serverId).map { sessions ->
@@ -347,8 +362,9 @@ class MediaServerHistoryImporterService(
                 for (session in sessions) {
                     val key = session.media.ratingKey.trim()
                     if (key.isEmpty()) continue
-                    val extUserId = externalByUserId[session.userId] ?: session.userId.trim()
-                    add(key to extUserId)
+                    val rawExtUserId = externalByUserId[session.userId] ?: session.userId.trim()
+                    val matchKey = if (isJellyfin) normalizeJellyfinUserId(rawExtUserId) else rawExtUserId
+                    add(key to matchKey)
                 }
             }
         }
@@ -565,6 +581,7 @@ internal fun MediaServerHistoryEntry.toCanonicalPlay(
     val rawWatchedSec = watchedDurationSec
     val isPointInTimeNeedsHydration =
         !missingTimestamp &&
+            reportedWatched != false &&
             rawStart != null &&
             rawStop != null &&
             rawStart == rawStop &&

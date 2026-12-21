@@ -323,7 +323,8 @@ class ExposedHistoryReadRepository(
                            s.primary_transcode_cause,
                            d.player_product,
                            d.player_name,
-                           d.player_platform
+                           d.player_platform,
+                           d.normalized_platform
                     FROM playback_history ph
                     JOIN history_media_dim m ON m.id = ph.media_dim_id
                     JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
@@ -388,6 +389,10 @@ class ExposedHistoryReadRepository(
         val playerProduct = getString(25)
         val playerName = getString(26)
         val playerPlatform = getString(27)
+        val normalizedPlatform = getString(28)
+        val resolvedPlatform =
+            normalizedPlatform?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+                ?: playerPlatform?.trim()?.takeIf { it.isNotEmpty() }
         return ReconcileCandidateRecord(
             id = getString(1),
             serverId = getString(2),
@@ -413,7 +418,7 @@ class ExposedHistoryReadRepository(
             hasResolutionOrChannels = !videoRes.isNullOrBlank() || (audioCh != null && audioCh > 0),
             hasPlayerIdentity = !playerProduct.isNullOrBlank() || !playerName.isNullOrBlank(),
             hasPlatformOrOrigin = !playerPlatform.isNullOrBlank() || !ip.isNullOrBlank() || !loc.isNullOrBlank(),
-            playerPlatform = playerPlatform?.trim()?.takeIf { it.isNotEmpty() },
+            playerPlatform = resolvedPlatform,
         )
     }
 

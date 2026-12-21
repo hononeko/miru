@@ -149,6 +149,14 @@ class MediaServerHistoryImportJobManager(
                     )
                 }
             }
+            request.sinceMs?.let { sinceMs ->
+                ensure(sinceMs in 1L..MAX_VALID_HISTORY_EPOCH_MS) {
+                    MiruError.ValidationError(
+                        message = "sinceMs must be a valid positive epoch millisecond timestamp",
+                        fieldErrors = mapOf("sinceMs" to "must be a valid positive epoch millisecond timestamp"),
+                    )
+                }
+            }
             val resolved = importerService.resolveImportableServer(serverRef).bind()
             val server = resolved.record
             purgeExpiredJobs()
@@ -234,9 +242,16 @@ class MediaServerHistoryImportJobManager(
             }
             if (coroutineJob == null || coroutineJob.isCompleted) {
                 entry.lease?.release()
-            }
-            synchronized(stateLock) {
-                jobs.remove(jobId, entry)
+                synchronized(stateLock) {
+                    jobs.remove(jobId, entry)
+                }
+            } else {
+                coroutineJob.invokeOnCompletion {
+                    entry.lease?.release()
+                    synchronized(stateLock) {
+                        jobs.remove(jobId, entry)
+                    }
+                }
             }
         }
 
@@ -262,7 +277,12 @@ class MediaServerHistoryImportJobManager(
         scopeToCancel.cancel()
         synchronized(stateLock) {
             if (stopped) {
-                jobs.values.forEach { it.lease?.release() }
+                jobs.values.forEach { entry ->
+                    val job = entry.coroutineJob
+                    if (job == null || job.isCompleted) {
+                        entry.lease?.release()
+                    }
+                }
                 jobs.clear()
             }
         }

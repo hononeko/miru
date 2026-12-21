@@ -627,20 +627,25 @@ class TautulliImportJobManager(
                     coroutineJob.join()
                 }
             }
-            if (coroutineJob == null || coroutineJob.isCompleted) {
+            fun finishCleanup() {
                 entry.lease?.release()
-            }
-            synchronized(stateLock) {
-                entry.uploadId?.let { stagedId ->
-                    val upload = uploads[stagedId]
-                    if (upload != null && upload.activeJobId == jobId) {
-                        upload.activeJobId = null
-                        if (!upload.deleted) {
-                            upload.expiresAtMs = clock() + uploadIdleTtlMs
+                synchronized(stateLock) {
+                    entry.uploadId?.let { stagedId ->
+                        val upload = uploads[stagedId]
+                        if (upload != null && upload.activeJobId == jobId) {
+                            upload.activeJobId = null
+                            if (!upload.deleted) {
+                                upload.expiresAtMs = clock() + uploadIdleTtlMs
+                            }
                         }
                     }
+                    jobs.remove(jobId, entry)
                 }
-                jobs.remove(jobId, entry)
+            }
+            if (coroutineJob == null || coroutineJob.isCompleted) {
+                finishCleanup()
+            } else {
+                coroutineJob.invokeOnCompletion { finishCleanup() }
             }
         }
 
@@ -706,11 +711,34 @@ class TautulliImportJobManager(
                     emptyList()
                 } else {
                     val snapshot = uploads.values.toList()
+                    val activeUploadJobs =
+                        jobs.values
+                            .filter { it.uploadId != null && it.coroutineJob?.isCompleted == false }
+                            .associateBy { it.uploadId }
                     snapshot.forEach { it.deleted = true }
-                    jobs.values.forEach { it.lease?.release() }
+                    jobs.values.forEach { entry ->
+                        val job = entry.coroutineJob
+                        if (job == null || job.isCompleted) {
+                            entry.lease?.release()
+                        }
+                    }
                     uploads.clear()
                     jobs.clear()
-                    snapshot
+                    val immediate = ArrayList<StagedUploadEntry>(snapshot.size)
+                    for (entry in snapshot) {
+                        val runningJob = activeUploadJobs[entry.uploadId]?.coroutineJob
+                        if (runningJob != null && !runningJob.isCompleted) {
+                            val gzFile = entry.gzFile
+                            val dbFile = entry.dbFile
+                            runningJob.invokeOnCompletion {
+                                deleteFileQuietly(gzFile)
+                                deleteFileQuietly(dbFile)
+                            }
+                        } else {
+                            immediate += entry
+                        }
+                    }
+                    immediate
                 }
             }
         uploadsToDelete.forEach { entry ->
@@ -862,15 +890,24 @@ class TautulliImportJobManager(
                 }
                 throw ex
             } catch (ex: Throwable) {
-                logger.error("Unexpected failure during async Tautulli API import job '{}'", jobEntry.jobId, ex)
+                val sanitizedMessage =
+                    TautulliApiClient.sanitizeApiKeyInText(
+                        raw = ex.message ?: "Unexpected Tautulli API import failure",
+                        apiKey = apiKey,
+                    )
+                logger.error(
+                    "Unexpected failure during async Tautulli API import job '{}' ({}: {})",
+                    jobEntry.jobId,
+                    ex::class.simpleName,
+                    sanitizedMessage,
+                )
                 markJobFailed(
                     jobEntry = jobEntry,
                     upload = null,
                     problem =
                         MiruError
                             .InternalError(
-                                message = ex.message ?: "Unexpected Tautulli API import failure",
-                                cause = ex,
+                                message = sanitizedMessage,
                             ).toProblemDetails(),
                 )
                 return

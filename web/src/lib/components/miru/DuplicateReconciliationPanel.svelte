@@ -72,6 +72,7 @@
 	let activePreviewId = $state<string | null>(null);
 	let previewProgress = $state.raw<ReconcilePreviewProgressDto | null>(null);
 	let preview = $state.raw<ReconcilePreviewResponse | null>(null);
+	let previewOptionsSignature = $state<string | null>(null);
 	let pairsPage = $state.raw<ReconcilePairsPageResponse | null>(null);
 	let pairsOffset = $state(0);
 	let pairsLoading = $state(false);
@@ -83,6 +84,7 @@
 
 	let confirmOpen = $state(false);
 	let applying = $state(false);
+	let cancellingApply = $state(false);
 	let activeApplyJobId = $state<string | null>(null);
 	let applyProgress = $state.raw<ReconcileApplyProgressDto | null>(null);
 	let applyReport = $state.raw<ReconcileApplyReportDto | null>(null);
@@ -92,6 +94,17 @@
 	let scanAbortController: AbortController | null = null;
 	let pairsAbortController: AbortController | null = null;
 	let applyAbortController: AbortController | null = null;
+	let destroying = false;
+
+	const currentOptionsSignature = $derived(
+		`${preferredServerId}|${includeSameServer}|${sinceDate.trim()}|${untilDate.trim()}|${String(toleranceSeconds)}`
+	);
+
+	const isPreviewStale = $derived(
+		preview !== null &&
+			previewOptionsSignature !== null &&
+			previewOptionsSignature !== currentOptionsSignature
+	);
 
 	$effect(() => {
 		onActivityChange?.(scanning || applying || preview !== null);
@@ -302,6 +315,7 @@
 			includeSameServerExplicit = true;
 			includeSameServer = overrideIncludeSameServer;
 		}
+		const optionsSig = `${preferredServerId}|${includeSameServer}|${sinceDate.trim()}|${untilDate.trim()}|${String(toleranceSeconds)}`;
 
 		// Abort any in-flight page fetch before discarding the previous preview
 		pairsAbortController?.abort();
@@ -318,6 +332,7 @@
 		scanning = true;
 		activePreviewId = null;
 		preview = null;
+		previewOptionsSignature = null;
 		pairsPage = null;
 		pairsOffset = 0;
 		knownClusterMeta = new Map();
@@ -360,10 +375,12 @@
 				return;
 			}
 			preview = completed;
+			previewOptionsSignature = optionsSig;
 			if ((completed.summary?.duplicateClusterCount ?? 0) > 0) {
 				await loadPairsPage(completed.previewId, 0);
 				if (controller.signal.aborted) {
 					preview = null;
+					previewOptionsSignature = null;
 					pairsPage = null;
 					void cancelOrDeleteReconcilePreview(completed.previewId);
 					return;
@@ -412,6 +429,7 @@
 			applyReport = completed.report ?? null;
 			cancelledNotice = null;
 			preview = null;
+			previewOptionsSignature = null;
 			pairsPage = null;
 			knownClusterMeta = new Map();
 			excludedClusterIds = new Set();
@@ -426,10 +444,13 @@
 						: 'Duplicate removal cancelled. Run a fresh scan to verify whether any duplicates remain.';
 				// Partial chunks may have committed before cancellation; clear dead preview so user re-scans cleanly
 				preview = null;
+				previewOptionsSignature = null;
 				pairsPage = null;
 				knownClusterMeta = new Map();
 				excludedClusterIds = new Set();
-				await onReconcileCompleted?.();
+				if (!destroying) {
+					await onReconcileCompleted?.();
+				}
 			} else {
 				const detail =
 					err instanceof MiruApiError
@@ -446,7 +467,16 @@
 	}
 
 	async function executeConfirmedApply(): Promise<string | null> {
-		if (!preview || selectedClustersCount === 0) return null;
+		if (
+			!preview ||
+			selectedClustersCount === 0 ||
+			scanning ||
+			pairsLoading ||
+			isPreviewStale ||
+			((preview.summary?.duplicateClusterCount ?? 0) > 0 && pairsPage === null)
+		) {
+			return null;
+		}
 		const previewId = preview.previewId;
 		const controller = new AbortController();
 		applyAbortController = controller;
@@ -507,14 +537,21 @@
 	}
 
 	async function cancelApplyJob() {
+		if (cancellingApply) return;
 		const jobId = activeApplyJobId;
-		applyAbortController?.abort();
-		if (jobId) {
-			await cancelOrDeleteReconcileApplyJob(jobId);
+		cancellingApply = true;
+		try {
+			if (jobId) {
+				await cancelOrDeleteReconcileApplyJob(jobId);
+			}
+			applyAbortController?.abort();
+		} finally {
+			cancellingApply = false;
 		}
 	}
 
 	onDestroy(() => {
+		destroying = true;
 		scanAbortController?.abort();
 		pairsAbortController?.abort();
 		applyAbortController?.abort();
@@ -1132,12 +1169,25 @@
 					<!-- Apply Bar -->
 					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
 						<p class="text-xs text-fg-muted">
-							Uncheck any pair you want to leave untouched.
+							{#if isPreviewStale}
+								Scan options changed — run a fresh scan before removing duplicates.
+							{:else if pairsLoading}
+								Loading duplicate pairs for review…
+							{:else if summary.duplicateClusterCount > 0 && pairsPage === null}
+								Duplicate pairs failed to load — run a fresh scan to review before removing.
+							{:else}
+								Uncheck any pair you want to leave untouched.
+							{/if}
 						</p>
 						<Button
 							variant="destructiveSolid"
 							size="md"
-							disabled={selectedClustersCount === 0 || applying}
+							disabled={selectedClustersCount === 0 ||
+								applying ||
+								scanning ||
+								pairsLoading ||
+								isPreviewStale ||
+								(summary.duplicateClusterCount > 0 && pairsPage === null)}
 							onclick={() => (confirmOpen = true)}
 						>
 							<Trash2 class="h-3.5 w-3.5" />

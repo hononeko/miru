@@ -1,6 +1,23 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.AdminImportRuntime
 import app.hononeko.miru.ImportCli
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.importer.core.HistoryBatchImportSink
+import app.hononeko.miru.importer.reconcile.ReconcilePreviewSnapshot
+import app.hononeko.miru.importer.reconcile.ReconcilePreviewSummaryDto
+import app.hononeko.miru.importer.reconcile.StoredDuplicateCluster
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CancellationException
+import java.net.InetAddress
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -1330,5 +1347,216 @@ class ImporterBugHuntDataDrivenTest :
                 err = PrintStream(preEpochErr, true, StandardCharsets.UTF_8),
             ) shouldBe 1
             preEpochErr.toString(StandardCharsets.UTF_8) shouldContain "Invalid --since"
+        }
+
+        test("resolveEffectiveImportRuntime forwards shared ImportOperationCoordinator") {
+            val shared = ImportOperationCoordinator()
+            testApplication {
+                application {
+                    val resolved =
+                        resolveEffectiveImportRuntime(
+                            config =
+                                AppConfig(
+                                    server = ServerConfig(host = "127.0.0.1", port = 8080),
+                                    database = DatabaseConfig.Sqlite(":memory:"),
+                                    session = SessionConfig(),
+                                    auth = AuthConfig(mode = AuthMode.NONE),
+                                ),
+                            importRuntime = AdminImportRuntime(importOperationCoordinator = shared),
+                            tautulliImporterService = null,
+                            tautulliImportJobManager = null,
+                            tracearrImportJobManager = null,
+                        )
+                    (resolved.importOperationCoordinator === shared) shouldBe true
+                }
+            }
+        }
+
+        test("unmeasured Silo play with equal timestamps and completed=false does not hydrate into full-duration watched play") {
+            val dto =
+                SiloAdminPlaybackHistoryEntryDto(
+                    sessionId = "silo-zero-1",
+                    userId = "u-silo-1",
+                    username = "alice",
+                    mediaItemId = "m-1",
+                    mediaTitle = "Long Movie",
+                    mediaType = "movie",
+                    durationSeconds = 5_400.0,
+                    endPositionSeconds = 0.0,
+                    startedAt = "2026-01-01T12:00:00Z",
+                    endedAt = "2026-01-01T12:00:00Z",
+                    measured = false,
+                    completed = false,
+                )
+            val entry = SiloMapper.mapPlaybackHistoryEntry(dto)
+            entry.shouldBeInstanceOf<MediaServerHistoryEntry>()
+            val canonical = entry.toCanonicalPlay(cached = null)
+            canonical.watchedDurationSec shouldBe 0
+            canonical.viewOffsetMs shouldBe 0L
+            canonical.startedAtMs shouldBe canonical.stoppedAtMs
+            canonical.reportedWatched shouldBe false
+        }
+
+        test("DuplicateReconciliationService.applyClusters invokes onHistoryReconciled on partial failure after chunk commit") {
+            val writeRepo = mockk<PlaybackWriteRepository>()
+            val calls = AtomicInteger(0)
+            coEvery { writeRepo.deleteDuplicatesBatch(any()) } coAnswers {
+                if (calls.incrementAndGet() == 1) {
+                    Either.Right(500)
+                } else {
+                    Either.Left(MiruError.PersistenceError("delete_duplicates_batch", "simulated chunk 2 failure"))
+                }
+            }
+            var invalidated = 0
+            val service =
+                DuplicateReconciliationService(
+                    historyReadRepository = mockk(relaxed = true),
+                    playbackWriteRepository = writeRepo,
+                    mediaServerRepository = mockk(relaxed = true),
+                    userRepository = mockk(relaxed = true),
+                    onHistoryReconciled = { invalidated++ },
+                )
+            val clusters =
+                (1..501).map { i ->
+                    StoredDuplicateCluster(
+                        clusterId = "c-$i",
+                        keeperId = "k-$i",
+                        keeperServerId = "srv-1",
+                        loserIds = listOf("l-$i"),
+                        loserServerIds = listOf("srv-2"),
+                        watchDurationSecToRemove = 60L,
+                    )
+                }
+            val snapshot =
+                ReconcilePreviewSnapshot(
+                    previewId = "prev-1",
+                    includeSameServer = false,
+                    preferredServerId = null,
+                    toleranceSeconds = 300,
+                    clusters = clusters,
+                    summary =
+                        ReconcilePreviewSummaryDto(
+                            scannedPlays = 1002L,
+                            duplicateClusterCount = 501,
+                            playsToRemoveCount = 501,
+                            watchDurationSecToRemove = 501L * 60L,
+                            ambiguousClusterCount = 0,
+                            linkedMultiServerAccountCount = 1,
+                            unlinkedMultiServerUserCount = 0,
+                            serverBreakdown = emptyList(),
+                        ),
+                    createdAtMs = 1_000L,
+                )
+
+            service.applyClusters(snapshot, emptySet()).shouldBeLeft().shouldBeInstanceOf<MiruError.PersistenceError>()
+            invalidated shouldBe 1
+        }
+
+        test("HistoryBatchImportSink records importedCount before post-commit yield cancellation") {
+            val writeRepo = mockk<PlaybackWriteRepository>()
+            val sink =
+                HistoryBatchImportSink(
+                    playbackHistoryRepository = writeRepo,
+                    batchSize = 1,
+                    dryRun = false,
+                )
+            val record =
+                PlaybackHistoryRecord(
+                    id = "rec-1",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    externalImportKey = "tautulli:srv-1:1",
+                    media =
+                        app.hononeko.miru.persistence.model.MediaMetadataRecord(
+                            ratingKey = "rk-1",
+                            mediaType = "movie",
+                            title = "Movie",
+                            durationMs = 3_600_000L,
+                        ),
+                    player = PlayerRecord(),
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    viewOffsetMs = 3_600_000L,
+                    watchedDurationSec = 3600,
+                    pausedDurationSec = 0,
+                    completionPercent = 100.0,
+                    isWatched = true,
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 3_601_000L,
+                )
+            val parentJob = kotlinx.coroutines.Job()
+            coEvery { writeRepo.insertBatchIfAbsentByImportKey(any()) } coAnswers {
+                // Cancel the import coroutine right after the DB commit completes, before yield()
+                parentJob.cancel(CancellationException("cancelled after commit"))
+                Either.Right(1)
+            }
+            val caught =
+                try {
+                    withContext(parentJob) {
+                        sink.add(record)
+                    }
+                    false
+                } catch (_: CancellationException) {
+                    true
+                }
+            caught shouldBe true
+            sink.importedCount shouldBe 1
+        }
+
+        test("TracearrPublicApiClient caps response body size and re-validates DNS per request") {
+            val lanDns = DnsResolver { listOf(InetAddress.getByName("10.0.10.25")) }
+            val oversizedEngine =
+                MockEngine {
+                    respond(
+                        content = """{"data":[${"x".repeat(512)}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            TracearrPublicApiClient
+                .create(
+                    rawBaseUrl = "http://tracearr.local:3000",
+                    rawApiToken = "tok-secret-1",
+                    engine = oversizedEngine,
+                    dnsResolver = lanDns,
+                    maxResponseBytes = 128,
+                    minRequestSpacingMs = 0L,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    val err = client.inspect().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    err.message shouldContain "exceeded maximum supported size"
+                    err.cause shouldBe null
+                }
+
+            val dnsCalls = AtomicInteger(0)
+            val rebindingDns =
+                DnsResolver {
+                    if (dnsCalls.incrementAndGet() <= 2) {
+                        listOf(InetAddress.getByName("10.0.10.25"))
+                    } else {
+                        listOf(InetAddress.getByName("169.254.169.254"))
+                    }
+                }
+            val okEngine =
+                MockEngine {
+                    respond(
+                        content = """{"data":[],"tracearrVersion":"1.2.0"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            TracearrPublicApiClient
+                .create(
+                    rawBaseUrl = "http://tracearr.local:3000",
+                    rawApiToken = "tok-secret-1",
+                    engine = okEngine,
+                    dnsResolver = rebindingDns,
+                    minRequestSpacingMs = 0L,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    client.inspect().shouldBeRight()
+                    client.inspect().shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                }
         }
     })

@@ -1178,7 +1178,7 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
-                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                if (delta.mediaEntityId != null) {
                     it[mediaEntityId] = delta.mediaEntityId
                 }
             }
@@ -1250,7 +1250,7 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
-                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                if (delta.mediaEntityId != null) {
                     it[mediaEntityId] = delta.mediaEntityId
                 }
             }
@@ -1319,7 +1319,7 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
-                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                if (delta.mediaEntityId != null) {
                     it[mediaEntityId] = delta.mediaEntityId
                 }
             }

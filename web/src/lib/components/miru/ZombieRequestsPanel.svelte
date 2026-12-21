@@ -120,6 +120,7 @@
 	let loadMoreError = $state<string | null>(null);
 	let extraItems = $state.raw<ZombieRequestItemResponse[]>([]);
 	let extraItemsKey = $state<string | null>(null);
+	let extraItemsBaseReport = $state.raw<ZombieRequestsResponse | null>(null);
 	let extraTotalCount = $state<number | null>(null);
 	let exportingCsv = $state(false);
 	let exportError = $state<string | null>(null);
@@ -168,7 +169,12 @@
 	const error = $derived(zombieQuery.error);
 
 	const activeExtraItems = $derived(
-		extraItemsKey !== null && extraItemsKey === zombieQuery.dataKey ? extraItems : []
+		extraItemsKey !== null &&
+			extraItemsKey === zombieQuery.dataKey &&
+			extraItemsBaseReport !== null &&
+			extraItemsBaseReport === report
+			? extraItems
+			: []
 	);
 	const displayedItems = $derived.by(() => {
 		const base = report?.items ?? [];
@@ -177,7 +183,11 @@
 		return [...base, ...activeExtraItems.filter((item) => !seen.has(item.requestId))];
 	});
 	const totalZombieCount = $derived(
-		extraItemsKey !== null && extraItemsKey === zombieQuery.dataKey && extraTotalCount !== null
+		extraItemsKey !== null &&
+			extraItemsKey === zombieQuery.dataKey &&
+			extraItemsBaseReport !== null &&
+			extraItemsBaseReport === report &&
+			extraTotalCount !== null
 			? extraTotalCount
 			: (report?.totalZombieCount ?? 0)
 	);
@@ -270,9 +280,13 @@
 	});
 
 	$effect(() => {
-		if (extraItemsKey !== null && zombieQuery.dataKey !== extraItemsKey) {
+		if (
+			extraItemsKey !== null &&
+			(zombieQuery.dataKey !== extraItemsKey || report !== extraItemsBaseReport)
+		) {
 			extraItems = [];
 			extraItemsKey = null;
+			extraItemsBaseReport = null;
 			extraTotalCount = null;
 		}
 	});
@@ -379,6 +393,7 @@
 			const existingIds = new Set(displayedItems.map((item) => item.requestId));
 			const appended = page.items.filter((item) => !existingIds.has(item.requestId));
 			extraItemsKey = expectedKey;
+			extraItemsBaseReport = report;
 			if (appended.length > 0) {
 				extraItems = [...activeExtraItems, ...appended];
 			}

@@ -15,13 +15,15 @@ import arrow.core.raise.ensure
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentLength
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -35,6 +37,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import org.slf4j.LoggerFactory
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -64,6 +68,9 @@ private const val HTTP_SERVICE_UNAVAILABLE = 503
 private const val HTTP_GATEWAY_TIMEOUT = 504
 private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_TOKEN_LENGTH = 512
+private const val DEFAULT_MAX_TRACEARR_RESPONSE_BYTES = 32 * 1024 * 1024
+private const val RESPONSE_READ_CHUNK_BYTES = 16 * 1024
+private const val RESPONSE_INITIAL_BUFFER_CAP_BYTES = 256 * 1024
 private const val MIN_COMPATIBLE_TRACEARR_MAJOR = 1
 private const val MAX_TESTED_TRACEARR_MAJOR = 2
 private val SEMVER_MAJOR_REGEX = Regex("""^[vV]?(\d+)\.(\d+)(?:\.(\d+))?""")
@@ -80,6 +87,9 @@ class TracearrPublicApiClient internal constructor(
     private val normalizedBaseUrl: String,
     private val apiToken: String,
     private val httpClient: HttpClient,
+    private val dnsResolver: DnsResolver = SystemDnsResolver,
+    private val validateSsrfDns: Boolean = false,
+    private val maxResponseBytes: Int = DEFAULT_MAX_TRACEARR_RESPONSE_BYTES,
     private val minRequestSpacingMs: Long = DEFAULT_MIN_REQUEST_SPACING_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
@@ -323,6 +333,22 @@ class TracearrPublicApiClient internal constructor(
         httpClient.close()
     }
 
+    private sealed interface FetchOutcome {
+        data class Success(
+            val body: String,
+        ) : FetchOutcome
+
+        data class RateLimited(
+            val retryAfterHeader: String?,
+        ) : FetchOutcome
+
+        data object TransientRetry : FetchOutcome
+
+        data class Failure(
+            val error: MiruError,
+        ) : FetchOutcome
+    }
+
     private suspend fun fetchJsonText(
         path: String,
         queryParams: Map<String, String> = emptyMap(),
@@ -336,60 +362,27 @@ class TracearrPublicApiClient internal constructor(
 
             while (true) {
                 currentCoroutineContext().ensureActive()
+                if (validateSsrfDns) {
+                    MediaServerUrlSafety
+                        .validateAndResolveBaseUrl(
+                            rawUrl = normalizedBaseUrl,
+                            fieldName = "baseUrl",
+                            provider = TRACEARR_PROVIDER,
+                            dnsResolver = dnsResolver,
+                        ).bind()
+                }
                 paceBeforeRequest()
 
-                val response =
-                    executeGet(fullUrl, queryParams).fold(
-                        ifLeft = { error ->
-                            if (error is MiruError.UpstreamUnavailable && transientAttempts < MAX_TRANSIENT_RETRIES) {
-                                transientAttempts++
-                                val backoffMs =
-                                    min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
-                                delayFn(backoffMs)
-                                null
-                            } else {
-                                raise(error)
-                            }
-                        },
-                        ifRight = { it },
-                    ) ?: continue
-
-                val status = response.status.value
-                when {
-                    status in 200..299 -> return@either readBodyText(response).bind()
-                    status == HttpStatusCode.Unauthorized.value || status == HttpStatusCode.Forbidden.value ->
-                        raise(
-                            MiruError.UpstreamAuthError(
-                                provider = TRACEARR_PROVIDER,
-                                message = "Tracearr rejected the Public API token (HTTP $status)",
-                                detail =
-                                    "Tracearr rejected the Public API token. Generate a valid Public API key " +
-                                        "under Settings → API Keys in Tracearr.",
-                            ),
-                        )
-
-                    status == HttpStatusCode.NotFound.value && isInspectEndpoint ->
-                        raise(
-                            MiruError.ValidationError(
-                                message =
-                                    "Tracearr Public API v2 ($PUBLIC_API_V2_PREFIX/servers) was not found. " +
-                                        "Upgrade Tracearr to a version that supports Public API v2, or verify the base URL " +
-                                        "(including any reverse-proxy subpath).",
-                                fieldErrors = mapOf("baseUrl" to "Public API v2 endpoint not found"),
-                            ),
-                        )
-
-                    status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
-                        raise(
-                            MiruError.UpstreamUnavailable(
-                                provider = TRACEARR_PROVIDER,
-                                message =
-                                    "Tracearr returned an unexpected redirect (HTTP $status). " +
-                                        "Check whether the base URL should use https:// or include a subpath.",
-                            ),
-                        )
-
-                    status == HTTP_TOO_MANY_REQUESTS -> {
+                val outcome =
+                    executeGetBounded(
+                        fullUrl = fullUrl,
+                        path = path,
+                        queryParams = queryParams,
+                        isInspectEndpoint = isInspectEndpoint,
+                    )
+                when (outcome) {
+                    is FetchOutcome.Success -> return@either outcome.body
+                    is FetchOutcome.RateLimited -> {
                         if (rateLimitAttempts >= MAX_RATE_LIMIT_RETRIES) {
                             raise(
                                 MiruError.UpstreamUnavailable(
@@ -399,26 +392,40 @@ class TracearrPublicApiClient internal constructor(
                             )
                         }
                         rateLimitAttempts++
-                        val waitMs = parseRetryAfterMs(response.headers[HttpHeaders.RetryAfter], clock())
+                        val waitMs = parseRetryAfterMs(outcome.retryAfterHeader, clock())
                         onRateLimitWait(waitMs)
                         delayFn(waitMs)
                     }
 
-                    status in setOf(HTTP_BAD_GATEWAY, HTTP_SERVICE_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT) &&
-                        transientAttempts < MAX_TRANSIENT_RETRIES -> {
-                        transientAttempts++
-                        val backoffMs =
-                            min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
-                        delayFn(backoffMs)
+                    is FetchOutcome.TransientRetry -> {
+                        if (transientAttempts < MAX_TRANSIENT_RETRIES) {
+                            transientAttempts++
+                            val backoffMs =
+                                min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
+                            delayFn(backoffMs)
+                        } else {
+                            raise(
+                                MiruError.UpstreamUnavailable(
+                                    provider = TRACEARR_PROVIDER,
+                                    message = "Tracearr API request to $path failed after $MAX_TRANSIENT_RETRIES retries",
+                                ),
+                            )
+                        }
                     }
 
-                    else ->
-                        raise(
-                            MiruError.UpstreamUnavailable(
-                                provider = TRACEARR_PROVIDER,
-                                message = "Tracearr API request to $path failed with HTTP $status",
-                            ),
-                        )
+                    is FetchOutcome.Failure -> {
+                        if (outcome.error is MiruError.UpstreamUnavailable &&
+                            outcome.error.message.startsWith("Failed to reach Tracearr:") &&
+                            transientAttempts < MAX_TRANSIENT_RETRIES
+                        ) {
+                            transientAttempts++
+                            val backoffMs =
+                                min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
+                            delayFn(backoffMs)
+                        } else {
+                            raise(outcome.error)
+                        }
+                    }
                 }
             }
             @Suppress("UNREACHABLE_CODE")
@@ -438,42 +445,133 @@ class TracearrPublicApiClient internal constructor(
         lastRequestAtMs = clock()
     }
 
-    private suspend fun executeGet(
+    private suspend fun executeGetBounded(
         fullUrl: String,
+        path: String,
         queryParams: Map<String, String>,
-    ): Either<MiruError, HttpResponse> =
+        isInspectEndpoint: Boolean,
+    ): FetchOutcome =
         try {
-            val response =
-                httpClient.get(fullUrl) {
+            httpClient
+                .prepareGet(fullUrl) {
                     header(HttpHeaders.Authorization, "Bearer $apiToken")
                     header(HttpHeaders.Accept, "application/json")
                     for ((key, value) in queryParams) {
                         parameter(key, value)
                     }
+                }.execute { response ->
+                    val status = response.status.value
+                    when {
+                        status in 200..299 ->
+                            readBoundedBodyText(response, path).fold(
+                                ifLeft = { FetchOutcome.Failure(it) },
+                                ifRight = { FetchOutcome.Success(it) },
+                            )
+
+                        status == HttpStatusCode.Unauthorized.value || status == HttpStatusCode.Forbidden.value ->
+                            FetchOutcome.Failure(
+                                MiruError.UpstreamAuthError(
+                                    provider = TRACEARR_PROVIDER,
+                                    message = "Tracearr rejected the Public API token (HTTP $status)",
+                                    detail =
+                                        "Tracearr rejected the Public API token. Generate a valid Public API key " +
+                                            "under Settings → API Keys in Tracearr.",
+                                ),
+                            )
+
+                        status == HttpStatusCode.NotFound.value && isInspectEndpoint ->
+                            FetchOutcome.Failure(
+                                MiruError.ValidationError(
+                                    message =
+                                        "Tracearr Public API v2 ($PUBLIC_API_V2_PREFIX/servers) was not found. " +
+                                            "Upgrade Tracearr to a version that supports Public API v2, or verify the base URL " +
+                                            "(including any reverse-proxy subpath).",
+                                    fieldErrors = mapOf("baseUrl" to "Public API v2 endpoint not found"),
+                                ),
+                            )
+
+                        status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
+                            FetchOutcome.Failure(
+                                MiruError.UpstreamUnavailable(
+                                    provider = TRACEARR_PROVIDER,
+                                    message =
+                                        "Tracearr returned an unexpected redirect (HTTP $status). " +
+                                            "Check whether the base URL should use https:// or include a subpath.",
+                                ),
+                            )
+
+                        status == HTTP_TOO_MANY_REQUESTS ->
+                            FetchOutcome.RateLimited(response.headers[HttpHeaders.RetryAfter])
+
+                        status in setOf(HTTP_BAD_GATEWAY, HTTP_SERVICE_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT) ->
+                            FetchOutcome.TransientRetry
+
+                        else ->
+                            FetchOutcome.Failure(
+                                MiruError.UpstreamUnavailable(
+                                    provider = TRACEARR_PROVIDER,
+                                    message = "Tracearr API request to $path failed with HTTP $status",
+                                ),
+                            )
+                    }
                 }
-            Either.Right(response)
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: ServerOriginViolationException) {
-            Either.Left(
+            FetchOutcome.Failure(
                 MiruError.ValidationError(
                     message = sanitizeToken(ex.message ?: "Blocked outbound Tracearr request to unexpected origin"),
                     fieldErrors = mapOf("baseUrl" to "origin mismatch"),
                 ),
             )
         } catch (ex: Exception) {
-            Either.Left(
+            FetchOutcome.Failure(
                 MiruError.UpstreamUnavailable(
                     provider = TRACEARR_PROVIDER,
                     message = "Failed to reach Tracearr: ${sanitizeToken(ex.message ?: ex::class.simpleName.orEmpty())}",
-                    cause = ex,
                 ),
             )
         }
 
-    private suspend fun readBodyText(response: HttpResponse): Either<MiruError, String> =
-        try {
-            Either.Right(response.bodyAsText())
+    private suspend fun readBoundedBodyText(
+        response: HttpResponse,
+        path: String,
+    ): Either<MiruError, String> {
+        val declaredLength = response.contentLength()
+        if (declaredLength != null && declaredLength > maxResponseBytes) {
+            return Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = TRACEARR_PROVIDER,
+                    message = "Tracearr API response for $path exceeded maximum supported size ($maxResponseBytes bytes)",
+                ),
+            )
+        }
+        return try {
+            val channel = response.bodyAsChannel()
+            val initialCapacity =
+                declaredLength
+                    ?.coerceIn(0L, maxResponseBytes.toLong())
+                    ?.toInt()
+                    ?.coerceAtMost(RESPONSE_INITIAL_BUFFER_CAP_BYTES)
+                    ?: RESPONSE_READ_CHUNK_BYTES
+            val output = ByteArrayOutputStream(initialCapacity)
+            val buffer = ByteArray(RESPONSE_READ_CHUNK_BYTES)
+            var total = 0
+            while (true) {
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read <= 0) break
+                total += read
+                if (total > maxResponseBytes) {
+                    return Either.Left(
+                        MiruError.UpstreamUnavailable(
+                            provider = TRACEARR_PROVIDER,
+                            message = "Tracearr API response for $path exceeded maximum supported size ($maxResponseBytes bytes)",
+                        ),
+                    )
+                }
+                output.write(buffer, 0, read)
+            }
+            Either.Right(output.toString(StandardCharsets.UTF_8))
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
@@ -481,10 +579,10 @@ class TracearrPublicApiClient internal constructor(
                 MiruError.UpstreamUnavailable(
                     provider = TRACEARR_PROVIDER,
                     message = "Failed to read Tracearr response body: ${sanitizeToken(ex.message ?: "I/O error")}",
-                    cause = ex,
                 ),
             )
         }
+    }
 
     private inline fun <reified T> decodeJson(
         rawBody: String,
@@ -497,7 +595,6 @@ class TracearrPublicApiClient internal constructor(
                 MiruError.UpstreamUnavailable(
                     provider = TRACEARR_PROVIDER,
                     message = "Unexpected JSON payload from Tracearr $resourceLabel endpoint: ${sanitizeToken(ex.message.orEmpty())}",
-                    cause = ex,
                 ),
             )
         } catch (ex: IllegalArgumentException) {
@@ -505,7 +602,6 @@ class TracearrPublicApiClient internal constructor(
                 MiruError.UpstreamUnavailable(
                     provider = TRACEARR_PROVIDER,
                     message = "Invalid JSON payload from Tracearr $resourceLabel endpoint: ${sanitizeToken(ex.message.orEmpty())}",
-                    cause = ex,
                 ),
             )
         }
@@ -542,6 +638,7 @@ class TracearrPublicApiClient internal constructor(
             engine: HttpClientEngine? = null,
             dnsResolver: DnsResolver = SystemDnsResolver,
             validateSsrfDns: Boolean = true,
+            maxResponseBytes: Int = DEFAULT_MAX_TRACEARR_RESPONSE_BYTES,
             minRequestSpacingMs: Long = DEFAULT_MIN_REQUEST_SPACING_MS,
             clock: () -> Long = System::currentTimeMillis,
             delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
@@ -599,6 +696,9 @@ class TracearrPublicApiClient internal constructor(
                     normalizedBaseUrl = normalizedUrl,
                     apiToken = token,
                     httpClient = client,
+                    dnsResolver = dnsResolver,
+                    validateSsrfDns = validateSsrfDns,
+                    maxResponseBytes = maxResponseBytes,
                     minRequestSpacingMs = minRequestSpacingMs,
                     clock = clock,
                     delayFn = delayFn,

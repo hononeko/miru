@@ -178,6 +178,10 @@ docker compose start miru`;
 	onDestroy(() => {
 		historyLoadMoreController?.abort();
 		historyLoadMoreController = null;
+		if (copiedTimer) {
+			clearTimeout(copiedTimer);
+			copiedTimer = null;
+		}
 	});
 
 	const historyQuery = createMiruQuery<ScheduledJobRunsResponse>(() => ({

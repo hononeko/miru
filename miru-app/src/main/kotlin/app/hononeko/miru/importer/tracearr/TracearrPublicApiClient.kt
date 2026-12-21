@@ -43,6 +43,9 @@ import kotlin.math.min
 private const val TRACEARR_PROVIDER = "tracearr"
 private const val PUBLIC_API_V2_PREFIX = "/api/v2/public"
 private const val MAX_PAGE_SIZE = 100
+private const val MAX_TRACEARR_USER_PAGES = 500
+private const val MAX_TRACEARR_HISTORY_PAGES = 10_000
+private const val MAX_CONSECUTIVE_EMPTY_PAGES = 2
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 30_000L
 private const val DEFAULT_MIN_REQUEST_SPACING_MS = 260L
@@ -193,9 +196,12 @@ class TracearrPublicApiClient internal constructor(
             val identities = mutableListOf<TracearrSourceUserIdentity>()
             var cursor: String? = null
             val seenCursors = hashSetOf<String>()
+            var pages = 0
+            var consecutiveEmptyPages = 0
 
-            while (true) {
+            while (pages < MAX_TRACEARR_USER_PAGES) {
                 currentCoroutineContext().ensureActive()
+                pages++
                 val params = buildMap {
                     put("include_removed", "true")
                     put("pageSize", MAX_PAGE_SIZE.toString())
@@ -238,6 +244,18 @@ class TracearrPublicApiClient internal constructor(
                         message = "Tracearr /users pagination returned a duplicate cursor; aborting to avoid an infinite loop",
                     )
                 }
+                if (envelope.data.isEmpty()) {
+                    consecutiveEmptyPages++
+                    if (consecutiveEmptyPages >= MAX_CONSECUTIVE_EMPTY_PAGES) break
+                } else {
+                    consecutiveEmptyPages = 0
+                }
+                ensure(pages < MAX_TRACEARR_USER_PAGES) {
+                    MiruError.UpstreamUnavailable(
+                        provider = TRACEARR_PROVIDER,
+                        message = "Tracearr /users pagination exceeded maximum page limit ($MAX_TRACEARR_USER_PAGES)",
+                    )
+                }
                 cursor = next
             }
             identities
@@ -253,9 +271,12 @@ class TracearrPublicApiClient internal constructor(
             val sinceIso = sinceMs?.let { Instant.ofEpochMilli(it).toString() }
             var cursor: String? = null
             val seenCursors = hashSetOf<String>()
+            var pages = 0
+            var consecutiveEmptyPages = 0
 
-            while (true) {
+            while (pages < MAX_TRACEARR_HISTORY_PAGES) {
                 currentCoroutineContext().ensureActive()
+                pages++
                 val params = buildMap {
                     put("server_id", tracearrServerId)
                     put("pageSize", MAX_PAGE_SIZE.toString())
@@ -280,6 +301,18 @@ class TracearrPublicApiClient internal constructor(
                     MiruError.UpstreamUnavailable(
                         provider = TRACEARR_PROVIDER,
                         message = "Tracearr /history pagination returned a duplicate cursor; aborting to avoid an infinite loop",
+                    )
+                }
+                if (envelope.data.isEmpty()) {
+                    consecutiveEmptyPages++
+                    if (consecutiveEmptyPages >= MAX_CONSECUTIVE_EMPTY_PAGES) break
+                } else {
+                    consecutiveEmptyPages = 0
+                }
+                ensure(pages < MAX_TRACEARR_HISTORY_PAGES) {
+                    MiruError.UpstreamUnavailable(
+                        provider = TRACEARR_PROVIDER,
+                        message = "Tracearr /history pagination exceeded maximum page limit ($MAX_TRACEARR_HISTORY_PAGES)",
                     )
                 }
                 cursor = next
@@ -578,7 +611,8 @@ class TracearrPublicApiClient internal constructor(
         ): Long {
             val trimmed = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return DEFAULT_RETRY_AFTER_MS
             trimmed.toLongOrNull()?.let { seconds ->
-                return (seconds * MILLIS_PER_SECOND).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+                val boundedSeconds = seconds.coerceIn(0L, MAX_RETRY_AFTER_MS / MILLIS_PER_SECOND)
+                return (boundedSeconds * MILLIS_PER_SECOND).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
             }
             val parsedDateMs =
                 Either

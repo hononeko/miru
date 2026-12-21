@@ -71,6 +71,9 @@
 	let pairsPage = $state.raw<ReconcilePairsPageResponse | null>(null);
 	let pairsOffset = $state(0);
 	let pairsLoading = $state(false);
+	let knownClusterMeta = $state.raw<Map<string, { loserCount: number; durationSec: number }>>(
+		new Map()
+	);
 	let excludedClusterIds = $state<Set<string>>(new Set());
 	let ambiguousOpen = $state(false);
 
@@ -92,6 +95,15 @@
 		}
 	});
 
+	$effect(() => {
+		if (
+			preferredServerId !== AUTO_PREFERRED_SERVER &&
+			!configuredServers.some((srv) => srv.id === preferredServerId)
+		) {
+			preferredServerId = AUTO_PREFERRED_SERVER;
+		}
+	});
+
 	const preferredServerOptions = $derived.by((): SelectOption<string>[] => {
 		const options: SelectOption<string>[] = [
 			{ value: AUTO_PREFERRED_SERVER, label: 'Automatic (richest telemetry)' }
@@ -107,21 +119,19 @@
 
 	const summary = $derived(preview?.summary ?? null);
 
-	// Track excluded play count accurately for current page items + cluster-level estimate for off-page exclusions
-	const excludedPlaysOnKnownClusters = $derived.by(() => {
-		if (excludedClusterIds.size === 0) return 0;
-		// Each cluster has at least 1 loser; refine from hydrated pairs when present
-		const knownLosersByCluster = new Map<string, number>();
-		if (pairsPage) {
-			for (const pair of pairsPage.items) {
-				knownLosersByCluster.set(pair.clusterId, pair.losers.length);
-			}
+	// Track excluded play count & watch duration using cached per-cluster metadata across visited pages
+	const excludedTotals = $derived.by(() => {
+		if (excludedClusterIds.size === 0) {
+			return { plays: 0, durationSec: 0 };
 		}
 		let excludedPlays = 0;
+		let excludedDurationSec = 0;
 		for (const id of excludedClusterIds) {
-			excludedPlays += knownLosersByCluster.get(id) ?? 1;
+			const meta = knownClusterMeta.get(id);
+			excludedPlays += meta?.loserCount ?? 1;
+			excludedDurationSec += meta?.durationSec ?? 0;
 		}
-		return excludedPlays;
+		return { plays: excludedPlays, durationSec: excludedDurationSec };
 	});
 
 	const selectedClustersCount = $derived(
@@ -129,12 +139,20 @@
 	);
 
 	const selectedPlaysToRemoveCount = $derived(
-		summary ? Math.max(0, summary.playsToRemoveCount - excludedPlaysOnKnownClusters) : 0
+		!summary || selectedClustersCount === 0
+			? 0
+			: Math.max(0, summary.playsToRemoveCount - excludedTotals.plays)
+	);
+
+	const selectedWatchDurationSecToRemove = $derived(
+		!summary || selectedClustersCount === 0
+			? 0
+			: Math.max(0, summary.watchDurationSecToRemove - excludedTotals.durationSec)
 	);
 
 	const hasPrevPage = $derived(pairsOffset > 0);
 	const hasNextPage = $derived(
-		pairsPage !== null && pairsOffset + pairsPage.items.length < pairsPage.total
+		pairsPage !== null && pairsOffset + pairsPage.limit < pairsPage.total
 	);
 
 	const showSingleServerSuggestion = $derived(
@@ -168,6 +186,15 @@
 		excludedClusterIds = next;
 	}
 
+	function clearDeadPreview(detail: string) {
+		preview = null;
+		pairsPage = null;
+		pairsOffset = 0;
+		knownClusterMeta = new Map();
+		excludedClusterIds = new Set();
+		errorMessage = detail;
+	}
+
 	async function loadPairsPage(previewId: string, offset: number) {
 		pairsAbortController?.abort();
 		const controller = new AbortController();
@@ -183,13 +210,26 @@
 			if (!controller.signal.aborted) {
 				pairsPage = page;
 				pairsOffset = page.offset;
+				const nextMeta = new Map(knownClusterMeta);
+				for (const pair of page.items) {
+					nextMeta.set(pair.clusterId, {
+						loserCount: pair.losers.length,
+						durationSec: pair.watchDurationSecToRemove
+					});
+				}
+				knownClusterMeta = nextMeta;
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') return;
+			if (err instanceof MiruApiError && err.status === 404) {
+				clearDeadPreview('This duplicate preview has expired. Run a fresh scan to review pairs.');
+				return;
+			}
 			errorMessage =
 				err instanceof MiruApiError ? err.detail : 'Failed to load duplicate pair details.';
 		} finally {
-			if (!controller.signal.aborted) {
+			if (pairsAbortController === controller) {
+				pairsAbortController = null;
 				pairsLoading = false;
 			}
 		}
@@ -197,10 +237,22 @@
 
 	async function runPreviewScan(overrideIncludeSameServer?: boolean) {
 		if (scanning || applying) return;
+		const sinceMs = parseUtcDateStart(sinceDate);
+		const untilMs = parseUtcDateEnd(untilDate);
+		if (sinceMs !== null && untilMs !== null && sinceMs > untilMs) {
+			errorMessage = 'Start date must be on or before end date.';
+			return;
+		}
 		if (overrideIncludeSameServer !== undefined) {
 			includeSameServerExplicit = true;
 			includeSameServer = overrideIncludeSameServer;
 		}
+
+		// Abort any in-flight page fetch before discarding the previous preview
+		pairsAbortController?.abort();
+		pairsAbortController = null;
+		pairsLoading = false;
+
 		const prevIdToClear = preview?.previewId ?? null;
 		if (prevIdToClear) {
 			void cancelOrDeleteReconcilePreview(prevIdToClear);
@@ -213,6 +265,7 @@
 		preview = null;
 		pairsPage = null;
 		pairsOffset = 0;
+		knownClusterMeta = new Map();
 		excludedClusterIds = new Set();
 		ambiguousOpen = false;
 		applyReport = null;
@@ -220,18 +273,25 @@
 		previewProgress = { viewersScanned: 0, viewersTotal: 0, playsScanned: 0, clustersFound: 0 };
 
 		try {
-			const safeTol = Math.min(3600, Math.max(1, Math.round(Number(toleranceSeconds) || 300)));
+			const parsedTol = Number(toleranceSeconds);
+			const safeTol = Number.isFinite(parsedTol)
+				? Math.min(3600, Math.max(1, Math.round(parsedTol)))
+				: 300;
 			const started = await startReconcilePreview(
 				{
 					includeSameServer,
 					preferredServerId:
 						preferredServerId !== AUTO_PREFERRED_SERVER ? preferredServerId : null,
-					sinceMs: parseUtcDateStart(sinceDate),
-					untilMs: parseUtcDateEnd(untilDate),
+					sinceMs,
+					untilMs,
 					toleranceSeconds: safeTol
 				},
 				controller.signal
 			);
+			if (controller.signal.aborted) {
+				void cancelOrDeleteReconcilePreview(started.previewId);
+				return;
+			}
 			activePreviewId = started.previewId;
 			previewProgress = started.progress;
 
@@ -242,9 +302,19 @@
 					previewProgress = latest.progress;
 				}
 			});
+			if (controller.signal.aborted) {
+				void cancelOrDeleteReconcilePreview(completed.previewId);
+				return;
+			}
 			preview = completed;
 			if ((completed.summary?.duplicateClusterCount ?? 0) > 0) {
 				await loadPairsPage(completed.previewId, 0);
+				if (controller.signal.aborted) {
+					preview = null;
+					pairsPage = null;
+					void cancelOrDeleteReconcilePreview(completed.previewId);
+					return;
+				}
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
@@ -263,15 +333,60 @@
 	}
 
 	async function cancelPreviewScan() {
-		const id = activePreviewId;
+		const id = activePreviewId ?? preview?.previewId ?? null;
+		const wasScanning = scanning;
 		scanAbortController?.abort();
-		if (id) {
+		pairsAbortController?.abort();
+		if (wasScanning) {
+			preview = null;
+			pairsPage = null;
+		}
+		if (id && wasScanning) {
 			await cancelOrDeleteReconcilePreview(id);
+		}
+	}
+
+	async function pollActiveApplyJob(jobId: string, controller: AbortController) {
+		try {
+			const completed = await pollReconcileApplyJob({
+				jobId,
+				signal: controller.signal,
+				onProgress: (latest) => {
+					applyProgress = latest.progress;
+				}
+			});
+			applyReport = completed.report ?? null;
+			preview = null;
+			pairsPage = null;
+			knownClusterMeta = new Map();
+			excludedClusterIds = new Set();
+			await onReconcileCompleted?.();
+		} catch (err) {
+			if (err instanceof Error && err.name === 'AbortError') {
+				// Partial chunks may have committed before cancellation; clear dead preview so user re-scans cleanly
+				preview = null;
+				pairsPage = null;
+				knownClusterMeta = new Map();
+				excludedClusterIds = new Set();
+				await onReconcileCompleted?.();
+			} else {
+				const detail =
+					err instanceof MiruApiError
+						? err.detail
+						: 'Duplicate removal failed unexpectedly. Run a fresh scan to verify remaining duplicates.';
+				clearDeadPreview(detail);
+			}
+		} finally {
+			applyAbortController = null;
+			activeApplyJobId = null;
+			applying = false;
+			applyProgress = null;
 		}
 	}
 
 	async function executeConfirmedApply(): Promise<string | null> {
 		if (!preview || selectedClustersCount === 0) return null;
+		const previewId = preview.previewId;
 		const controller = new AbortController();
 		applyAbortController = controller;
 		applying = true;
@@ -287,28 +402,28 @@
 		try {
 			const started: ReconcileApplyJobResponse = await startReconcileApplyJob(
 				{
-					previewId: preview.previewId,
+					previewId,
 					excludedClusterIds: Array.from(excludedClusterIds)
 				},
 				controller.signal
 			);
+			if (controller.signal.aborted) {
+				void cancelOrDeleteReconcileApplyJob(started.jobId);
+				applyAbortController = null;
+				applying = false;
+				applyProgress = null;
+				return null;
+			}
 			activeApplyJobId = started.jobId;
 			applyProgress = started.progress;
-
-			const completed = await pollReconcileApplyJob({
-				jobId: started.jobId,
-				signal: controller.signal,
-				onProgress: (latest) => {
-					applyProgress = latest.progress;
-				}
-			});
-			applyReport = completed.report ?? null;
-			preview = null;
-			pairsPage = null;
-			excludedClusterIds = new Set();
-			await onReconcileCompleted?.();
+			// Hand off polling to the background so ConfirmDialog closes and exposes inline progress + Cancel
+			void pollActiveApplyJob(started.jobId, controller);
 			return null;
 		} catch (err) {
+			applyAbortController = null;
+			activeApplyJobId = null;
+			applying = false;
+			applyProgress = null;
 			if (err instanceof Error && err.name === 'AbortError') {
 				return null;
 			}
@@ -316,13 +431,16 @@
 				err instanceof MiruApiError
 					? err.detail
 					: 'Duplicate removal failed unexpectedly. Please try again.';
-			errorMessage = detail;
+			if (
+				err instanceof MiruApiError &&
+				(err.status === 404 ||
+					(err.status === 409 && err.detail.toLowerCase().includes('already been applied')))
+			) {
+				clearDeadPreview('This duplicate preview has expired or was already applied. Run a fresh scan.');
+			} else {
+				errorMessage = detail;
+			}
 			return detail;
-		} finally {
-			applyAbortController = null;
-			activeApplyJobId = null;
-			applying = false;
-			applyProgress = null;
 		}
 	}
 
@@ -338,8 +456,9 @@
 		scanAbortController?.abort();
 		pairsAbortController?.abort();
 		applyAbortController?.abort();
-		if (preview?.previewId) {
-			void cancelOrDeleteReconcilePreview(preview.previewId);
+		const previewIdToClean = activePreviewId ?? preview?.previewId ?? null;
+		if (previewIdToClean) {
+			void cancelOrDeleteReconcilePreview(previewIdToClean);
 		}
 	});
 </script>
@@ -679,7 +798,7 @@
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Duplicate Watch Time</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-						{formatDurationSec(summary.watchDurationSecToRemove)}
+						{formatDurationSec(selectedWatchDurationSecToRemove)}
 					</p>
 				</div>
 				{#if summary.ambiguousClusterCount > 0}
@@ -796,32 +915,40 @@
 								</div>
 							{/each}
 						</div>
+					{:else if pairsPage && pairsPage.items.length === 0 && pairsOffset > 0}
+						<p class="py-4 text-center text-xs text-fg-muted">
+							No remaining duplicate pairs on this page.
+						</p>
+					{/if}
 
-						{#if pairsPage.total > PAIRS_PAGE_SIZE}
-							<div class="flex items-center justify-between gap-2 pt-1 text-xs text-fg-muted">
-								<span class="font-mono tabular-nums">
+					{#if pairsPage && (pairsPage.total > PAIRS_PAGE_SIZE || pairsOffset > 0)}
+						<div class="flex items-center justify-between gap-2 pt-1 text-xs text-fg-muted">
+							<span class="font-mono tabular-nums">
+								{#if pairsPage.items.length > 0}
 									Showing {pairsOffset + 1}–{Math.min(pairsOffset + pairsPage.items.length, pairsPage.total)} of {pairsPage.total.toLocaleString()}
-								</span>
-								<div class="flex items-center gap-2">
-									<Button
-										variant="outline"
-										size="sm"
-										disabled={!hasPrevPage || pairsLoading}
-										onclick={() => preview && void loadPairsPage(preview.previewId, Math.max(0, pairsOffset - PAIRS_PAGE_SIZE))}
-									>
-										Previous
-									</Button>
-									<Button
-										variant="outline"
-										size="sm"
-										disabled={!hasNextPage || pairsLoading}
-										onclick={() => preview && void loadPairsPage(preview.previewId, pairsOffset + PAIRS_PAGE_SIZE)}
-									>
-										Next
-									</Button>
-								</div>
+								{:else}
+									Page offset {pairsOffset + 1} of {pairsPage.total.toLocaleString()}
+								{/if}
+							</span>
+							<div class="flex items-center gap-2">
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!hasPrevPage || pairsLoading}
+									onclick={() => preview && void loadPairsPage(preview.previewId, Math.max(0, pairsOffset - PAIRS_PAGE_SIZE))}
+								>
+									Previous
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!hasNextPage || pairsLoading}
+									onclick={() => preview && void loadPairsPage(preview.previewId, pairsOffset + PAIRS_PAGE_SIZE)}
+								>
+									Next
+								</Button>
 							</div>
-						{/if}
+						</div>
 					{/if}
 
 					<!-- Apply Bar -->

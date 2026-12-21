@@ -12,6 +12,7 @@ import app.hononeko.miru.importer.core.CanonicalImportPlayer
 import app.hononeko.miru.importer.core.CanonicalImportRecord
 import app.hononeko.miru.importer.core.CanonicalImportResult
 import app.hononeko.miru.importer.core.CanonicalImportStreamTech
+import app.hononeko.miru.importer.core.ImportPlayNormalizer
 import app.hononeko.miru.persistence.model.MediaItemHistoryHydrationRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
@@ -225,6 +226,7 @@ class MediaServerHistoryImporterService(
                 importPort
                     .importStream(manifest = manifest, options = canonicalOptions) { writer ->
                         streamAdapterHistoryPages(
+                            serverType = server.serverType,
                             adapter = adapter,
                             sinceMs = options.sinceMs,
                             excludedSectionKeys = excludedSectionKeys,
@@ -250,8 +252,9 @@ class MediaServerHistoryImporterService(
             report
         }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "CyclomaticComplexMethod")
     private suspend fun streamAdapterHistoryPages(
+        serverType: String,
         adapter: MediaServerAdapter,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
@@ -265,7 +268,17 @@ class MediaServerHistoryImporterService(
         onProgress: (ServerHistoryImportProgress) -> Unit,
     ): Either<MiruError, Unit> =
         either {
+            val isJellyfin = serverType.trim().equals("jellyfin", ignoreCase = true)
+            val normalizedAllowedUsers =
+                allowedExternalUserIds?.let { allowed ->
+                    if (isJellyfin) {
+                        allowed.mapTo(HashSet(allowed.size)) { normalizeJellyfinUserId(it) }
+                    } else {
+                        allowed
+                    }
+                }
             var cursor: String? = null
+            val seenCursors = HashSet<String>()
             var pages = 0
             while (pages < MAX_HISTORY_PAGES) {
                 currentCoroutineContext().ensureActive()
@@ -290,7 +303,8 @@ class MediaServerHistoryImporterService(
                 for (entry in page.items) {
                     currentCoroutineContext().ensureActive()
                     val extUserId = entry.userExternalId.trim()
-                    if (allowedExternalUserIds != null && extUserId !in allowedExternalUserIds) {
+                    val userMatchKey = if (isJellyfin) normalizeJellyfinUserId(extUserId) else extUserId
+                    if (normalizedAllowedUsers != null && userMatchKey !in normalizedAllowedUsers) {
                         continue
                     }
                     val ratingKey = entry.media.ratingKey.trim()
@@ -301,17 +315,21 @@ class MediaServerHistoryImporterService(
                     val cached = hydrationByRatingKey[ratingKey]
                     val play = entry.toCanonicalPlay(cached)
                     stats.playsRead++
-                    if (play.missingTimestamp) {
-                        stats.playsSkippedMissingTimestamp++
-                    } else if (isBelowImportMinDuration(play, minPlayDurationSeconds, watchedThresholdPercent)) {
-                        stats.playsSkippedShort++
+                    val sectionKey = play.media.librarySectionKey?.trim()
+                    when {
+                        excludedSectionKeys.isNotEmpty() && sectionKey in excludedSectionKeys ->
+                            stats.canonicalSkippedExcluded++
+                        play.missingTimestamp ->
+                            stats.playsSkippedMissingTimestamp++
+                        isBelowImportMinDuration(play, minPlayDurationSeconds, watchedThresholdPercent) ->
+                            stats.playsSkippedShort++
                     }
                     writer.emitPlay(play).bind()
                 }
 
                 onProgress(stats.toProgress(ServerHistoryImportPhase.IMPORTING_HISTORY))
                 val nextCursor = page.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
-                if (nextCursor == null || nextCursor == cursor) {
+                if (nextCursor == null || nextCursor == cursor || !seenCursors.add(nextCursor)) {
                     break
                 }
                 cursor = nextCursor
@@ -456,6 +474,7 @@ class MediaServerHistoryImporterService(
         var playsSkippedSemanticDuplicate: Int = 0
         var playsSkippedMissingTimestamp: Int = 0
         var adapterSkippedExcluded: Int = 0
+        var canonicalSkippedExcluded: Int = 0
         var skippedActiveSession: Int = 0
         var adapterSkippedUnsupported: Int = 0
         var playsSkippedShort: Int = 0
@@ -470,7 +489,7 @@ class MediaServerHistoryImporterService(
                 playsSkippedExactDuplicate = playsSkippedExactDuplicate,
                 playsSkippedSemanticDuplicate = playsSkippedSemanticDuplicate,
                 playsSkippedMissingTimestamp = playsSkippedMissingTimestamp,
-                playsSkippedExcludedLibrary = adapterSkippedExcluded,
+                playsSkippedExcludedLibrary = adapterSkippedExcluded + canonicalSkippedExcluded,
                 playsSkippedActiveSession = skippedActiveSession,
                 playsSkippedUnsupportedMedia = adapterSkippedUnsupported,
                 playsSkippedShort = playsSkippedShort,
@@ -478,19 +497,39 @@ class MediaServerHistoryImporterService(
     }
 }
 
+private fun normalizeJellyfinUserId(raw: String): String = raw.trim().replace("-", "").lowercase(Locale.ROOT)
+
 private fun isBelowImportMinDuration(
     play: CanonicalImportRecord.Play,
     minPlayDurationSeconds: Int,
     watchedThresholdPercent: Int,
 ): Boolean {
     if (minPlayDurationSeconds <= 0 || !play.hasMeasuredDuration) return false
+    val mediaType = play.media.mediaType.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
+    val isTrack = mediaType == "track"
     val durationMs = play.media.durationMs.coerceAtLeast(0L)
+    val viewOffsetMs = play.viewOffsetMs.coerceAtLeast(0L)
     val watchedSec = play.watchedDurationSec.coerceAtLeast(0)
+    val effectiveViewOffsetMs =
+        ImportPlayNormalizer.effectiveViewOffsetMs(
+            isTrack = isTrack,
+            durationMs = durationMs,
+            viewOffsetMs = viewOffsetMs,
+            watchedDurationSec = watchedSec,
+            hasWatchedFlag = play.trackWatchedHint || (play.reportedWatched == true),
+        )
+    val completionPercent =
+        ImportPlayNormalizer.completionPercent(
+            reportedPercent = play.reportedCompletionPercent,
+            effectiveViewOffsetMs = effectiveViewOffsetMs,
+            durationMs = durationMs,
+        )
     val isWatched =
-        play.reportedWatched == true ||
-            (durationMs > 0L && (play.viewOffsetMs.coerceAtLeast(0L) * 100.0 / durationMs) >= watchedThresholdPercent)
+        (play.reportedWatched == true) ||
+            completionPercent >= watchedThresholdPercent.toDouble() ||
+            (isTrack && play.trackWatchedHint)
     return !meetsMinPlayDuration(
-        mediaType = play.media.mediaType,
+        mediaType = mediaType,
         watchedDurationSec = watchedSec,
         isWatched = isWatched,
         minPlayDurationSeconds = minPlayDurationSeconds,

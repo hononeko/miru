@@ -320,13 +320,14 @@ class DuplicateReconciliationJobManager(
             val entry =
                 applyJobs[jobId]
                     ?: raise(MiruError.NotFound("ReconcileApplyJob", jobId))
-            entry.coroutineJob?.let { job ->
-                if (job.isActive) {
-                    job.cancel()
-                    withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) { job.join() }
-                }
+            val coroutineJob = entry.coroutineJob
+            if (coroutineJob != null && coroutineJob.isActive) {
+                coroutineJob.cancel()
+                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) { coroutineJob.join() }
             }
-            entry.lease?.release()
+            if (coroutineJob == null || coroutineJob.isCompleted) {
+                entry.lease?.release()
+            }
             synchronized(stateLock) {
                 applyJobs.remove(jobId, entry)
             }

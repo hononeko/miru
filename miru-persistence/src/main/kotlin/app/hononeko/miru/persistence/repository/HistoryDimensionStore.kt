@@ -439,6 +439,23 @@ class HistoryDimensionStore {
     internal fun resolveMediaIds(keys: Collection<HistoryMediaDimKey>): Map<String, Long> =
         resolveMediaIdsWithEntities(keys.map { it to null }).mapValues { (_, pair) -> pair.first }
 
+    private fun mergeDimensionMediaMetadata(
+        existing: MediaMetadataRecord?,
+        incoming: MediaMetadataRecord?,
+    ): MediaMetadataRecord? {
+        if (incoming == null) return existing
+        if (existing == null) return incoming
+        val mergedProvider = existing.providerGuid ?: incoming.providerGuid
+        val mergedGrandparent = existing.grandparentProviderGuid ?: incoming.grandparentProviderGuid
+        if (mergedProvider == existing.providerGuid && mergedGrandparent == existing.grandparentProviderGuid) {
+            return existing
+        }
+        return existing.copy(
+            providerGuid = mergedProvider,
+            grandparentProviderGuid = mergedGrandparent,
+        )
+    }
+
     internal fun resolveMediaIdsWithEntities(
         keyMediaPairs: Collection<Pair<HistoryMediaDimKey, MediaMetadataRecord?>>,
     ): Map<String, Pair<Long, Long?>> {
@@ -446,8 +463,13 @@ class HistoryDimensionStore {
         for (pair in keyMediaPairs) {
             val fp = pair.first.fingerprint
             val existing = uniqueByFp[fp]
-            if (existing == null || (existing.second?.providerGuid == null && pair.second?.providerGuid != null)) {
+            if (existing == null) {
                 uniqueByFp[fp] = pair
+            } else {
+                val mergedMedia = mergeDimensionMediaMetadata(existing.second, pair.second)
+                if (mergedMedia !== existing.second) {
+                    uniqueByFp[fp] = existing.first to mergedMedia
+                }
             }
         }
         if (uniqueByFp.isEmpty()) {

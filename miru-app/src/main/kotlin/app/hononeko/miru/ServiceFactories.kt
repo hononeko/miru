@@ -20,6 +20,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
@@ -54,6 +55,7 @@ data class AdminImportRuntime(
     val tracearrImportJobManager: TracearrImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val importOperationCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) {
     val jobLifecycles: List<ImportJobLifecycle>
         get() =

@@ -52,6 +52,7 @@
 	let deduplicateExistingPlays = $state(true);
 	let optionsOpen = $state(false);
 	let sparseNativePlayCount = $state<number>(0);
+	let sparseCountRefreshNonce = $state(0);
 	let importSubmitting = $state(false);
 	let importError = $state<string | null>(null);
 	let importReport = $state.raw<TautulliImportResponse | null>(null);
@@ -89,6 +90,7 @@
 
 	$effect(() => {
 		const targetId = selectedImportServerId;
+		void sparseCountRefreshNonce;
 		if (!targetId) {
 			sparseNativePlayCount = 0;
 			return;
@@ -124,10 +126,14 @@
 	}
 
 	function handleImportFileChange(e: Event) {
+		if (importSubmitting) return;
 		const input = e.currentTarget as HTMLInputElement;
 		const nextFile = input.files?.[0] ?? null;
 		if (nextFile !== stagedUploadFile) {
 			clearStagedUpload();
+		}
+		if (nextFile !== selectedImportFile) {
+			importReport = null;
 		}
 		selectedImportFile = nextFile;
 		uploadProgress = null;
@@ -135,9 +141,6 @@
 		const validationError = selectedImportFile ? validateTautulliImportFile(selectedImportFile) : null;
 		importFileInvalid = validationError !== null;
 		importError = validationError;
-		if (validationError) {
-			importReport = null;
-		}
 	}
 
 	function cancelTautulliImport() {
@@ -213,8 +216,10 @@
 		uploadProgress = null;
 		importJobProgress = null;
 
+		let stage: 'upload' | 'poll' = 'upload';
 		try {
 			const job = await startOrReuploadJob(selectedImportFile, dryRun, controller.signal);
+			stage = 'poll';
 			importJobProgress = job.progress;
 			const completed = await pollTautulliImportJob({
 				jobId: job.jobId,
@@ -227,13 +232,14 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
+				sparseCountRefreshNonce += 1;
 				await onImportCompleted?.();
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
 				importError = null;
 			} else if (err instanceof MiruApiError) {
-				if (err.status === 400 || err.status === 404 || err.status === 413) {
+				if (err.status === 404 || err.status === 413 || (stage === 'upload' && err.status === 400)) {
 					clearStagedUpload();
 				}
 				importError =
@@ -241,9 +247,10 @@
 						? tautulliImportTooLargeMessage(selectedImportFile?.size)
 						: err.detail;
 			} else {
-				// A server or proxy may reset the connection on a large request before fetch reads a response.
 				importError =
-					'Upload failed before Miru responded. The file may exceed the upload limit, or the connection was interrupted.';
+					stage === 'poll'
+						? 'Lost connection while monitoring the Tautulli import. The import may still be finishing on the server.'
+						: 'Upload failed before Miru responded. The file may exceed the upload limit, or the connection was interrupted.';
 			}
 		} finally {
 			importAbortController = null;
@@ -304,7 +311,9 @@
 
 	onDestroy(() => {
 		importAbortController?.abort();
-		clearStagedUpload();
+		if (!importSubmitting) {
+			clearStagedUpload();
+		}
 	});
 </script>
 
@@ -343,7 +352,7 @@
 		</div>
 	{/if}
 
-	{#if sparseNativePlayCount > 0}
+	{#if sparseNativePlayCount > 0 && upgradeSparsePlays}
 		<div class="flex items-start gap-2 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
 			<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
 			<p class="text-pretty">
@@ -416,12 +425,17 @@
 
 	<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 		<div class="flex min-w-0 flex-1 items-center gap-3">
-			<label class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
+			<label
+				class={importSubmitting
+					? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
+					: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
+			>
 				<Upload class="h-3.5 w-3.5 text-accent-hi" />
 				<span>Choose .db File</span>
 				<input
 					type="file"
 					accept=".db,.sqlite,.sqlite3,.gz"
+					disabled={importSubmitting}
 					onchange={handleImportFileChange}
 					class="sr-only"
 				/>

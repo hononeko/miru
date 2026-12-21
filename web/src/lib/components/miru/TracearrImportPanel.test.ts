@@ -150,4 +150,161 @@ describe('TracearrImportPanel', () => {
 		await waitFor(() => expect(screen.getByText('Import complete')).toBeTruthy());
 		expect(onImportCompleted).toHaveBeenCalledTimes(1);
 	});
+
+	it('clears apiToken on Change Connection, renders friendly placeholder label, and aborts active polling on unmount (B-16, B-27)', async () => {
+		let pollSignalAborted = false;
+		let pollStarted!: () => void;
+		const pollStartedPromise = new Promise<void>((resolve) => {
+			pollStarted = resolve;
+		});
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/tracearr/inspect') {
+				return okResult({
+					tracearrVersion: '2.5.0',
+					servers: [
+						{
+							tracearrServerId: 't-old',
+							name: 'Retired Plex',
+							serverType: 'plex',
+							historical: true,
+							version: '1.30',
+							supported: true,
+							unsupportedReason: null,
+							suggestedMiruServerId: null
+						}
+					],
+					miruServers: []
+				});
+			}
+			return okResult(
+				{
+					jobId: 'job-ph',
+					dryRun: false,
+					status: 'RUNNING',
+					progress: {
+						phase: 'CONNECTING',
+						serversCompleted: 0,
+						serversTotal: 1,
+						currentServerName: null,
+						rowsRead: 0,
+						historyImported: 0,
+						historySkippedDuplicate: 0,
+						historySkippedUnsupportedMedia: 0,
+						historySkippedActive: 0,
+						malformedRows: 0,
+						rateLimitWaitMs: 0
+					},
+					startedAtMs: 1_000
+				},
+				202
+			);
+		}) as never);
+
+		let firstPoll = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (_path: string, opts?: { signal?: AbortSignal }) => {
+			if (firstPoll) {
+				firstPoll = false;
+				return okResult({
+					jobId: 'job-ph',
+					dryRun: false,
+					status: 'COMPLETED',
+					progress: {
+						phase: 'DONE',
+						serversCompleted: 1,
+						serversTotal: 1,
+						currentServerName: null,
+						rowsRead: 5,
+						historyImported: 5,
+						historySkippedDuplicate: 0,
+						historySkippedUnsupportedMedia: 0,
+						historySkippedActive: 0,
+						malformedRows: 0,
+						rateLimitWaitMs: 0
+					},
+					report: {
+						dryRun: false,
+						tracearrVersion: '2.5.0',
+						usersDiscovered: 1,
+						usersUpserted: 1,
+						historyRowsRead: 5,
+						historyImported: 5,
+						historySkippedDuplicate: 0,
+						historySkippedUnsupportedMedia: 0,
+						historySkippedActive: 0,
+						malformedRows: 0,
+						servers: [
+							{
+								tracearrServerId: 't-old',
+								tracearrServerName: 'Retired Plex',
+								serverType: 'plex',
+								miruServerId: '11111111-2222-3333-4444-555555555555',
+								createdPlaceholder: true,
+								usersDiscovered: 1,
+								usersUpserted: 1,
+								historyRowsRead: 5,
+								historyImported: 5,
+								historySkippedDuplicate: 0,
+								historySkippedUnsupportedMedia: 0,
+								historySkippedActive: 0,
+								malformedRows: 0
+							}
+						],
+						warnings: []
+					},
+					startedAtMs: 1_000,
+					finishedAtMs: 1_200
+				});
+			}
+			pollStarted();
+			return new Promise((_resolve, reject) => {
+				opts?.signal?.addEventListener(
+					'abort',
+					() => {
+						pollSignalAborted = true;
+						reject(new DOMException('Aborted', 'AbortError'));
+					},
+					{ once: true }
+				);
+			});
+		}) as never);
+
+		const { unmount } = render(TracearrImportPanel);
+
+		await fireEvent.input(screen.getByLabelText('Tracearr Base URL'), {
+			target: { value: 'http://tracearr-a:3000' }
+		});
+		await fireEvent.input(screen.getByLabelText('Public API Token'), {
+			target: { value: 'trr_pub_secret_a' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Connect & Inspect/ }));
+		await waitFor(() => expect(screen.getByText('Map Tracearr Servers')).toBeTruthy());
+
+		// Real import creating a placeholder server shows friendly label, NOT raw UUID
+		await fireEvent.click(screen.getByRole('button', { name: /Run Import/ }));
+		await waitFor(() => expect(screen.getByText('Retired Plex (new offline server)')).toBeTruthy());
+		expect(screen.queryByText('11111111-2222-3333-4444-555555555555')).toBeNull();
+
+		// Start a second import and unmount -> polling signal MUST be aborted by onDestroy
+		await waitFor(() => expect(screen.getByRole('button', { name: /Run Import/ })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: /Run Import/ }));
+		await pollStartedPromise;
+		unmount();
+		expect(pollSignalAborted).toBe(true);
+
+		// Fresh render -> Change Connection clears apiToken so it cannot leak to a new host
+		render(TracearrImportPanel);
+		await fireEvent.input(screen.getByLabelText('Tracearr Base URL'), {
+			target: { value: 'http://tracearr-a:3000' }
+		});
+		await fireEvent.input(screen.getByLabelText('Public API Token'), {
+			target: { value: 'trr_pub_secret_a' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Connect & Inspect/ }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Change Connection' })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Change Connection' }));
+		const tokenInput = screen.getByLabelText('Public API Token') as HTMLInputElement;
+		expect(tokenInput.value).toBe('');
+	});
 });

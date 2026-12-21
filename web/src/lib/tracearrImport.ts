@@ -11,6 +11,16 @@ export interface PollTracearrImportJobOptions {
 	onProgress?: (job: TracearrImportJobResponse) => void;
 	signal?: AbortSignal;
 	intervalMs?: number;
+	maxTransientRetries?: number;
+}
+
+const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
+const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
+
+function isTransientPollError(err: unknown): boolean {
+	if (err instanceof Error && err.name === 'AbortError') return false;
+	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
+	return true;
 }
 
 function createAbortError(): Error {
@@ -92,16 +102,29 @@ export async function pollTracearrImportJob({
 	jobId,
 	onProgress,
 	signal,
-	intervalMs = 1000
+	intervalMs = 1000,
+	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollTracearrImportJobOptions): Promise<TracearrImportJobResponse> {
+	let consecutiveTransientErrors = 0;
 	while (true) {
 		throwIfAborted(signal);
-		const job = unwrap(
-			await api.GET('/api/v1/admin/imports/tracearr/jobs/{jobId}', {
-				params: { path: { jobId } },
-				signal
-			})
-		);
+		let job: TracearrImportJobResponse;
+		try {
+			job = unwrap(
+				await api.GET('/api/v1/admin/imports/tracearr/jobs/{jobId}', {
+					params: { path: { jobId } },
+					signal
+				})
+			);
+			consecutiveTransientErrors = 0;
+		} catch (err) {
+			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
+				consecutiveTransientErrors += 1;
+				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
+				continue;
+			}
+			throw err;
+		}
 		onProgress?.(job);
 		if (job.status === 'COMPLETED') {
 			return job;

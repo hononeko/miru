@@ -553,6 +553,9 @@ class FollowerModeRoutesTest :
                     client.get("/api/v1/admin/jellyfin/quick-connect/att-1") {
                         cookie(SESSION_COOKIE_NAME, adminCookie)
                     }.shouldBeStandby503()
+                    client.post("/api/v1/admin/imports/tautulli") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                    }.shouldBeStandby503()
 
                     // 3. Non-leader-only endpoints remain open on follower
                     client.get("/healthz").status shouldBe HttpStatusCode.OK
@@ -565,13 +568,13 @@ class FollowerModeRoutesTest :
                         .status shouldBe HttpStatusCode.OK
                     client.get("/api/v1/streams") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
                     client.get("/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
-                    // Legacy multipart import stays open (400 when missing multipart, never 503)
-                    client.post("/api/v1/admin/imports/tautulli") {
-                        cookie(SESSION_COOKIE_NAME, adminCookie)
-                    }.status shouldBe HttpStatusCode.BadRequest
 
                     // 4. Promote to leader -> every previously-503 route now executes its normal handler
                     leadership.setLeader(true)
+
+                    client.post("/api/v1/admin/imports/tautulli") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                    }.status shouldBe HttpStatusCode.BadRequest
 
                     client.prepareGet("/api/v1/streams/events") {
                         cookie(SESSION_COOKIE_NAME, adminCookie)

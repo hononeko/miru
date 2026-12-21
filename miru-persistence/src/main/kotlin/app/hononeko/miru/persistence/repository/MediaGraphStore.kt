@@ -525,6 +525,7 @@ object MediaGraphStore {
         val unresolved = LinkedHashSet(uniqueSpecs)
         val guidsToPersist = ArrayList<Triple<String, String, Long>>()
         val claimedPrimaryGuids = HashSet<Pair<String, String>>()
+        val assignedGuidToId = HashMap<Pair<String, String>, Long>()
 
         resolveByAnyProviderGuid(
             conn = conn,
@@ -545,8 +546,10 @@ object MediaGraphStore {
                 resolved = resolved,
                 guidsToPersist = guidsToPersist,
                 claimedPrimaryGuids = claimedPrimaryGuids,
+                assignedGuidToId = assignedGuidToId,
                 nowMs = nowMs,
             )
+            drainAssignedGuidMatches(unresolved, resolved, guidsToPersist, assignedGuidToId)
         }
         if (unresolved.isNotEmpty()) {
             resolveByNormalizedTuple(
@@ -556,8 +559,10 @@ object MediaGraphStore {
                 resolved = resolved,
                 guidsToPersist = guidsToPersist,
                 claimedPrimaryGuids = claimedPrimaryGuids,
+                assignedGuidToId = assignedGuidToId,
                 nowMs = nowMs,
             )
+            drainAssignedGuidMatches(unresolved, resolved, guidsToPersist, assignedGuidToId)
         }
         if (unresolved.isNotEmpty()) {
             collapseAndInsertRemainingEntities(
@@ -648,6 +653,7 @@ object MediaGraphStore {
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
         claimedPrimaryGuids: MutableSet<Pair<String, String>>,
+        assignedGuidToId: MutableMap<Pair<String, String>, Long>,
         nowMs: Long,
     ) {
         val foundByFb = fetchEntityInfoByCanonicalKeys(conn, unresolved.map { it.fallbackCanonicalKey })
@@ -655,7 +661,6 @@ object MediaGraphStore {
         val existingGuidsByEntity =
             fetchEntityGuidsByEntityIds(conn, hasGuidsTable, foundByFb.values.map { it.first }).toMutableMap()
         val enrichments = ArrayList<Pair<Long, MediaEntitySpec>>()
-        val assignedGuidToId = HashMap<Pair<String, String>, Long>()
         val iter = unresolved.iterator()
         while (iter.hasNext()) {
             val spec = iter.next()
@@ -665,7 +670,7 @@ object MediaGraphStore {
                 resolved[spec] = alreadyAssigned
                 iter.remove()
                 for (g in spec.allGuids) {
-                    assignedGuidToId[spec.mediaType to g] = alreadyAssigned
+                    assignedGuidToId.putIfAbsent(spec.mediaType to g, alreadyAssigned)
                     guidsToPersist += Triple(spec.mediaType, g, alreadyAssigned)
                 }
                 continue
@@ -679,7 +684,7 @@ object MediaGraphStore {
                 iter.remove()
                 knownGuids.addAll(spec.allGuids)
                 for (g in spec.allGuids) {
-                    assignedGuidToId[spec.mediaType to g] = entityId
+                    assignedGuidToId.putIfAbsent(spec.mediaType to g, entityId)
                     guidsToPersist += Triple(spec.mediaType, g, entityId)
                 }
                 val primaryToSet =
@@ -706,6 +711,7 @@ object MediaGraphStore {
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
         claimedPrimaryGuids: MutableSet<Pair<String, String>>,
+        assignedGuidToId: MutableMap<Pair<String, String>, Long>,
         nowMs: Long,
     ) {
         val candidates = fetchNormalizedTupleCandidates(conn, unresolved.toList())
@@ -716,6 +722,17 @@ object MediaGraphStore {
         val iter = unresolved.iterator()
         while (iter.hasNext()) {
             val spec = iter.next()
+            val alreadyAssigned =
+                spec.allGuids.firstNotNullOfOrNull { g -> assignedGuidToId[spec.mediaType to g] }
+            if (alreadyAssigned != null) {
+                resolved[spec] = alreadyAssigned
+                iter.remove()
+                for (g in spec.allGuids) {
+                    assignedGuidToId.putIfAbsent(spec.mediaType to g, alreadyAssigned)
+                    guidsToPersist += Triple(spec.mediaType, g, alreadyAssigned)
+                }
+                continue
+            }
             val candidateIds = LinkedHashSet<Long>()
             candidates.byFallbackKey[spec.fallbackCanonicalKey]?.let { candidateIds.addAll(it) }
             if (spec.mediaType == "episode" && spec.parentEntityId != null) {
@@ -736,6 +753,7 @@ object MediaGraphStore {
             val known = knownGuidsByEntity.getOrPut(matchedId) { LinkedHashSet() }
             known.addAll(spec.allGuids)
             for (g in spec.allGuids) {
+                assignedGuidToId.putIfAbsent(spec.mediaType to g, matchedId)
                 guidsToPersist += Triple(spec.mediaType, g, matchedId)
             }
             val hadPrimary = candidates.hasPrimaryGuid[matchedId] == true
@@ -752,6 +770,33 @@ object MediaGraphStore {
             enrichments += matchedId to spec.copy(providerGuid = primaryToSet)
         }
         enrichExistingEntities(conn, enrichments, setProviderGuid = true, nowMs = nowMs)
+    }
+
+    private fun drainAssignedGuidMatches(
+        unresolved: MutableSet<MediaEntitySpec>,
+        resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
+        assignedGuidToId: MutableMap<Pair<String, String>, Long>,
+    ) {
+        if (unresolved.isEmpty() || assignedGuidToId.isEmpty()) return
+        var progressed = true
+        while (progressed && unresolved.isNotEmpty()) {
+            progressed = false
+            val iter = unresolved.iterator()
+            while (iter.hasNext()) {
+                val spec = iter.next()
+                val matchedId =
+                    spec.allGuids.firstNotNullOfOrNull { g -> assignedGuidToId[spec.mediaType to g] }
+                        ?: continue
+                resolved[spec] = matchedId
+                iter.remove()
+                progressed = true
+                for (g in spec.allGuids) {
+                    assignedGuidToId.putIfAbsent(spec.mediaType to g, matchedId)
+                    guidsToPersist += Triple(spec.mediaType, g, matchedId)
+                }
+            }
+        }
     }
 
     private class PendingEntityCluster(

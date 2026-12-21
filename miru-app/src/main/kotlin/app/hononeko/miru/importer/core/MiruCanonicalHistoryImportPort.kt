@@ -27,8 +27,10 @@ import app.hononeko.miru.persistence.repository.meetsMinPlayDuration
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.slf4j.Logger
 import java.util.UUID
 
@@ -283,15 +285,31 @@ class MiruCanonicalHistoryImportPort(
                         }
                 }
 
-            produce(writer).bind()
-            historySink.flush().bind()
+            var finalized = false
+            try {
+                produce(writer).bind()
+                historySink.flush().bind()
 
-            if (!options.dryRun) {
-                flushUserLastSeenUpdates(userState, nowMs).bind()
-            }
-            val anyCommitted = historySink.importedCount > 0 || historySink.upgradedCount > 0
-            if (!options.dryRun && options.invalidateAfterImport && anyCommitted) {
-                onHistoryImported()
+                if (!options.dryRun) {
+                    flushUserLastSeenUpdates(userState, nowMs).bind()
+                }
+                val anyCommitted = historySink.importedCount > 0 || historySink.upgradedCount > 0
+                if (!options.dryRun && options.invalidateAfterImport && anyCommitted) {
+                    onHistoryImported()
+                }
+                finalized = true
+            } finally {
+                if (!finalized && !options.dryRun) {
+                    val anyCommitted = historySink.importedCount > 0 || historySink.upgradedCount > 0
+                    if (anyCommitted) {
+                        withContext(NonCancellable) {
+                            flushUserLastSeenUpdates(userState, nowMs)
+                            if (options.invalidateAfterImport) {
+                                onHistoryImported()
+                            }
+                        }
+                    }
+                }
             }
 
             val userSummaries =

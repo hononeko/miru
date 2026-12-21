@@ -1450,6 +1450,20 @@ paths:
           description: Optional target Miru media server ID
           schema:
             type: string
+        - name: upgradeSparsePlays
+          in: query
+          required: false
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (default true)
+          schema:
+            type: boolean
+            default: true
+        - name: deduplicateExistingPlays
+          in: query
+          required: false
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (default true)
+          schema:
+            type: boolean
+            default: true
       requestBody:
         required: true
         content:
@@ -1468,6 +1482,12 @@ paths:
                 serverId:
                   type: string
                   description: Optional target Miru media server ID when serverId query parameter is omitted
+                upgradeSparsePlays:
+                  type: boolean
+                  description: Optional form field override when upgradeSparsePlays query parameter is omitted
+                deduplicateExistingPlays:
+                  type: boolean
+                  description: Optional form field override when deduplicateExistingPlays query parameter is omitted
       responses:
         '200':
           description: Tautulli import or dry-run report
@@ -2079,6 +2099,54 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: Upstream media server authentication or availability failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/imports/servers/{serverRef}/sparse-count:
+    get:
+      tags: [Admin]
+      operationId: countServerSparseNativePlays
+      summary: Count sparse native watch-history rows eligible for rich upgrade on a target server
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverRef
+          in: path
+          required: true
+          description: Media server UUID or persistent slug.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Count of sparse native plays on the target media server
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SparseNativePlayCountResponse'
+        '400':
+          description: Invalid server reference
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
           content:
             application/problem+json:
               schema:
@@ -12125,8 +12193,14 @@ components:
           type: integer
         historyImported:
           type: integer
+        historyUpgraded:
+          type: integer
+          description: Count of same-server sparse native plays upgraded in place with richer telemetry
         historySkippedDuplicate:
           type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+          description: Count of plays skipped by Tier-2 semantic deduplication against existing history
         malformedRows:
           type: integer
         warnings:
@@ -12200,6 +12274,12 @@ components:
         serverId:
           type: string
           nullable: true
+        upgradeSparsePlays:
+          type: boolean
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true)
+        deduplicateExistingPlays:
+          type: boolean
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true)
 
     TautulliImportPhase:
       type: string
@@ -12215,8 +12295,14 @@ components:
           type: integer
         historyImported:
           type: integer
+        historyUpgraded:
+          type: integer
+          description: Count of same-server sparse native plays upgraded in place with richer telemetry
         historySkippedDuplicate:
           type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+          description: Count of plays skipped by Tier-2 semantic deduplication against existing history
         malformedRows:
           type: integer
 
@@ -12309,6 +12395,10 @@ components:
           type: string
         serverType:
           type: string
+        sparseNativePlayCount:
+          type: integer
+          format: int64
+          description: Count of sparse native plays on this server eligible for rich upgrade (defaults to 0)
 
     InspectTracearrResponse:
       type: object
@@ -12357,6 +12447,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TracearrServerMappingRequest'
+        upgradeSparsePlays:
+          type: boolean
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true)
+        deduplicateExistingPlays:
+          type: boolean
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true)
 
     TracearrImportProgress:
       type: object
@@ -12385,8 +12481,14 @@ components:
           type: integer
         historyImported:
           type: integer
+        historyUpgraded:
+          type: integer
+          description: Count of same-server sparse native plays upgraded in place with richer telemetry
         historySkippedDuplicate:
           type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+          description: Count of plays skipped by Tier-2 semantic deduplication against existing history
         historySkippedUnsupportedMedia:
           type: integer
         historySkippedActive:
@@ -12432,8 +12534,14 @@ components:
           type: integer
         historyImported:
           type: integer
+        historyUpgraded:
+          type: integer
+          description: Count of same-server sparse native plays upgraded in place with richer telemetry
         historySkippedDuplicate:
           type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+          description: Count of plays skipped by Tier-2 semantic deduplication against existing history
         historySkippedUnsupportedMedia:
           type: integer
         historySkippedActive:
@@ -12469,8 +12577,14 @@ components:
           type: integer
         historyImported:
           type: integer
+        historyUpgraded:
+          type: integer
+          description: Count of same-server sparse native plays upgraded in place with richer telemetry
         historySkippedDuplicate:
           type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+          description: Count of plays skipped by Tier-2 semantic deduplication against existing history
         historySkippedUnsupportedMedia:
           type: integer
         historySkippedActive:
@@ -12552,6 +12666,16 @@ components:
         linkedAccountId:
           type: string
           nullable: true
+
+    SparseNativePlayCountResponse:
+      type: object
+      required: [serverId, sparseNativePlayCount]
+      properties:
+        serverId:
+          type: string
+        sparseNativePlayCount:
+          type: integer
+          format: int64
 
     ServerHistoryPreflightResponse:
       type: object

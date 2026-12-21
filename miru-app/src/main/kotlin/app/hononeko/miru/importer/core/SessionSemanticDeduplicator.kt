@@ -28,6 +28,7 @@ internal class SessionSemanticDeduplicator(
     toleranceMs: Long,
     sinceMs: Long?,
     private val pendingGrandparentExternalGuids: Map<String, List<String>> = emptyMap(),
+    private val deduplicateWithinImport: Boolean = true,
 ) : BatchSemanticDeduplicator {
     private val effectiveToleranceMs = toleranceMs.coerceAtLeast(0L)
     private val minStoppedAtMs: Long? = sinceMs?.let { (it - effectiveToleranceMs).coerceAtLeast(0L) }
@@ -134,12 +135,12 @@ internal class SessionSemanticDeduplicator(
 
         if (resolvedDbEntityId != null) {
             val dbKeys = buildMediaKeys(resolvedDbEntityId, record)
-            val aliasSyntheticId = sessionKey?.let { syntheticEntityIdByKey[it] }
+            val aliasSyntheticId = if (deduplicateWithinImport) sessionKey?.let { syntheticEntityIdByKey[it] } else null
             val aliasKeys = aliasSyntheticId?.let { buildMediaKeys(it, record) }
             val isDup =
                 index.hasMatch(viewerKey, dbKeys, window) ||
                     (aliasKeys != null && index.hasMatch(viewerKey, aliasKeys, window))
-            if (!isDup) {
+            if (!isDup && deduplicateWithinImport) {
                 index.add(viewerKey, dbKeys, window)
                 if (aliasKeys != null) {
                     index.add(viewerKey, aliasKeys, window)
@@ -148,7 +149,7 @@ internal class SessionSemanticDeduplicator(
             return isDup
         }
 
-        if (sessionKey == null) return false
+        if (!deduplicateWithinImport || sessionKey == null) return false
         val syntheticId = syntheticEntityIdByKey.getOrPut(sessionKey) { nextSyntheticEntityId-- }
         val syntheticKeys = buildMediaKeys(syntheticId, record)
         return index.checkAndRecord(viewerKey, syntheticKeys, window)

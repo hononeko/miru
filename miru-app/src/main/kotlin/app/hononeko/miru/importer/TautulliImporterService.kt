@@ -87,7 +87,9 @@ class TautulliImporterService(
                 var rowsReadSoFar = 0
                 var parseMalformedSoFar = 0
                 var importedSoFar = 0
+                var upgradedSoFar = 0
                 var skippedDuplicateSoFar = 0
+                var skippedSemanticDuplicateSoFar = 0
                 var lastProgressRowsRead = 0
 
                 fun emitImportingProgress() {
@@ -96,7 +98,9 @@ class TautulliImporterService(
                             phase = TautulliImportPhase.IMPORTING_HISTORY,
                             rowsRead = rowsReadSoFar,
                             historyImported = importedSoFar,
+                            historyUpgraded = upgradedSoFar,
                             historySkippedDuplicate = skippedDuplicateSoFar,
+                            historySkippedSemanticDuplicate = skippedSemanticDuplicateSoFar,
                             malformedRows = malformedRows + parseMalformedSoFar,
                         ),
                     )
@@ -123,16 +127,22 @@ class TautulliImporterService(
                                     watchedThresholdPercent = thresholdPercent,
                                     batchSize = batchSize,
                                     legacyKeyResolver = TAUTULLI_LEGACY_KEY_RESOLVER,
+                                    upgradeSparsePlays = options.upgradeSparsePlays,
+                                    deduplicateCrossServer = options.deduplicateExistingPlays,
+                                    deduplicateWithinImport = false,
                                     invalidateAfterImport = true,
                                     onBatchFlushed = { delta ->
                                         importedSoFar += delta.imported
+                                        upgradedSoFar += delta.upgraded
                                         skippedDuplicateSoFar += delta.skippedDuplicate
+                                        skippedSemanticDuplicateSoFar += delta.skippedSemanticDuplicate
                                         if (!options.dryRun) {
                                             logger.info(
-                                                "Imported Tautulli history batch {} (batchSize={}, inserted={}, skipped={})",
+                                                "Imported Tautulli history batch {} (batchSize={}, inserted={}, upgraded={}, skipped={})",
                                                 delta.batchIndex,
                                                 delta.batchSize,
                                                 delta.imported,
+                                                delta.upgraded,
                                                 delta.skippedDuplicate,
                                             )
                                         }
@@ -202,13 +212,16 @@ class TautulliImporterService(
                 val totalMalformed = malformedRows + portResult.malformedPlays
 
                 logger.info(
-                    "Tautulli import completed (dryRun={}, serverId={}, users={}, rowsRead={}, imported={}, skipped={}, malformed={})",
+                    "Tautulli import completed (dryRun={}, serverId={}, users={}, rowsRead={}, imported={}, upgraded={}, " +
+                        "skipped={}, skippedSemantic={}, malformed={})",
                     options.dryRun,
                     serverId,
                     discoveredUsers.size,
                     historyRowsRead,
                     portResult.playsImported,
+                    portResult.playsUpgraded,
                     portResult.playsSkippedDuplicate,
+                    portResult.playsSkippedSemanticDuplicate,
                     totalMalformed,
                 )
 
@@ -223,13 +236,17 @@ class TautulliImporterService(
                         historySkippedDuplicate = portResult.playsSkippedDuplicate,
                         malformedRows = totalMalformed,
                         warnings = warnings.take(MAX_TAUTULLI_IMPORT_WARNINGS),
+                        historyUpgraded = portResult.playsUpgraded,
+                        historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
                     )
                 onProgress(
                     TautulliImportProgress(
                         phase = TautulliImportPhase.DONE,
                         rowsRead = report.historyRowsRead,
                         historyImported = report.historyImported,
+                        historyUpgraded = report.historyUpgraded,
                         historySkippedDuplicate = report.historySkippedDuplicate,
+                        historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
                         malformedRows = report.malformedRows,
                     ),
                 )

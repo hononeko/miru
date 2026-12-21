@@ -82,6 +82,22 @@ fun Route.adminImportRoutes(
                         },
                         ifRight = { it },
                     )
+                val queryUpgradeSparse =
+                    parseOptionalBoolean(query, "upgradeSparsePlays").fold(
+                        ifLeft = {
+                            call.respondError(it)
+                            return@post
+                        },
+                        ifRight = { it },
+                    )
+                val queryDedupExisting =
+                    parseOptionalBoolean(query, "deduplicateExistingPlays").fold(
+                        ifLeft = {
+                            call.respondError(it)
+                            return@post
+                        },
+                        ifRight = { it },
+                    )
                 val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
 
                 if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
@@ -120,6 +136,8 @@ fun Route.adminImportRoutes(
                             val parsedUpload = upload.bind()
                             val effectiveDryRun = queryDryRun ?: parsedUpload.formDryRun ?: false
                             val effectiveServerId = queryServerId ?: parsedUpload.formServerId
+                            val effectiveUpgradeSparse = queryUpgradeSparse ?: parsedUpload.formUpgradeSparsePlays ?: true
+                            val effectiveDedupExisting = queryDedupExisting ?: parsedUpload.formDeduplicateExistingPlays ?: true
                             tautulliImporterService
                                 .import(
                                     file = parsedUpload.file,
@@ -128,6 +146,8 @@ fun Route.adminImportRoutes(
                                             dryRun = effectiveDryRun,
                                             serverId = effectiveServerId,
                                             watchedThresholdPercent = watchedThresholdPercent,
+                                            upgradeSparsePlays = effectiveUpgradeSparse,
+                                            deduplicateExistingPlays = effectiveDedupExisting,
                                         ),
                                 ).bind()
                         }
@@ -184,6 +204,17 @@ private fun Route.serverHistoryImportRoutes(
                 return@get
             }
             call.respondEither(jobManager.inspectPreflight(serverRef))
+        }
+
+        get("/sparse-count") {
+            val serverRef = call.parameters["serverRef"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (serverRef == null) {
+                call.respondError(
+                    MiruError.ValidationError("serverRef is required", fieldErrors = mapOf("serverRef" to "is required")),
+                )
+                return@get
+            }
+            call.respondEither(jobManager.countSparseNativePlays(serverRef))
         }
 
         leaderOnly(
@@ -394,6 +425,8 @@ private fun Route.tautulliChunkedImportRoutes(jobManager: TautulliImportJobPort)
                     uploadId = uploadId,
                     dryRun = request.dryRun,
                     serverId = request.serverId,
+                    upgradeSparsePlays = request.upgradeSparsePlays,
+                    deduplicateExistingPlays = request.deduplicateExistingPlays,
                 )
             call.respondEither(result, HttpStatusCode.Accepted)
         }
@@ -439,6 +472,8 @@ private data class ParsedMultipartUpload(
     val file: Path,
     val formDryRun: Boolean?,
     val formServerId: String?,
+    val formUpgradeSparsePlays: Boolean? = null,
+    val formDeduplicateExistingPlays: Boolean? = null,
 )
 
 /**
@@ -456,6 +491,8 @@ private suspend fun readMultipartUpload(
     var hasFilePart = false
     var formDryRun: Boolean? = null
     var formServerId: String? = null
+    var formUpgradeSparsePlays: Boolean? = null
+    var formDeduplicateExistingPlays: Boolean? = null
     var uploadError: MiruError? = null
     var partCount = 0
 
@@ -511,6 +548,20 @@ private suspend fun readMultipartUpload(
                             "serverId" -> {
                                 formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
                             }
+
+                            "upgradeSparsePlays" -> {
+                                parseBooleanString(fieldValue, "upgradeSparsePlays").fold(
+                                    ifLeft = { uploadError = it },
+                                    ifRight = { formUpgradeSparsePlays = it },
+                                )
+                            }
+
+                            "deduplicateExistingPlays" -> {
+                                parseBooleanString(fieldValue, "deduplicateExistingPlays").fold(
+                                    ifLeft = { uploadError = it },
+                                    ifRight = { formDeduplicateExistingPlays = it },
+                                )
+                            }
                         }
                     }
 
@@ -537,6 +588,8 @@ private suspend fun readMultipartUpload(
             file = file,
             formDryRun = formDryRun,
             formServerId = formServerId,
+            formUpgradeSparsePlays = formUpgradeSparsePlays,
+            formDeduplicateExistingPlays = formDeduplicateExistingPlays,
         )
     }
 }

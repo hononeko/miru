@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.toProblemDetails
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -51,6 +52,7 @@ class MediaServerHistoryImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle, ServerHistoryImportJobPort {
     override val shutdownTaskName: String = "server-history-import-jobs"
     private val logger = LoggerFactory.getLogger(MediaServerHistoryImportJobManager::class.java)
@@ -81,6 +83,9 @@ class MediaServerHistoryImportJobManager(
         val startedAtMs: Long,
     ) {
         val webhookSource: String = "${serverType.trim().lowercase(Locale.ROOT)}-native"
+
+        @Volatile
+        var lease: ImportOperationCoordinator.Lease? = null
 
         @Volatile
         var status: ServerHistoryImportJobStatus = ServerHistoryImportJobStatus.RUNNING
@@ -125,6 +130,9 @@ class MediaServerHistoryImportJobManager(
     override suspend fun inspectPreflight(serverRef: String): Either<MiruError, ServerHistoryPreflightResponse> =
         importerService.inspectPreflight(serverRef)
 
+    override suspend fun countSparseNativePlays(serverRef: String): Either<MiruError, SparseNativePlayCountResponse> =
+        importerService.countSparseNativePlays(serverRef)
+
     override suspend fun startJob(
         serverRef: String,
         request: StartServerHistoryImportRequest,
@@ -163,10 +171,22 @@ class MediaServerHistoryImportJobManager(
                             ),
                         )
                     }
+                    val lease =
+                        if (!request.dryRun) {
+                            importCoordinator.tryAcquire("server history import", "server:$jobId").bind()
+                        } else {
+                            null
+                        }
+                    entry.lease = lease
                     val created =
                         activeScope.launch(start = CoroutineStart.LAZY) {
-                            executeImportJob(entry = entry, request = request)
+                            try {
+                                executeImportJob(entry = entry, request = request)
+                            } finally {
+                                entry.lease?.release()
+                            }
                         }
+                    created.invokeOnCompletion { entry.lease?.release() }
                     entry.coroutineJob = created
                     jobs[jobId] = entry
                     created
@@ -205,6 +225,7 @@ class MediaServerHistoryImportJobManager(
                     }
                 }
             }
+            entry.lease?.release()
             synchronized(stateLock) {
                 jobs.remove(jobId, entry)
             }
@@ -232,6 +253,7 @@ class MediaServerHistoryImportJobManager(
         scopeToCancel.cancel()
         synchronized(stateLock) {
             if (stopped) {
+                jobs.values.forEach { it.lease?.release() }
                 jobs.clear()
             }
         }
@@ -309,6 +331,7 @@ class MediaServerHistoryImportJobManager(
                     )
                     entry.report = report
                     entry.finishedAtMs = finishedAtMs
+                    entry.lease?.release()
                     entry.status = ServerHistoryImportJobStatus.COMPLETED
                     evictExcessFinishedJobs()
                 }
@@ -338,6 +361,7 @@ class MediaServerHistoryImportJobManager(
         synchronized(stateLock) {
             entry.error = problem
             entry.finishedAtMs = finishedAtMs
+            entry.lease?.release()
             entry.status = ServerHistoryImportJobStatus.FAILED
         }
         evictExcessFinishedJobs()

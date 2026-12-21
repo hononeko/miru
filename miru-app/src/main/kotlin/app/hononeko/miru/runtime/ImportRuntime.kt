@@ -11,6 +11,7 @@ import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
@@ -42,6 +43,7 @@ private val importRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.run
  */
 internal class ImportRuntime(
     val importPort: CanonicalHistoryImportPort,
+    val importOperationCoordinator: ImportOperationCoordinator,
     val tautulliImporterService: TautulliImporterService,
     val tautulliImportJobManager: TautulliImportJobManager,
     val tracearrImporterService: TracearrImporterService,
@@ -145,6 +147,7 @@ internal fun createImportRuntime(
             onHistoryImported = onHistoryImported,
             historyReadRepository = historyReadRepository,
         )
+    val importOperationCoordinator = ImportOperationCoordinator()
     val tautulliImporterService =
         TautulliImporterService(
             importPort = importPort,
@@ -157,6 +160,7 @@ internal fun createImportRuntime(
             maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = webhookEmitter,
+            importCoordinator = importOperationCoordinator,
         )
     val tracearrImporterService =
         TracearrImporterService(
@@ -176,6 +180,7 @@ internal fun createImportRuntime(
             tracearrImporterService = tracearrImporterService,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = webhookEmitter,
+            importCoordinator = importOperationCoordinator,
         )
     val serverHistoryImporterService =
         if (adapterResolver != null && libraryRepository != null) {
@@ -203,10 +208,12 @@ internal fun createImportRuntime(
                 importerService = service,
                 watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
                 webhookEmitter = webhookEmitter,
+                importCoordinator = importOperationCoordinator,
             )
         }
     return ImportRuntime(
         importPort = importPort,
+        importOperationCoordinator = importOperationCoordinator,
         tautulliImporterService = tautulliImporterService,
         tautulliImportJobManager = tautulliImportJobManager,
         tracearrImporterService = tracearrImporterService,

@@ -97,6 +97,9 @@ class MiruCanonicalHistoryImportPort(
             }
         }
 
+    override suspend fun countSparseNativePlays(serverId: String): Either<MiruError, Long> =
+        historyReadRepository?.countSparseNativePlaysByServer(serverId) ?: Either.Right(0L)
+
     @Suppress("LongMethod", "CyclomaticComplexMethod")
     override suspend fun importStream(
         manifest: CanonicalImportRecord.Manifest,
@@ -150,11 +153,27 @@ class MiruCanonicalHistoryImportPort(
                         toleranceMs = options.semanticDedupToleranceMs,
                         sinceMs = options.semanticDedupSinceMs,
                         pendingGrandparentExternalGuids = pendingGrandparentExternalGuids,
+                        deduplicateWithinImport = options.deduplicateWithinImport,
+                    )
+                } else {
+                    null
+                }
+            val incomingSourceIsSparse = PlayRichness.isSparseNativeImportKey("$normalizedSource:$serverId:probe")
+            val sparsePlayUpgrader: BatchSparsePlayUpgrader? =
+                if (options.upgradeSparsePlays && !incomingSourceIsSparse && historyReadRepository != null) {
+                    SessionSparsePlayUpgrader(
+                        serverId = serverId,
+                        historyReadRepository = historyReadRepository,
+                        pendingExternalGuids = pendingExternalGuids,
+                        toleranceMs = options.semanticDedupToleranceMs,
+                        sinceMs = options.semanticDedupSinceMs,
+                        pendingGrandparentExternalGuids = pendingGrandparentExternalGuids,
                     )
                 } else {
                     null
                 }
 
+            val warnings = mutableListOf<String>()
             val historySink =
                 HistoryBatchImportSink(
                     playbackHistoryRepository = playbackHistoryRepository,
@@ -162,6 +181,8 @@ class MiruCanonicalHistoryImportPort(
                     batchSize = batchSize,
                     legacyKeyResolver = options.legacyKeyResolver,
                     semanticDeduplicator = semanticDeduplicator,
+                    sparsePlayUpgrader = sparsePlayUpgrader,
+                    onWarning = { warnings.addCanonicalWarning(it) },
                     onBatchFlushed = { delta ->
                         pendingExternalGuids.clear()
                         pendingGrandparentExternalGuids.clear()
@@ -169,7 +190,6 @@ class MiruCanonicalHistoryImportPort(
                     },
                 )
 
-            val warnings = mutableListOf<String>()
             var playsRead = 0
             var playsSkippedMissingTimestamp = 0
             var playsSkippedExcludedLibrary = 0
@@ -233,7 +253,7 @@ class MiruCanonicalHistoryImportPort(
                                     play = play,
                                     watchedThresholdPercent = thresholdPercent,
                                 )
-                            if (semanticDeduplicator != null) {
+                            if (semanticDeduplicator != null || sparsePlayUpgrader != null) {
                                 if (play.media.externalGuids.isNotEmpty()) {
                                     pendingExternalGuids[record.id] = play.media.externalGuids
                                 }
@@ -251,7 +271,8 @@ class MiruCanonicalHistoryImportPort(
             if (!options.dryRun) {
                 flushUserLastSeenUpdates(userState, nowMs).bind()
             }
-            if (!options.dryRun && options.invalidateAfterImport && historySink.importedCount > 0) {
+            val anyCommitted = historySink.importedCount > 0 || historySink.upgradedCount > 0
+            if (!options.dryRun && options.invalidateAfterImport && anyCommitted) {
                 onHistoryImported()
             }
 
@@ -272,6 +293,7 @@ class MiruCanonicalHistoryImportPort(
                 playsSkippedDuplicate = historySink.skippedDuplicateCount,
                 malformedPlays = malformedPlays,
                 warnings = warnings.take(MAX_CANONICAL_IMPORT_WARNINGS),
+                playsUpgraded = historySink.upgradedCount,
                 playsSkippedExactDuplicate = historySink.skippedExactDuplicateCount,
                 playsSkippedSemanticDuplicate = historySink.skippedSemanticDuplicateCount,
                 playsSkippedMissingTimestamp = playsSkippedMissingTimestamp,
@@ -551,6 +573,7 @@ class MiruCanonicalHistoryImportPort(
                     linkedAccountId = mediaUserToAccount[resolvedId],
                     playsRead = entry.playsRead,
                     playsImported = tallies.imported,
+                    playsUpgraded = tallies.upgraded,
                     playsSkippedExactDuplicate = tallies.skippedExactDuplicate,
                     playsSkippedSemanticDuplicate = tallies.skippedSemanticDuplicate,
                     playsSkippedMissingTimestamp = entry.playsSkippedMissingTimestamp,

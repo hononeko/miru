@@ -55,6 +55,7 @@ data class MiruImportTargetServer(
     val id: String,
     val name: String,
     val serverType: String,
+    val sparseNativePlayCount: Long = 0L,
 )
 
 @Serializable
@@ -78,10 +79,13 @@ data class StartTracearrImportRequest(
     val dryRun: Boolean = false,
     val sinceMs: Long? = null,
     val serverMappings: List<TracearrServerMappingRequest>,
+    val upgradeSparsePlays: Boolean = true,
+    val deduplicateExistingPlays: Boolean = true,
 ) {
     override fun toString(): String =
         "StartTracearrImportRequest(baseUrl=$baseUrl, apiToken=***, dryRun=$dryRun, " +
-            "sinceMs=$sinceMs, serverMappings=$serverMappings)"
+            "sinceMs=$sinceMs, upgradeSparsePlays=$upgradeSparsePlays, " +
+            "deduplicateExistingPlays=$deduplicateExistingPlays, serverMappings=$serverMappings)"
 }
 
 @Serializable
@@ -92,7 +96,9 @@ data class TracearrImportProgress(
     val currentServerName: String? = null,
     val rowsRead: Int = 0,
     val historyImported: Int = 0,
+    val historyUpgraded: Int = 0,
     val historySkippedDuplicate: Int = 0,
+    val historySkippedSemanticDuplicate: Int = 0,
     val historySkippedUnsupportedMedia: Int = 0,
     val historySkippedActive: Int = 0,
     val malformedRows: Int = 0,
@@ -114,6 +120,8 @@ data class TracearrServerImportReport(
     val historySkippedUnsupportedMedia: Int,
     val historySkippedActive: Int,
     val malformedRows: Int,
+    val historyUpgraded: Int = 0,
+    val historySkippedSemanticDuplicate: Int = 0,
 )
 
 @Serializable
@@ -130,6 +138,8 @@ data class TracearrImportReport(
     val malformedRows: Int,
     val servers: List<TracearrServerImportReport>,
     val warnings: List<String>,
+    val historyUpgraded: Int = 0,
+    val historySkippedSemanticDuplicate: Int = 0,
 )
 
 @Serializable
@@ -150,6 +160,8 @@ data class TracearrImportOptions(
     val serverMappings: List<TracearrServerMappingRequest>,
     val watchedThresholdPercent: Int? = null,
     val batchSize: Int = DEFAULT_TRACEARR_BATCH_SIZE,
+    val upgradeSparsePlays: Boolean = true,
+    val deduplicateExistingPlays: Boolean = true,
 )
 
 data class TracearrInspectSnapshot(

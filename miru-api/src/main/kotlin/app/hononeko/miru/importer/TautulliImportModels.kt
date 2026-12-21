@@ -20,7 +20,9 @@ data class TautulliImportProgress(
     val phase: TautulliImportPhase,
     val rowsRead: Int = 0,
     val historyImported: Int = 0,
+    val historyUpgraded: Int = 0,
     val historySkippedDuplicate: Int = 0,
+    val historySkippedSemanticDuplicate: Int = 0,
     val malformedRows: Int = 0,
 )
 
@@ -64,6 +66,8 @@ data class FinalizeTautulliUploadResponse(
 data class RunTautulliImportRequest(
     val dryRun: Boolean = false,
     val serverId: String? = null,
+    val upgradeSparsePlays: Boolean = true,
+    val deduplicateExistingPlays: Boolean = true,
 )
 
 @Serializable
@@ -84,6 +88,8 @@ data class TautulliImportOptions(
     val serverId: String? = null,
     val watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     val batchSize: Int = DEFAULT_TAUTULLI_BATCH_SIZE,
+    val upgradeSparsePlays: Boolean = true,
+    val deduplicateExistingPlays: Boolean = true,
 )
 
 @Serializable
@@ -97,6 +103,8 @@ data class TautulliImportReport(
     val historySkippedDuplicate: Int,
     val malformedRows: Int,
     val warnings: List<String>,
+    val historyUpgraded: Int = 0,
+    val historySkippedSemanticDuplicate: Int = 0,
 )
 
 data class TautulliUserRow(

@@ -43,6 +43,8 @@ interface TautulliImportJobPort {
         uploadId: String,
         dryRun: Boolean = false,
         serverId: String? = null,
+        upgradeSparsePlays: Boolean = true,
+        deduplicateExistingPlays: Boolean = true,
     ): Either<MiruError, TautulliImportJobResponse>
 
     fun getJob(jobId: String): Either<MiruError, TautulliImportJobResponse>

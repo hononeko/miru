@@ -42,6 +42,12 @@ data class ServerHistoryPreflightUserDto(
 )
 
 @Serializable
+data class SparseNativePlayCountResponse(
+    val serverId: String,
+    val sparseNativePlayCount: Long,
+)
+
+@Serializable
 data class ServerHistoryPreflightResponse(
     val serverId: String,
     val serverSlug: String? = null,

@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.toProblemDetails
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -50,6 +51,7 @@ class TracearrImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle, TracearrImportJobPort {
     override val shutdownTaskName: String = "tracearr-import-jobs"
     private val logger = LoggerFactory.getLogger(TracearrImportJobManager::class.java)
@@ -77,6 +79,8 @@ class TracearrImportJobManager(
         val serversTotal: Int,
         val startedAtMs: Long,
     ) {
+        @Volatile
+        var lease: ImportOperationCoordinator.Lease? = null
         @Volatile
         var status: TracearrImportJobStatus = TracearrImportJobStatus.RUNNING
 
@@ -156,10 +160,22 @@ class TracearrImportJobManager(
                             ),
                         )
                     }
+                    val lease =
+                        if (!request.dryRun) {
+                            importCoordinator.tryAcquire("Tracearr import", "tracearr:$jobId").bind()
+                        } else {
+                            null
+                        }
+                    entry.lease = lease
                     val created =
                         activeScope.launch(start = CoroutineStart.LAZY) {
-                            executeImportJob(entry = entry, request = request)
+                            try {
+                                executeImportJob(entry = entry, request = request)
+                            } finally {
+                                entry.lease?.release()
+                            }
                         }
+                    created.invokeOnCompletion { entry.lease?.release() }
                     entry.coroutineJob = created
                     jobs[jobId] = entry
                     created
@@ -190,6 +206,7 @@ class TracearrImportJobManager(
                     }
                 }
             }
+            entry.lease?.release()
             synchronized(stateLock) {
                 jobs.remove(jobId, entry)
             }
@@ -217,6 +234,7 @@ class TracearrImportJobManager(
         scopeToCancel.cancel()
         synchronized(stateLock) {
             if (stopped) {
+                jobs.values.forEach { it.lease?.release() }
                 jobs.clear()
             }
         }
@@ -237,6 +255,8 @@ class TracearrImportJobManager(
                             sinceMs = request.sinceMs,
                             serverMappings = request.serverMappings,
                             watchedThresholdPercent = watchedThresholdPercent,
+                            upgradeSparsePlays = request.upgradeSparsePlays,
+                            deduplicateExistingPlays = request.deduplicateExistingPlays,
                         ),
                     onProgress = { progress ->
                         entry.progress = progress
@@ -304,13 +324,16 @@ class TracearrImportJobManager(
                             currentServerName = null,
                             rowsRead = report.historyRowsRead,
                             historyImported = report.historyImported,
+                            historyUpgraded = report.historyUpgraded,
                             historySkippedDuplicate = report.historySkippedDuplicate,
+                            historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
                             historySkippedUnsupportedMedia = report.historySkippedUnsupportedMedia,
                             historySkippedActive = report.historySkippedActive,
                             malformedRows = report.malformedRows,
                         )
                     entry.report = report
                     entry.finishedAtMs = finishedAtMs
+                    entry.lease?.release()
                     entry.status = TracearrImportJobStatus.COMPLETED
                     evictExcessFinishedJobs()
                 }
@@ -340,6 +363,7 @@ class TracearrImportJobManager(
         synchronized(stateLock) {
             entry.error = problem
             entry.finishedAtMs = finishedAtMs
+            entry.lease?.release()
             entry.status = TracearrImportJobStatus.FAILED
         }
         evictExcessFinishedJobs()

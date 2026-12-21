@@ -13,12 +13,14 @@ import java.nio.file.Path
  */
 object TautulliCli {
     private const val USAGE =
-        "Usage: import tautulli --file <path> [--dry-run] [--server-id <id>]"
+        "Usage: import tautulli --file <path> [--dry-run] [--server-id <id>] [--no-upgrade-sparse] [--no-semantic-dedup]"
 
     private data class ParsedCliArgs(
         val filePath: String,
         val dryRun: Boolean,
         val serverId: String?,
+        val upgradeSparsePlays: Boolean = true,
+        val deduplicateExistingPlays: Boolean = true,
     )
 
     fun run(
@@ -77,7 +79,7 @@ object TautulliCli {
         return dbHandle.use { handle ->
             val importer =
                 TautulliImporterService(
-                    importPort = createCanonicalHistoryImportPort(handle),
+                    importPort = createCanonicalHistoryImportPort(handle, includeAuthAccounts = true),
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
                 )
 
@@ -90,6 +92,8 @@ object TautulliCli {
                                 dryRun = parsed.dryRun,
                                 serverId = parsed.serverId,
                                 watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                upgradeSparsePlays = parsed.upgradeSparsePlays,
+                                deduplicateExistingPlays = parsed.deduplicateExistingPlays,
                             ),
                     )
                 }
@@ -114,6 +118,8 @@ object TautulliCli {
         var filePath: String? = null
         var dryRun = false
         var serverId: String? = null
+        var upgradeSparsePlays = true
+        var deduplicateExistingPlays = true
         var index = 0
 
         while (index < args.size) {
@@ -121,6 +127,8 @@ object TautulliCli {
             when {
                 arg == "--help" || arg == "-h" -> return ParsedCliArgs(filePath = "", dryRun = false, serverId = null)
                 arg == "--dry-run" -> dryRun = true
+                arg == "--no-upgrade-sparse" -> upgradeSparsePlays = false
+                arg == "--no-semantic-dedup" -> deduplicateExistingPlays = false
                 arg == "-f" || arg == "--file" -> {
                     val value = args.getOrNull(index + 1)
                     if (value.isNullOrBlank()) {
@@ -170,7 +178,13 @@ object TautulliCli {
             return null
         }
 
-        return ParsedCliArgs(filePath = filePath, dryRun = dryRun, serverId = serverId)
+        return ParsedCliArgs(
+            filePath = filePath,
+            dryRun = dryRun,
+            serverId = serverId,
+            upgradeSparsePlays = upgradeSparsePlays,
+            deduplicateExistingPlays = deduplicateExistingPlays,
+        )
     }
 
     private fun printSummary(
@@ -184,7 +198,9 @@ object TautulliCli {
         out.println("  usersUpserted:           ${report.usersUpserted}")
         out.println("  historyRowsRead:         ${report.historyRowsRead}")
         out.println("  historyImported:         ${report.historyImported}")
+        out.println("  historyUpgraded:         ${report.historyUpgraded}")
         out.println("  historySkippedDuplicate: ${report.historySkippedDuplicate}")
+        out.println("  historySkippedSemantic:  ${report.historySkippedSemanticDuplicate}")
         out.println("  malformedRows:           ${report.malformedRows}")
         if (report.warnings.isNotEmpty()) {
             out.println("  warnings (${report.warnings.size}):")

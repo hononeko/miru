@@ -2,6 +2,7 @@ package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
@@ -23,7 +24,8 @@ fun interface LegacyImportKeyResolver {
 
 /**
  * Optional Tier-2 semantic deduplication hook invoked on records that survive Tier-1
- * `external_import_key` filtering inside [HistoryBatchImportSink].
+ * `external_import_key` filtering (and optional sparse-play upgrade matching) inside
+ * [HistoryBatchImportSink].
  *
  * Implementations return the set of [PlaybackHistoryRecord.id] values that semantically matched an
  * existing or earlier play and must be skipped without writing.
@@ -34,9 +36,32 @@ fun interface BatchSemanticDeduplicator {
     ): Either<MiruError, Set<String>>
 }
 
+/** Result of evaluating a batch for same-server sparse-native play upgrades (ADR-005). */
+data class SparseUpgradeMatchResult(
+    /** Incoming record IDs paired with their target sparse row upgrade specification. */
+    val upgradesByIncomingRecordId: Map<String, PlaybackHistoryUpgrade> = emptyMap(),
+    /**
+     * Incoming record IDs that ambiguously matched >= 2 sparse rows and must be skipped without
+     * inserting a duplicate row.
+     */
+    val ambiguousSkipRecordIds: Set<String> = emptySet(),
+    val warnings: List<String> = emptyList(),
+)
+
+/**
+ * Optional sparse-to-rich play upgrade hook invoked AFTER Tier-1 exact-key filtering and BEFORE
+ * Tier-2 semantic deduplication inside [HistoryBatchImportSink] (ADR-005).
+ */
+fun interface BatchSparsePlayUpgrader {
+    suspend fun findSparseUpgrades(
+        records: List<PlaybackHistoryRecord>,
+    ): Either<MiruError, SparseUpgradeMatchResult>
+}
+
 /** Per-user outcome tallies accumulated by [HistoryBatchImportSink]. */
 data class SinkUserTallies(
     val imported: Int = 0,
+    val upgraded: Int = 0,
     val skippedExactDuplicate: Int = 0,
     val skippedSemanticDuplicate: Int = 0,
 )
@@ -47,31 +72,38 @@ data class BatchFlushDelta(
     val batchSize: Int,
     val imported: Int,
     val skippedDuplicate: Int,
+    val upgraded: Int = 0,
     val skippedExactDuplicate: Int = skippedDuplicate,
     val skippedSemanticDuplicate: Int = 0,
 )
 
 /**
  * Bounded-memory outbound sink that buffers [PlaybackHistoryRecord] entries and flushes them
- * idempotently via [PlaybackWriteRepository.insertBatchIfAbsentByImportKey] (or counts new vs.
- * duplicate rows in `dryRun` mode without writing), with optional Tier-2 semantic deduplication.
+ * idempotently via [PlaybackWriteRepository.insertBatchIfAbsentByImportKey] (or upgrades matching
+ * sparse native rows via [PlaybackWriteRepository.upgradeSparseBatch]), with optional Tier-2
+ * semantic deduplication and `dryRun` parity.
  */
+@Suppress("LongParameterList")
 class HistoryBatchImportSink(
     private val playbackHistoryRepository: PlaybackWriteRepository,
     private val dryRun: Boolean,
     private val batchSize: Int,
     private val legacyKeyResolver: LegacyImportKeyResolver? = null,
     private val semanticDeduplicator: BatchSemanticDeduplicator? = null,
+    private val sparsePlayUpgrader: BatchSparsePlayUpgrader? = null,
+    private val onWarning: (String) -> Unit = {},
     private val onBatchFlushed: (BatchFlushDelta) -> Unit = {},
 ) {
     private class MutableUserTallies {
         var imported: Int = 0
+        var upgraded: Int = 0
         var skippedExactDuplicate: Int = 0
         var skippedSemanticDuplicate: Int = 0
 
         fun toImmutable(): SinkUserTallies =
             SinkUserTallies(
                 imported = imported,
+                upgraded = upgraded,
                 skippedExactDuplicate = skippedExactDuplicate,
                 skippedSemanticDuplicate = skippedSemanticDuplicate,
             )
@@ -83,6 +115,9 @@ class HistoryBatchImportSink(
     private var batchIndex: Int = 0
 
     var importedCount: Int = 0
+        private set
+
+    var upgradedCount: Int = 0
         private set
 
     var skippedExactDuplicateCount: Int = 0
@@ -137,7 +172,7 @@ class HistoryBatchImportSink(
                     emptySet()
                 }
 
-            val needScopedPrecheck = dryRun || semanticDeduplicator != null
+            val needScopedPrecheck = dryRun || semanticDeduplicator != null || sparsePlayUpgrader != null
             val existingScoped =
                 if (needScopedPrecheck && scopedKeys.isNotEmpty()) {
                     playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
@@ -162,12 +197,14 @@ class HistoryBatchImportSink(
                 }
 
             importedCount += delta.imported
+            upgradedCount += delta.upgraded
             skippedExactDuplicateCount += delta.skippedExactDuplicate
             skippedSemanticDuplicateCount += delta.skippedSemanticDuplicate
             onBatchFlushed(delta)
             delta
         }
 
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
     private suspend fun flushWithPrecheck(
         chunk: List<PlaybackHistoryRecord>,
         existingScoped: Set<String>,
@@ -197,16 +234,46 @@ class HistoryBatchImportSink(
                 }
             }
 
+            var skippedSemantic = 0
+            val sparseMatch =
+                if (sparsePlayUpgrader != null && afterTier1.isNotEmpty()) {
+                    sparsePlayUpgrader.findSparseUpgrades(afterTier1).bind()
+                } else {
+                    SparseUpgradeMatchResult()
+                }
+            sparseMatch.warnings.forEach(onWarning)
+
+            val toUpgrade = ArrayList<PlaybackHistoryUpgrade>(sparseMatch.upgradesByIncomingRecordId.size)
+            val upgradeUsers = ArrayList<String>(sparseMatch.upgradesByIncomingRecordId.size)
+            val afterSparseUpgrade = ArrayList<PlaybackHistoryRecord>(afterTier1.size)
+            for (record in afterTier1) {
+                val upgradeSpec = sparseMatch.upgradesByIncomingRecordId[record.id]
+                when {
+                    upgradeSpec != null -> {
+                        toUpgrade += upgradeSpec
+                        upgradeUsers += record.userId
+                    }
+                    record.id in sparseMatch.ambiguousSkipRecordIds -> {
+                        skippedSemantic++
+                        talliesFor(record.userId).skippedSemanticDuplicate++
+                    }
+                    else -> afterSparseUpgrade += record
+                }
+            }
+
+            val upgraded = commitSparseUpgrades(toUpgrade, upgradeUsers).bind()
+            val upgradeRaceSkips = (toUpgrade.size - upgraded).coerceAtLeast(0)
+            skippedExact += upgradeRaceSkips
+
             val semanticDupIds =
-                if (semanticDeduplicator != null && afterTier1.isNotEmpty()) {
-                    semanticDeduplicator.findSemanticDuplicateIds(afterTier1).bind()
+                if (semanticDeduplicator != null && afterSparseUpgrade.isNotEmpty()) {
+                    semanticDeduplicator.findSemanticDuplicateIds(afterSparseUpgrade).bind()
                 } else {
                     emptySet()
                 }
 
-            val toCommit = ArrayList<PlaybackHistoryRecord>(afterTier1.size)
-            var skippedSemantic = 0
-            for (record in afterTier1) {
+            val toCommit = ArrayList<PlaybackHistoryRecord>(afterSparseUpgrade.size)
+            for (record in afterSparseUpgrade) {
                 if (record.id in semanticDupIds) {
                     skippedSemantic++
                     talliesFor(record.userId).skippedSemanticDuplicate++
@@ -238,10 +305,55 @@ class HistoryBatchImportSink(
                 batchSize = chunk.size,
                 imported = committed,
                 skippedDuplicate = skippedExact + skippedSemantic,
+                upgraded = upgraded,
                 skippedExactDuplicate = skippedExact,
                 skippedSemanticDuplicate = skippedSemantic,
             )
         }
+
+    private suspend fun commitSparseUpgrades(
+        toUpgrade: List<PlaybackHistoryUpgrade>,
+        upgradeUsers: List<String>,
+    ): Either<MiruError, Int> =
+        either {
+            if (toUpgrade.isEmpty()) return@either 0
+            if (dryRun) {
+                for (userId in upgradeUsers) {
+                    talliesFor(userId).upgraded++
+                }
+                return@either toUpgrade.size
+            }
+            val upgraded =
+                withBackgroundWritePriority {
+                    playbackHistoryRepository.upgradeSparseBatch(toUpgrade)
+                }.bind()
+            yield()
+            recordBatchUpgradeTallies(upgradeUsers, upgraded)
+            upgraded
+        }
+
+    private fun recordBatchUpgradeTallies(
+        upgradeUsers: List<String>,
+        upgraded: Int,
+    ) {
+        if (upgradeUsers.isEmpty()) return
+        if (upgraded == upgradeUsers.size) {
+            for (userId in upgradeUsers) {
+                talliesFor(userId).upgraded++
+            }
+            return
+        }
+        var remaining = upgraded
+        for (userId in upgradeUsers) {
+            val tallies = talliesFor(userId)
+            if (remaining > 0) {
+                tallies.upgraded++
+                remaining--
+            } else {
+                tallies.skippedExactDuplicate++
+            }
+        }
+    }
 
     private suspend fun flushFastPath(
         chunk: List<PlaybackHistoryRecord>,
@@ -277,6 +389,7 @@ class HistoryBatchImportSink(
                 batchSize = chunk.size,
                 imported = inserted,
                 skippedDuplicate = totalExact,
+                upgraded = 0,
                 skippedExactDuplicate = totalExact,
                 skippedSemanticDuplicate = 0,
             )

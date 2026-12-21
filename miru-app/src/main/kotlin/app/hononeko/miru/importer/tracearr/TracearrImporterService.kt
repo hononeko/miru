@@ -84,6 +84,7 @@ class TracearrImporterService(
                             id = it.id,
                             name = it.name,
                             serverType = it.serverType.lowercase(),
+                            sparseNativePlayCount = importPort.countSparseNativePlays(it.id).bind(),
                         )
                     },
             )
@@ -150,6 +151,8 @@ class TracearrImporterService(
                         accountLookup = accountLookup,
                         dryRun = options.dryRun,
                         sinceMs = options.sinceMs,
+                        upgradeSparsePlays = options.upgradeSparsePlays,
+                        deduplicateExistingPlays = options.deduplicateExistingPlays,
                         watchedThresholdPercent = thresholdPercent,
                         batchSize = batchSize,
                         nowMs = nowMs,
@@ -162,7 +165,8 @@ class TracearrImporterService(
             }
 
             val totalImported = serverReports.sumOf { it.historyImported }
-            if (!options.dryRun && totalImported > 0) {
+            val totalUpgraded = serverReports.sumOf { it.historyUpgraded }
+            if (!options.dryRun && (totalImported > 0 || totalUpgraded > 0)) {
                 importPort.notifyHistoryImported()
             }
 
@@ -180,17 +184,21 @@ class TracearrImporterService(
                     malformedRows = serverReports.sumOf { it.malformedRows },
                     servers = serverReports,
                     warnings = warnings.take(MAX_TRACEARR_IMPORT_WARNINGS),
+                    historyUpgraded = totalUpgraded,
+                    historySkippedSemanticDuplicate = serverReports.sumOf { it.historySkippedSemanticDuplicate },
                 )
 
             logger.info(
-                "Tracearr import completed (dryRun={}, servers={}, users={}, rowsRead={}, imported={}, skippedDup={}, " +
-                    "skippedUnsupported={}, skippedActive={}, malformed={})",
+                "Tracearr import completed (dryRun={}, servers={}, users={}, rowsRead={}, imported={}, upgraded={}, " +
+                    "skippedDup={}, skippedSemantic={}, skippedUnsupported={}, skippedActive={}, malformed={})",
                 report.dryRun,
                 report.servers.size,
                 report.usersDiscovered,
                 report.historyRowsRead,
                 report.historyImported,
+                report.historyUpgraded,
                 report.historySkippedDuplicate,
+                report.historySkippedSemanticDuplicate,
                 report.historySkippedUnsupportedMedia,
                 report.historySkippedActive,
                 report.malformedRows,
@@ -346,6 +354,8 @@ class TracearrImporterService(
         accountLookup: Map<Pair<String, String>, ResolvedTracearrAccount>,
         dryRun: Boolean,
         sinceMs: Long?,
+        upgradeSparsePlays: Boolean,
+        deduplicateExistingPlays: Boolean,
         watchedThresholdPercent: Int,
         batchSize: Int,
         nowMs: Long,
@@ -389,10 +399,16 @@ class TracearrImporterService(
                                 dryRun = dryRun,
                                 watchedThresholdPercent = watchedThresholdPercent,
                                 batchSize = batchSize,
+                                upgradeSparsePlays = upgradeSparsePlays,
+                                deduplicateCrossServer = deduplicateExistingPlays,
+                                deduplicateWithinImport = false,
+                                semanticDedupSinceMs = sinceMs,
                                 invalidateAfterImport = false,
                                 onBatchFlushed = { delta ->
                                     tracker.historyImported += delta.imported
+                                    tracker.historyUpgraded += delta.upgraded
                                     tracker.historySkippedDuplicate += delta.skippedDuplicate
+                                    tracker.historySkippedSemanticDuplicate += delta.skippedSemanticDuplicate
                                     lastReportedRows = state.rowsRead
                                     tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
                                 },
@@ -478,6 +494,8 @@ class TracearrImporterService(
                 historySkippedUnsupportedMedia = state.skippedUnsupportedMedia,
                 historySkippedActive = state.skippedActive,
                 malformedRows = state.malformedRows + portResult.malformedPlays,
+                historyUpgraded = portResult.playsUpgraded,
+                historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
             )
         }
 
@@ -512,7 +530,9 @@ class TracearrImporterService(
         var currentServerName: String? = null
         var rowsRead: Int = 0
         var historyImported: Int = 0
+        var historyUpgraded: Int = 0
         var historySkippedDuplicate: Int = 0
+        var historySkippedSemanticDuplicate: Int = 0
         var historySkippedUnsupportedMedia: Int = 0
         var historySkippedActive: Int = 0
         var malformedRows: Int = 0
@@ -527,7 +547,9 @@ class TracearrImporterService(
                     currentServerName = currentServerName,
                     rowsRead = rowsRead,
                     historyImported = historyImported,
+                    historyUpgraded = historyUpgraded,
                     historySkippedDuplicate = historySkippedDuplicate,
+                    historySkippedSemanticDuplicate = historySkippedSemanticDuplicate,
                     historySkippedUnsupportedMedia = historySkippedUnsupportedMedia,
                     historySkippedActive = historySkippedActive,
                     malformedRows = malformedRows,

@@ -1808,6 +1808,67 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/tautulli/api/jobs:
+    post:
+      tags: [Admin]
+      operationId: startTautulliApiImportJob
+      summary: Start an asynchronous dry-run or full import job directly from a live Tautulli HTTP API v2 instance
+      description: >-
+        Fetches users (`get_users`) and paginates grouped playback history (`get_history`) from a reachable Tautulli
+        instance using transient credentials (never persisted or logged). Validates the base URL with SSRF protection
+        blocking loopback, link-local, and cloud metadata targets while allowing LAN and cluster hosts. Note that
+        Tautulli's `get_history` endpoint does not include per-row codec, resolution, or hardware-transcode metadata;
+        upload `tautulli.db` when lossless media-info telemetry is needed.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartTautulliApiImportRequest'
+      responses:
+        '202':
+          description: Background import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TautulliImportJobResponse'
+        '400':
+          description: Invalid Tautulli base URL, SSRF-blocked host, or invalid API key
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another live Tautulli API or mutating import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Admin outbound probe rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/imports/tautulli/jobs/{jobId}:
     get:
       tags: [Admin]
@@ -1830,6 +1891,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TautulliImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelTautulliImportJob
+      summary: Cancel a running Tautulli import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Import job cancelled or removed
         '401':
           description: Authentication required
           content:
@@ -12627,9 +12725,33 @@ components:
           type: boolean
           description: Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true)
 
+    StartTautulliApiImportRequest:
+      type: object
+      required: [baseUrl, apiKey]
+      properties:
+        baseUrl:
+          type: string
+          description: Base URL of the reachable Tautulli instance (e.g. http://tautulli:8181 or https://host/tautulli)
+        apiKey:
+          type: string
+          format: password
+          description: Transient Tautulli API key (never persisted or logged)
+        dryRun:
+          type: boolean
+          default: false
+        serverId:
+          type: string
+          nullable: true
+        upgradeSparsePlays:
+          type: boolean
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true)
+        deduplicateExistingPlays:
+          type: boolean
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true)
+
     TautulliImportPhase:
       type: string
-      enum: [OPENING, READING_USERS, IMPORTING_HISTORY, DONE]
+      enum: [OPENING, CONNECTING, READING_USERS, IMPORTING_HISTORY, DONE]
 
     TautulliImportProgress:
       type: object
@@ -12639,6 +12761,10 @@ components:
           $ref: '#/components/schemas/TautulliImportPhase'
         rowsRead:
           type: integer
+        totalRows:
+          type: integer
+          nullable: true
+          description: Total expected history rows when reported by Tautulli's HTTP API
         historyImported:
           type: integer
         historyUpgraded:
@@ -12658,12 +12784,14 @@ components:
 
     TautulliImportJobResponse:
       type: object
-      required: [jobId, uploadId, dryRun, status, progress, startedAtMs]
+      required: [jobId, dryRun, status, progress, startedAtMs]
       properties:
         jobId:
           type: string
         uploadId:
           type: string
+          nullable: true
+          description: Staged upload identifier for SQLite file imports; omitted for live Tautulli HTTP API imports
         dryRun:
           type: boolean
         status:

@@ -47,5 +47,9 @@ interface TautulliImportJobPort {
         deduplicateExistingPlays: Boolean = true,
     ): Either<MiruError, TautulliImportJobResponse>
 
+    suspend fun startApiJob(request: StartTautulliApiImportRequest): Either<MiruError, TautulliImportJobResponse>
+
     fun getJob(jobId: String): Either<MiruError, TautulliImportJobResponse>
+
+    suspend fun cancelOrDeleteJob(jobId: String): Either<MiruError, Unit>
 }

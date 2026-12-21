@@ -616,6 +616,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/tautulli/api/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an asynchronous dry-run or full import job directly from a live Tautulli HTTP API v2 instance
+         * @description Fetches users (`get_users`) and paginates grouped playback history (`get_history`) from a reachable Tautulli instance using transient credentials (never persisted or logged). Validates the base URL with SSRF protection blocking loopback, link-local, and cloud metadata targets while allowing LAN and cluster hosts. Note that Tautulli's `get_history` endpoint does not include per-row codec, resolution, or hardware-transcode metadata; upload `tautulli.db` when lossless media-info telemetry is needed.
+         */
+        post: operations["startTautulliApiImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/imports/tautulli/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -627,7 +647,8 @@ export interface paths {
         get: operations["getTautulliImportJob"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Cancel a running Tautulli import job or remove a finished job snapshot */
+        delete: operations["cancelTautulliImportJob"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4193,11 +4214,29 @@ export interface components {
             /** @description Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true) */
             deduplicateExistingPlays?: boolean;
         };
+        StartTautulliApiImportRequest: {
+            /** @description Base URL of the reachable Tautulli instance (e.g. http://tautulli:8181 or https://host/tautulli) */
+            baseUrl: string;
+            /**
+             * Format: password
+             * @description Transient Tautulli API key (never persisted or logged)
+             */
+            apiKey: string;
+            /** @default false */
+            dryRun: boolean;
+            serverId?: string | null;
+            /** @description Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true) */
+            upgradeSparsePlays?: boolean;
+            /** @description Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true) */
+            deduplicateExistingPlays?: boolean;
+        };
         /** @enum {string} */
-        TautulliImportPhase: "OPENING" | "READING_USERS" | "IMPORTING_HISTORY" | "DONE";
+        TautulliImportPhase: "OPENING" | "CONNECTING" | "READING_USERS" | "IMPORTING_HISTORY" | "DONE";
         TautulliImportProgress: {
             phase: components["schemas"]["TautulliImportPhase"];
             rowsRead: number;
+            /** @description Total expected history rows when reported by Tautulli's HTTP API */
+            totalRows?: number | null;
             historyImported: number;
             /** @description Count of same-server sparse native plays upgraded in place with richer telemetry */
             historyUpgraded?: number;
@@ -4210,7 +4249,8 @@ export interface components {
         TautulliImportJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
         TautulliImportJobResponse: {
             jobId: string;
-            uploadId: string;
+            /** @description Staged upload identifier for SQLite file imports; omitted for live Tautulli HTTP API imports */
+            uploadId?: string | null;
             dryRun: boolean;
             status: components["schemas"]["TautulliImportJobStatus"];
             progress: components["schemas"]["TautulliImportProgress"];
@@ -8316,6 +8356,76 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    startTautulliApiImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartTautulliApiImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Background import job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TautulliImportJobResponse"];
+                };
+            };
+            /** @description Invalid Tautulli base URL, SSRF-blocked host, or invalid API key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Another live Tautulli API or mutating import job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin outbound probe rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     getTautulliImportJob: {
         parameters: {
             query?: never;
@@ -8335,6 +8445,54 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TautulliImportJobResponse"];
                 };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelTautulliImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import job cancelled or removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {

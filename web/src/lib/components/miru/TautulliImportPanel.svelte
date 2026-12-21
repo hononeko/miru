@@ -4,6 +4,8 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
+	import Globe from '@lucide/svelte/icons/globe';
+	import Info from '@lucide/svelte/icons/info';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
@@ -19,6 +21,7 @@
 		TautulliImportResponse
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
@@ -26,9 +29,11 @@
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
+		cancelTautulliImportJob,
 		deleteStagedTautulliUpload,
 		fetchServerSparseNativePlayCount,
 		pollTautulliImportJob,
+		startTautulliApiImportJob,
 		startTautulliImportJob,
 		uploadTautulliInChunks,
 		type TautulliUploadProgress
@@ -45,6 +50,13 @@
 	const TAUTULLI_SLIM_DB_COMMAND =
 		`sqlite3 tautulli-slim.db "ATTACH 'tautulli.db' AS src; CREATE TABLE users AS SELECT * FROM src.users; CREATE TABLE session_history AS SELECT * FROM src.session_history; CREATE TABLE session_history_metadata AS SELECT id, rating_key, title, parent_title, grandparent_title, parent_media_index, media_index, full_title, year, thumb, duration FROM src.session_history_metadata; CREATE TABLE session_history_media_info AS SELECT * FROM src.session_history_media_info;"`;
 	const TAUTULLI_CLI_IMPORT_COMMAND = 'miru import tautulli --file /path/to/tautulli.db';
+
+	type TautulliImportMode = 'sqlite' | 'api';
+
+	let importMode = $state<TautulliImportMode>('sqlite');
+	let tautulliBaseUrl = $state('');
+	let tautulliApiKey = $state('');
+	let activeApiJobId = $state<string | null>(null);
 
 	let selectedImportFile = $state<File | null>(null);
 	let selectedImportServerId = $state<string>('');
@@ -67,8 +79,32 @@
 	let slimCmdCopied = $state(false);
 	let cliCmdCopied = $state(false);
 
+	const importModeOptions = $derived<SegmentOption<TautulliImportMode>[]>([
+		{ value: 'sqlite', label: 'SQLite File', disabled: importSubmitting },
+		{ value: 'api', label: 'Live Tautulli API', disabled: importSubmitting }
+	]);
+
+	const activeProgressPercent = $derived.by((): number | null => {
+		if (uploadProgress) return uploadProgress.percent;
+		if (
+			importJobProgress?.phase === 'IMPORTING_HISTORY' &&
+			importJobProgress.totalRows != null &&
+			importJobProgress.totalRows > 0
+		) {
+			return Math.min(100, Math.round((importJobProgress.rowsRead / importJobProgress.totalRows) * 100));
+		}
+		return null;
+	});
+
 	const plexImportServers = $derived(
 		servers.filter((srv) => srv.serverType.toLowerCase() === 'plex' && Boolean(srv.id))
+	);
+
+	const canRunApiImport = $derived(
+		Boolean(tautulliBaseUrl.trim()) &&
+			Boolean(tautulliApiKey.trim()) &&
+			!importSubmitting &&
+			(plexImportServers.length <= 1 || Boolean(selectedImportServerId))
 	);
 
 	const importTargetServerOptions = $derived(
@@ -143,9 +179,98 @@
 		importError = validationError;
 	}
 
+	function switchImportMode(nextMode: TautulliImportMode) {
+		if (importSubmitting || nextMode === importMode) return;
+		importMode = nextMode;
+		importError = null;
+		importReport = null;
+		warningsOpen = false;
+	}
+
 	function cancelTautulliImport() {
+		const apiJobId = activeApiJobId;
 		importAbortController?.abort();
+		if (importMode === 'api') {
+			if (apiJobId) {
+				void cancelTautulliImportJob(apiJobId);
+			}
+			return;
+		}
 		clearStagedUpload();
+	}
+
+	async function runTautulliApiImport(dryRun: boolean) {
+		if (!canRunApiImport) return;
+		const trimmedUrl = tautulliBaseUrl.trim();
+		const trimmedKey = tautulliApiKey.trim();
+		const targetServerId = plexImportServers.length > 1 ? selectedImportServerId || null : null;
+
+		const controller = new AbortController();
+		importAbortController = controller;
+		importSubmitting = true;
+		activeApiJobId = null;
+		importError = null;
+		warningsOpen = false;
+		uploadProgress = null;
+		importJobProgress = {
+			phase: 'CONNECTING',
+			rowsRead: 0,
+			historyImported: 0,
+			historySkippedDuplicate: 0,
+			malformedRows: 0
+		};
+
+		let stage: 'start' | 'poll' = 'start';
+		try {
+			const job = await startTautulliApiImportJob(
+				{
+					baseUrl: trimmedUrl,
+					apiKey: trimmedKey,
+					dryRun,
+					serverId: targetServerId,
+					upgradeSparsePlays,
+					deduplicateExistingPlays
+				},
+				controller.signal
+			);
+			if (controller.signal.aborted) {
+				void cancelTautulliImportJob(job.jobId);
+				return;
+			}
+			activeApiJobId = job.jobId;
+			stage = 'poll';
+			importJobProgress = job.progress;
+
+			const completed = await pollTautulliImportJob({
+				jobId: job.jobId,
+				signal: controller.signal,
+				onProgress: (latest) => {
+					importJobProgress = latest.progress;
+				}
+			});
+			importReport = completed.report ?? null;
+			if (!dryRun) {
+				sparseCountRefreshNonce += 1;
+				await onImportCompleted?.();
+			}
+		} catch (err) {
+			if (err instanceof Error && err.name === 'AbortError') {
+				importError = null;
+			} else if (err instanceof MiruApiError) {
+				importError = err.detail;
+			} else {
+				importError =
+					stage === 'poll'
+						? 'Lost connection while monitoring the Tautulli import. The import may still be finishing on the server.'
+						: 'Could not start the live Tautulli import. Verify the URL and network connectivity.';
+			}
+		} finally {
+			importAbortController = null;
+			activeApiJobId = null;
+			importSubmitting = false;
+			uploadProgress = null;
+			importJobProgress = null;
+		}
 	}
 
 	async function ensureStagedUpload(file: File, signal: AbortSignal): Promise<string> {
@@ -280,6 +405,8 @@
 		switch (progress.phase) {
 			case 'OPENING':
 				return 'Opening SQLite database…';
+			case 'CONNECTING':
+				return 'Connecting to Tautulli…';
 			case 'READING_USERS':
 				return 'Reading Tautulli users…';
 			case 'IMPORTING_HISTORY': {
@@ -287,8 +414,12 @@
 					(progress.historyUpgraded ?? 0) > 0
 						? ` · ${(progress.historyUpgraded ?? 0).toLocaleString()} upgraded`
 						: '';
+				const totalSuffix =
+					progress.totalRows != null && progress.totalRows > 0
+						? ` / ${progress.totalRows.toLocaleString()}`
+						: '';
 				const base =
-					`Importing history… ${progress.rowsRead.toLocaleString()} rows read` +
+					`Importing history… ${progress.rowsRead.toLocaleString()}${totalSuffix} rows read` +
 					` · ${progress.historyImported.toLocaleString()} imported` +
 					upgradedSuffix +
 					` · ${progress.historySkippedDuplicate.toLocaleString()} duplicates`;
@@ -319,16 +450,35 @@
 
 <!-- Import from Tautulli -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="border-b border-border px-4 py-3.5">
-		<div class="flex items-center gap-2">
-			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
-			<h2 class="font-heading text-sm font-semibold text-fg-primary">
-				Import from Tautulli
-			</h2>
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+		<div class="min-w-0">
+			<div class="flex items-center gap-2">
+				{#if importMode === 'api'}
+					<Globe class="h-4 w-4 shrink-0 text-fg-secondary" />
+				{:else}
+					<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
+				{/if}
+				<h2 class="font-heading text-sm font-semibold text-fg-primary">
+					Import from Tautulli
+				</h2>
+			</div>
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				{#if importMode === 'api'}
+					Connect directly to a running Tautulli instance via its HTTP API to import users and watch history with no file upload. Safe to re-run — duplicate plays are skipped automatically.
+				{:else}
+					Upload a <span class="font-mono">tautulli.db</span> SQLite file (up to 1 GiB) to import users and playback history. Safe to re-run — duplicate plays are skipped automatically.
+				{/if}
+			</p>
 		</div>
-		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-			Upload a <span class="font-mono">tautulli.db</span> SQLite file (up to 1 GiB) to import users and playback history. Safe to re-run — duplicate plays are skipped automatically.
-		</p>
+		<div class="shrink-0">
+			<SegmentedControl
+				options={importModeOptions}
+				value={importMode}
+				onchange={switchImportMode}
+				label="Tautulli import source"
+				surface="canvas"
+			/>
+		</div>
 	</div>
 
 	{#if plexImportServers.length > 1}
@@ -423,81 +573,160 @@
 		</div>
 	</div>
 
-	<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-		<div class="flex min-w-0 flex-1 items-center gap-3">
-			<label
-				class={importSubmitting
-					? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-					: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-			>
-				<Upload class="h-3.5 w-3.5 text-accent-hi" />
-				<span>Choose .db File</span>
-				<input
-					type="file"
-					accept=".db,.sqlite,.sqlite3,.gz"
-					disabled={importSubmitting}
-					onchange={handleImportFileChange}
-					class="sr-only"
-				/>
-			</label>
-			{#if selectedImportFile}
-				<div class="min-w-0">
-					<p class="truncate font-mono text-xs font-semibold text-fg-primary">
-						{selectedImportFile.name}
-					</p>
-					<p class="font-mono text-xs text-fg-muted">
-						{formatBytes(selectedImportFile.size)}
-						{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
-							· Staged on server
-						{/if}
+	{#if importMode === 'api'}
+		<div class="flex flex-col gap-4 px-4 py-4">
+			<div class="flex items-start gap-2 rounded-lg border border-border/80 bg-elevated/45 px-3 py-2.5 text-xs text-fg-secondary">
+				<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+				<p class="text-pretty">
+					Tautulli's HTTP API (<span class="font-mono">get_history</span>) imports users, timestamps, durations, completion, players, and basic <span class="font-mono">transcode_decision</span>, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless media-info history is desired.
+				</p>
+			</div>
+
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<div class="flex min-w-0 flex-col gap-1.5">
+					<label for="tautulli-api-url" class="font-heading text-xs font-semibold text-fg-primary">
+						Tautulli Base URL
+					</label>
+					<input
+						id="tautulli-api-url"
+						type="url"
+						placeholder="http://tautulli:8181"
+						bind:value={tautulliBaseUrl}
+						disabled={importSubmitting}
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+					/>
+					<p class="text-xs text-fg-muted">
+						Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tautulli</span>).
 					</p>
 				</div>
-			{:else}
-				<span class="text-xs text-fg-muted">No database file selected</span>
-			{/if}
-		</div>
 
-		<div class="flex flex-wrap items-center gap-2">
-			{#if importSubmitting}
+				<div class="flex min-w-0 flex-col gap-1.5">
+					<label for="tautulli-api-key" class="font-heading text-xs font-semibold text-fg-primary">
+						Tautulli API Key
+					</label>
+					<input
+						id="tautulli-api-key"
+						type="password"
+						autocomplete="off"
+						placeholder="Paste your Tautulli API key"
+						bind:value={tautulliApiKey}
+						disabled={importSubmitting}
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+					/>
+					<p class="text-xs text-fg-muted">
+						Found in Tautulli under <span class="font-medium text-fg-secondary">Settings → Web Interface → API Key</span>. Never saved by Miru.
+					</p>
+				</div>
+			</div>
+
+			<div class="flex flex-wrap items-center justify-end gap-2">
+				{#if importSubmitting}
+					<Button
+						variant="outline"
+						size="md"
+						onclick={cancelTautulliImport}
+					>
+						<X class="h-3.5 w-3.5" />
+						Cancel
+					</Button>
+				{/if}
 				<Button
 					variant="outline"
 					size="md"
-					onclick={cancelTautulliImport}
+					disabled={!canRunApiImport}
+					onclick={() => runTautulliApiImport(true)}
 				>
-					<X class="h-3.5 w-3.5" />
-					Cancel
+					<FileSpreadsheet class="h-3.5 w-3.5" />
+					{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
 				</Button>
-			{/if}
-			<Button
-				variant="outline"
-				size="md"
-				disabled={
-					!selectedImportFile ||
-					importFileInvalid ||
-					importSubmitting ||
-					(plexImportServers.length > 1 && !selectedImportServerId)
-				}
-				onclick={() => runTautulliImport(true)}
-			>
-				<FileSpreadsheet class="h-3.5 w-3.5" />
-				{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
-			</Button>
-			<Button
-				variant="primary"
-				size="md"
-				disabled={
-					!selectedImportFile ||
-					importFileInvalid ||
-					importSubmitting ||
-					(plexImportServers.length > 1 && !selectedImportServerId)
-				}
-				onclick={() => runTautulliImport(false)}
-			>
-				<Upload class="h-3.5 w-3.5" />
-				{importSubmitting ? 'Importing…' : 'Run Import'}
-			</Button>
+				<Button
+					variant="primary"
+					size="md"
+					disabled={!canRunApiImport}
+					onclick={() => runTautulliApiImport(false)}
+				>
+					<Globe class="h-3.5 w-3.5" />
+					{importSubmitting ? 'Importing…' : 'Run Import'}
+				</Button>
+			</div>
 		</div>
-	</div>
+	{:else}
+		<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+			<div class="flex min-w-0 flex-1 items-center gap-3">
+				<label
+					class={importSubmitting
+						? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
+						: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
+				>
+					<Upload class="h-3.5 w-3.5 text-accent-hi" />
+					<span>Choose .db File</span>
+					<input
+						type="file"
+						accept=".db,.sqlite,.sqlite3,.gz"
+						disabled={importSubmitting}
+						onchange={handleImportFileChange}
+						class="sr-only"
+					/>
+				</label>
+				{#if selectedImportFile}
+					<div class="min-w-0">
+						<p class="truncate font-mono text-xs font-semibold text-fg-primary">
+							{selectedImportFile.name}
+						</p>
+						<p class="font-mono text-xs text-fg-muted">
+							{formatBytes(selectedImportFile.size)}
+							{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+								· Staged on server
+							{/if}
+						</p>
+					</div>
+				{:else}
+					<span class="text-xs text-fg-muted">No database file selected</span>
+				{/if}
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				{#if importSubmitting}
+					<Button
+						variant="outline"
+						size="md"
+						onclick={cancelTautulliImport}
+					>
+						<X class="h-3.5 w-3.5" />
+						Cancel
+					</Button>
+				{/if}
+				<Button
+					variant="outline"
+					size="md"
+					disabled={
+						!selectedImportFile ||
+						importFileInvalid ||
+						importSubmitting ||
+						(plexImportServers.length > 1 && !selectedImportServerId)
+					}
+					onclick={() => runTautulliImport(true)}
+				>
+					<FileSpreadsheet class="h-3.5 w-3.5" />
+					{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
+				</Button>
+				<Button
+					variant="primary"
+					size="md"
+					disabled={
+						!selectedImportFile ||
+						importFileInvalid ||
+						importSubmitting ||
+						(plexImportServers.length > 1 && !selectedImportServerId)
+					}
+					onclick={() => runTautulliImport(false)}
+				>
+					<Upload class="h-3.5 w-3.5" />
+					{importSubmitting ? 'Importing…' : 'Run Import'}
+				</Button>
+			</div>
+		</div>
+	{/if}
 
 	{#if importSubmitting && (uploadProgress || importJobProgress)}
 		<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
@@ -509,9 +738,9 @@
 						{formatImportJobStatusText(importJobProgress)}
 					{/if}
 				</span>
-				{#if uploadProgress && uploadProgress.percent !== null}
+				{#if activeProgressPercent !== null}
 					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						{uploadProgress.percent}%
+						{activeProgressPercent}%
 					</span>
 				{/if}
 			</div>
@@ -520,13 +749,13 @@
 				aria-label="Tautulli import progress"
 				aria-valuemin={0}
 				aria-valuemax={100}
-				aria-valuenow={uploadProgress?.percent ?? undefined}
+				aria-valuenow={activeProgressPercent ?? undefined}
 				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
 			>
-				{#if uploadProgress?.percent !== null && uploadProgress?.percent !== undefined}
+				{#if activeProgressPercent !== null}
 					<div
 						class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-						style:transform={`scaleX(${Math.min(1, Math.max(0, uploadProgress.percent / 100)).toFixed(4)})`}
+						style:transform={`scaleX(${Math.min(1, Math.max(0, activeProgressPercent / 100)).toFixed(4)})`}
 					></div>
 				{:else}
 					<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
@@ -641,68 +870,70 @@
 		</div>
 	{/if}
 
-	<div class="border-t border-border px-4 py-3">
-		<button
-			type="button"
-			aria-expanded={largeDbTipsOpen}
-			aria-controls="import-large-db-tips"
-			onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
-			class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-		>
-			<span>Large database tips</span>
-			<ChevronDown
-				aria-hidden="true"
-				class={largeDbTipsOpen
-					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-			/>
-		</button>
-		<div
-			id="import-large-db-tips"
-			class="miru-collapse"
-			data-open={largeDbTipsOpen ? 'true' : 'false'}
-			aria-hidden={!largeDbTipsOpen}
-			inert={!largeDbTipsOpen}
-		>
-			<div class="miru-collapse-inner">
-				<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
-					<div class="flex min-w-0 flex-col gap-1.5">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="min-w-0 text-fg-secondary text-pretty">
-								Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
-							</p>
-							<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
-								{#if slimCmdCopied}
-									<Check class="h-3.5 w-3.5 text-success" />
-									Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" />
-									Copy SQLite command
-								{/if}
-							</Button>
+	{#if importMode === 'sqlite'}
+		<div class="border-t border-border px-4 py-3">
+			<button
+				type="button"
+				aria-expanded={largeDbTipsOpen}
+				aria-controls="import-large-db-tips"
+				onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
+				class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				<span>Large database tips</span>
+				<ChevronDown
+					aria-hidden="true"
+					class={largeDbTipsOpen
+						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+				/>
+			</button>
+			<div
+				id="import-large-db-tips"
+				class="miru-collapse"
+				data-open={largeDbTipsOpen ? 'true' : 'false'}
+				aria-hidden={!largeDbTipsOpen}
+				inert={!largeDbTipsOpen}
+			>
+				<div class="miru-collapse-inner">
+					<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
+						<div class="flex min-w-0 flex-col gap-1.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="min-w-0 text-fg-secondary text-pretty">
+									Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
+								</p>
+								<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
+									{#if slimCmdCopied}
+										<Check class="h-3.5 w-3.5 text-success" />
+										Copied
+									{:else}
+										<Copy class="h-3.5 w-3.5" />
+										Copy SQLite command
+									{/if}
+								</Button>
+							</div>
+							<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
 						</div>
-						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
-					</div>
 
-					<div class="flex min-w-0 flex-col gap-1.5">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="min-w-0 text-fg-secondary text-pretty">
-								Or import directly on the Miru host using the CLI (no browser upload limit):
-							</p>
-							<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
-								{#if cliCmdCopied}
-									<Check class="h-3.5 w-3.5 text-success" />
-									Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" />
-									Copy CLI command
-								{/if}
-							</Button>
+						<div class="flex min-w-0 flex-col gap-1.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="min-w-0 text-fg-secondary text-pretty">
+									Or import directly on the Miru host using the CLI (no browser upload limit):
+								</p>
+								<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
+									{#if cliCmdCopied}
+										<Check class="h-3.5 w-3.5 text-success" />
+										Copied
+									{:else}
+										<Copy class="h-3.5 w-3.5" />
+										Copy CLI command
+									{/if}
+								</Button>
+							</div>
+							<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
 						</div>
-						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
 					</div>
 				</div>
 			</div>
 		</div>
-	</div>
+	{/if}
 </section>

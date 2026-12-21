@@ -1,15 +1,18 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.http.ProblemDetails
 import kotlinx.serialization.Serializable
 
 const val DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT = 85
 const val DEFAULT_TAUTULLI_BATCH_SIZE = 2_500
+const val DEFAULT_TAUTULLI_API_PAGE_SIZE = 1_000
 const val MAX_TAUTULLI_IMPORT_WARNINGS = 50
 
 @Serializable
 enum class TautulliImportPhase {
     OPENING,
+    CONNECTING,
     READING_USERS,
     IMPORTING_HISTORY,
     DONE,
@@ -19,6 +22,7 @@ enum class TautulliImportPhase {
 data class TautulliImportProgress(
     val phase: TautulliImportPhase,
     val rowsRead: Int = 0,
+    val totalRows: Int? = null,
     val historyImported: Int = 0,
     val historyUpgraded: Int = 0,
     val historySkippedDuplicate: Int = 0,
@@ -71,9 +75,24 @@ data class RunTautulliImportRequest(
 )
 
 @Serializable
+data class StartTautulliApiImportRequest(
+    val baseUrl: String,
+    val apiKey: String,
+    val dryRun: Boolean = false,
+    val serverId: String? = null,
+    val upgradeSparsePlays: Boolean = true,
+    val deduplicateExistingPlays: Boolean = true,
+) {
+    override fun toString(): String =
+        "StartTautulliApiImportRequest(baseUrl=${UrlRedactor.redactUrl(baseUrl)}, apiKey=***, " +
+            "dryRun=$dryRun, serverId=$serverId, upgradeSparsePlays=$upgradeSparsePlays, " +
+            "deduplicateExistingPlays=$deduplicateExistingPlays)"
+}
+
+@Serializable
 data class TautulliImportJobResponse(
     val jobId: String,
-    val uploadId: String,
+    val uploadId: String? = null,
     val dryRun: Boolean,
     val status: TautulliImportJobStatus,
     val progress: TautulliImportProgress,
@@ -170,6 +189,50 @@ data class TautulliHistoryRow(
     val streamVideoDynamicRange: String? = null,
     val bandwidth: Int?,
     val bitrate: Int?,
+)
+
+data class TautulliApiHistoryRow(
+    val referenceId: Long?,
+    val rowId: Long?,
+    val id: Long?,
+    val date: Long?,
+    val started: Long?,
+    val stopped: Long?,
+    val playDurationSec: Long?,
+    val durationSec: Long?,
+    val pausedCounterSec: Long?,
+    val percentComplete: Double?,
+    val watchedStatus: Double?,
+    val userId: String?,
+    val user: String?,
+    val friendlyName: String?,
+    val ratingKey: String?,
+    val mediaType: String?,
+    val sectionId: String?,
+    val title: String?,
+    val parentTitle: String?,
+    val grandparentTitle: String?,
+    val fullTitle: String?,
+    val parentMediaIndex: Int?,
+    val mediaIndex: Int?,
+    val year: Int?,
+    val thumb: String?,
+    val guid: String?,
+    val live: Boolean = false,
+    val player: String?,
+    val product: String?,
+    val platform: String?,
+    val machineId: String?,
+    val ipAddress: String?,
+    val location: String?,
+    val transcodeDecision: String?,
+    val state: String?,
+)
+
+data class TautulliApiHistoryPage(
+    val recordsFiltered: Int?,
+    val recordsTotal: Int?,
+    val rows: List<TautulliApiHistoryRow>,
 )
 
 data class HistoryStreamSummary(

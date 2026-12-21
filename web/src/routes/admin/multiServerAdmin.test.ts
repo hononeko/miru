@@ -690,7 +690,12 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
 		await waitFor(() => expect(screen.getByText('Dry-run preview')).toBeTruthy());
 
-		expect(runRequestBody).toEqual({ dryRun: true, serverId: 'srv-plex-2' });
+		expect(runRequestBody).toEqual({
+			dryRun: true,
+			serverId: 'srv-plex-2',
+			upgradeSparsePlays: true,
+			deduplicateExistingPlays: true
+		});
 		expect(screen.getByText('Server: Media Server (plex-studio)')).toBeTruthy();
 	});
 

@@ -92,6 +92,7 @@
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import DuplicateReconciliationPanel from '$components/miru/DuplicateReconciliationPanel.svelte';
 	import ServerHistoryImportPanel from '$components/miru/ServerHistoryImportPanel.svelte';
 	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
 	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
@@ -895,17 +896,23 @@
 	});
 
 	// Data Import
-	type ImportSource = 'server' | 'tautulli' | 'tracearr';
+	type ImportSource = 'server' | 'tautulli' | 'tracearr' | 'reconcile';
 	const IMPORT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<ImportSource>> = [
 		{ value: 'server', label: 'Media Server' },
 		{ value: 'tautulli', label: 'Tautulli' },
-		{ value: 'tracearr', label: 'Tracearr' }
+		{ value: 'tracearr', label: 'Tracearr' },
+		{ value: 'reconcile', label: 'Deduplicate' }
 	];
 
 	function parseImportSource(raw: string | null | undefined): ImportSource | null {
 		if (!raw) return null;
 		const normalized = raw.trim().toLowerCase();
-		if (normalized === 'server' || normalized === 'tautulli' || normalized === 'tracearr') {
+		if (
+			normalized === 'server' ||
+			normalized === 'tautulli' ||
+			normalized === 'tracearr' ||
+			normalized === 'reconcile'
+		) {
 			return normalized;
 		}
 		return null;
@@ -2819,13 +2826,23 @@
 						servers={adminServers}
 						onImportCompleted={invalidatePostImportQueries}
 					/>
-				{:else}
+				{:else if importSource === 'tracearr'}
 					<TracearrImportPanel
 						onImportCompleted={async (report) => {
-							if (report.historyImported > 0 || report.servers.some((srv) => srv.createdPlaceholder)) {
+							if (
+								report.historyImported > 0 ||
+								(report.historyUpgraded ?? 0) > 0 ||
+								report.servers.some((srv) => srv.createdPlaceholder)
+							) {
 								await invalidatePostImportQueries();
 							}
 						}}
+					/>
+				{:else}
+					<DuplicateReconciliationPanel
+						servers={adminServers}
+						onReconcileCompleted={invalidatePostImportQueries}
+						onNavigateToBackups={() => selectSection('backups')}
 					/>
 				{/if}
 			</div>

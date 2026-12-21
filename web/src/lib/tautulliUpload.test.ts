@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MiruApiError } from './api/client';
+import { api, MiruApiError } from './api/client';
 import {
+	fetchServerSparseNativePlayCount,
 	isGzipFile,
 	pollTautulliImportJob,
+	startTautulliImportJob,
 	uploadTautulliInChunks,
 	type TautulliUploadProgress
 } from './tautulliUpload';
@@ -358,5 +360,68 @@ describe('pollTautulliImportJob', () => {
 			status: 400,
 			detail: 'Missing required Tautulli table(s): session_history'
 		});
+	});
+});
+
+describe('startTautulliImportJob & fetchServerSparseNativePlayCount', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it('forwards upgradeSparsePlays and deduplicateExistingPlays in the run payload', async () => {
+		let capturedBody: Record<string, unknown> | null = null;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_url: string, init?: RequestInit) => {
+				capturedBody = JSON.parse(String(init?.body));
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-2',
+						uploadId: 'up-2',
+						dryRun: false,
+						status: 'QUEUED',
+						progress: {
+							phase: 'QUEUED',
+							rowsRead: 0,
+							historyImported: 0,
+							historySkippedDuplicate: 0,
+							malformedRows: 0
+						},
+						startedAtMs: 100
+					}),
+					{ status: 202 }
+				);
+			})
+		);
+
+		await startTautulliImportJob({
+			uploadId: 'up-2',
+			dryRun: false,
+			serverId: 'srv-plex-1',
+			upgradeSparsePlays: false,
+			deduplicateExistingPlays: true
+		});
+
+		expect(capturedBody).toEqual({
+			dryRun: false,
+			serverId: 'srv-plex-1',
+			upgradeSparsePlays: false,
+			deduplicateExistingPlays: true
+		});
+	});
+
+	it('fetches sparse native play count for a target server', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 42 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const res = await fetchServerSparseNativePlayCount('srv-plex-1');
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/imports/servers/{serverRef}/sparse-count',
+			expect.objectContaining({ params: { path: { serverRef: 'srv-plex-1' } } })
+		);
+		expect(res).toEqual({ serverId: 'srv-plex-1', sparseNativePlayCount: 42 });
 	});
 });

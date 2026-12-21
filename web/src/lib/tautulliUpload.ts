@@ -1,10 +1,11 @@
-import { MiruApiError } from './api/client';
+import { api, MiruApiError, unwrap } from './api/client';
 import type {
 	CreateTautulliUploadRequest,
 	CreateTautulliUploadResponse,
 	FinalizeTautulliUploadResponse,
 	ProblemDetails,
 	RunTautulliImportRequest,
+	SparseNativePlayCountResponse,
 	TautulliImportJobResponse,
 	TautulliUploadChunkResponse,
 	TautulliUploadEncoding
@@ -314,16 +315,37 @@ async function uploadCompressedStream(options: {
 	}
 }
 
+/** Fetches the lazy per-server count of sparse native plays eligible for rich upgrade. */
+export async function fetchServerSparseNativePlayCount(
+	serverRef: string,
+	signal?: AbortSignal
+): Promise<SparseNativePlayCountResponse> {
+	return unwrap(
+		await api.GET('/api/v1/admin/imports/servers/{serverRef}/sparse-count', {
+			params: { path: { serverRef } },
+			signal
+		})
+	);
+}
+
 /** Starts an async import job on a finalized staged upload. */
 export async function startTautulliImportJob(options: {
 	uploadId: string;
 	dryRun: boolean;
 	serverId?: string | null;
+	upgradeSparsePlays?: boolean;
+	deduplicateExistingPlays?: boolean;
 	signal?: AbortSignal;
 }): Promise<TautulliImportJobResponse> {
 	const body: RunTautulliImportRequest = {
 		dryRun: options.dryRun,
-		serverId: options.serverId ?? null
+		serverId: options.serverId ?? null,
+		...(options.upgradeSparsePlays !== undefined
+			? { upgradeSparsePlays: options.upgradeSparsePlays }
+			: {}),
+		...(options.deduplicateExistingPlays !== undefined
+			? { deduplicateExistingPlays: options.deduplicateExistingPlays }
+			: {})
 	};
 	const res = await fetch(
 		`/api/v1/admin/imports/tautulli/uploads/${encodeURIComponent(options.uploadId)}/run`,

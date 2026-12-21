@@ -572,4 +572,27 @@ class ArchitectureBoundaryTest :
                 },
             )
         }
+
+        test("importer.reconcile.. stays isolated from sibling importers and concrete media adapters") {
+            val reconcileFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.reconcile")
+            val forbidden =
+                listOf(
+                    "$ROOT_PKG.adapter.plex",
+                    "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                )
+            assertNoForbiddenImports("importer.reconcile..", reconcileFiles, forbidden)
+            assertNoForbiddenFqns("importer.reconcile..", reconcileFiles, forbidden)
+            assertNoForbiddenImports(
+                scopeLabel = "importer.reconcile.. -> sibling importers",
+                files = reconcileFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = {
+                    matchesPrefix(it, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(it, "$ROOT_PKG.importer.reconcile")
+                },
+            )
+        }
     })

@@ -10,6 +10,11 @@ import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
+import app.hononeko.miru.importer.reconcile.DEFAULT_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobPort
+import app.hononeko.miru.importer.reconcile.MAX_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.reconcile.StartReconcileApplyRequest
+import app.hononeko.miru.importer.reconcile.StartReconcilePreviewRequest
 import app.hononeko.miru.importer.server.ServerHistoryImportJobPort
 import app.hononeko.miru.importer.server.StartServerHistoryImportRequest
 import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
@@ -65,6 +70,7 @@ fun Route.adminImportRoutes(
     tautulliImportJobManager: TautulliImportJobPort? = null,
     tracearrImportJobManager: TracearrImportJobPort? = null,
     serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
+    duplicateReconciliationJobManager: DuplicateReconciliationJobPort? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     tempDir: Path? = null,
@@ -183,6 +189,149 @@ fun Route.adminImportRoutes(
                     jobManager = serverHistoryImportJobManager,
                     probeRateLimiter = probeRateLimiter,
                     leadershipState = leadershipState,
+                )
+            }
+
+            if (duplicateReconciliationJobManager != null) {
+                duplicateReconciliationRoutes(
+                    jobManager = duplicateReconciliationJobManager,
+                    probeRateLimiter = probeRateLimiter,
+                    leadershipState = leadershipState,
+                )
+            }
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun Route.duplicateReconciliationRoutes(
+    jobManager: DuplicateReconciliationJobPort,
+    probeRateLimiter: AdminProbeRateLimiter,
+    leadershipState: LeadershipState,
+) {
+    route("/reconcile") {
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Duplicate reconciliation is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/preview") {
+                val request = call.receive<StartReconcilePreviewRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("reconcile-preview", principal.accountId).bind()
+                        jobManager.startPreview(request).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Accepted)
+            }
+
+            get("/previews/{previewId}") {
+                val previewId = call.parameters["previewId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (previewId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("previewId is required", fieldErrors = mapOf("previewId" to "is required")),
+                    )
+                    return@get
+                }
+                call.respondEither(jobManager.getPreview(previewId))
+            }
+
+            get("/previews/{previewId}/pairs") {
+                val previewId = call.parameters["previewId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (previewId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("previewId is required", fieldErrors = mapOf("previewId" to "is required")),
+                    )
+                    return@get
+                }
+                val rawOffset = call.request.queryParameters["offset"]?.trim()?.takeIf { it.isNotEmpty() }
+                val offset =
+                    if (rawOffset == null) {
+                        0
+                    } else {
+                        rawOffset.toIntOrNull()?.takeIf { it >= 0 }
+                            ?: run {
+                                call.respondError(
+                                    MiruError.ValidationError(
+                                        "offset must be a non-negative integer",
+                                        fieldErrors = mapOf("offset" to "must be >= 0"),
+                                    ),
+                                )
+                                return@get
+                            }
+                    }
+                val rawLimit = call.request.queryParameters["limit"]?.trim()?.takeIf { it.isNotEmpty() }
+                val limit =
+                    if (rawLimit == null) {
+                        DEFAULT_RECONCILE_PAIRS_LIMIT
+                    } else {
+                        rawLimit.toIntOrNull()?.takeIf { it in 1..MAX_RECONCILE_PAIRS_LIMIT }
+                            ?: run {
+                                call.respondError(
+                                    MiruError.ValidationError(
+                                        "limit must be between 1 and $MAX_RECONCILE_PAIRS_LIMIT",
+                                        fieldErrors = mapOf("limit" to "must be between 1 and $MAX_RECONCILE_PAIRS_LIMIT"),
+                                    ),
+                                )
+                                return@get
+                            }
+                    }
+                call.respondEither(jobManager.listPreviewPairs(previewId, offset = offset, limit = limit))
+            }
+
+            delete("/previews/{previewId}") {
+                val previewId = call.parameters["previewId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (previewId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("previewId is required", fieldErrors = mapOf("previewId" to "is required")),
+                    )
+                    return@delete
+                }
+                jobManager.cancelOrDeletePreview(previewId).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
+                )
+            }
+
+            post("/apply") {
+                val request = call.receive<StartReconcileApplyRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("reconcile-apply", principal.accountId).bind()
+                        jobManager
+                            .startApply(
+                                request = request,
+                                actorAccountId = principal.accountId,
+                                actorUsername = principal.username,
+                            ).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Accepted)
+            }
+
+            get("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@get
+                }
+                call.respondEither(jobManager.getApplyJob(jobId))
+            }
+
+            delete("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@delete
+                }
+                jobManager.cancelOrDeleteApplyJob(jobId).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
                 )
             }
         }

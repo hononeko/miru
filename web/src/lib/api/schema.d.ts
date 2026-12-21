@@ -757,6 +757,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/reconcile/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous post-hoc duplicate reconciliation preview scan */
+        post: operations["startReconcilePreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/reconcile/previews/{previewId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, and summary of a duplicate reconciliation preview scan */
+        get: operations["getReconcilePreview"];
+        put?: never;
+        post?: never;
+        /** Cancel a running preview scan or discard a cached preview snapshot */
+        delete: operations["deleteReconcilePreview"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/reconcile/previews/{previewId}/pairs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Hydrate a paginated page of Keep-vs-Remove duplicate clusters for a completed preview */
+        get: operations["listReconcilePreviewPairs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/reconcile/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous job removing non-excluded duplicate plays from a completed preview */
+        post: operations["startReconcileApplyJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/reconcile/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, report, or failure details of a duplicate reconciliation apply job */
+        get: operations["getReconcileApplyJob"];
+        put?: never;
+        post?: never;
+        /** Cancel a running apply job or delete a finished apply job snapshot */
+        delete: operations["deleteReconcileApplyJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/guardrails": {
         parameters: {
             query?: never;
@@ -4366,6 +4453,146 @@ export interface components {
             status: components["schemas"]["ServerHistoryImportJobStatus"];
             progress: components["schemas"]["ServerHistoryImportProgress"];
             report?: components["schemas"]["ServerHistoryImportReport"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
+        };
+        /** @enum {string} */
+        ReconcilePreviewStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        /** @enum {string} */
+        ReconcileApplyJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        StartReconcilePreviewRequest: {
+            /** @description Include same-server overlapping plays in duplicate detection (defaults to false) */
+            includeSameServer?: boolean;
+            /** @description Optional media server ID or slug preferred when breaking ties between rich plays */
+            preferredServerId?: string | null;
+            serverIds?: string[] | null;
+            userIds?: string[] | null;
+            /** Format: int64 */
+            sinceMs?: number | null;
+            /** Format: int64 */
+            untilMs?: number | null;
+            /** @description Semantic match tolerance in seconds (defaults to 300) */
+            toleranceSeconds?: number;
+        };
+        ReconcileServerBreakdownDto: {
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            keepCount: number;
+            removeCount: number;
+        };
+        ReconcilePlayDetailDto: {
+            historyId: string;
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            userId: string;
+            username: string;
+            mediaType: string;
+            title: string;
+            grandparentTitle?: string | null;
+            parentIndex?: number | null;
+            mediaIndex?: number | null;
+            year?: number | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            stoppedAtMs: number;
+            watchedDurationSec: number;
+            /** Format: double */
+            completionPercent: number;
+            /** @enum {string} */
+            provenanceTier: "LIVE_MIRU" | "RICH_IMPORT" | "SPARSE_NATIVE";
+            hasStreamTelemetry: boolean;
+            richnessScore: number;
+            streamDecision?: string | null;
+            videoCodec?: string | null;
+            videoResolution?: string | null;
+            playerName?: string | null;
+            playerPlatform?: string | null;
+            externalImportKey?: string | null;
+        };
+        ReconcilePairDto: {
+            clusterId: string;
+            keeper: components["schemas"]["ReconcilePlayDetailDto"];
+            losers: components["schemas"]["ReconcilePlayDetailDto"][];
+            /** Format: int64 */
+            watchDurationSecToRemove: number;
+        };
+        ReconcileAmbiguousClusterDto: {
+            plays: components["schemas"]["ReconcilePlayDetailDto"][];
+        };
+        ReconcilePreviewSummaryDto: {
+            /** Format: int64 */
+            scannedPlays: number;
+            duplicateClusterCount: number;
+            playsToRemoveCount: number;
+            /** Format: int64 */
+            watchDurationSecToRemove: number;
+            ambiguousClusterCount: number;
+            linkedMultiServerAccountCount: number;
+            unlinkedMultiServerUserCount: number;
+            serverBreakdown: components["schemas"]["ReconcileServerBreakdownDto"][];
+            ambiguousSamples: components["schemas"]["ReconcileAmbiguousClusterDto"][];
+        };
+        ReconcilePreviewProgressDto: {
+            viewersScanned: number;
+            viewersTotal: number;
+            /** Format: int64 */
+            playsScanned: number;
+            clustersFound: number;
+        };
+        ReconcilePreviewResponse: {
+            previewId: string;
+            status: components["schemas"]["ReconcilePreviewStatus"];
+            includeSameServer: boolean;
+            preferredServerId?: string | null;
+            toleranceSeconds: number;
+            progress: components["schemas"]["ReconcilePreviewProgressDto"];
+            summary?: components["schemas"]["ReconcilePreviewSummaryDto"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
+            /** Format: int64 */
+            expiresAtMs?: number | null;
+        };
+        ReconcilePairsPageResponse: {
+            previewId: string;
+            offset: number;
+            limit: number;
+            total: number;
+            items: components["schemas"]["ReconcilePairDto"][];
+        };
+        StartReconcileApplyRequest: {
+            previewId: string;
+            excludedClusterIds?: string[];
+        };
+        ReconcileApplyProgressDto: {
+            clustersProcessed: number;
+            clustersTotal: number;
+            playsRemoved: number;
+            playsSkipped: number;
+        };
+        ReconcileApplyReportDto: {
+            previewId: string;
+            clustersApplied: number;
+            clustersExcluded: number;
+            playsRemoved: number;
+            playsSkipped: number;
+            /** Format: int64 */
+            watchDurationSecRemoved: number;
+        };
+        ReconcileApplyJobResponse: {
+            jobId: string;
+            previewId: string;
+            status: components["schemas"]["ReconcileApplyJobStatus"];
+            progress: components["schemas"]["ReconcileApplyProgressDto"];
+            report?: components["schemas"]["ReconcileApplyReportDto"] | null;
             error?: components["schemas"]["ProblemDetails"] | null;
             /** Format: int64 */
             startedAtMs: number;
@@ -8678,6 +8905,422 @@ export interface operations {
                 };
             };
             /** @description Server history import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startReconcilePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartReconcilePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Duplicate reconciliation preview scan accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcilePreviewResponse"];
+                };
+            };
+            /** @description Invalid scan options */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Another reconciliation preview or apply job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getReconcilePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                previewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current duplicate reconciliation preview snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcilePreviewResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview not found or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteReconcilePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                previewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Preview cancelled or deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listReconcilePreviewPairs: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                previewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated hydrated duplicate clusters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcilePairsPageResponse"];
+                };
+            };
+            /** @description Invalid pagination parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview not found or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview has not completed yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startReconcileApplyJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartReconcileApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Duplicate reconciliation apply job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcileApplyJobResponse"];
+                };
+            };
+            /** @description Invalid apply request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview not found or expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Preview not ready, already applied, or another mutating import/reconciliation job is running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getReconcileApplyJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current duplicate reconciliation apply job snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcileApplyJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Apply job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteReconcileApplyJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Apply job cancelled or deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Apply job not found */
             404: {
                 headers: {
                     [name: string]: unknown;

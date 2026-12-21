@@ -14,6 +14,8 @@ import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationService
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImporterService
 import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
@@ -50,6 +52,8 @@ internal class ImportRuntime(
     val tracearrImportJobManager: TracearrImportJobManager,
     val serverHistoryImporterService: MediaServerHistoryImporterService? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    val duplicateReconciliationService: DuplicateReconciliationService? = null,
+    val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
 ) : RuntimeBundle {
     override val name: String = "import"
 
@@ -59,6 +63,7 @@ internal class ImportRuntime(
             tautulliImportJobManager = tautulliImportJobManager,
             tracearrImportJobManager = tracearrImportJobManager,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
+            duplicateReconciliationJobManager = duplicateReconciliationJobManager,
         )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
@@ -103,7 +108,7 @@ internal fun createImportRuntime(
         activeSessionRepository = persistenceRuntime.activeSessionRepository,
     )
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "LongMethod")
 internal fun createImportRuntime(
     appConfig: AppConfig,
     databaseHandle: DatabaseHandle,
@@ -211,6 +216,24 @@ internal fun createImportRuntime(
                 importCoordinator = importOperationCoordinator,
             )
         }
+    val duplicateReconciliationService =
+        historyReadRepository?.let { readRepo ->
+            DuplicateReconciliationService(
+                historyReadRepository = readRepo,
+                playbackWriteRepository = playbackHistoryRepository,
+                mediaServerRepository = mediaServerRepository,
+                userRepository = userRepository,
+                authAccountRepository = authAccountRepository,
+                onHistoryReconciled = onHistoryImported,
+            )
+        }
+    val duplicateReconciliationJobManager =
+        duplicateReconciliationService?.let { service ->
+            DuplicateReconciliationJobManager(
+                service = service,
+                importCoordinator = importOperationCoordinator,
+            )
+        }
     return ImportRuntime(
         importPort = importPort,
         importOperationCoordinator = importOperationCoordinator,
@@ -220,9 +243,12 @@ internal fun createImportRuntime(
         tracearrImportJobManager = tracearrImportJobManager,
         serverHistoryImporterService = serverHistoryImporterService,
         serverHistoryImportJobManager = serverHistoryImportJobManager,
+        duplicateReconciliationService = duplicateReconciliationService,
+        duplicateReconciliationJobManager = duplicateReconciliationJobManager,
     )
 }
 
+@Suppress("LongParameterList")
 internal fun Application.resolveEffectiveImportRuntime(
     config: AppConfig,
     importRuntime: AdminImportRuntime?,
@@ -230,11 +256,14 @@ internal fun Application.resolveEffectiveImportRuntime(
     tautulliImportJobManager: TautulliImportJobManager?,
     tracearrImportJobManager: TracearrImportJobManager?,
     serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
 ): AdminImportRuntime {
     val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
     val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
     val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
     val resolvedServerHistoryJobManager = importRuntime?.serverHistoryImportJobManager ?: serverHistoryImportJobManager
+    val resolvedReconcileJobManager =
+        importRuntime?.duplicateReconciliationJobManager ?: duplicateReconciliationJobManager
     val effectiveTautulliJobManager =
         providedTautulliJobManager
             ?: resolvedTautulliImporterService?.let { service ->
@@ -257,5 +286,6 @@ internal fun Application.resolveEffectiveImportRuntime(
         tautulliImportJobManager = effectiveTautulliJobManager,
         tracearrImportJobManager = resolvedTracearrJobManager,
         serverHistoryImportJobManager = resolvedServerHistoryJobManager,
+        duplicateReconciliationJobManager = resolvedReconcileJobManager,
     )
 }

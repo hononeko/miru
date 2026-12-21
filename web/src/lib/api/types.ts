@@ -178,6 +178,7 @@ export type CreateTautulliUploadResponse = Schemas['CreateTautulliUploadResponse
 export type TautulliUploadChunkResponse = Schemas['TautulliUploadChunkResponse'];
 export type FinalizeTautulliUploadResponse = Schemas['FinalizeTautulliUploadResponse'];
 export type RunTautulliImportRequest = Schemas['RunTautulliImportRequest'];
+export type StartTautulliApiImportRequest = Schemas['StartTautulliApiImportRequest'];
 export type TautulliImportPhase = Schemas['TautulliImportPhase'];
 export type TautulliImportProgress = Schemas['TautulliImportProgress'];
 export type TautulliImportJobStatus = Schemas['TautulliImportJobStatus'];

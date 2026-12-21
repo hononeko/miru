@@ -8,6 +8,7 @@ import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotReposit
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.resolveTautulliImportStagingDir
+import app.hononeko.miru.importer.TautulliApiClient
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
@@ -158,6 +159,7 @@ internal fun createImportRuntime(
         TautulliImporterService(
             importPort = importPort,
             defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            apiDataSourceFactory = TautulliApiClient.factory(engine = mediaServerHttpEngine.engine),
         )
     val tautulliImportJobManager =
         TautulliImportJobManager(

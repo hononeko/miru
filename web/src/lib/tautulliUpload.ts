@@ -6,6 +6,7 @@ import type {
 	ProblemDetails,
 	RunTautulliImportRequest,
 	SparseNativePlayCountResponse,
+	StartTautulliApiImportRequest,
 	TautulliImportJobResponse,
 	TautulliUploadChunkResponse,
 	TautulliUploadEncoding
@@ -377,6 +378,30 @@ export async function startTautulliImportJob(options: {
 		}
 	);
 	return parseJsonOrThrow<TautulliImportJobResponse>(res);
+}
+
+/** Starts an async import job directly against a live Tautulli HTTP API v2 instance. */
+export async function startTautulliApiImportJob(
+	body: StartTautulliApiImportRequest,
+	signal?: AbortSignal
+): Promise<TautulliImportJobResponse> {
+	return unwrap(
+		await api.POST('/api/v1/admin/imports/tautulli/api/jobs', {
+			body,
+			signal
+		})
+	);
+}
+
+/** Best-effort cancels a running Tautulli import job or removes its snapshot on the server. */
+export async function cancelTautulliImportJob(jobId: string): Promise<void> {
+	try {
+		await api.DELETE('/api/v1/admin/imports/tautulli/jobs/{jobId}', {
+			params: { path: { jobId } }
+		});
+	} catch {
+		// Best-effort cleanup
+	}
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

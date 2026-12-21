@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.RunTautulliImportRequest
+import app.hononeko.miru.importer.StartTautulliApiImportRequest
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
@@ -190,10 +191,10 @@ fun Route.adminImportRoutes(
             if (tautulliImportJobManager != null) {
                 leaderOnly(
                     leadershipState = leadershipState,
-                    detail = "Staged Tautulli imports are temporarily unavailable while this instance is standing by " +
+                    detail = "Tautulli import jobs are temporarily unavailable while this instance is standing by " +
                         "during a rolling update; please retry shortly.",
                 ) {
-                    tautulliChunkedImportRoutes(tautulliImportJobManager)
+                    tautulliChunkedImportRoutes(tautulliImportJobManager, probeRateLimiter)
                 }
             }
 
@@ -515,8 +516,22 @@ private fun Route.tracearrImportRoutes(
     }
 }
 
-private fun Route.tautulliChunkedImportRoutes(jobManager: TautulliImportJobPort) {
+private fun Route.tautulliChunkedImportRoutes(
+    jobManager: TautulliImportJobPort,
+    probeRateLimiter: AdminProbeRateLimiter,
+) {
     route("/tautulli") {
+        post("/api/jobs") {
+            val request = call.receive<StartTautulliApiImportRequest>()
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    probeRateLimiter.checkAndRecord("tautulli-api-job", principal.accountId).bind()
+                    jobManager.startApiJob(request).bind()
+                }
+            call.respondEither(result, HttpStatusCode.Accepted)
+        }
+
         post("/uploads") {
             val request = call.receive<CreateTautulliUploadRequest>()
             val result =
@@ -610,6 +625,20 @@ private fun Route.tautulliChunkedImportRoutes(jobManager: TautulliImportJobPort)
                 return@get
             }
             call.respondEither(jobManager.getJob(jobId))
+        }
+
+        delete("/jobs/{jobId}") {
+            val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (jobId == null) {
+                call.respondError(
+                    MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                )
+                return@delete
+            }
+            jobManager.cancelOrDeleteJob(jobId).fold(
+                ifLeft = { call.respondError(it) },
+                ifRight = { call.respond(HttpStatusCode.NoContent) },
+            )
         }
     }
 }

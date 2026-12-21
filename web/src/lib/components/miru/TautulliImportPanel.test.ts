@@ -255,4 +255,132 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 
 		expect(screen.queryByText('Dry-run preview')).toBeNull();
 	});
+
+	it('supports live Tautulli HTTP API import with trade-off notice, determinate progress, and final report', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				jobId: 'job-api-99',
+				dryRun: false,
+				status: 'RUNNING',
+				progress: {
+					phase: 'IMPORTING_HISTORY',
+					rowsRead: 500,
+					totalRows: 1000,
+					historyImported: 480,
+					historySkippedDuplicate: 20,
+					malformedRows: 0
+				},
+				startedAtMs: 1_000
+			},
+			response: new Response(null, { status: 202 })
+		} as never);
+
+		let pollCalls = 0;
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes('/jobs/job-api-99')) {
+				pollCalls += 1;
+				if (pollCalls === 1) {
+					return new Response(
+						JSON.stringify({
+							jobId: 'job-api-99',
+							dryRun: false,
+							status: 'RUNNING',
+							progress: {
+								phase: 'IMPORTING_HISTORY',
+								rowsRead: 500,
+								totalRows: 1000,
+								historyImported: 480,
+								historySkippedDuplicate: 20,
+								malformedRows: 0
+							},
+							startedAtMs: 1_000
+						}),
+						{ status: 200 }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-api-99',
+						dryRun: false,
+						status: 'COMPLETED',
+						progress: {
+							phase: 'DONE',
+							rowsRead: 1000,
+							totalRows: 1000,
+							historyImported: 980,
+							historySkippedDuplicate: 20,
+							malformedRows: 0
+						},
+						report: {
+							dryRun: false,
+							serverId: 'srv-plex-1',
+							usersDiscovered: 4,
+							usersUpserted: 4,
+							historyRowsRead: 1000,
+							historyImported: 980,
+							historySkippedDuplicate: 20,
+							malformedRows: 0,
+							warnings: []
+						},
+						startedAtMs: 1_000,
+						finishedAtMs: 2_500
+					}),
+					{ status: 200 }
+				);
+			}
+			throw new Error(`Unexpected fetch ${url}`);
+		}) as never);
+
+		const onImportCompleted = vi.fn();
+		render(TautulliImportPanel, {
+			props: { servers: [makePlexServer()], onImportCompleted }
+		});
+
+		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
+
+		// Explicit trade-off notice is visible in Live API mode
+		expect(screen.getByText(/omits detailed codec, resolution, subtitle, and hardware-transcode metadata/i)).toBeTruthy();
+
+		const urlInput = screen.getByLabelText('Tautulli Base URL') as HTMLInputElement;
+		const keyInput = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
+		expect(keyInput.type).toBe('password');
+
+		await fireEvent.input(urlInput, { target: { value: 'http://tautulli.lan:8181' } });
+		await fireEvent.input(keyInput, { target: { value: 'tautulli-secret-key' } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Run Import' }));
+
+		await waitFor(() => {
+			expect(screen.getByText('50%')).toBeTruthy();
+			expect(screen.getByText(/500 \/ 1,000 rows read/)).toBeTruthy();
+		});
+
+		await waitFor(
+			() => {
+				expect(screen.getByText('Import complete')).toBeTruthy();
+			},
+			{ timeout: 3000 }
+		);
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/imports/tautulli/api/jobs',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					baseUrl: 'http://tautulli.lan:8181',
+					apiKey: 'tautulli-secret-key',
+					dryRun: false,
+					upgradeSparsePlays: true,
+					deduplicateExistingPlays: true
+				})
+			})
+		);
+		expect(screen.getByText('980')).toBeTruthy();
+		expect(onImportCompleted).toHaveBeenCalledTimes(1);
+	});
 });

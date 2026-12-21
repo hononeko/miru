@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
@@ -26,6 +27,8 @@ private const val SECONDS_TIMESTAMP_THRESHOLD = 10_000_000_000L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val DEFAULT_IMPORT_SERVER_MACHINE_ID = "tautulli-import"
 private const val DRY_RUN_SERVER_ID = "dry-run-server"
+private const val MAX_TAUTULLI_API_HISTORY_PAGES = 10_000
+private const val MAX_PERCENT = 100.0
 internal const val MAX_TAUTULLI_GROUP_SIZE = 1_000
 
 /**
@@ -49,6 +52,7 @@ class TautulliImporterService(
     private val defaultWatchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     private val clock: () -> Long = System::currentTimeMillis,
     private val dataSource: TautulliDataSource = TautulliSqliteReader,
+    private val apiDataSourceFactory: TautulliApiDataSourceFactory = TautulliApiClient.factory(),
 ) : TautulliDirectImporter {
     private val logger = LoggerFactory.getLogger(TautulliImporterService::class.java)
 
@@ -243,6 +247,235 @@ class TautulliImporterService(
                     TautulliImportProgress(
                         phase = TautulliImportPhase.DONE,
                         rowsRead = report.historyRowsRead,
+                        historyImported = report.historyImported,
+                        historyUpgraded = report.historyUpgraded,
+                        historySkippedDuplicate = report.historySkippedDuplicate,
+                        historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
+                        malformedRows = report.malformedRows,
+                    ),
+                )
+                report
+            }
+        }
+
+    /**
+     * Imports users and playback history directly from a reachable Tautulli HTTP API v2 instance
+     * (`get_users` + paginated `get_history`). Transient credentials are never persisted or logged.
+     */
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
+    suspend fun importFromApi(
+        baseUrl: String,
+        apiKey: String,
+        options: TautulliImportOptions = TautulliImportOptions(watchedThresholdPercent = defaultWatchedThresholdPercent),
+        pageSize: Int = DEFAULT_TAUTULLI_API_PAGE_SIZE,
+        onProgress: (TautulliImportProgress) -> Unit = {},
+    ): Either<MiruError, TautulliImportReport> =
+        either {
+            currentCoroutineContext().ensureActive()
+            onProgress(TautulliImportProgress(phase = TautulliImportPhase.CONNECTING))
+
+            apiDataSourceFactory.create(baseUrl, apiKey).bind().use { api ->
+                val warnings = mutableListOf<String>()
+                val nowMs = clock()
+                val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
+                val batchSize = options.batchSize.coerceAtLeast(1)
+                val boundedPageSize = pageSize.coerceIn(1, DEFAULT_TAUTULLI_API_PAGE_SIZE)
+
+                currentCoroutineContext().ensureActive()
+                onProgress(TautulliImportProgress(phase = TautulliImportPhase.READING_USERS))
+
+                val rawUsers = api.fetchUsers().bind()
+                val usersByExternalId = indexApiUsers(rawUsers, warnings).bind()
+                val serverId = resolveServerId(options).bind()
+
+                var rowsReadSoFar = 0
+                var totalRowsEstimate: Int? = null
+                var importedSoFar = 0
+                var upgradedSoFar = 0
+                var skippedDuplicateSoFar = 0
+                var skippedSemanticDuplicateSoFar = 0
+                var malformedRows = 0
+                val emittedUserIds = linkedSetOf<String>()
+
+                fun emitImportingProgress() {
+                    onProgress(
+                        TautulliImportProgress(
+                            phase = TautulliImportPhase.IMPORTING_HISTORY,
+                            rowsRead = rowsReadSoFar,
+                            totalRows = totalRowsEstimate,
+                            historyImported = importedSoFar,
+                            historyUpgraded = upgradedSoFar,
+                            historySkippedDuplicate = skippedDuplicateSoFar,
+                            historySkippedSemanticDuplicate = skippedSemanticDuplicateSoFar,
+                            malformedRows = malformedRows,
+                        ),
+                    )
+                }
+
+                emitImportingProgress()
+
+                val manifest =
+                    CanonicalImportRecord.Manifest(
+                        source = TAUTULLI_SOURCE_NAME,
+                        exportedAtMs = nowMs,
+                        sourceServerType = "plex",
+                    )
+
+                val portResult =
+                    importPort
+                        .importStream(
+                            manifest = manifest,
+                            options =
+                                CanonicalImportOptions(
+                                    serverId = serverId,
+                                    dryRun = options.dryRun,
+                                    watchedThresholdPercent = thresholdPercent,
+                                    batchSize = batchSize,
+                                    legacyKeyResolver = TAUTULLI_LEGACY_KEY_RESOLVER,
+                                    upgradeSparsePlays = options.upgradeSparsePlays,
+                                    deduplicateCrossServer = options.deduplicateExistingPlays,
+                                    deduplicateWithinImport = false,
+                                    invalidateAfterImport = true,
+                                    onBatchFlushed = { delta ->
+                                        importedSoFar += delta.imported
+                                        upgradedSoFar += delta.upgraded
+                                        skippedDuplicateSoFar += delta.skippedDuplicate
+                                        skippedSemanticDuplicateSoFar += delta.skippedSemanticDuplicate
+                                        if (!options.dryRun) {
+                                            logger.info(
+                                                "Imported Tautulli API history batch {} " +
+                                                    "(batchSize={}, inserted={}, upgraded={}, skipped={})",
+                                                delta.batchIndex,
+                                                delta.batchSize,
+                                                delta.imported,
+                                                delta.upgraded,
+                                                delta.skippedDuplicate,
+                                            )
+                                        }
+                                        emitImportingProgress()
+                                    },
+                                ),
+                        ) { writer ->
+                            either {
+                                var start = 0
+                                var pages = 0
+                                var previousPageFingerprint: List<String>? = null
+
+                                while (pages < MAX_TAUTULLI_API_HISTORY_PAGES) {
+                                    currentCoroutineContext().ensureActive()
+                                    pages++
+                                    val page = api.fetchHistoryPage(start = start, length = boundedPageSize).bind()
+                                    val reportedTotal =
+                                        page.recordsFiltered?.takeIf { it > 0 }
+                                            ?: page.recordsTotal?.takeIf { it > 0 }
+                                    if (reportedTotal != null) {
+                                        totalRowsEstimate = reportedTotal
+                                    }
+
+                                    if (page.rows.isEmpty()) break
+
+                                    val pageFingerprint = buildApiPageFingerprint(page.rows)
+                                    ensure(pageFingerprint != previousPageFingerprint) {
+                                        MiruError.UpstreamUnavailable(
+                                            provider = TAUTULLI_SOURCE_NAME,
+                                            message =
+                                                "Tautulli get_history pagination repeated the same page at start=$start; " +
+                                                    "aborting to avoid an infinite loop",
+                                        )
+                                    }
+                                    previousPageFingerprint = pageFingerprint
+
+                                    for (row in page.rows) {
+                                        currentCoroutineContext().ensureActive()
+                                        if (!row.state.isNullOrBlank()) continue
+                                        rowsReadSoFar++
+                                        val play = mapApiHistoryRowToCanonicalPlay(row, warnings)
+                                        if (play == null) {
+                                            malformedRows++
+                                            continue
+                                        }
+                                        if (emittedUserIds.add(play.userExternalId)) {
+                                            ensure(emittedUserIds.size <= MAX_TAUTULLI_USERS) {
+                                                MiruError.ValidationError(
+                                                    message =
+                                                        "Tautulli history exceeds maximum supported user count ($MAX_TAUTULLI_USERS)",
+                                                )
+                                            }
+                                            val canonicalUser =
+                                                buildApiCanonicalUser(
+                                                    externalUserId = play.userExternalId,
+                                                    row = row,
+                                                    usersByExternalId = usersByExternalId,
+                                                    lastSeenAtMs = play.stoppedAtMs,
+                                                )
+                                            writer.emitUser(canonicalUser).bind()
+                                        }
+                                        writer.emitPlay(play).bind()
+                                    }
+
+                                    start += page.rows.size
+                                    emitImportingProgress()
+
+                                    val reachedTotal = totalRowsEstimate != null && start >= totalRowsEstimate
+                                    val shortFinalPage = totalRowsEstimate == null && page.rows.size < boundedPageSize
+                                    if (reachedTotal || shortFinalPage) break
+                                    ensure(pages < MAX_TAUTULLI_API_HISTORY_PAGES) {
+                                        MiruError.UpstreamUnavailable(
+                                            provider = TAUTULLI_SOURCE_NAME,
+                                            message =
+                                                "Tautulli get_history pagination exceeded maximum page limit " +
+                                                    "($MAX_TAUTULLI_API_HISTORY_PAGES)",
+                                        )
+                                    }
+                                }
+                            }
+                        }.bind()
+
+                val skippedWithoutHistory = usersByExternalId.keys.count { it !in emittedUserIds }
+                if (skippedWithoutHistory > 0) {
+                    warnings.addBoundedWarning(
+                        "Skipped $skippedWithoutHistory Tautulli user(s) with no playback history; " +
+                            "the media server's user sync adds the ones who still have access",
+                    )
+                }
+                for (portWarning in portResult.warnings) {
+                    warnings.addBoundedWarning(portWarning)
+                }
+                val totalMalformed = malformedRows + portResult.malformedPlays
+
+                logger.info(
+                    "Tautulli API import completed (dryRun={}, serverId={}, users={}, rowsRead={}, imported={}, " +
+                        "upgraded={}, skipped={}, skippedSemantic={}, malformed={})",
+                    options.dryRun,
+                    serverId,
+                    emittedUserIds.size,
+                    rowsReadSoFar,
+                    portResult.playsImported,
+                    portResult.playsUpgraded,
+                    portResult.playsSkippedDuplicate,
+                    portResult.playsSkippedSemanticDuplicate,
+                    totalMalformed,
+                )
+
+                val report =
+                    TautulliImportReport(
+                        dryRun = options.dryRun,
+                        serverId = serverId,
+                        usersDiscovered = emittedUserIds.size,
+                        usersUpserted = portResult.usersUpserted,
+                        historyRowsRead = rowsReadSoFar,
+                        historyImported = portResult.playsImported,
+                        historySkippedDuplicate = portResult.playsSkippedDuplicate,
+                        malformedRows = totalMalformed,
+                        warnings = warnings.take(MAX_TAUTULLI_IMPORT_WARNINGS),
+                        historyUpgraded = portResult.playsUpgraded,
+                        historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
+                    )
+                onProgress(
+                    TautulliImportProgress(
+                        phase = TautulliImportPhase.DONE,
+                        rowsRead = report.historyRowsRead,
+                        totalRows = report.historyRowsRead,
                         historyImported = report.historyImported,
                         historyUpgraded = report.historyUpgraded,
                         historySkippedDuplicate = report.historySkippedDuplicate,
@@ -678,4 +911,168 @@ private fun mapTautulliStreamTech(raw: TautulliHistoryRow): CanonicalImportStrea
 private fun normalizeTautulliEpochMs(raw: Long?): Long {
     if (raw == null || raw <= 0L) return 0L
     return if (raw < SECONDS_TIMESTAMP_THRESHOLD) raw * MILLIS_PER_SECOND else raw
+}
+
+private fun indexApiUsers(
+    rawUsers: List<TautulliUserRow>,
+    warnings: MutableList<String>,
+): Either<MiruError.ValidationError, Map<String, TautulliUserRow>> =
+    either {
+        ensure(rawUsers.size <= MAX_TAUTULLI_USERS) {
+            MiruError.ValidationError(
+                message = "Tautulli returned more than the maximum supported user count ($MAX_TAUTULLI_USERS)",
+            )
+        }
+        val indexed = linkedMapOf<String, TautulliUserRow>()
+        for (user in rawUsers) {
+            val externalId = boundField(user.userId) ?: boundField(user.username)
+            if (externalId == null) {
+                warnings.addBoundedWarning("Skipped Tautulli user without user_id or username")
+                continue
+            }
+            indexed[externalId] = user
+        }
+        indexed
+    }
+
+private fun buildApiCanonicalUser(
+    externalUserId: String,
+    row: TautulliApiHistoryRow,
+    usersByExternalId: Map<String, TautulliUserRow>,
+    lastSeenAtMs: Long,
+): CanonicalImportRecord.User {
+    val profile = usersByExternalId[externalUserId]
+    if (profile != null) {
+        val username =
+            boundField(profile.username)
+                ?: boundField(profile.friendlyName)
+                ?: boundField(row.user)
+                ?: "user-$externalUserId"
+        return CanonicalImportRecord.User(
+            externalUserId = externalUserId,
+            username = username,
+            friendlyName = boundField(profile.friendlyName),
+            email = boundField(profile.email),
+            thumbUrl = boundField(profile.thumb),
+            isAdmin = profile.isAdmin,
+            lastSeenAtMs = lastSeenAtMs,
+        )
+    }
+    val fallbackName = boundField(row.user) ?: boundField(row.friendlyName) ?: "user-$externalUserId"
+    return CanonicalImportRecord.User(
+        externalUserId = externalUserId,
+        username = fallbackName,
+        friendlyName = boundField(row.friendlyName),
+        email = null,
+        thumbUrl = null,
+        isAdmin = false,
+        lastSeenAtMs = lastSeenAtMs,
+    )
+}
+
+private fun buildApiPageFingerprint(rows: List<TautulliApiHistoryRow>): List<String> =
+    rows.map { row ->
+        val id = row.referenceId ?: row.rowId ?: row.id ?: 0L
+        val started = row.started ?: row.date ?: 0L
+        "$id:$started:${row.ratingKey.orEmpty()}"
+    }
+
+private fun mapApiHistoryRowToCanonicalPlay(
+    row: TautulliApiHistoryRow,
+    warnings: MutableList<String>,
+): CanonicalImportRecord.Play? {
+    val refId =
+        row.referenceId?.takeIf { it > 0L }
+            ?: row.rowId?.takeIf { it > 0L }
+            ?: row.id?.takeIf { it > 0L }
+    if (refId == null) {
+        warnings.addBoundedWarning("Skipped Tautulli API history row: missing positive reference_id/row_id/id")
+        return null
+    }
+    val ratingKey = boundField(row.ratingKey)
+    val title = boundField(row.title) ?: boundField(row.fullTitle)
+    if (ratingKey == null || title == null) {
+        warnings.addBoundedWarning("Skipped Tautulli API row id=$refId: missing rating_key or title")
+        return null
+    }
+    val startedAtMs = normalizeTautulliEpochMs(row.started ?: row.date)
+    if (startedAtMs <= 0L) {
+        warnings.addBoundedWarning("Skipped Tautulli API row id=$refId: invalid or missing started timestamp")
+        return null
+    }
+    val rawStopped = row.stopped
+    val stoppedAtMs =
+        if (rawStopped == null || rawStopped <= 0L) {
+            startedAtMs
+        } else {
+            normalizeTautulliEpochMs(rawStopped)
+        }
+    if (stoppedAtMs < startedAtMs) {
+        warnings.addBoundedWarning("Skipped Tautulli API row id=$refId: stopped timestamp precedes started timestamp")
+        return null
+    }
+
+    val externalUserId =
+        boundField(row.userId)
+            ?: boundField(row.user)
+            ?: "unknown"
+    val pausedSec = (row.pausedCounterSec ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val rawPlaySec =
+        row.playDurationSec?.takeIf { it >= 0L }
+            ?: row.durationSec?.takeIf { it >= 0L }
+            ?: (((stoppedAtMs - startedAtMs) / MILLIS_PER_SECOND) - pausedSec.toLong()).coerceAtLeast(0L)
+    val watchedDurationSec = rawPlaySec.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val mediaType =
+        row.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: if (row.live) "live_tv" else "unknown"
+    val externalGuids = MediaProviderGuid.normalizeAll(listOfNotNull(boundField(row.guid)))
+    val streamDecision = ImportPlayNormalizer.resolveStreamDecision(primaryDecision = row.transcodeDecision)
+    val reportedPercent = row.percentComplete?.coerceIn(0.0, MAX_PERCENT)
+    val watchedHint = (row.watchedStatus ?: 0.0) >= 1.0
+    val reportedWatched = if (reportedPercent == null && row.watchedStatus != null) watchedHint else null
+
+    return CanonicalImportRecord.Play(
+        sourcePlayId = refId.toString(),
+        userExternalId = externalUserId,
+        userName = boundField(row.user),
+        media =
+            CanonicalImportMedia(
+                ratingKey = ratingKey,
+                mediaType = mediaType,
+                title = title,
+                parentTitle = boundField(row.parentTitle),
+                grandparentTitle = boundField(row.grandparentTitle),
+                parentIndex = row.parentMediaIndex,
+                mediaIndex = row.mediaIndex,
+                year = row.year,
+                thumbPath = boundField(row.thumb),
+                librarySectionKey = boundField(row.sectionId),
+                durationMs = 0L,
+                externalGuids = externalGuids,
+            ),
+        player =
+            CanonicalImportPlayer(
+                playerName = boundField(row.player),
+                playerPlatform =
+                    PlayerPlatformNormalizer.resolvePlatform(
+                        platform = boundField(row.platform),
+                        platformVersion = null,
+                        product = boundField(row.product),
+                        title = boundField(row.player),
+                    ),
+                playerProduct = boundField(row.product),
+                playerMachineId = boundField(row.machineId),
+                ipAddress = boundField(row.ipAddress),
+                location = boundField(row.location)?.lowercase(),
+            ),
+        streamTech = CanonicalImportStreamTech(streamDecision = streamDecision),
+        viewOffsetMs = 0L,
+        watchedDurationSec = watchedDurationSec,
+        pausedDurationSec = pausedSec,
+        reportedCompletionPercent = reportedPercent,
+        reportedWatched = reportedWatched,
+        trackWatchedHint = watchedHint,
+        startedAtMs = startedAtMs,
+        stoppedAtMs = stoppedAtMs,
+    )
 }

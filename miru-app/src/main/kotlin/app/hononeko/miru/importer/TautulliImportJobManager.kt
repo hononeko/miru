@@ -136,17 +136,18 @@ class TautulliImportJobManager(
 
     private class ImportJobEntry(
         val jobId: String,
-        val uploadId: String,
+        val uploadId: String?,
         val dryRun: Boolean,
         val requestedServerId: String?,
         val startedAtMs: Long,
         val lease: ImportOperationCoordinator.Lease? = null,
+        initialPhase: TautulliImportPhase = TautulliImportPhase.OPENING,
     ) {
         @Volatile
         var status: TautulliImportJobStatus = TautulliImportJobStatus.RUNNING
 
         @Volatile
-        var progress: TautulliImportProgress = TautulliImportProgress(phase = TautulliImportPhase.OPENING)
+        var progress: TautulliImportProgress = TautulliImportProgress(phase = initialPhase)
 
         @Volatile
         var report: TautulliImportReport? = null
@@ -538,12 +539,110 @@ class TautulliImportJobManager(
             }
         }
 
+    /** Starts an asynchronous background import job directly against a live Tautulli HTTP API v2 instance. */
+    override suspend fun startApiJob(request: StartTautulliApiImportRequest): Either<MiruError, TautulliImportJobResponse> =
+        either {
+            ensure(!stopped) {
+                MiruError.Conflict("Tautulli import manager is shutting down")
+            }
+            val normalizedBaseUrl = TautulliApiClient.validateBaseUrlSyntax(request.baseUrl).bind()
+            val validatedApiKey = TautulliApiClient.validateApiKey(request.apiKey).bind()
+            purgeExpiredEntries()
+
+            val nowMs = clock()
+            val jobId = idGenerator()
+            val requestedServerId = request.serverId?.trim()?.takeIf { it.isNotEmpty() }
+
+            val (jobEntry, lazyJob) =
+                synchronized(stateLock) {
+                    if (stopped || !activeScope.isActive) {
+                        raise(MiruError.Conflict("Tautulli import manager is shutting down"))
+                    }
+                    val activeApiJob = jobs.values.any { it.uploadId == null && it.status == TautulliImportJobStatus.RUNNING }
+                    if (activeApiJob) {
+                        raise(
+                            MiruError.Conflict(
+                                "A live Tautulli API import job is already running; wait for it to finish or cancel it first.",
+                            ),
+                        )
+                    }
+                    val lease =
+                        if (!request.dryRun) {
+                            importCoordinator.tryAcquire("Tautulli API import", "tautulli-api:$jobId").bind()
+                        } else {
+                            null
+                        }
+                    val entry =
+                        ImportJobEntry(
+                            jobId = jobId,
+                            uploadId = null,
+                            dryRun = request.dryRun,
+                            requestedServerId = requestedServerId,
+                            startedAtMs = nowMs,
+                            lease = lease,
+                            initialPhase = TautulliImportPhase.CONNECTING,
+                        )
+                    val created =
+                        activeScope.launch(start = CoroutineStart.LAZY) {
+                            try {
+                                executeApiImportJob(
+                                    jobEntry = entry,
+                                    baseUrl = normalizedBaseUrl,
+                                    apiKey = validatedApiKey,
+                                    request = request,
+                                )
+                            } finally {
+                                lease?.release()
+                            }
+                        }
+                    created.invokeOnCompletion { lease?.release() }
+                    jobs[jobId] = entry
+                    entry.coroutineJob = created
+                    entry to created
+                }
+
+            val initialSnapshot = jobEntry.snapshot()
+            lazyJob.start()
+            initialSnapshot
+        }
+
     /** Returns the current status snapshot for [jobId]. */
     override fun getJob(jobId: String): Either<MiruError, TautulliImportJobResponse> {
         purgeExpiredEntries()
         val entry = jobs[jobId] ?: return Either.Left(MiruError.NotFound("TautulliImportJob", jobId))
         return Either.Right(entry.snapshot())
     }
+
+    /** Cancels a running Tautulli import job (upload or live API) and removes its snapshot. */
+    override suspend fun cancelOrDeleteJob(jobId: String): Either<MiruError, Unit> =
+        either {
+            val entry =
+                jobs[jobId]
+                    ?: raise(MiruError.NotFound("TautulliImportJob", jobId))
+
+            val coroutineJob = entry.coroutineJob
+            if (coroutineJob != null && coroutineJob.isActive) {
+                coroutineJob.cancel()
+                withTimeoutOrNull(DELETE_JOIN_TIMEOUT) {
+                    coroutineJob.join()
+                }
+            }
+            if (coroutineJob == null || coroutineJob.isCompleted) {
+                entry.lease?.release()
+            }
+            synchronized(stateLock) {
+                entry.uploadId?.let { stagedId ->
+                    val upload = uploads[stagedId]
+                    if (upload != null && upload.activeJobId == jobId) {
+                        upload.activeJobId = null
+                        if (!upload.deleted) {
+                            upload.expiresAtMs = clock() + uploadIdleTtlMs
+                        }
+                    }
+                }
+                jobs.remove(jobId, entry)
+            }
+        }
 
     /** Re-enables staged uploads, sweeps crash-orphaned staging files, and ensures an active scope. */
     override fun start() {
@@ -729,9 +828,106 @@ class TautulliImportJobManager(
         )
     }
 
+    private suspend fun executeApiImportJob(
+        jobEntry: ImportJobEntry,
+        baseUrl: String,
+        apiKey: String,
+        request: StartTautulliApiImportRequest,
+    ) {
+        val result: Either<MiruError, TautulliImportReport> =
+            try {
+                tautulliImporterService.importFromApi(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    options =
+                        TautulliImportOptions(
+                            dryRun = request.dryRun,
+                            serverId = request.serverId?.trim()?.takeIf { it.isNotEmpty() },
+                            watchedThresholdPercent = watchedThresholdPercent,
+                            upgradeSparsePlays = request.upgradeSparsePlays,
+                            deduplicateExistingPlays = request.deduplicateExistingPlays,
+                        ),
+                    onProgress = { progress ->
+                        jobEntry.progress = progress
+                    },
+                )
+            } catch (ex: CancellationException) {
+                withContext(NonCancellable) {
+                    markJobFailed(
+                        jobEntry = jobEntry,
+                        upload = null,
+                        problem = MiruError.Conflict("Tautulli import job was cancelled").toProblemDetails(),
+                        emitWebhook = false,
+                    )
+                }
+                throw ex
+            } catch (ex: Throwable) {
+                logger.error("Unexpected failure during async Tautulli API import job '{}'", jobEntry.jobId, ex)
+                markJobFailed(
+                    jobEntry = jobEntry,
+                    upload = null,
+                    problem =
+                        MiruError
+                            .InternalError(
+                                message = ex.message ?: "Unexpected Tautulli API import failure",
+                                cause = ex,
+                            ).toProblemDetails(),
+                )
+                return
+            }
+
+        result.fold(
+            ifLeft = { error ->
+                if (error is MiruError.PersistenceError || error is MiruError.InternalError) {
+                    val cause = (error as? MiruError.InternalError)?.cause ?: (error as? MiruError.PersistenceError)?.cause
+                    logger.error("Tautulli API import job '{}' failed: {}", jobEntry.jobId, error.message, cause)
+                }
+                markJobFailed(
+                    jobEntry = jobEntry,
+                    upload = null,
+                    problem = error.toProblemDetails(),
+                )
+            },
+            ifRight = { report ->
+                withContext(NonCancellable) {
+                    val finishedAtMs = clock()
+                    webhookEmitter.emit(
+                        WebhookEvent.ImportCompleted(
+                            serverId = report.serverId.takeIf { it.isNotBlank() },
+                            jobId = jobEntry.jobId,
+                            dryRun = report.dryRun,
+                            usersUpserted = report.usersUpserted,
+                            historyImported = report.historyImported,
+                            historySkippedDuplicate = report.historySkippedDuplicate,
+                            malformedRows = report.malformedRows,
+                            durationMs = (finishedAtMs - jobEntry.startedAtMs).coerceAtLeast(0L),
+                            timestampMs = finishedAtMs,
+                        ),
+                    )
+                    jobEntry.progress =
+                        TautulliImportProgress(
+                            phase = TautulliImportPhase.DONE,
+                            rowsRead = report.historyRowsRead,
+                            totalRows = report.historyRowsRead,
+                            historyImported = report.historyImported,
+                            historyUpgraded = report.historyUpgraded,
+                            historySkippedDuplicate = report.historySkippedDuplicate,
+                            historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
+                            malformedRows = report.malformedRows,
+                        )
+                    jobEntry.report = report
+                    jobEntry.finishedAtMs = finishedAtMs
+                    jobEntry.lease?.release()
+                    jobEntry.status = TautulliImportJobStatus.COMPLETED
+                    evictExcessFinishedJobs()
+                }
+            },
+        )
+    }
+
     private fun markJobFailed(
         jobEntry: ImportJobEntry,
-        upload: StagedUploadEntry,
+        upload: StagedUploadEntry?,
         problem: ProblemDetails,
         emitWebhook: Boolean = true,
     ) {
@@ -749,7 +945,7 @@ class TautulliImportJobManager(
             )
         }
         synchronized(stateLock) {
-            if (upload.activeJobId == jobEntry.jobId) {
+            if (upload != null && upload.activeJobId == jobEntry.jobId) {
                 upload.activeJobId = null
                 if (!upload.deleted) {
                     upload.expiresAtMs = finishedAtMs + uploadIdleTtlMs

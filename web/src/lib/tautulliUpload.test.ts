@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from './api/client';
 import {
+	cancelTautulliImportJob,
 	fetchServerSparseNativePlayCount,
 	isGzipFile,
 	pollTautulliImportJob,
+	startTautulliApiImportJob,
 	startTautulliImportJob,
 	uploadTautulliInChunks,
 	type TautulliUploadProgress
@@ -423,5 +425,52 @@ describe('startTautulliImportJob & fetchServerSparseNativePlayCount', () => {
 			expect.objectContaining({ params: { path: { serverRef: 'srv-plex-1' } } })
 		);
 		expect(res).toEqual({ serverId: 'srv-plex-1', sparseNativePlayCount: 42 });
+	});
+
+	it('starts and cancels a live Tautulli HTTP API import job', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				jobId: 'job-api-1',
+				dryRun: true,
+				status: 'RUNNING',
+				progress: {
+					phase: 'CONNECTING',
+					rowsRead: 0,
+					historyImported: 0,
+					historySkippedDuplicate: 0,
+					malformedRows: 0
+				},
+				startedAtMs: 1_000
+			},
+			response: new Response(null, { status: 202 })
+		} as never);
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
+			response: new Response(null, { status: 204 })
+		} as never);
+
+		const started = await startTautulliApiImportJob({
+			baseUrl: 'http://tautulli:8181',
+			apiKey: 'secret-key',
+			dryRun: true,
+			serverId: 'srv-plex-1'
+		});
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/imports/tautulli/api/jobs',
+			expect.objectContaining({
+				body: {
+					baseUrl: 'http://tautulli:8181',
+					apiKey: 'secret-key',
+					dryRun: true,
+					serverId: 'srv-plex-1'
+				}
+			})
+		);
+		expect(started.jobId).toBe('job-api-1');
+
+		await cancelTautulliImportJob('job-api-1');
+		expect(deleteSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/imports/tautulli/jobs/{jobId}',
+			expect.objectContaining({ params: { path: { jobId: 'job-api-1' } } })
+		);
 	});
 });

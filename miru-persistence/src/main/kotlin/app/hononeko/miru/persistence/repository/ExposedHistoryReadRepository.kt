@@ -27,7 +27,9 @@ import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.MediaUserWatchStatRecord
 import app.hononeko.miru.persistence.model.MediaWatchWindowStatRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.ReconcileCandidateRecord
 import app.hononeko.miru.persistence.model.SemanticDedupPlayRecord
+import app.hononeko.miru.persistence.model.SparseUpgradeCandidateRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.classify
@@ -86,9 +88,11 @@ import kotlin.math.roundToLong
 private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val QUERY_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
+private const val RECONCILE_STREAM_FETCH_SIZE = 5_000
 private const val MAX_DIM_IN_LIST_SIZE = 2_000
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private val DIRECT_STREAM_TRACK_FILTER_VALUES = listOf("direct_play", "directplay", "direct_stream", "directstream", "copy")
+private val DEFAULT_DIRECT_PLAY_VALUES = setOf("direct_play", "directplay")
 
 /**
  * Exposed implementation of [HistoryReadRepository] backed strictly by [readDatabase]
@@ -186,6 +190,230 @@ class ExposedHistoryReadRepository(
             val jdbc = connection.connection as Connection
             MediaGraphQueries.resolveExistingHistoryMediaEntityIds(jdbc, inputs)
         }
+    }
+
+    override suspend fun countSparseNativePlaysByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Long> {
+        val trimmedServerId = serverId.trim()
+        if (trimmedServerId.isEmpty()) return Either.Right(0L)
+        return readDatabase.exposedReadQuery("playback_history_count_sparse_native_plays") {
+            val jdbc = connection.connection as Connection
+            val predicate = sparseNativeKeySqlPredicate(readDatabase.dialect is SQLiteDialect)
+            val sql = "SELECT COUNT(*) FROM playback_history ph WHERE ph.server_id = ? AND ($predicate)"
+            jdbc.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, trimmedServerId)
+                stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+        }
+    }
+
+    override suspend fun listSparseNativeUpgradeCandidates(
+        serverId: String,
+        minStoppedAtMs: Long?,
+    ): Either<MiruError.PersistenceError, List<SparseUpgradeCandidateRecord>> {
+        val trimmedServerId = serverId.trim()
+        if (trimmedServerId.isEmpty()) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("playback_history_list_sparse_native_upgrade_candidates") {
+            val jdbc = connection.connection as Connection
+            val predicate = sparseNativeKeySqlPredicate(readDatabase.dialect is SQLiteDialect)
+            val minClause = if (minStoppedAtMs != null) " AND ph.stopped_at_ms >= ?" else ""
+            val sql =
+                """
+                SELECT ph.id,
+                       ph.server_id,
+                       ph.user_id,
+                       ph.external_import_key,
+                       m.media_entity_id,
+                       m.media_type,
+                       m.title,
+                       m.parent_index,
+                       m.media_index,
+                       ph.started_at_ms,
+                       ph.stopped_at_ms
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                WHERE ph.server_id = ?
+                  AND ($predicate)
+                  AND m.media_entity_id IS NOT NULL$minClause
+                ORDER BY ph.stopped_at_ms DESC, ph.id ASC
+                """.trimIndent()
+            val results = ArrayList<SparseUpgradeCandidateRecord>()
+            jdbc.prepareStatement(sql).use { stmt ->
+                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+                stmt.setString(1, trimmedServerId)
+                if (minStoppedAtMs != null) {
+                    stmt.setLong(2, minStoppedAtMs)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        results +=
+                            SparseUpgradeCandidateRecord(
+                                id = rs.getString(1),
+                                serverId = rs.getString(2),
+                                userId = rs.getString(3),
+                                externalImportKey = rs.getString(4),
+                                mediaEntityId = rs.getLong(5),
+                                mediaType = rs.getString(6),
+                                title = rs.getString(7),
+                                parentIndex = rs.getNullableInt(8),
+                                mediaIndex = rs.getNullableInt(9),
+                                startedAtMs = rs.getLong(10),
+                                stoppedAtMs = rs.getLong(11),
+                            )
+                    }
+                }
+            }
+            results
+        }
+    }
+
+    override suspend fun streamReconcileCandidates(
+        userIds: Set<String>,
+        serverIds: Set<String>?,
+        sinceMs: Long?,
+        untilMs: Long?,
+        onRow: (ReconcileCandidateRecord) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (userIds.isEmpty() || (serverIds != null && serverIds.isEmpty())) {
+            return Either.Right(Unit)
+        }
+        return readDatabase.exposedReadQuery("playback_history_stream_reconcile_candidates") {
+            val jdbc = connection.connection as Connection
+            val sortedUsers = userIds.sorted()
+            val sortedServers = serverIds?.sorted()
+            for (userChunk in sortedUsers.chunked(QUERY_KEY_CHUNK_SIZE)) {
+                val clauses = mutableListOf("m.media_entity_id IS NOT NULL")
+                val params = mutableListOf<Any>()
+                appendInClause(clauses, params, "ph.user_id", userChunk)
+                appendInClause(clauses, params, "ph.server_id", sortedServers)
+                if (sinceMs != null) {
+                    clauses += "ph.stopped_at_ms >= ?"
+                    params += sinceMs
+                }
+                if (untilMs != null) {
+                    clauses += "ph.stopped_at_ms <= ?"
+                    params += untilMs
+                }
+                val sql =
+                    """
+                    SELECT ph.id,
+                           ph.server_id,
+                           ph.user_id,
+                           ph.external_import_key,
+                           m.media_entity_id,
+                           m.media_type,
+                           m.title,
+                           m.parent_index,
+                           m.media_index,
+                           ph.started_at_ms,
+                           ph.stopped_at_ms,
+                           ph.watched_duration_sec,
+                           ph.bandwidth_kbps,
+                           ph.ip_address,
+                           ph.location,
+                           s.stream_decision,
+                           s.video_decision,
+                           s.audio_decision,
+                           s.video_codec,
+                           s.audio_codec,
+                           s.video_resolution,
+                           s.audio_channels,
+                           s.container,
+                           s.primary_transcode_cause,
+                           d.player_product,
+                           d.player_name,
+                           d.player_platform
+                    FROM playback_history ph
+                    JOIN history_media_dim m ON m.id = ph.media_dim_id
+                    JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+                    JOIN history_device_dim d ON d.id = ph.device_dim_id
+                    WHERE ${clauses.joinToString(" AND ")}
+                    """.trimIndent()
+                jdbc.prepareStatement(sql).use { stmt ->
+                    stmt.fetchSize = RECONCILE_STREAM_FETCH_SIZE
+                    bindParams(stmt, params, startIndex = 1)
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            onRow(rs.toReconcileCandidateRecord())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun findByIds(
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, PlaybackHistoryRecord>> {
+        val uniqueIds = ids.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.distinct()
+        if (uniqueIds.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("playback_history_find_by_ids") {
+            val result = LinkedHashMap<String, PlaybackHistoryRecord>(uniqueIds.size)
+            for (chunk in uniqueIds.chunked(QUERY_KEY_CHUNK_SIZE)) {
+                playbackHistoryWithDimensions()
+                    .selectAll()
+                    .where { PlaybackHistoryTable.id inList chunk }
+                    .forEach { row ->
+                        val record = row.toPlaybackHistoryRecord()
+                        result[record.id] = record
+                    }
+            }
+            result
+        }
+    }
+
+    private fun sparseNativeKeySqlPredicate(isSqlite: Boolean): String =
+        if (isSqlite) {
+            "ph.external_import_key GLOB 'plex-native:*' OR ph.external_import_key GLOB 'jellyfin-native:*'"
+        } else {
+            "ph.external_import_key LIKE 'plex-native:%' OR ph.external_import_key LIKE 'jellyfin-native:%'"
+        }
+
+    private fun ResultSet.toReconcileCandidateRecord(): ReconcileCandidateRecord {
+        val mediaType = getString(6)
+        val rawTitle = if (mediaType.equals("episode", ignoreCase = true)) getString(7) else ""
+        val bandwidth = getNullableInt(13)
+        val ip = getString(14)
+        val loc = getString(15)
+        val streamDec = getString(16)?.trim()?.lowercase()
+        val videoDec = getString(17)
+        val audioDec = getString(18)
+        val videoCodec = getString(19)
+        val audioCodec = getString(20)
+        val videoRes = getString(21)
+        val audioCh = getNullableInt(22)
+        val container = getString(23)
+        val cause = getString(24)
+        val playerProduct = getString(25)
+        val playerName = getString(26)
+        val playerPlatform = getString(27)
+        return ReconcileCandidateRecord(
+            id = getString(1),
+            serverId = getString(2),
+            userId = getString(3),
+            externalImportKey = getString(4),
+            mediaEntityId = getLong(5),
+            mediaType = mediaType,
+            title = rawTitle,
+            parentIndex = getNullableInt(8),
+            mediaIndex = getNullableInt(9),
+            startedAtMs = getLong(10),
+            stoppedAtMs = getLong(11),
+            watchedDurationSec = getInt(12),
+            hasCodec = !videoCodec.isNullOrBlank() || !audioCodec.isNullOrBlank(),
+            hasExplicitDecision =
+                !videoDec.isNullOrBlank() ||
+                    !audioDec.isNullOrBlank() ||
+                    (!streamDec.isNullOrEmpty() && streamDec !in DEFAULT_DIRECT_PLAY_VALUES),
+            hasEnrichedTech =
+                !cause.isNullOrBlank() ||
+                    !container.isNullOrBlank() ||
+                    (bandwidth != null && bandwidth > 0),
+            hasResolutionOrChannels = !videoRes.isNullOrBlank() || (audioCh != null && audioCh > 0),
+            hasPlayerIdentity = !playerProduct.isNullOrBlank() || !playerName.isNullOrBlank(),
+            hasPlatformOrOrigin = !playerPlatform.isNullOrBlank() || !ip.isNullOrBlank() || !loc.isNullOrBlank(),
+        )
     }
 
 

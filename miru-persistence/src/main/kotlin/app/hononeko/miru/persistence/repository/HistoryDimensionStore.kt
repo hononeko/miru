@@ -439,7 +439,7 @@ class HistoryDimensionStore {
     internal fun resolveMediaIds(keys: Collection<HistoryMediaDimKey>): Map<String, Long> =
         resolveMediaIdsWithEntities(keys.map { it to null }).mapValues { (_, pair) -> pair.first }
 
-    private fun resolveMediaIdsWithEntities(
+    internal fun resolveMediaIdsWithEntities(
         keyMediaPairs: Collection<Pair<HistoryMediaDimKey, MediaMetadataRecord?>>,
     ): Map<String, Pair<Long, Long?>> {
         val uniqueByFp = LinkedHashMap<String, Pair<HistoryMediaDimKey, MediaMetadataRecord?>>(keyMediaPairs.size)

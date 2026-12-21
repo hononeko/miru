@@ -11,7 +11,9 @@ import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.ReconcileCandidateRecord
 import app.hononeko.miru.persistence.model.SemanticDedupPlayRecord
+import app.hononeko.miru.persistence.model.SparseUpgradeCandidateRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import arrow.core.Either
@@ -20,6 +22,7 @@ import arrow.core.Either
  * Read-only CQRS history query port for paginated history search/browsing, play detail lookups,
  * media/user summaries, and Tautulli compatibility queries.
  */
+@Suppress("TooManyFunctions")
 interface HistoryReadRepository {
     suspend fun findById(id: String): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
 
@@ -163,4 +166,40 @@ interface HistoryReadRepository {
     suspend fun resolveExistingMediaEntityIds(
         inputs: List<CanonicalMediaEntityLookupInput>,
     ): Either<MiruError.PersistenceError, Map<Int, Long>> = Either.Right(emptyMap())
+
+    /**
+     * Fast partial-indexed count of sparse native plays (`plex-native:` / `jellyfin-native:`) on [serverId].
+     */
+    suspend fun countSparseNativePlaysByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Long> = Either.Right(0L)
+
+    /**
+     * Loads sparse native upgrade candidates on [serverId] (optionally bounded by `stopped_at_ms >= minStoppedAtMs`)
+     * using `idx_playback_history_sparse_native`.
+     */
+    suspend fun listSparseNativeUpgradeCandidates(
+        serverId: String,
+        minStoppedAtMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<SparseUpgradeCandidateRecord>> = Either.Right(emptyList())
+
+    /**
+     * Streams compact Pass-1 reconciliation candidates for [userIds] (with optional server and UTC time
+     * bounds) directly from `readDatabase` using JDBC cursor streaming.
+     */
+    suspend fun streamReconcileCandidates(
+        userIds: Set<String>,
+        serverIds: Set<String>? = null,
+        sinceMs: Long? = null,
+        untilMs: Long? = null,
+        onRow: (ReconcileCandidateRecord) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
+
+    /**
+     * Batch-loads full [PlaybackHistoryRecord] details by primary key from `readDatabase` for on-demand
+     * reconciliation preview page hydration.
+     */
+    suspend fun findByIds(
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, PlaybackHistoryRecord>> = Either.Right(emptyMap())
 }

@@ -42,8 +42,10 @@ import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.coalesce
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.max
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
@@ -1176,6 +1178,9 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
+                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                    it[mediaEntityId] = delta.mediaEntityId
+                }
             }
             if (delta.playCount < 0L) {
                 MonthlyMediaRollupsTable.deleteWhere { pkCond and (MonthlyMediaRollupsTable.playCount lessEq 0L) }
@@ -1245,6 +1250,9 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
+                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                    it[mediaEntityId] = delta.mediaEntityId
+                }
             }
             if (delta.playCount < 0L) {
                 ServerMonthlyMediaRollupsTable.deleteWhere { pkCond and (ServerMonthlyMediaRollupsTable.playCount lessEq 0L) }
@@ -1311,6 +1319,9 @@ internal class StatsRollupDeltaBatch {
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
                 it[completedPlays] = completedPlays + delta.completedPlays
                 it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
+                if (delta.playCount == 0L && delta.mediaEntityId != null) {
+                    it[mediaEntityId] = delta.mediaEntityId
+                }
             }
             if (delta.playCount < 0L) {
                 YearlyMediaRollupsTable.deleteWhere { pkCond and (YearlyMediaRollupsTable.playCount lessEq 0L) }
@@ -1324,6 +1335,11 @@ internal data class RollupHistoryEntry(
     val deviceDimId: Int,
     val streamProfileDimId: Int,
     val mediaEntityId: Long? = null,
+)
+
+internal data class RollupMergeEntry(
+    val previous: RollupHistoryEntry,
+    val after: RollupHistoryEntry,
 )
 
 /**
@@ -1508,6 +1524,232 @@ private fun applyRollupMergeDuringRebuild(
         it[rebuildSumWatchedSec] = (currentState[StatsRollupStateTable.rebuildSumWatchedSec] + deltaWatched).coerceAtLeast(0L)
         it[rebuildSumCompletionBp] = (currentState[StatsRollupStateTable.rebuildSumCompletionBp] + deltaBp).coerceAtLeast(0L)
     }
+}
+
+internal fun applyRollupBatchMerge(entries: List<RollupMergeEntry>) {
+    if (entries.isEmpty()) return
+    val currentState = loadStatsRollupStateForWrite()
+    if (currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null) {
+        applyRollupBatchMergeDuringRebuild(currentState = currentState, entries = entries)
+        return
+    }
+    val batch = StatsRollupDeltaBatch()
+    val currentMax = currentState?.get(StatsRollupStateTable.historyMaxStoppedAtMs)
+    var deltaWatched = 0L
+    var deltaBp = 0L
+    var maxAfterStopped: Long? = null
+    var needsMaxRecompute = false
+
+    for (entry in entries) {
+        val prev = entry.previous
+        val after = entry.after
+        batch.addRecord(
+            record = prev.record,
+            sign = -1,
+            deviceDimId = prev.deviceDimId,
+            streamProfileDimId = prev.streamProfileDimId,
+            mediaEntityId = prev.mediaEntityId,
+        )
+        batch.addRecord(
+            record = after.record,
+            sign = 1,
+            deviceDimId = after.deviceDimId,
+            streamProfileDimId = after.streamProfileDimId,
+            mediaEntityId = after.mediaEntityId,
+        )
+        deltaWatched += after.record.watchedDurationSec.toLong() - prev.record.watchedDurationSec.toLong()
+        deltaBp += completionPercentToBp(after.record.completionPercent) - completionPercentToBp(prev.record.completionPercent)
+        if (maxAfterStopped == null || after.record.stoppedAtMs > maxAfterStopped) {
+            maxAfterStopped = after.record.stoppedAtMs
+        }
+        if (currentMax != null && prev.record.stoppedAtMs == currentMax && after.record.stoppedAtMs < currentMax) {
+            needsMaxRecompute = true
+        }
+    }
+    batch.applyToDatabase()
+
+    if (currentState != null) {
+        val newMax =
+            when {
+                maxAfterStopped != null && (currentMax == null || maxAfterStopped >= currentMax) -> maxAfterStopped
+                needsMaxRecompute -> queryGlobalMaxStoppedAtMs()
+                else -> currentMax
+            }
+        StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
+            it[historyMaxStoppedAtMs] = newMax
+            it[historySumWatchedSec] = (currentState[StatsRollupStateTable.historySumWatchedSec] + deltaWatched).coerceAtLeast(0L)
+            it[historySumCompletionBp] = (currentState[StatsRollupStateTable.historySumCompletionBp] + deltaBp).coerceAtLeast(0L)
+        }
+    }
+}
+
+private fun applyRollupBatchMergeDuringRebuild(
+    currentState: ResultRow,
+    entries: List<RollupMergeEntry>,
+) {
+    val cursorStoppedAtMs = currentState[StatsRollupStateTable.rebuildCursorStoppedAtMs] ?: return
+    val cursorId = currentState[StatsRollupStateTable.rebuildCursorId] ?: return
+    val currentMax = currentState[StatsRollupStateTable.rebuildMaxStoppedAtMs]
+    val batch = StatsRollupDeltaBatch()
+    var deltaRows = 0L
+    var deltaWatched = 0L
+    var deltaBp = 0L
+    var maxAfterCovered: Long? = null
+    var needsMaxRecompute = false
+
+    for (entry in entries) {
+        val prev = entry.previous
+        val after = entry.after
+        val prevCovered = isCoveredByRebuildCursor(prev.record.stoppedAtMs, prev.record.id, cursorStoppedAtMs, cursorId)
+        val afterCovered = isCoveredByRebuildCursor(after.record.stoppedAtMs, after.record.id, cursorStoppedAtMs, cursorId)
+        if (!prevCovered && !afterCovered) continue
+
+        if (prevCovered) {
+            batch.addRecord(
+                record = prev.record,
+                sign = -1,
+                deviceDimId = prev.deviceDimId,
+                streamProfileDimId = prev.streamProfileDimId,
+                mediaEntityId = prev.mediaEntityId,
+            )
+            deltaRows -= 1L
+            deltaWatched -= prev.record.watchedDurationSec.toLong()
+            deltaBp -= completionPercentToBp(prev.record.completionPercent)
+        }
+        if (afterCovered) {
+            batch.addRecord(
+                record = after.record,
+                sign = 1,
+                deviceDimId = after.deviceDimId,
+                streamProfileDimId = after.streamProfileDimId,
+                mediaEntityId = after.mediaEntityId,
+            )
+            deltaRows += 1L
+            deltaWatched += after.record.watchedDurationSec.toLong()
+            deltaBp += completionPercentToBp(after.record.completionPercent)
+            if (maxAfterCovered == null || after.record.stoppedAtMs > maxAfterCovered) {
+                maxAfterCovered = after.record.stoppedAtMs
+            }
+        }
+        val lostCurrentMax =
+            prevCovered && currentMax != null && prev.record.stoppedAtMs == currentMax
+        val droppedBelowCurrentMax =
+            !afterCovered || (currentMax != null && after.record.stoppedAtMs < currentMax)
+        if (lostCurrentMax && droppedBelowCurrentMax) {
+            needsMaxRecompute = true
+        }
+    }
+    val hasAnyDelta = deltaRows != 0L || deltaWatched != 0L || deltaBp != 0L
+    if (batch.entryCount == 0 && !hasAnyDelta) return
+
+    batch.applyToDatabase()
+    val newProcessed = (currentState[StatsRollupStateTable.rebuildProcessedRows] + deltaRows).coerceAtLeast(0L)
+    val newMax =
+        when {
+            newProcessed == 0L -> null
+            maxAfterCovered != null && (currentMax == null || maxAfterCovered >= currentMax) -> maxAfterCovered
+            needsMaxRecompute -> queryMaxStoppedAtMsCoveredByCursor(cursorStoppedAtMs, cursorId)
+            else -> currentMax
+        }
+    StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
+        it[rebuildProcessedRows] = newProcessed
+        it[rebuildMaxStoppedAtMs] = newMax
+        it[rebuildSumWatchedSec] = (currentState[StatsRollupStateTable.rebuildSumWatchedSec] + deltaWatched).coerceAtLeast(0L)
+        it[rebuildSumCompletionBp] = (currentState[StatsRollupStateTable.rebuildSumCompletionBp] + deltaBp).coerceAtLeast(0L)
+    }
+}
+
+internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
+    if (entries.isEmpty()) return
+    val currentState = loadStatsRollupStateForWrite()
+    val rebuildInProgress = currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null
+    val cursorStoppedAtMs = if (rebuildInProgress) currentState[StatsRollupStateTable.rebuildCursorStoppedAtMs] else null
+    val cursorId = if (rebuildInProgress) currentState[StatsRollupStateTable.rebuildCursorId] else null
+    val effectiveEntries =
+        if (rebuildInProgress) {
+            if (cursorStoppedAtMs == null || cursorId == null) return
+            entries.filter { isCoveredByRebuildCursor(it.record.stoppedAtMs, it.record.id, cursorStoppedAtMs, cursorId) }
+        } else {
+            entries
+        }
+    if (effectiveEntries.isEmpty()) return
+
+    val batch = StatsRollupDeltaBatch()
+    var sumWatchedSec = 0L
+    var sumCompletionBp = 0L
+    val currentMax =
+        if (rebuildInProgress) {
+            currentState[StatsRollupStateTable.rebuildMaxStoppedAtMs]
+        } else {
+            currentState?.get(StatsRollupStateTable.historyMaxStoppedAtMs)
+        }
+    var deletedMatchedMax = false
+
+    for (entry in effectiveEntries) {
+        val record = entry.record
+        batch.addRecord(
+            record = record,
+            sign = -1,
+            deviceDimId = entry.deviceDimId,
+            streamProfileDimId = entry.streamProfileDimId,
+            mediaEntityId = entry.mediaEntityId,
+        )
+        sumWatchedSec += record.watchedDurationSec.toLong()
+        sumCompletionBp += completionPercentToBp(record.completionPercent)
+        if (currentMax != null && record.stoppedAtMs == currentMax) {
+            deletedMatchedMax = true
+        }
+    }
+    batch.applyToDatabase()
+
+    if (rebuildInProgress && cursorStoppedAtMs != null && cursorId != null) {
+        val newProcessed = (currentState[StatsRollupStateTable.rebuildProcessedRows] - effectiveEntries.size.toLong()).coerceAtLeast(0L)
+        val newMax =
+            when {
+                newProcessed == 0L -> null
+                deletedMatchedMax -> queryMaxStoppedAtMsCoveredByCursor(cursorStoppedAtMs, cursorId)
+                else -> currentMax
+            }
+        StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
+            it[rebuildProcessedRows] = newProcessed
+            it[rebuildMaxStoppedAtMs] = newMax
+            it[rebuildSumWatchedSec] = (currentState[StatsRollupStateTable.rebuildSumWatchedSec] - sumWatchedSec).coerceAtLeast(0L)
+            it[rebuildSumCompletionBp] = (currentState[StatsRollupStateTable.rebuildSumCompletionBp] - sumCompletionBp).coerceAtLeast(0L)
+        }
+    } else if (currentState != null) {
+        val newCount = (currentState[StatsRollupStateTable.historyRowCount] - effectiveEntries.size.toLong()).coerceAtLeast(0L)
+        val newMax =
+            when {
+                newCount == 0L -> null
+                deletedMatchedMax -> queryGlobalMaxStoppedAtMs()
+                else -> currentMax
+            }
+        StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
+            it[historyRowCount] = newCount
+            it[historyMaxStoppedAtMs] = newMax
+            it[historySumWatchedSec] = (currentState[StatsRollupStateTable.historySumWatchedSec] - sumWatchedSec).coerceAtLeast(0L)
+            it[historySumCompletionBp] = (currentState[StatsRollupStateTable.historySumCompletionBp] - sumCompletionBp).coerceAtLeast(0L)
+        }
+    }
+}
+
+private fun queryGlobalMaxStoppedAtMs(): Long? {
+    val maxExpr = PlaybackHistoryTable.stoppedAtMs.max()
+    return PlaybackHistoryTable.select(maxExpr).singleOrNull()?.get(maxExpr)
+}
+
+private fun queryMaxStoppedAtMsCoveredByCursor(
+    cursorStoppedAtMs: Long,
+    cursorId: String,
+): Long? {
+    val maxExpr = PlaybackHistoryTable.stoppedAtMs.max()
+    return PlaybackHistoryTable
+        .select(maxExpr)
+        .where {
+            (PlaybackHistoryTable.stoppedAtMs greater cursorStoppedAtMs) or
+                ((PlaybackHistoryTable.stoppedAtMs eq cursorStoppedAtMs) and (PlaybackHistoryTable.id lessEq cursorId))
+        }.singleOrNull()
+        ?.get(maxExpr)
 }
 
 internal data class ServerRollupTotals(

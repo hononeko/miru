@@ -466,6 +466,7 @@ jobs:
       && needs.validate.result == 'success'
       && needs.e2e.result == 'success'
       && needs.image.result == 'success' }}
+    continue-on-error: true
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -600,11 +601,14 @@ jobs:
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/site
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   # Prunes superseded refs/heads/main Actions cache entries (Gradle build caches, setup-java
   # dependency caches, Playwright browsers, and BuildKit warm markers) off the critical path so

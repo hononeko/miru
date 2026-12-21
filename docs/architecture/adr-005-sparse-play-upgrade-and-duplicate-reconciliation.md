@@ -1,6 +1,6 @@
 # ADR-005: Sparse-to-Rich Play Upgrade & Post-Hoc Duplicate Reconciliation
 
-> **Status:** Proposed  
+> **Status:** Implemented  
 > **Date:** 2026-12-21  
 > **Scope:** `miru-core` (`importer/core/`, `persistence/model/`, `persistence/repository/`), `miru-persistence` (`ExposedPlaybackWriteRepository`, `ExposedHistoryReadRepository`, `StatsRollupSupport`, dual-DB partial index migration), `miru-analytics` (`StatsInvalidatingPlaybackWriteRepository`), `miru-api` (`AdminImportRoutes`, `importer/`, `openapi.yaml`), `miru-app` (`importer/core/`, `importer/`, `importer/tracearr/`, `importer/reconcile/`, `ImportCli`), `web/` (`Admin → Import`, `TautulliImportPanel`, `TracearrImportPanel`, `DuplicateReconciliationPanel`)  
 > **Related Work:** `MRU-286` (shared `PlayRichness`, `DuplicateClusterer`, partial index migration & atomic rollup batch ops), `MRU-287` (sparse-to-rich play upgrade, Tier-2 live-play dedup & cross-manager job coordination for Tautulli & Tracearr), `MRU-288` (bounded-memory post-hoc duplicate reconciliation service, HTTP API & CLI), `MRU-289` (Admin → Import Deduplicate tab & sparse-play upgrade UI), [`docs/architecture/adr-004-native-history-import-and-cross-server-dedup.md`](adr-004-native-history-import-and-cross-server-dedup.md), [`docs/architecture/adr-001-atomic-write-through-rollups.md`](adr-001-atomic-write-through-rollups.md), [`DESIGN.md`](../../DESIGN.md)

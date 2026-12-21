@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
@@ -19,7 +20,7 @@
 		TracearrServerMappingRequest
 	} from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
@@ -41,9 +42,10 @@
 
 	type Props = {
 		onImportCompleted?: (report: TracearrImportReport) => void | Promise<void>;
+		onActivityChange?: (active: boolean) => void;
 	};
 
-	let { onImportCompleted }: Props = $props();
+	let { onImportCompleted, onActivityChange }: Props = $props();
 
 	let baseUrl = $state('');
 	let apiToken = $state('');
@@ -59,10 +61,13 @@
 	let optionsOpen = $state(false);
 
 	let submitting = $state(false);
+	let activeRunDryRun = $state<boolean | null>(null);
 	let activeJobId = $state<string | null>(null);
 	let jobProgress = $state.raw<TracearrImportProgress | null>(null);
 	let importError = $state<string | null>(null);
+	let cancelledNotice = $state<string | null>(null);
 	let importReport = $state.raw<TracearrImportReport | null>(null);
+	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
 	let cliTipsOpen = $state(false);
 	let cliCmdCopied = $state(false);
@@ -70,6 +75,10 @@
 	let activeAbortController: AbortController | null = null;
 	let inspectAbortController: AbortController | null = null;
 	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		onActivityChange?.(inspecting || submitting || inspectResult !== null);
+	});
 
 	onDestroy(() => {
 		activeAbortController?.abort();
@@ -136,6 +145,35 @@
 			total += target?.sparseNativePlayCount ?? 0;
 		}
 		return total;
+	});
+
+	const currentOptionsSignature = $derived(
+		`${sinceDate.trim()}|${upgradeSparsePlays}|${deduplicateExistingPlays}|${activeMappings
+			.map((m) => `${m.tracearrServerId}:${m.targetMode}:${m.miruServerId ?? ''}`)
+			.join(',')}`
+	);
+
+	const isReportStale = $derived(
+		importReport !== null &&
+			importReport.dryRun &&
+			reportOptionsSignature !== null &&
+			reportOptionsSignature !== currentOptionsSignature
+	);
+
+	const isZeroChangeDryRun = $derived(
+		importReport !== null &&
+			importReport.dryRun &&
+			!isReportStale &&
+			importReport.historyImported === 0 &&
+			(importReport.historyUpgraded ?? 0) === 0
+	);
+
+	const activeOptionsSummary = $derived.by(() => {
+		const notes: string[] = [];
+		if (sinceDate) notes.push(`since ${sinceDate}`);
+		if (!upgradeSparsePlays) notes.push('sparse upgrade off');
+		if (!deduplicateExistingPlays) notes.push('dedup off');
+		return notes.length > 0 ? ` (${notes.join(', ')})` : '';
 	});
 
 	const canRunImport = $derived(
@@ -272,18 +310,23 @@
 		sinceDate = '';
 		inspectError = null;
 		importError = null;
+		cancelledNotice = null;
 		importReport = null;
+		reportOptionsSignature = null;
 		selectedByServerId = {};
 		targetByServerId = {};
 	}
 
 	async function runImport(dryRun: boolean) {
 		if (!canRunImport) return;
+		const optionsSig = currentOptionsSignature;
 		const controller = new AbortController();
 		activeAbortController = controller;
 		submitting = true;
+		activeRunDryRun = dryRun;
 		activeJobId = null;
 		importError = null;
+		cancelledNotice = null;
 		warningsOpen = false;
 		jobProgress = {
 			phase: 'CONNECTING',
@@ -327,6 +370,7 @@
 				}
 			});
 			importReport = completed.report ?? null;
+			reportOptionsSignature = optionsSig;
 			if (!dryRun && completed.report) {
 				await onImportCompleted?.(completed.report);
 			}
@@ -342,13 +386,21 @@
 			activeAbortController = null;
 			activeJobId = null;
 			submitting = false;
+			activeRunDryRun = null;
 			jobProgress = null;
 		}
 	}
 
 	async function cancelImport() {
 		const jobId = activeJobId;
+		const wasDryRun = activeRunDryRun === true;
+		const importedSoFar = jobProgress?.historyImported ?? 0;
 		activeAbortController?.abort();
+		cancelledNotice = wasDryRun
+			? 'Dry-run preview cancelled.'
+			: importedSoFar > 0
+				? `Tracearr import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+				: 'Tracearr import cancelled. Re-running skips any plays already saved.';
 		if (jobId) {
 			await cancelTracearrImportJob(jobId);
 		}
@@ -393,7 +445,7 @@
 						placeholder="http://tracearr:3000"
 						bind:value={baseUrl}
 						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
 					/>
 					<p class="text-xs text-fg-muted">
 						Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tracearr</span>).
@@ -412,7 +464,7 @@
 						placeholder="trr_pub_..."
 						bind:value={apiToken}
 						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
 					/>
 					<p class="text-xs text-fg-muted">
 						Created in Tracearr under <span class="font-medium text-fg-secondary">Settings → API Keys</span>. Never saved by Miru.
@@ -427,7 +479,7 @@
 					size="md"
 					disabled={inspecting || !baseUrl.trim() || !apiToken.trim()}
 				>
-					<RefreshCw class={inspecting ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+					<RefreshCw class={inspecting ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
 					{inspecting ? 'Connecting…' : 'Connect & Inspect'}
 				</Button>
 			</div>
@@ -532,7 +584,7 @@
 							<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
 							<p class="text-pretty">
 								<span class="font-mono font-semibold text-fg-primary tabular-nums">{selectedSparsePlayCount.toLocaleString()}</span>
-								sparse native play{selectedSparsePlayCount === 1 ? '' : 's'} across the selected target server{activeMappings.length === 1 ? '' : 's'} will be upgraded in place with Tracearr stream &amp; player telemetry.
+								basic server history row{selectedSparsePlayCount === 1 ? '' : 's'} across the selected target server{activeMappings.length === 1 ? '' : 's'} will be upgraded in place with Tracearr stream &amp; player telemetry.
 							</p>
 						</div>
 					{/if}
@@ -553,9 +605,9 @@
 						aria-expanded={optionsOpen}
 						aria-controls="tracearr-import-options"
 						onclick={() => (optionsOpen = !optionsOpen)}
-						class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 					>
-						<span>Import options{sinceDate ? ` (since ${sinceDate})` : ''}</span>
+						<span>Import options{activeOptionsSummary}</span>
 						<ChevronDown
 							aria-hidden="true"
 							class={optionsOpen
@@ -575,10 +627,10 @@
 								<div class="flex items-start justify-between gap-3">
 									<div class="min-w-0">
 										<label for="tracearr-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
-											Upgrade sparse native plays
+											Upgrade basic server history plays
 										</label>
 										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-											Replace matching point-in-time Plex/Jellyfin native history rows in place with richer Tracearr stream and player telemetry.
+											Replace matching basic Plex/Jellyfin watch rows in place with richer Tracearr stream and player telemetry.
 										</p>
 									</div>
 									<Switch
@@ -638,9 +690,19 @@
 				</div>
 
 				<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-					<p class="text-xs text-fg-muted">
-						Live TV, photos, trailers, and active sessions are automatically skipped.
-					</p>
+					{#if hasIncompleteSelection}
+						<p role="status" class="text-xs font-medium text-warning text-pretty">
+							Select a Miru target server for each checked Tracearr server.
+						</p>
+					{:else if activeMappings.length === 0 && supportedServers.length > 0}
+						<p class="text-xs text-fg-muted text-pretty">
+							Check at least one Tracearr server above to import.
+						</p>
+					{:else}
+						<p class="text-xs text-fg-muted text-pretty">
+							Live TV, photos, trailers, and active sessions are automatically skipped.
+						</p>
+					{/if}
 					<div class="flex flex-wrap items-center gap-2">
 						{#if submitting}
 							<Button variant="outline" size="md" onclick={cancelImport}>
@@ -655,7 +717,7 @@
 							onclick={() => runImport(true)}
 						>
 							<FileSpreadsheet class="h-3.5 w-3.5" />
-							{submitting ? 'Processing…' : 'Dry Run Preview'}
+							{submitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
 						</Button>
 						<Button
 							variant="primary"
@@ -664,7 +726,7 @@
 							onclick={() => runImport(false)}
 						>
 							<Upload class="h-3.5 w-3.5" />
-							{submitting ? 'Importing…' : 'Run Import'}
+							{submitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
 						</Button>
 					</div>
 				</div>
@@ -673,14 +735,14 @@
 	{/if}
 
 	{#if submitting && jobProgress}
-		<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
 				<span class="font-medium text-fg-primary">
 					{formatJobStatusText(jobProgress)}
 				</span>
 				{#if jobProgress.rateLimitWaitMs > 0}
-					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						Paced {Math.round(jobProgress.rateLimitWaitMs / 1000)}s for Tracearr rate limit
+					<span class="text-xs text-fg-muted">
+						Paced <span class="font-mono tabular-nums">{Math.round(jobProgress.rateLimitWaitMs / 1000)}s</span> for Tracearr rate limit
 					</span>
 				{/if}
 			</div>
@@ -693,6 +755,16 @@
 			>
 				<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
 			</div>
+		</div>
+	{/if}
+
+	{#if cancelledNotice}
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="status"
+			class="border-t border-border bg-elevated/60 px-4 py-3 text-xs text-fg-secondary"
+		>
+			{cancelledNotice}
 		</div>
 	{/if}
 
@@ -709,30 +781,46 @@
 	{#if importReport}
 		<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex items-center gap-2">
+				<div class="flex flex-wrap items-center gap-2">
 					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
-					<span class="font-mono text-xs text-fg-muted">
-						{importReport.servers.length} server{importReport.servers.length === 1 ? '' : 's'}
+					<span class="text-xs text-fg-muted">
+						<span class="font-mono tabular-nums">{importReport.servers.length}</span> server{importReport.servers.length === 1 ? '' : 's'}
+					</span>
+					<span class="text-xs text-fg-muted">
+						Users synced: <span class="font-mono tabular-nums">{importReport.usersUpserted.toLocaleString()}</span>
 					</span>
 				</div>
-				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					Users synced: {importReport.usersUpserted}
-				</span>
+				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
+					<a href="/history" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+						View History
+						<ArrowRight class="h-3.5 w-3.5" />
+					</a>
+				{/if}
 			</div>
+
+			{#if isReportStale}
+				<div class="rounded-lg bg-warning-soft/65 px-3 py-2 text-xs text-fg-secondary">
+					Selections or options changed since this preview — run <span class="font-medium text-fg-primary">Dry Run Preview</span> again to refresh counts.
+				</div>
+			{:else if isZeroChangeDryRun}
+				<div class="rounded-lg bg-elevated/55 px-3 py-2 text-xs text-fg-secondary">
+					No new plays to import — all <span class="font-mono font-semibold text-fg-primary tabular-nums">{importReport.historyRowsRead.toLocaleString()}</span> rows are already in Miru or skipped.
+				</div>
+			{/if}
 
 			<div class="grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-6">
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Users</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-						{importReport.usersDiscovered}
+						{importReport.usersDiscovered.toLocaleString()}
 					</p>
 				</div>
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Rows Read</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-						{importReport.historyRowsRead}
+						{importReport.historyRowsRead.toLocaleString()}
 					</p>
 				</div>
 				<div>
@@ -740,7 +828,7 @@
 						{importReport.dryRun ? 'Would Import' : 'Imported'}
 					</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
-						{importReport.historyImported}
+						{importReport.historyImported.toLocaleString()}
 					</p>
 				</div>
 				{#if (importReport.historyUpgraded ?? 0) > 0}
@@ -749,74 +837,109 @@
 							{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
 						</p>
 						<p class="mt-0.5 font-mono text-base font-bold text-accent-hi tabular-nums">
-							{importReport.historyUpgraded}
+							{(importReport.historyUpgraded ?? 0).toLocaleString()}
 						</p>
 					</div>
 				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
-						{importReport.historySkippedDuplicate}
+						{importReport.historySkippedDuplicate.toLocaleString()}
 					</p>
 				</div>
 				{#if (importReport.historySkippedSemanticDuplicate ?? 0) > 0}
 					<div>
 						<p class="text-xs font-medium text-fg-muted">Matched Existing</p>
 						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
-							{importReport.historySkippedSemanticDuplicate}
+							{(importReport.historySkippedSemanticDuplicate ?? 0).toLocaleString()}
 						</p>
 					</div>
 				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Unsupported Media</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
-						{importReport.historySkippedUnsupportedMedia}
+						{importReport.historySkippedUnsupportedMedia.toLocaleString()}
 					</p>
 				</div>
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Malformed</p>
 					<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
-						{importReport.malformedRows}
+						{importReport.malformedRows.toLocaleString()}
 					</p>
 				</div>
 			</div>
 
 			{#if importReport.servers.length > 0}
-				<div class="overflow-x-auto border-t border-border pt-3">
-					<table class="w-full text-left text-xs">
-						<thead>
-							<tr class="border-b border-border text-fg-muted">
-								<th class="pb-2 pr-3 font-medium">Tracearr Server</th>
-								<th class="pb-2 pr-3 font-medium">Miru Target</th>
-								<th class="pb-2 pr-3 text-right font-medium">
-									{importReport.dryRun ? 'Would Import' : 'Imported'}
-								</th>
-								<th class="pb-2 pr-3 text-right font-medium">Duplicates</th>
-								<th class="pb-2 text-right font-medium">Unsupported</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-border/60">
-							{#each importReport.servers as srv (srv.tracearrServerId)}
-								<tr>
-									<td class="py-2 pr-3 font-medium text-fg-primary">
-										{srv.tracearrServerName}
-									</td>
-									<td class="py-2 pr-3 text-fg-secondary">
-										{resolveTargetServerLabel(srv)}
-									</td>
-									<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
-										{srv.historyImported}
-									</td>
-									<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-secondary">
-										{srv.historySkippedDuplicate}
-									</td>
-									<td class="py-2 text-right font-mono tabular-nums text-fg-secondary">
-										{srv.historySkippedUnsupportedMedia}
-									</td>
+				<div class="border-t border-border pt-3">
+					<!-- Desktop/tablet table -->
+					<div class="hidden overflow-x-auto sm:block">
+						<table class="w-full text-left text-xs">
+							<thead>
+								<tr class="border-b border-border text-fg-muted">
+									<th class="pb-2 pr-3 font-medium">Tracearr Server</th>
+									<th class="pb-2 pr-3 font-medium">Miru Target</th>
+									<th class="pb-2 pr-3 text-right font-medium">
+										{importReport.dryRun ? 'Would Import' : 'Imported'}
+									</th>
+									<th class="pb-2 pr-3 text-right font-medium">Duplicates</th>
+									<th class="pb-2 text-right font-medium">Unsupported</th>
 								</tr>
-							{/each}
-						</tbody>
-					</table>
+							</thead>
+							<tbody class="divide-y divide-border/60">
+								{#each importReport.servers as srv (srv.tracearrServerId)}
+									<tr>
+										<td class="py-2 pr-3 font-medium text-fg-primary">
+											{srv.tracearrServerName}
+										</td>
+										<td class="py-2 pr-3 text-fg-secondary">
+											{resolveTargetServerLabel(srv)}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
+											{srv.historyImported.toLocaleString()}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-secondary">
+											{srv.historySkippedDuplicate.toLocaleString()}
+										</td>
+										<td class="py-2 text-right font-mono tabular-nums text-fg-secondary">
+											{srv.historySkippedUnsupportedMedia.toLocaleString()}
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+
+					<!-- Mobile stacked rows (375px safe, zero horizontal overflow) -->
+					<div class="flex flex-col gap-2 sm:hidden">
+						{#each importReport.servers as srv (srv.tracearrServerId)}
+							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="font-medium text-fg-primary">{srv.tracearrServerName}</span>
+									<span class="text-fg-secondary">{resolveTargetServerLabel(srv)}</span>
+								</div>
+								<div class="grid grid-cols-3 gap-2 text-fg-muted">
+									<span>
+										{importReport.dryRun ? 'Would import' : 'Imported'}:
+										<span class="font-mono font-semibold text-fg-primary tabular-nums">
+											{srv.historyImported.toLocaleString()}
+										</span>
+									</span>
+									<span>
+										Duplicates:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{srv.historySkippedDuplicate.toLocaleString()}
+										</span>
+									</span>
+									<span>
+										Unsupported:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{srv.historySkippedUnsupportedMedia.toLocaleString()}
+										</span>
+									</span>
+								</div>
+							</div>
+						{/each}
+					</div>
 				</div>
 			{/if}
 
@@ -827,9 +950,9 @@
 						aria-expanded={warningsOpen}
 						aria-controls="tracearr-import-warnings-list"
 						onclick={() => (warningsOpen = !warningsOpen)}
-						class="flex w-full cursor-pointer items-center justify-between gap-2 py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
 					>
-						<span>Warnings ({importReport.warnings.length})</span>
+						<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
 						<ChevronDown
 							aria-hidden="true"
 							class={warningsOpen
@@ -846,9 +969,9 @@
 					>
 						<div class="miru-collapse-inner">
 							{#if warningsOpen}
-								<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
+								<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
 									{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-										<li>• {warning}</li>
+										<li class="text-pretty">• {warning}</li>
 									{/each}
 								</ul>
 							{/if}
@@ -865,7 +988,7 @@
 			aria-expanded={cliTipsOpen}
 			aria-controls="tracearr-cli-tips"
 			onclick={() => (cliTipsOpen = !cliTipsOpen)}
-			class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 		>
 			<span>CLI import for large histories</span>
 			<ChevronDown

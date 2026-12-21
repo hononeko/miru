@@ -55,7 +55,7 @@
 	aria-labelledby={ariaLabelledby}
 	aria-describedby={ariaDescribedby}
 	class={cn(
-		'relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-[background-color,border-color] duration-[220ms] ease-[var(--ease-in-out)] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
+		'relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-[background-color,border-color] duration-[220ms] ease-[var(--ease-in-out)] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[""] sm:before:-inset-y-1',
 		size === 'md' ? 'h-6 w-11' : 'h-5 w-9',
 		tone === 'danger'
 			? 'data-[state=checked]:border-danger data-[state=checked]:bg-danger'

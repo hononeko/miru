@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Layers from '@lucide/svelte/icons/layers';
@@ -19,11 +20,12 @@
 		ReconcilePreviewResponse
 	} from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -51,9 +53,10 @@
 		servers: ReadonlyArray<AdminServerStatusDto>;
 		onReconcileCompleted?: () => void | Promise<void>;
 		onNavigateToBackups?: () => void;
+		onActivityChange?: (active: boolean) => void;
 	}
 
-	let { servers, onReconcileCompleted, onNavigateToBackups }: Props = $props();
+	let { servers, onReconcileCompleted, onNavigateToBackups, onActivityChange }: Props = $props();
 
 	const configuredServers = $derived(servers.filter((srv) => Boolean(srv.id)));
 	let includeSameServerExplicit = $state(false);
@@ -82,11 +85,44 @@
 	let activeApplyJobId = $state<string | null>(null);
 	let applyProgress = $state.raw<ReconcileApplyProgressDto | null>(null);
 	let applyReport = $state.raw<ReconcileApplyReportDto | null>(null);
+	let cancelledNotice = $state<string | null>(null);
 	let errorMessage = $state<string | null>(null);
 
 	let scanAbortController: AbortController | null = null;
 	let pairsAbortController: AbortController | null = null;
 	let applyAbortController: AbortController | null = null;
+
+	$effect(() => {
+		onActivityChange?.(scanning || applying || preview !== null);
+	});
+
+	const toleranceValidationError = $derived.by((): string | null => {
+		const raw = Number(toleranceSeconds);
+		if (!Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1 || raw > 3600) {
+			return 'Enter a whole number between 1 and 3,600 seconds.';
+		}
+		return null;
+	});
+
+	const applyProgressPercent = $derived.by((): number | null => {
+		if (!applyProgress || applyProgress.clustersTotal <= 0) return null;
+		return Math.min(
+			100,
+			Math.round((applyProgress.clustersProcessed / applyProgress.clustersTotal) * 100)
+		);
+	});
+
+	const pageAllSelected = $derived(
+		pairsPage !== null &&
+			pairsPage.items.length > 0 &&
+			pairsPage.items.every((pair) => !excludedClusterIds.has(pair.clusterId))
+	);
+
+	const pageNoneSelected = $derived(
+		pairsPage !== null &&
+			pairsPage.items.length > 0 &&
+			pairsPage.items.every((pair) => excludedClusterIds.has(pair.clusterId))
+	);
 
 	// Smart single-server UX default: enable same-server overlaps automatically when <= 1 server exists
 	$effect(() => {
@@ -186,6 +222,19 @@
 		excludedClusterIds = next;
 	}
 
+	function setAllPageClustersSelected(included: boolean) {
+		if (!pairsPage || pairsPage.items.length === 0) return;
+		const next = new Set(excludedClusterIds);
+		for (const pair of pairsPage.items) {
+			if (included) {
+				next.delete(pair.clusterId);
+			} else {
+				next.add(pair.clusterId);
+			}
+		}
+		excludedClusterIds = next;
+	}
+
 	function clearDeadPreview(detail: string) {
 		preview = null;
 		pairsPage = null;
@@ -237,6 +286,11 @@
 
 	async function runPreviewScan(overrideIncludeSameServer?: boolean) {
 		if (scanning || applying) return;
+		if (toleranceValidationError) {
+			filtersOpen = true;
+			errorMessage = toleranceValidationError;
+			return;
+		}
 		const sinceMs = parseUtcDateStart(sinceDate);
 		const untilMs = parseUtcDateEnd(untilDate);
 		if (sinceMs !== null && untilMs !== null && sinceMs > untilMs) {
@@ -269,14 +323,12 @@
 		excludedClusterIds = new Set();
 		ambiguousOpen = false;
 		applyReport = null;
+		cancelledNotice = null;
 		errorMessage = null;
 		previewProgress = { viewersScanned: 0, viewersTotal: 0, playsScanned: 0, clustersFound: 0 };
 
 		try {
-			const parsedTol = Number(toleranceSeconds);
-			const safeTol = Number.isFinite(parsedTol)
-				? Math.min(3600, Math.max(1, Math.round(parsedTol)))
-				: 300;
+			const safeTol = Math.round(Number(toleranceSeconds));
 			const started = await startReconcilePreview(
 				{
 					includeSameServer,
@@ -340,6 +392,7 @@
 		if (wasScanning) {
 			preview = null;
 			pairsPage = null;
+			cancelledNotice = 'Duplicate scan cancelled. No history rows were modified.';
 		}
 		if (id && wasScanning) {
 			await cancelOrDeleteReconcilePreview(id);
@@ -356,6 +409,7 @@
 				}
 			});
 			applyReport = completed.report ?? null;
+			cancelledNotice = null;
 			preview = null;
 			pairsPage = null;
 			knownClusterMeta = new Map();
@@ -363,6 +417,12 @@
 			await onReconcileCompleted?.();
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
+				const removedSoFar = applyProgress?.playsRemoved ?? 0;
+				const processedSoFar = applyProgress?.clustersProcessed ?? 0;
+				cancelledNotice =
+					removedSoFar > 0
+						? `Duplicate removal cancelled after removing ${removedSoFar.toLocaleString()} play${removedSoFar === 1 ? '' : 's'} (${processedSoFar.toLocaleString()} cluster${processedSoFar === 1 ? '' : 's'}). Run a fresh scan to review any remaining duplicates.`
+						: 'Duplicate removal cancelled. Run a fresh scan to verify whether any duplicates remain.';
 				// Partial chunks may have committed before cancellation; clear dead preview so user re-scans cleanly
 				preview = null;
 				pairsPage = null;
@@ -391,6 +451,7 @@
 		applyAbortController = controller;
 		applying = true;
 		activeApplyJobId = null;
+		cancelledNotice = null;
 		errorMessage = null;
 		applyProgress = {
 			clustersProcessed: 0,
@@ -526,7 +587,7 @@
 				aria-expanded={filtersOpen}
 				aria-controls="reconcile-scope-filters"
 				onclick={() => (filtersOpen = !filtersOpen)}
-				class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 			>
 				<span>
 					Date range &amp; tolerance{sinceDate || untilDate || toleranceSeconds !== 300 ? ' (customized)' : ''}
@@ -548,25 +609,51 @@
 				<div class="miru-collapse-inner">
 					<div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
 						<div class="flex flex-col gap-1.5">
-							<label for="reconcile-since-date" class="font-heading text-xs font-semibold text-fg-primary">
-								From date (UTC)
-							</label>
+							<div class="flex items-center justify-between gap-2">
+								<label for="reconcile-since-date" class="font-heading text-xs font-semibold text-fg-primary">
+									From date (UTC)
+								</label>
+								{#if sinceDate}
+									<button
+										type="button"
+										disabled={scanning || applying}
+										onclick={() => (sinceDate = '')}
+										class="cursor-pointer rounded-xs text-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+									>
+										Clear
+									</button>
+								{/if}
+							</div>
 							<DatePicker
 								id="reconcile-since-date"
 								ariaLabel="Scan history from date"
 								bind:value={sinceDate}
 								disabled={scanning || applying}
+								fullWidth
 							/>
 						</div>
 						<div class="flex flex-col gap-1.5">
-							<label for="reconcile-until-date" class="font-heading text-xs font-semibold text-fg-primary">
-								To date (UTC)
-							</label>
+							<div class="flex items-center justify-between gap-2">
+								<label for="reconcile-until-date" class="font-heading text-xs font-semibold text-fg-primary">
+									To date (UTC)
+								</label>
+								{#if untilDate}
+									<button
+										type="button"
+										disabled={scanning || applying}
+										onclick={() => (untilDate = '')}
+										class="cursor-pointer rounded-xs text-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+									>
+										Clear
+									</button>
+								{/if}
+							</div>
 							<DatePicker
 								id="reconcile-until-date"
 								ariaLabel="Scan history to date"
 								bind:value={untilDate}
 								disabled={scanning || applying}
+								fullWidth
 							/>
 						</div>
 						<div class="flex flex-col gap-1.5">
@@ -578,10 +665,23 @@
 								type="number"
 								min={1}
 								max={3600}
+								aria-invalid={toleranceValidationError ? 'true' : undefined}
+								aria-describedby={toleranceValidationError ? 'reconcile-tolerance-error' : 'reconcile-tolerance-hint'}
 								bind:value={toleranceSeconds}
 								disabled={scanning || applying}
-								class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+								class={toleranceValidationError
+									? 'h-9 w-full rounded-lg border border-danger bg-canvas px-3 font-mono text-base text-fg-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm'
+									: 'h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm'}
 							/>
+							{#if toleranceValidationError}
+								<p id="reconcile-tolerance-error" role="alert" class="text-xs text-danger">
+									{toleranceValidationError}
+								</p>
+							{:else}
+								<p id="reconcile-tolerance-hint" class="text-xs text-fg-muted text-pretty">
+									Plays by the same viewer for the same title within this window (±5 min default) are grouped as duplicates.
+								</p>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -603,7 +703,7 @@
 				<Button
 					variant="primary"
 					size="md"
-					disabled={scanning || applying}
+					disabled={scanning || applying || toleranceValidationError !== null}
 					onclick={() => void runPreviewScan()}
 				>
 					<Search class="h-3.5 w-3.5" />
@@ -615,12 +715,12 @@
 
 	<!-- Async Scan Progress -->
 	{#if scanning && previewProgress}
-		<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
 				<span class="font-medium text-fg-primary">
-					Scanning viewers ({previewProgress.viewersScanned} / {previewProgress.viewersTotal || '…'}) ·
-					{previewProgress.playsScanned.toLocaleString()} plays ·
-					{previewProgress.clustersFound.toLocaleString()} duplicate cluster{previewProgress.clustersFound === 1 ? '' : 's'}
+					Scanning viewers (<span class="font-mono tabular-nums">{previewProgress.viewersScanned}</span> / <span class="font-mono tabular-nums">{previewProgress.viewersTotal || '…'}</span>) ·
+					<span class="font-mono tabular-nums">{previewProgress.playsScanned.toLocaleString()}</span> plays ·
+					<span class="font-mono tabular-nums">{previewProgress.clustersFound.toLocaleString()}</span> duplicate cluster{previewProgress.clustersFound === 1 ? '' : 's'}
 				</span>
 			</div>
 			<div
@@ -645,25 +745,50 @@
 
 	<!-- Async Apply Progress -->
 	{#if applying && applyProgress}
-		<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
 				<span class="font-medium text-fg-primary">
-					Removing duplicates… {applyProgress.clustersProcessed.toLocaleString()} / {applyProgress.clustersTotal.toLocaleString()} clusters · {applyProgress.playsRemoved.toLocaleString()} removed
+					Removing duplicates… <span class="font-mono tabular-nums">{applyProgress.clustersProcessed.toLocaleString()}</span> / <span class="font-mono tabular-nums">{applyProgress.clustersTotal.toLocaleString()}</span> clusters · <span class="font-mono tabular-nums">{applyProgress.playsRemoved.toLocaleString()}</span> removed
 				</span>
-				<Button variant="outline" size="sm" onclick={cancelApplyJob}>
-					<X class="h-3 w-3" />
-					Cancel
-				</Button>
+				<div class="flex items-center gap-2">
+					{#if applyProgressPercent !== null}
+						<span class="font-mono text-xs text-fg-muted tabular-nums">
+							{applyProgressPercent}%
+						</span>
+					{/if}
+					<Button variant="outline" size="sm" onclick={cancelApplyJob}>
+						<X class="h-3 w-3" />
+						Cancel
+					</Button>
+				</div>
 			</div>
 			<div
 				role="progressbar"
 				aria-label="Duplicate removal progress"
 				aria-valuemin={0}
 				aria-valuemax={100}
+				aria-valuenow={applyProgressPercent ?? undefined}
 				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
 			>
-				<div class="h-full w-2/5 rounded-full bg-danger animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
+				{#if applyProgressPercent !== null}
+					<div
+						class="h-full w-full origin-left rounded-full bg-danger transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+						style:transform={`scaleX(${Math.min(1, Math.max(0, applyProgressPercent / 100)).toFixed(4)})`}
+					></div>
+				{:else}
+					<div class="h-full w-2/5 rounded-full bg-danger animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
+				{/if}
 			</div>
+		</div>
+	{/if}
+
+	{#if cancelledNotice}
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="status"
+			class="border-t border-border bg-elevated/60 px-4 py-3 text-xs text-fg-secondary"
+		>
+			{cancelledNotice}
 		</div>
 	{/if}
 
@@ -681,11 +806,17 @@
 	<!-- Completed Apply Report -->
 	{#if applyReport}
 		<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
-			<div class="flex flex-wrap items-center gap-2">
-				<StatusBadge tone="success">Reconciliation complete</StatusBadge>
-				<span class="text-xs text-fg-muted">
-					All analytics rollups and caches have been updated.
-				</span>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					<StatusBadge tone="success">Reconciliation complete</StatusBadge>
+					<span class="text-xs text-fg-muted">
+						History, Stats, and Year in Review totals have been updated.
+					</span>
+				</div>
+				<a href="/history" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+					View History
+					<ArrowRight class="h-3.5 w-3.5" />
+				</a>
 			</div>
 			<div class="grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-4">
 				<div>
@@ -724,8 +855,8 @@
 					<StatusBadge tone={summary.duplicateClusterCount > 0 ? 'warning' : 'success'}>
 						{summary.duplicateClusterCount > 0 ? 'Preview ready' : 'No duplicates found'}
 					</StatusBadge>
-					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						{summary.scannedPlays.toLocaleString()} plays scanned
+					<span class="text-xs text-fg-muted">
+						<span class="font-mono tabular-nums">{summary.scannedPlays.toLocaleString()}</span> plays scanned
 					</span>
 				</div>
 				{#if summary.duplicateClusterCount > 0}
@@ -735,12 +866,15 @@
 							<button
 								type="button"
 								onclick={onNavigateToBackups}
-								class="cursor-pointer font-medium text-accent-hi underline-offset-2 hover:underline"
+								class="cursor-pointer rounded-xs font-medium text-accent-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								Admin → Backups
 							</button>
 						{:else}
-							<a href="/admin#backups" class="font-medium text-accent-hi underline-offset-2 hover:underline">
+							<a
+								href="/admin#backups"
+								class="rounded-xs font-medium text-accent-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
 								Admin → Backups
 							</a>
 						{/if}
@@ -755,7 +889,10 @@
 					<p class="text-pretty">
 						<span class="font-mono font-semibold text-fg-primary tabular-nums">{summary.unlinkedMultiServerUserCount}</span>
 						user{summary.unlinkedMultiServerUserCount === 1 ? ' is' : 's are'} not linked across servers yet. Cross-server matching only groups profiles linked to the same person in
-						<a href="/users" class="font-medium text-accent-hi underline-offset-2 hover:underline">People</a>.
+						<a
+							href="/users"
+							class="rounded-xs font-medium text-accent-hi underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>People</a>.
 					</p>
 				</div>
 			{/if}
@@ -816,11 +953,11 @@
 				<div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
 					<span class="text-xs font-medium text-fg-muted">Affected servers:</span>
 					{#each summary.serverBreakdown as srv (srv.serverId)}
-						<span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated/45 px-2 py-1 text-xs">
+						<span class="inline-flex items-center gap-1.5 rounded-md bg-elevated/55 px-2.5 py-1 text-xs">
 							<ServerBadge serverType={srv.serverType} compact />
 							<span class="font-medium text-fg-primary">{srv.serverName}</span>
-							<span class="font-mono text-fg-muted tabular-nums">
-								keep {srv.keepCount} · remove {srv.removeCount}
+							<span class="text-fg-muted">
+								keep <span class="font-mono tabular-nums">{srv.keepCount.toLocaleString()}</span> · remove <span class="font-mono tabular-nums">{srv.removeCount.toLocaleString()}</span>
 							</span>
 						</span>
 					{/each}
@@ -836,20 +973,56 @@
 			{:else}
 				<div class="flex flex-col gap-2 border-t border-border pt-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<h3 class="font-heading text-xs font-semibold text-fg-primary">
-							Review Keep vs. Remove Pairs
-						</h3>
-						{#if excludedClusterIds.size > 0}
-							<span class="text-xs text-fg-muted">
-								{excludedClusterIds.size} cluster{excludedClusterIds.size === 1 ? '' : 's'} excluded from removal
-							</span>
+						<div class="flex flex-wrap items-center gap-2">
+							<h3 class="font-heading text-xs font-semibold text-fg-primary">
+								Review Keep vs. Remove Pairs
+							</h3>
+							{#if excludedClusterIds.size > 0}
+								<span class="text-xs text-fg-muted">
+									(<span class="font-mono tabular-nums">{excludedClusterIds.size.toLocaleString()}</span> excluded)
+								</span>
+							{/if}
+						</div>
+						{#if pairsPage && pairsPage.items.length > 0 && !pairsLoading}
+							<div class="flex items-center gap-2">
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={applying || pageAllSelected}
+									onclick={() => setAllPageClustersSelected(true)}
+								>
+									Select all on page
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={applying || pageNoneSelected}
+									onclick={() => setAllPageClustersSelected(false)}
+								>
+									Deselect all on page
+								</Button>
+							</div>
 						{/if}
 					</div>
 
 					{#if pairsLoading}
-						<p class="py-4 text-center text-xs text-fg-muted">Loading duplicate pairs…</p>
+						<div role="status" aria-busy="true" class="flex flex-col gap-2">
+							<span class="sr-only">Loading duplicate pairs…</span>
+							{#each [0, 1, 2] as idx (idx)}
+								<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/40 p-3">
+									<div class="flex items-center justify-between gap-3">
+										<Skeleton class="h-4 w-48" />
+										<Skeleton tone="muted" class="h-3.5 w-16" />
+									</div>
+									<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+										<Skeleton tone="muted" class="h-16 w-full rounded-md" />
+										<Skeleton tone="muted" class="h-16 w-full rounded-md" />
+									</div>
+								</div>
+							{/each}
+						</div>
 					{:else if pairsPage && pairsPage.items.length > 0}
-						<div class="flex flex-col divide-y divide-border rounded-lg border border-border">
+						<div class="flex flex-col divide-y divide-border rounded-lg bg-canvas/45">
 							{#each pairsPage.items as pair (pair.clusterId)}
 								{@const included = !excludedClusterIds.has(pair.clusterId)}
 								<div class={included ? 'flex flex-col gap-2.5 p-3' : 'flex flex-col gap-2.5 bg-elevated/25 p-3 opacity-60'}>
@@ -877,7 +1050,7 @@
 
 									<div class="grid grid-cols-1 gap-2 pl-6 sm:grid-cols-2">
 										<!-- Keep Card -->
-										<div class="flex flex-col gap-1 rounded-md border border-border bg-elevated/40 px-2.5 py-2 text-xs">
+										<div class="flex flex-col gap-1 rounded-md bg-elevated/55 px-2.5 py-2 text-xs">
 											<div class="flex flex-wrap items-center gap-1.5">
 												<StatusBadge tone="success">Keep</StatusBadge>
 												<ServerBadge serverType={pair.keeper.serverType} compact />
@@ -887,15 +1060,15 @@
 											<p class="text-fg-secondary text-pretty">
 												{formatPlayTelemetrySummary(pair.keeper)}
 											</p>
-											<p class="font-mono text-[11px] text-fg-muted tabular-nums">
-												{formatDurationSec(pair.keeper.watchedDurationSec)} · {Math.round(pair.keeper.completionPercent)}% · score {pair.keeper.richnessScore}/9
+											<p class="text-xs text-fg-muted">
+												<span class="font-mono tabular-nums">{formatDurationSec(pair.keeper.watchedDurationSec)}</span> · <span class="font-mono tabular-nums">{Math.round(pair.keeper.completionPercent)}%</span> · Telemetry completeness: <span class="font-mono tabular-nums">{pair.keeper.richnessScore}/9</span>
 											</p>
 										</div>
 
 										<!-- Remove Card(s) -->
 										<div class="flex flex-col gap-1.5">
 											{#each pair.losers as loser (loser.historyId)}
-												<div class="flex flex-col gap-1 rounded-md border border-border bg-danger-soft/35 px-2.5 py-2 text-xs">
+												<div class="flex flex-col gap-1 rounded-md bg-danger-soft/40 px-2.5 py-2 text-xs">
 													<div class="flex flex-wrap items-center gap-1.5">
 														<StatusBadge tone="danger">Remove</StatusBadge>
 														<ServerBadge serverType={loser.serverType} compact />
@@ -905,8 +1078,8 @@
 													<p class="text-fg-secondary text-pretty">
 														{formatPlayTelemetrySummary(loser)}
 													</p>
-													<p class="font-mono text-[11px] text-fg-muted tabular-nums">
-														{formatDurationSec(loser.watchedDurationSec)} · {Math.round(loser.completionPercent)}% · score {loser.richnessScore}/9
+													<p class="text-xs text-fg-muted">
+														<span class="font-mono tabular-nums">{formatDurationSec(loser.watchedDurationSec)}</span> · <span class="font-mono tabular-nums">{Math.round(loser.completionPercent)}%</span> · Telemetry completeness: <span class="font-mono tabular-nums">{loser.richnessScore}/9</span>
 													</p>
 												</div>
 											{/each}
@@ -923,11 +1096,11 @@
 
 					{#if pairsPage && (pairsPage.total > PAIRS_PAGE_SIZE || pairsOffset > 0)}
 						<div class="flex items-center justify-between gap-2 pt-1 text-xs text-fg-muted">
-							<span class="font-mono tabular-nums">
+							<span>
 								{#if pairsPage.items.length > 0}
-									Showing {pairsOffset + 1}–{Math.min(pairsOffset + pairsPage.items.length, pairsPage.total)} of {pairsPage.total.toLocaleString()}
+									Showing <span class="font-mono tabular-nums">{pairsOffset + 1}–{Math.min(pairsOffset + pairsPage.items.length, pairsPage.total)}</span> of <span class="font-mono tabular-nums">{pairsPage.total.toLocaleString()}</span>
 								{:else}
-									Page offset {pairsOffset + 1} of {pairsPage.total.toLocaleString()}
+									Page offset <span class="font-mono tabular-nums">{pairsOffset + 1}</span> of <span class="font-mono tabular-nums">{pairsPage.total.toLocaleString()}</span>
 								{/if}
 							</span>
 							<div class="flex items-center gap-2">
@@ -971,13 +1144,13 @@
 
 			<!-- Ambiguous Clusters Callout -->
 			{#if summary.ambiguousClusterCount > 0}
-				<div class="rounded-lg border border-border bg-warning-soft/45 px-3 py-2.5 text-xs">
+				<div class="rounded-lg bg-warning-soft/55 px-3 py-2.5 text-xs">
 					<button
 						type="button"
 						aria-expanded={ambiguousOpen}
 						aria-controls="reconcile-ambiguous-list"
 						onclick={() => (ambiguousOpen = !ambiguousOpen)}
-						class="flex w-full cursor-pointer items-center justify-between gap-2 text-left font-semibold text-fg-primary"
+						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-semibold text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
 					>
 						<span class="flex items-center gap-1.5">
 							<AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
@@ -986,8 +1159,8 @@
 						<ChevronDown
 							aria-hidden="true"
 							class={ambiguousOpen
-								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200'
-								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200'}
+								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
 						/>
 					</button>
 					<p class="mt-1 text-fg-secondary text-pretty">
@@ -999,7 +1172,7 @@
 								{@const first = group.plays[0]}
 								<li class="text-fg-secondary">
 									<span class="font-medium text-fg-primary">{first ? formatReconcileMediaTitle(first) : 'Play group'}</span>
-									({group.plays.length} overlapping plays across {group.plays.map((p) => p.serverName).join(', ')})
+									(<span class="font-mono tabular-nums">{group.plays.length}</span> overlapping plays across {group.plays.map((p) => p.serverName).join(', ')})
 								</li>
 							{/each}
 						</ul>
@@ -1017,7 +1190,7 @@
 	title="Permanently remove duplicate plays?"
 	target={`${selectedPlaysToRemoveCount.toLocaleString()} duplicate play${selectedPlaysToRemoveCount === 1 ? '' : 's'}`}
 	targetMeta={`${selectedClustersCount.toLocaleString()} cluster${selectedClustersCount === 1 ? '' : 's'}${excludedClusterIds.size > 0 ? ` · ${excludedClusterIds.size} excluded` : ''}`}
-	description="This permanently deletes the selected duplicate rows and updates all 9 analytics rollup tables. Each surviving keeper is re-verified inside the write transaction before any duplicate is removed."
+	description="This permanently removes the selected duplicate plays and refreshes History, Stats, and Year in Review totals. Each kept play is verified before any duplicate is deleted."
 	confirmLabel={`Remove ${selectedPlaysToRemoveCount.toLocaleString()} Play${selectedPlaysToRemoveCount === 1 ? '' : 's'}`}
 	busyLabel="Removing duplicates…"
 	holdToConfirm={true}

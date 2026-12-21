@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
@@ -20,7 +21,7 @@
 		TautulliImportProgress,
 		TautulliImportResponse
 	} from '$api/types';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -43,9 +44,10 @@
 	interface Props {
 		servers: ReadonlyArray<AdminServerStatusDto>;
 		onImportCompleted?: () => void | Promise<void>;
+		onActivityChange?: (active: boolean) => void;
 	}
 
-	let { servers, onImportCompleted }: Props = $props();
+	let { servers, onImportCompleted, onActivityChange }: Props = $props();
 
 	const TAUTULLI_SLIM_DB_COMMAND =
 		`sqlite3 tautulli-slim.db "ATTACH 'tautulli.db' AS src; CREATE TABLE users AS SELECT * FROM src.users; CREATE TABLE session_history AS SELECT * FROM src.session_history; CREATE TABLE session_history_metadata AS SELECT id, rating_key, title, parent_title, grandparent_title, parent_media_index, media_index, full_title, year, thumb, duration FROM src.session_history_metadata; CREATE TABLE session_history_media_info AS SELECT * FROM src.session_history_media_info;"`;
@@ -59,6 +61,7 @@
 	let activeApiJobId = $state<string | null>(null);
 
 	let selectedImportFile = $state<File | null>(null);
+	let dropZoneActive = $state(false);
 	let selectedImportServerId = $state<string>('');
 	let upgradeSparsePlays = $state(true);
 	let deduplicateExistingPlays = $state(true);
@@ -66,8 +69,11 @@
 	let sparseNativePlayCount = $state<number>(0);
 	let sparseCountRefreshNonce = $state(0);
 	let importSubmitting = $state(false);
+	let activeRunDryRun = $state<boolean | null>(null);
 	let importError = $state<string | null>(null);
+	let cancelledNotice = $state<string | null>(null);
 	let importReport = $state.raw<TautulliImportResponse | null>(null);
+	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
 	let largeDbTipsOpen = $state(false);
 	let importFileInvalid = $state(false);
@@ -78,6 +84,8 @@
 	let importAbortController: AbortController | null = null;
 	let slimCmdCopied = $state(false);
 	let cliCmdCopied = $state(false);
+	let slimCopyTimer: ReturnType<typeof setTimeout> | null = null;
+	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const importModeOptions = $derived<SegmentOption<TautulliImportMode>[]>([
 		{ value: 'sqlite', label: 'SQLite File', disabled: importSubmitting },
@@ -100,6 +108,41 @@
 		servers.filter((srv) => srv.serverType.toLowerCase() === 'plex' && Boolean(srv.id))
 	);
 
+	const currentOptionsSignature = $derived(
+		`${importMode}|${selectedImportServerId}|${upgradeSparsePlays}|${deduplicateExistingPlays}|${
+			importMode === 'api' ? tautulliBaseUrl.trim() : (selectedImportFile?.name ?? '')
+		}`
+	);
+
+	const isReportStale = $derived(
+		importReport !== null &&
+			importReport.dryRun &&
+			reportOptionsSignature !== null &&
+			reportOptionsSignature !== currentOptionsSignature
+	);
+
+	const isZeroChangeDryRun = $derived(
+		importReport !== null &&
+			importReport.dryRun &&
+			!isReportStale &&
+			importReport.historyImported === 0 &&
+			(importReport.historyUpgraded ?? 0) === 0
+	);
+
+	const activeOptionsSummary = $derived.by(() => {
+		const notes: string[] = [];
+		if (!upgradeSparsePlays) notes.push('sparse upgrade off');
+		if (!deduplicateExistingPlays) notes.push('dedup off');
+		return notes.length > 0 ? ` (${notes.join(', ')})` : '';
+	});
+
+	const canRunSqliteImport = $derived(
+		selectedImportFile !== null &&
+			!importFileInvalid &&
+			!importSubmitting &&
+			(plexImportServers.length <= 1 || Boolean(selectedImportServerId))
+	);
+
 	const canRunApiImport = $derived(
 		Boolean(tautulliBaseUrl.trim()) &&
 			Boolean(tautulliApiKey.trim()) &&
@@ -107,12 +150,18 @@
 			(plexImportServers.length <= 1 || Boolean(selectedImportServerId))
 	);
 
+	const canRunCurrentMode = $derived(importMode === 'api' ? canRunApiImport : canRunSqliteImport);
+
 	const importTargetServerOptions = $derived(
 		plexImportServers.map((srv) => ({
 			value: srv.id!,
 			label: `${formatDisambiguatedServerName(srv, plexImportServers)}${srv.configured ? '' : ' (Disconnected)'}`
 		}))
 	);
+
+	$effect(() => {
+		onActivityChange?.(importSubmitting || stagedUploadId !== null);
+	});
 
 	$effect(() => {
 		if (plexImportServers.length <= 1) {
@@ -161,16 +210,16 @@
 		}
 	}
 
-	function handleImportFileChange(e: Event) {
+	function applySelectedFile(nextFile: File | null) {
 		if (importSubmitting) return;
-		const input = e.currentTarget as HTMLInputElement;
-		const nextFile = input.files?.[0] ?? null;
 		if (nextFile !== stagedUploadFile) {
 			clearStagedUpload();
 		}
 		if (nextFile !== selectedImportFile) {
 			importReport = null;
+			reportOptionsSignature = null;
 		}
+		cancelledNotice = null;
 		selectedImportFile = nextFile;
 		uploadProgress = null;
 		importJobProgress = null;
@@ -179,24 +228,64 @@
 		importError = validationError;
 	}
 
+	function handleImportFileChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		applySelectedFile(input.files?.[0] ?? null);
+	}
+
+	function handleDropzoneDragOver(e: DragEvent) {
+		if (importSubmitting) return;
+		e.preventDefault();
+		dropZoneActive = true;
+	}
+
+	function handleDropzoneDragLeave(e: DragEvent) {
+		e.preventDefault();
+		dropZoneActive = false;
+	}
+
+	function handleDropzoneDrop(e: DragEvent) {
+		e.preventDefault();
+		dropZoneActive = false;
+		if (importSubmitting) return;
+		const dropped = e.dataTransfer?.files?.[0] ?? null;
+		if (dropped) {
+			applySelectedFile(dropped);
+		}
+	}
+
 	function switchImportMode(nextMode: TautulliImportMode) {
 		if (importSubmitting || nextMode === importMode) return;
 		importMode = nextMode;
 		importError = null;
+		cancelledNotice = null;
 		importReport = null;
+		reportOptionsSignature = null;
 		warningsOpen = false;
 	}
 
 	function cancelTautulliImport() {
 		const apiJobId = activeApiJobId;
+		const wasDryRun = activeRunDryRun === true;
+		const importedSoFar = importJobProgress?.historyImported ?? 0;
 		importAbortController?.abort();
 		if (importMode === 'api') {
 			if (apiJobId) {
 				void cancelTautulliImportJob(apiJobId);
 			}
+			cancelledNotice = wasDryRun
+				? 'Dry-run preview cancelled.'
+				: importedSoFar > 0
+					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+					: 'Import cancelled. Re-running skips any plays already saved.';
 			return;
 		}
 		clearStagedUpload();
+		cancelledNotice = wasDryRun
+			? 'Dry-run preview cancelled.'
+			: importedSoFar > 0
+				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+				: 'Upload and import cancelled.';
 	}
 
 	async function runTautulliApiImport(dryRun: boolean) {
@@ -204,12 +293,15 @@
 		const trimmedUrl = tautulliBaseUrl.trim();
 		const trimmedKey = tautulliApiKey.trim();
 		const targetServerId = plexImportServers.length > 1 ? selectedImportServerId || null : null;
+		const optionsSig = currentOptionsSignature;
 
 		const controller = new AbortController();
 		importAbortController = controller;
 		importSubmitting = true;
+		activeRunDryRun = dryRun;
 		activeApiJobId = null;
 		importError = null;
+		cancelledNotice = null;
 		warningsOpen = false;
 		uploadProgress = null;
 		importJobProgress = {
@@ -249,6 +341,7 @@
 				}
 			});
 			importReport = completed.report ?? null;
+			reportOptionsSignature = optionsSig;
 			if (!dryRun) {
 				sparseCountRefreshNonce += 1;
 				await onImportCompleted?.();
@@ -268,8 +361,16 @@
 			importAbortController = null;
 			activeApiJobId = null;
 			importSubmitting = false;
+			activeRunDryRun = null;
 			uploadProgress = null;
 			importJobProgress = null;
+		}
+	}
+
+	function handleApiFormSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		if (canRunApiImport) {
+			void runTautulliApiImport(true);
 		}
 	}
 
@@ -333,10 +434,13 @@
 			importError = validationError;
 			return;
 		}
+		const optionsSig = currentOptionsSignature;
 		const controller = new AbortController();
 		importAbortController = controller;
 		importSubmitting = true;
+		activeRunDryRun = dryRun;
 		importError = null;
+		cancelledNotice = null;
 		warningsOpen = false;
 		uploadProgress = null;
 		importJobProgress = null;
@@ -354,6 +458,7 @@
 				}
 			});
 			importReport = completed.report ?? null;
+			reportOptionsSignature = optionsSig;
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
@@ -380,8 +485,17 @@
 		} finally {
 			importAbortController = null;
 			importSubmitting = false;
+			activeRunDryRun = null;
 			uploadProgress = null;
 			importJobProgress = null;
+		}
+	}
+
+	function runCurrentImport(dryRun: boolean) {
+		if (importMode === 'api') {
+			void runTautulliApiImport(dryRun);
+		} else {
+			void runTautulliImport(dryRun);
 		}
 	}
 
@@ -433,15 +547,37 @@
 	}
 
 	async function copySlimDbCommand() {
-		slimCmdCopied = await copyToClipboard(TAUTULLI_SLIM_DB_COMMAND);
+		if (await copyToClipboard(TAUTULLI_SLIM_DB_COMMAND)) {
+			slimCmdCopied = true;
+			if (slimCopyTimer) clearTimeout(slimCopyTimer);
+			slimCopyTimer = setTimeout(() => {
+				slimCmdCopied = false;
+				slimCopyTimer = null;
+			}, 2000);
+		}
 	}
 
 	async function copyCliImportCommand() {
-		cliCmdCopied = await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND);
+		if (await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND)) {
+			cliCmdCopied = true;
+			if (cliCopyTimer) clearTimeout(cliCopyTimer);
+			cliCopyTimer = setTimeout(() => {
+				cliCmdCopied = false;
+				cliCopyTimer = null;
+			}, 2000);
+		}
 	}
 
 	onDestroy(() => {
 		importAbortController?.abort();
+		if (slimCopyTimer) {
+			clearTimeout(slimCopyTimer);
+			slimCopyTimer = null;
+		}
+		if (cliCopyTimer) {
+			clearTimeout(cliCopyTimer);
+			cliCopyTimer = null;
+		}
 		if (!importSubmitting) {
 			clearStagedUpload();
 		}
@@ -477,221 +613,225 @@
 				onchange={switchImportMode}
 				label="Tautulli import source"
 				surface="canvas"
+				mobileTouchTarget
 			/>
 		</div>
 	</div>
 
-	{#if plexImportServers.length > 1}
-		<div class="flex flex-col gap-1.5 border-b border-border bg-elevated/35 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-			<div class="min-w-0">
-				<label for="tautulli-target-server" class="font-heading text-xs font-semibold text-fg-primary">
-					Target Plex Server
-				</label>
-				<p class="mt-0.5 text-xs text-fg-muted">
-					Choose which Plex server this Tautulli history belongs to.
-				</p>
-			</div>
-			<div class="w-full sm:w-72 shrink-0">
-				<Select
-					id="tautulli-target-server"
-					options={importTargetServerOptions}
-					bind:value={selectedImportServerId}
-					disabled={importSubmitting}
-				/>
-			</div>
-		</div>
-	{/if}
+	<div class="flex flex-col divide-y divide-border">
+		<!-- Primary input (file upload or live API credentials) -->
+		{#if importMode === 'api'}
+			<form onsubmit={handleApiFormSubmit} class="flex flex-col gap-3.5 px-4 py-4">
+				<div class="flex items-start gap-2 rounded-lg bg-elevated/55 px-3 py-2.5 text-xs text-fg-secondary">
+					<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+					<p class="text-pretty">
+						Tautulli's HTTP API imports users, timestamps, durations, completion, players, and basic transcode decisions, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless stream history is desired.
+					</p>
+				</div>
 
-	{#if sparseNativePlayCount > 0 && upgradeSparsePlays}
-		<div class="flex items-start gap-2 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
-			<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
-			<p class="text-pretty">
-				<span class="font-mono font-semibold text-fg-primary tabular-nums">{sparseNativePlayCount.toLocaleString()}</span>
-				sparse native play{sparseNativePlayCount === 1 ? '' : 's'} on this server will be upgraded in place with richer Tautulli stream &amp; player telemetry when matching plays are found.
-			</p>
-		</div>
-	{/if}
-
-	<div class="border-b border-border px-4 py-3">
-		<button
-			type="button"
-			aria-expanded={optionsOpen}
-			aria-controls="tautulli-import-options"
-			onclick={() => (optionsOpen = !optionsOpen)}
-			class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-		>
-			<span>Import options</span>
-			<ChevronDown
-				aria-hidden="true"
-				class={optionsOpen
-					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-			/>
-		</button>
-		<div
-			id="tautulli-import-options"
-			class="miru-collapse"
-			data-open={optionsOpen ? 'true' : 'false'}
-			aria-hidden={!optionsOpen}
-			inert={!optionsOpen}
-		>
-			<div class="miru-collapse-inner">
-				<div class="flex flex-col gap-3 pt-3">
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0">
-							<label for="tautulli-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
-								Upgrade sparse native plays
-							</label>
-							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-								Replace matching point-in-time Plex/Jellyfin native history rows in place with full Tautulli stream and player telemetry.
-							</p>
-						</div>
-						<Switch
-							id="tautulli-upgrade-sparse"
-							bind:checked={upgradeSparsePlays}
+				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<div class="flex min-w-0 flex-col gap-1.5">
+						<label for="tautulli-api-url" class="font-heading text-xs font-semibold text-fg-primary">
+							Tautulli Base URL
+						</label>
+						<input
+							id="tautulli-api-url"
+							type="url"
+							required
+							placeholder="http://tautulli:8181"
+							bind:value={tautulliBaseUrl}
 							disabled={importSubmitting}
+							class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
 						/>
+						<p class="text-xs text-fg-muted">
+							Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tautulli</span>).
+						</p>
 					</div>
 
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0">
-							<label for="tautulli-dedup-existing" class="font-heading text-xs font-semibold text-fg-primary">
-								Skip plays already in Miru
-							</label>
-							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-								Skip plays that semantically overlap live Miru tracking or linked cross-server watch history.
-							</p>
-						</div>
-						<Switch
-							id="tautulli-dedup-existing"
-							bind:checked={deduplicateExistingPlays}
+					<div class="flex min-w-0 flex-col gap-1.5">
+						<label for="tautulli-api-key" class="font-heading text-xs font-semibold text-fg-primary">
+							Tautulli API Key
+						</label>
+						<input
+							id="tautulli-api-key"
+							type="password"
+							required
+							autocomplete="off"
+							placeholder="Paste your Tautulli API key"
+							bind:value={tautulliApiKey}
 							disabled={importSubmitting}
+							class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
 						/>
+						<p class="text-xs text-fg-muted">
+							Found in Tautulli under <span class="font-medium text-fg-secondary">Settings → Web Interface → API Key</span>. Never saved by Miru.
+						</p>
+					</div>
+				</div>
+				<button type="submit" class="sr-only" tabindex="-1">Preview Tautulli API import</button>
+			</form>
+		{:else}
+			<div class="px-4 py-4">
+				<div
+					role="region"
+					aria-label="Tautulli database file dropzone"
+					ondragover={handleDropzoneDragOver}
+					ondragleave={handleDropzoneDragLeave}
+					ondrop={handleDropzoneDrop}
+					class={dropZoneActive
+						? 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-accent bg-accent-soft/45 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'
+						: 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-input-border bg-canvas/60 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'}
+				>
+					<div class="flex min-w-0 flex-1 items-center gap-3">
+						<label
+							class={importSubmitting
+								? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
+								: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
+						>
+							<Upload class="h-3.5 w-3.5 text-accent-hi" />
+							<span>Choose .db File</span>
+							<input
+								type="file"
+								accept=".db,.sqlite,.sqlite3,.gz"
+								disabled={importSubmitting}
+								onchange={handleImportFileChange}
+								class="sr-only"
+							/>
+						</label>
+						{#if selectedImportFile}
+							<div class="min-w-0">
+								<p class="truncate font-mono text-xs font-semibold text-fg-primary">
+									{selectedImportFile.name}
+								</p>
+								<p class="text-xs text-fg-muted">
+									<span class="font-mono tabular-nums">{formatBytes(selectedImportFile.size)}</span>
+									{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+										· Staged on server
+									{/if}
+								</p>
+							</div>
+						{:else}
+							<span class="text-xs text-fg-muted">
+								No database file selected — click to choose or drop <span class="font-mono">tautulli.db</span> here
+							</span>
+						{/if}
 					</div>
 				</div>
 			</div>
-		</div>
-	</div>
+		{/if}
 
-	{#if importMode === 'api'}
-		<div class="flex flex-col gap-4 px-4 py-4">
-			<div class="flex items-start gap-2 rounded-lg border border-border/80 bg-elevated/45 px-3 py-2.5 text-xs text-fg-secondary">
+		<!-- Target Plex Server or offline-placeholder notice -->
+		{#if plexImportServers.length > 1}
+			<div class="flex flex-col gap-1.5 bg-elevated/35 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="min-w-0">
+					<label for="tautulli-target-server" class="font-heading text-xs font-semibold text-fg-primary">
+						Target Plex Server
+					</label>
+					<p class="mt-0.5 text-xs text-fg-muted">
+						Choose which Plex server this Tautulli history belongs to.
+					</p>
+				</div>
+				<div class="w-full shrink-0 sm:w-72">
+					<Select
+						id="tautulli-target-server"
+						options={importTargetServerOptions}
+						bind:value={selectedImportServerId}
+						disabled={importSubmitting}
+					/>
+				</div>
+			</div>
+		{:else if plexImportServers.length === 0}
+			<div class="flex items-start gap-2 bg-elevated/45 px-4 py-2.5 text-xs text-fg-secondary">
 				<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
 				<p class="text-pretty">
-					Tautulli's HTTP API (<span class="font-mono">get_history</span>) imports users, timestamps, durations, completion, players, and basic <span class="font-mono">transcode_decision</span>, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless media-info history is desired.
+					No Plex server is connected yet — Miru will create an offline historical Plex server record for this import, or you can connect your Plex server first under <span class="font-medium text-fg-primary">Servers</span>.
 				</p>
 			</div>
+		{/if}
 
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				<div class="flex min-w-0 flex-col gap-1.5">
-					<label for="tautulli-api-url" class="font-heading text-xs font-semibold text-fg-primary">
-						Tautulli Base URL
-					</label>
-					<input
-						id="tautulli-api-url"
-						type="url"
-						placeholder="http://tautulli:8181"
-						bind:value={tautulliBaseUrl}
-						disabled={importSubmitting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
-					/>
-					<p class="text-xs text-fg-muted">
-						Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tautulli</span>).
-					</p>
-				</div>
-
-				<div class="flex min-w-0 flex-col gap-1.5">
-					<label for="tautulli-api-key" class="font-heading text-xs font-semibold text-fg-primary">
-						Tautulli API Key
-					</label>
-					<input
-						id="tautulli-api-key"
-						type="password"
-						autocomplete="off"
-						placeholder="Paste your Tautulli API key"
-						bind:value={tautulliApiKey}
-						disabled={importSubmitting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
-					/>
-					<p class="text-xs text-fg-muted">
-						Found in Tautulli under <span class="font-medium text-fg-secondary">Settings → Web Interface → API Key</span>. Never saved by Miru.
-					</p>
-				</div>
+		{#if sparseNativePlayCount > 0 && upgradeSparsePlays}
+			<div class="flex items-start gap-2 bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
+				<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
+				<p class="text-pretty">
+					<span class="font-mono font-semibold text-fg-primary tabular-nums">{sparseNativePlayCount.toLocaleString()}</span>
+					basic server history row{sparseNativePlayCount === 1 ? '' : 's'} on this server will be upgraded in place with richer Tautulli stream &amp; player telemetry when matching plays are found.
+				</p>
 			</div>
+		{/if}
 
-			<div class="flex flex-wrap items-center justify-end gap-2">
-				{#if importSubmitting}
-					<Button
-						variant="outline"
-						size="md"
-						onclick={cancelTautulliImport}
-					>
-						<X class="h-3.5 w-3.5" />
-						Cancel
-					</Button>
-				{/if}
-				<Button
-					variant="outline"
-					size="md"
-					disabled={!canRunApiImport}
-					onclick={() => runTautulliApiImport(true)}
-				>
-					<FileSpreadsheet class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
-				</Button>
-				<Button
-					variant="primary"
-					size="md"
-					disabled={!canRunApiImport}
-					onclick={() => runTautulliApiImport(false)}
-				>
-					<Globe class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Importing…' : 'Run Import'}
-				</Button>
+		<!-- Collapsible Import options (standardized below inputs) -->
+		<div class="px-4 py-3">
+			<button
+				type="button"
+				aria-expanded={optionsOpen}
+				aria-controls="tautulli-import-options"
+				onclick={() => (optionsOpen = !optionsOpen)}
+				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
+			>
+				<span>Import options{activeOptionsSummary}</span>
+				<ChevronDown
+					aria-hidden="true"
+					class={optionsOpen
+						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+				/>
+			</button>
+			<div
+				id="tautulli-import-options"
+				class="miru-collapse"
+				data-open={optionsOpen ? 'true' : 'false'}
+				aria-hidden={!optionsOpen}
+				inert={!optionsOpen}
+			>
+				<div class="miru-collapse-inner">
+					<div class="flex flex-col gap-3 pt-3">
+						<div class="flex items-start justify-between gap-3">
+							<div class="min-w-0">
+								<label for="tautulli-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
+									Upgrade basic server history plays
+								</label>
+								<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+									Replace matching basic Plex/Jellyfin watch rows in place with richer Tautulli stream and player telemetry.
+								</p>
+							</div>
+							<Switch
+								id="tautulli-upgrade-sparse"
+								bind:checked={upgradeSparsePlays}
+								disabled={importSubmitting}
+							/>
+						</div>
+
+						<div class="flex items-start justify-between gap-3">
+							<div class="min-w-0">
+								<label for="tautulli-dedup-existing" class="font-heading text-xs font-semibold text-fg-primary">
+									Skip plays already in Miru
+								</label>
+								<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+									Skip plays that overlap live Miru tracking or linked cross-server watch history.
+								</p>
+							</div>
+							<Switch
+								id="tautulli-dedup-existing"
+								bind:checked={deduplicateExistingPlays}
+								disabled={importSubmitting}
+							/>
+						</div>
+					</div>
+				</div>
 			</div>
 		</div>
-	{:else}
-		<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-			<div class="flex min-w-0 flex-1 items-center gap-3">
-				<label
-					class={importSubmitting
-						? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-						: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-				>
-					<Upload class="h-3.5 w-3.5 text-accent-hi" />
-					<span>Choose .db File</span>
-					<input
-						type="file"
-						accept=".db,.sqlite,.sqlite3,.gz"
-						disabled={importSubmitting}
-						onchange={handleImportFileChange}
-						class="sr-only"
-					/>
-				</label>
-				{#if selectedImportFile}
-					<div class="min-w-0">
-						<p class="truncate font-mono text-xs font-semibold text-fg-primary">
-							{selectedImportFile.name}
-						</p>
-						<p class="font-mono text-xs text-fg-muted">
-							{formatBytes(selectedImportFile.size)}
-							{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
-								· Staged on server
-							{/if}
-						</p>
-					</div>
-				{:else}
-					<span class="text-xs text-fg-muted">No database file selected</span>
-				{/if}
-			</div>
 
+		<!-- Standardized Action Bar -->
+		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+			<p class="text-xs text-fg-muted text-pretty">
+				{#if importMode === 'api'}
+					Press Enter in either field for a dry-run preview. Duplicate runs are idempotent.
+				{:else}
+					Run a dry-run preview first to check counts without writing to Miru.
+				{/if}
+			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button
-						variant="outline"
-						size="md"
-						onclick={cancelTautulliImport}
-					>
+					<Button variant="outline" size="md" onclick={cancelTautulliImport}>
 						<X class="h-3.5 w-3.5" />
 						Cancel
 					</Button>
@@ -699,37 +839,31 @@
 				<Button
 					variant="outline"
 					size="md"
-					disabled={
-						!selectedImportFile ||
-						importFileInvalid ||
-						importSubmitting ||
-						(plexImportServers.length > 1 && !selectedImportServerId)
-					}
-					onclick={() => runTautulliImport(true)}
+					disabled={!canRunCurrentMode}
+					onclick={() => runCurrentImport(true)}
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
+					{importSubmitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
 				</Button>
 				<Button
 					variant="primary"
 					size="md"
-					disabled={
-						!selectedImportFile ||
-						importFileInvalid ||
-						importSubmitting ||
-						(plexImportServers.length > 1 && !selectedImportServerId)
-					}
-					onclick={() => runTautulliImport(false)}
+					disabled={!canRunCurrentMode}
+					onclick={() => runCurrentImport(false)}
 				>
-					<Upload class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Importing…' : 'Run Import'}
+					{#if importMode === 'api'}
+						<Globe class="h-3.5 w-3.5" />
+					{:else}
+						<Upload class="h-3.5 w-3.5" />
+					{/if}
+					{importSubmitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
 				</Button>
 			</div>
 		</div>
-	{/if}
+	</div>
 
 	{#if importSubmitting && (uploadProgress || importJobProgress)}
-		<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
 			<div class="flex items-center justify-between gap-2 text-xs">
 				<span class="font-medium text-fg-primary">
 					{#if uploadProgress}
@@ -764,6 +898,16 @@
 		</div>
 	{/if}
 
+	{#if cancelledNotice}
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="status"
+			class="border-t border-border bg-elevated/60 px-4 py-3 text-xs text-fg-secondary"
+		>
+			{cancelledNotice}
+		</div>
+	{/if}
+
 	{#if importError}
 		<div
 			transition:modalBanner={{ duration: 220, slideY: 0 }}
@@ -777,56 +921,87 @@
 	{#if importReport}
 		<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex items-center gap-2">
+				<div class="flex flex-wrap items-center gap-2">
 					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
-					<span class="font-mono text-xs text-fg-muted">
+					<span class="text-xs text-fg-secondary">
 						Server: {resolveImportReportServerLabel(importReport.serverId)}
 					</span>
+					<span class="text-xs text-fg-muted">
+						Users synced: <span class="font-mono tabular-nums">{importReport.usersUpserted.toLocaleString()}</span>
+					</span>
 				</div>
-				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					Users synced: {importReport.usersUpserted}
-				</span>
+				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
+					<a
+						href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
+						class={buttonVariants({ variant: 'outline', size: 'sm' })}
+					>
+						View History
+						<ArrowRight class="h-3.5 w-3.5" />
+					</a>
+				{/if}
 			</div>
+
+			{#if isReportStale}
+				<div class="rounded-lg bg-warning-soft/65 px-3 py-2 text-xs text-fg-secondary">
+					Options changed since this preview — run <span class="font-medium text-fg-primary">Dry Run Preview</span> again to refresh counts.
+				</div>
+			{:else if isZeroChangeDryRun}
+				<div class="rounded-lg bg-elevated/55 px-3 py-2 text-xs text-fg-secondary">
+					No new plays to import — all <span class="font-mono font-semibold text-fg-primary tabular-nums">{importReport.historyRowsRead.toLocaleString()}</span> rows are already in Miru or skipped.
+				</div>
+			{/if}
 
 			<div class="grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-5">
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Users</p>
-					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.usersDiscovered}</p>
+					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
+						{importReport.usersDiscovered.toLocaleString()}
+					</p>
 				</div>
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Rows Read</p>
-					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyRowsRead}</p>
+					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
+						{importReport.historyRowsRead.toLocaleString()}
+					</p>
 				</div>
 				<div>
 					<p class="text-xs font-medium text-fg-muted">
 						{importReport.dryRun ? 'Would Import' : 'Imported'}
 					</p>
-					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyImported}</p>
+					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
+						{importReport.historyImported.toLocaleString()}
+					</p>
 				</div>
 				{#if (importReport.historyUpgraded ?? 0) > 0}
 					<div>
 						<p class="text-xs font-medium text-fg-muted">
 							{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
 						</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-accent-hi tabular-nums">{importReport.historyUpgraded}</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-accent-hi tabular-nums">
+							{(importReport.historyUpgraded ?? 0).toLocaleString()}
+						</p>
 					</div>
 				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
-					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedDuplicate}</p>
+					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+						{importReport.historySkippedDuplicate.toLocaleString()}
+					</p>
 				</div>
 				{#if (importReport.historySkippedSemanticDuplicate ?? 0) > 0}
 					<div>
 						<p class="text-xs font-medium text-fg-muted">Matched Existing</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedSemanticDuplicate}</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{(importReport.historySkippedSemanticDuplicate ?? 0).toLocaleString()}
+						</p>
 					</div>
 				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Malformed</p>
 					<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
-						{importReport.malformedRows}
+						{importReport.malformedRows.toLocaleString()}
 					</p>
 				</div>
 			</div>
@@ -838,9 +1013,9 @@
 						aria-expanded={warningsOpen}
 						aria-controls="import-warnings-list"
 						onclick={() => (warningsOpen = !warningsOpen)}
-						class="flex w-full cursor-pointer items-center justify-between gap-2 py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
 					>
-						<span>Warnings ({importReport.warnings.length})</span>
+						<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
 						<ChevronDown
 							aria-hidden="true"
 							class={warningsOpen
@@ -857,9 +1032,9 @@
 					>
 						<div class="miru-collapse-inner">
 							{#if warningsOpen}
-								<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
+								<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
 									{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-										<li>• {warning}</li>
+										<li class="text-pretty">• {warning}</li>
 									{/each}
 								</ul>
 							{/if}
@@ -870,70 +1045,68 @@
 		</div>
 	{/if}
 
-	{#if importMode === 'sqlite'}
-		<div class="border-t border-border px-4 py-3">
-			<button
-				type="button"
-				aria-expanded={largeDbTipsOpen}
-				aria-controls="import-large-db-tips"
-				onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
-				class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-			>
-				<span>Large database tips</span>
-				<ChevronDown
-					aria-hidden="true"
-					class={largeDbTipsOpen
-						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-				/>
-			</button>
-			<div
-				id="import-large-db-tips"
-				class="miru-collapse"
-				data-open={largeDbTipsOpen ? 'true' : 'false'}
-				aria-hidden={!largeDbTipsOpen}
-				inert={!largeDbTipsOpen}
-			>
-				<div class="miru-collapse-inner">
-					<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
-						<div class="flex min-w-0 flex-col gap-1.5">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<p class="min-w-0 text-fg-secondary text-pretty">
-									Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
-								</p>
-								<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
-									{#if slimCmdCopied}
-										<Check class="h-3.5 w-3.5 text-success" />
-										Copied
-									{:else}
-										<Copy class="h-3.5 w-3.5" />
-										Copy SQLite command
-									{/if}
-								</Button>
-							</div>
-							<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
+	<div class="border-t border-border px-4 py-3">
+		<button
+			type="button"
+			aria-expanded={largeDbTipsOpen}
+			aria-controls="import-large-db-tips"
+			onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
+			class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
+		>
+			<span>Large database &amp; CLI tips</span>
+			<ChevronDown
+				aria-hidden="true"
+				class={largeDbTipsOpen
+					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+			/>
+		</button>
+		<div
+			id="import-large-db-tips"
+			class="miru-collapse"
+			data-open={largeDbTipsOpen ? 'true' : 'false'}
+			aria-hidden={!largeDbTipsOpen}
+			inert={!largeDbTipsOpen}
+		>
+			<div class="miru-collapse-inner">
+				<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
+					<div class="flex min-w-0 flex-col gap-1.5">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<p class="min-w-0 text-fg-secondary text-pretty">
+								Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
+							</p>
+							<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
+								{#if slimCmdCopied}
+									<Check class="h-3.5 w-3.5 text-success" />
+									Copied
+								{:else}
+									<Copy class="h-3.5 w-3.5" />
+									Copy SQLite command
+								{/if}
+							</Button>
 						</div>
+						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
+					</div>
 
-						<div class="flex min-w-0 flex-col gap-1.5">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<p class="min-w-0 text-fg-secondary text-pretty">
-									Or import directly on the Miru host using the CLI (no browser upload limit):
-								</p>
-								<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
-									{#if cliCmdCopied}
-										<Check class="h-3.5 w-3.5 text-success" />
-										Copied
-									{:else}
-										<Copy class="h-3.5 w-3.5" />
-										Copy CLI command
-									{/if}
-								</Button>
-							</div>
-							<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
+					<div class="flex min-w-0 flex-col gap-1.5">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<p class="min-w-0 text-fg-secondary text-pretty">
+								Or import directly on the Miru host using the CLI (no browser upload limit):
+							</p>
+							<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
+								{#if cliCmdCopied}
+									<Check class="h-3.5 w-3.5 text-success" />
+									Copied
+								{:else}
+									<Copy class="h-3.5 w-3.5" />
+									Copy CLI command
+								{/if}
+							</Button>
 						</div>
+						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
 					</div>
 				</div>
 			</div>
 		</div>
-	{/if}
+	</div>
 </section>

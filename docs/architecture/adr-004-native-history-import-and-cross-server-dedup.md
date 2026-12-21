@@ -158,14 +158,16 @@ For music tracks (`mediaType == "track"`), cap the effective tolerance to $\Delt
 
 Two plays $I$ and $E$ for the same `(canonicalViewerKey, mediaEntityId)` are considered a **semantic duplicate** if and only if:
 1. **Interval vs. Interval:**
-   - Let $L_{\min} = \min(L(I), L(E))$ and proportional boundary tolerance $\Delta_b = \min(\Delta_{\text{eff}},\; \max(1\text{ s},\; \lfloor L_{\min} / 2 \rfloor - 1\text{ ms}))$.
+   - Let $L_{\min} = \min(L(I), L(E))$ and proportional boundary tolerance $\Delta_b = \min(\Delta_{\text{eff}},\; \max(0,\; \lfloor L_{\min} / 2 \rfloor - 1\text{ ms}))$.
    - Their **unpadded** intervals overlap by at least $\min(60\text{ s},\; 0.25 \cdot L_{\min})$, **OR**
    - $|I.\text{startedAtMs} - E.\text{startedAtMs}| \le \Delta_b$, **OR**
    - $|I.\text{stoppedAtMs} - E.\text{stoppedAtMs}| \le \Delta_b$.
 2. **Point vs. Interval** (either $I$ is point and $E$ is interval, or vice versa):
-   - $t(\text{point}) \in [\text{interval}.\text{startedAtMs} - \Delta_{\text{eff}},\; \text{interval}.\text{stoppedAtMs} + \Delta_{\text{eff}}]$.
+   - If the point play is timestamp-only ($L(\text{point}) = 0$): $t(\text{point}) \in [\text{interval}.\text{startedAtMs} - \Delta_{\text{eff}},\; \text{interval}.\text{stoppedAtMs} + \Delta_{\text{eff}}]$.
+   - If the point play has a positive measured span ($L(\text{point}) > 0$): requires positive unpadded overlap or $t(\text{point}) \in [\text{interval}.\text{startedAtMs} - \Delta_b,\; \text{interval}.\text{stoppedAtMs} + \Delta_b]$ with $\Delta_b = \min(\Delta_{\text{eff}},\; \max(0,\; \lfloor \min(L(\text{interval}), L(\text{point})) / 2 \rfloor - 1\text{ ms}))$.
 3. **Point vs. Point:**
-   - $|t(I) - t(E)| \le \Delta_{\text{eff}}$.
+   - If both have positive spans ($L(I) > 0$ and $L(E) > 0$): applies the same unpadded overlap ($0.25 \cdot L_{\min}$) or proportionally capped boundary tolerance $\Delta_b$ as Interval vs. Interval so back-to-back short interludes (e.g., 25-second tracks) stay distinct.
+   - Otherwise (timestamp-only point play): $|t(I) - t(E)| \le \Delta_{\text{eff}}$.
 
 **Why unpadded overlap + proportionally capped boundary proximity (not fixed endpoint padding)?**  
 Padding both endpoints by $\pm 5\text{ min}$ causes back-to-back rewatches of a 22-minute episode to falsely overlap, and using an uncapped $5\text{ min}$ boundary tolerance causes back-to-back replays of songs ($2\text{–}4\text{ min}$) or short episodes ($5\text{ min}$) to match on $|start_A - start_B| \le 5\text{ min}$. Bounding $\Delta_b$ below $L_{\min} / 2$ (and capping tracks to $30\text{ s}$) guarantees back-to-back replays of any duration remain distinct while preserving clock-skew, resume-merge, and Plex `viewedAt` (~90% scrobble threshold) tolerance for full-length movies and episodes.
@@ -187,7 +189,7 @@ Padding both endpoints by $\pm 5\text{ min}$ causes back-to-back rewatches of a 
 - Before streaming plays for a target server, Miru executes a single read-only query against `readDatabase` (`playback_history JOIN history_media_dim`) fetching `(user_id, media_entity_id, started_at_ms, stopped_at_ms)` for all `viewerUserIds` in scope (optionally bounded by `stopped_at_ms >= sinceMs - Δ`).
 - Records are indexed in memory by `(canonicalViewerKey, mediaEntityId)` using compact primitive `LongArray` pairs (`16 bytes` per play ≈ `1.6 MiB` per `100,000` plays).
 - Lookup is O(log N) binary search per play (typically `< 10` entries per `(viewer, media)` pair) — **zero per-row DB queries** and identical behavior between `dryRun = true` and real writes.
-- Incoming plays with a distinct source-native `external_import_key` (not a fallback `:hash:` key) are checked strictly against pre-existing database plays and are **not** fuzzy-deduplicated against sibling plays from the same upstream export stream (Tier 1 already guarantees exact-key uniqueness within a stream, and skipping fuzzy intra-import recording prevents dropping legitimate rapid repeats on an empty DB). Plays without a native source play ID (fallback `:hash:` keys) still record into the session index for intra-import deduplication.
+- Every newly accepted play is appended to the in-memory index so overlapping duplicate entries within the same upstream export are caught cleanly, while the proportional boundary cap and 30-second track cap ensure back-to-back song repeats and short episodes are never collapsed even on an empty database.
 
 ---
 

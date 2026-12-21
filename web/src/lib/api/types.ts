@@ -198,6 +198,7 @@ export type TracearrImportReport = Schemas['TracearrImportReport'];
 export type TracearrImportJobResponse = Schemas['TracearrImportJobResponse'];
 
 export type HistoryExportMode = MediaServerCapabilitiesDto['historyExportMode'];
+export type SparseNativePlayCountResponse = Schemas['SparseNativePlayCountResponse'];
 export type ServerHistoryImportPhase = Schemas['ServerHistoryImportPhase'];
 export type ServerHistoryImportJobStatus = Schemas['ServerHistoryImportJobStatus'];
 export type ServerHistoryPreflightUnlinkedUserDto = Schemas['ServerHistoryPreflightUnlinkedUserDto'];
@@ -208,6 +209,22 @@ export type ServerHistoryImportProgress = Schemas['ServerHistoryImportProgress']
 export type ServerHistoryImportUserReport = Schemas['ServerHistoryImportUserReport'];
 export type ServerHistoryImportReport = Schemas['ServerHistoryImportReport'];
 export type ServerHistoryImportJobResponse = Schemas['ServerHistoryImportJobResponse'];
+
+export type ReconcilePreviewStatus = Schemas['ReconcilePreviewStatus'];
+export type ReconcileApplyJobStatus = Schemas['ReconcileApplyJobStatus'];
+export type StartReconcilePreviewRequest = Schemas['StartReconcilePreviewRequest'];
+export type ReconcileServerBreakdownDto = Schemas['ReconcileServerBreakdownDto'];
+export type ReconcilePlayDetailDto = Schemas['ReconcilePlayDetailDto'];
+export type ReconcilePairDto = Schemas['ReconcilePairDto'];
+export type ReconcileAmbiguousClusterDto = Schemas['ReconcileAmbiguousClusterDto'];
+export type ReconcilePreviewSummaryDto = Schemas['ReconcilePreviewSummaryDto'];
+export type ReconcilePreviewProgressDto = Schemas['ReconcilePreviewProgressDto'];
+export type ReconcilePreviewResponse = Schemas['ReconcilePreviewResponse'];
+export type ReconcilePairsPageResponse = Schemas['ReconcilePairsPageResponse'];
+export type StartReconcileApplyRequest = Schemas['StartReconcileApplyRequest'];
+export type ReconcileApplyProgressDto = Schemas['ReconcileApplyProgressDto'];
+export type ReconcileApplyReportDto = Schemas['ReconcileApplyReportDto'];
+export type ReconcileApplyJobResponse = Schemas['ReconcileApplyJobResponse'];
 
 export type MediaServerCapabilitiesDto = Schemas['MediaServerCapabilitiesDto'];
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];

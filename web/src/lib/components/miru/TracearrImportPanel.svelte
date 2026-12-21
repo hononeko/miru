@@ -6,6 +6,7 @@
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
 	import { MiruApiError } from '$api/client';
@@ -22,6 +23,7 @@
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { modalBanner } from '$lib/motion';
@@ -51,6 +53,8 @@
 	let selectedByServerId = $state<Record<string, boolean>>({});
 	let targetByServerId = $state<Record<string, string>>({});
 	let sinceDate = $state('');
+	let upgradeSparsePlays = $state(true);
+	let deduplicateExistingPlays = $state(true);
 	let optionsOpen = $state(false);
 
 	let submitting = $state(false);
@@ -108,6 +112,20 @@
 		)
 	);
 
+	const selectedSparsePlayCount = $derived.by(() => {
+		if (!inspectResult) return 0;
+		const seenTargets = new Set<string>();
+		let total = 0;
+		for (const mapping of activeMappings) {
+			if (mapping.targetMode !== 'EXISTING_SERVER' || !mapping.miruServerId) continue;
+			if (seenTargets.has(mapping.miruServerId)) continue;
+			seenTargets.add(mapping.miruServerId);
+			const target = inspectResult.miruServers.find((srv) => srv.id === mapping.miruServerId);
+			total += target?.sparseNativePlayCount ?? 0;
+		}
+		return total;
+	});
+
 	const canRunImport = $derived(
 		inspectResult !== null &&
 			!submitting &&
@@ -156,7 +174,11 @@
 						? `Server ${Math.min(progress.serversCompleted + 1, progress.serversTotal)} of ${progress.serversTotal}`
 						: 'Importing history';
 				const serverName = progress.currentServerName ? ` · ${progress.currentServerName}` : '';
-				const counts = `${progress.rowsRead.toLocaleString()} read · ${progress.historyImported.toLocaleString()} imported`;
+				const upgradedSuffix =
+					(progress.historyUpgraded ?? 0) > 0
+						? ` · ${(progress.historyUpgraded ?? 0).toLocaleString()} upgraded`
+						: '';
+				const counts = `${progress.rowsRead.toLocaleString()} read · ${progress.historyImported.toLocaleString()} imported${upgradedSuffix}`;
 				return `${serverStep}${serverName} (${counts})`;
 			}
 			case 'DONE':
@@ -254,7 +276,9 @@
 					apiToken: apiToken.trim(),
 					dryRun,
 					sinceMs: parseSinceMs(sinceDate),
-					serverMappings: activeMappings
+					serverMappings: activeMappings,
+					upgradeSparsePlays,
+					deduplicateExistingPlays
 				},
 				controller.signal
 			);
@@ -465,6 +489,16 @@
 						{/each}
 					</div>
 
+					{#if selectedSparsePlayCount > 0}
+						<div class="flex items-start gap-2 rounded-lg bg-accent-soft/50 px-3 py-2 text-xs text-fg-secondary">
+							<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
+							<p class="text-pretty">
+								<span class="font-mono font-semibold text-fg-primary tabular-nums">{selectedSparsePlayCount.toLocaleString()}</span>
+								sparse native play{selectedSparsePlayCount === 1 ? '' : 's'} across the selected target server{activeMappings.length === 1 ? '' : 's'} will be upgraded in place with Tracearr stream &amp; player telemetry.
+							</p>
+						</div>
+					{/if}
+
 					{#if hasSelectedPlexServer}
 						<div class="flex items-start gap-2 rounded-lg bg-warning-soft/75 px-3 py-2 text-xs text-fg-secondary">
 							<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
@@ -499,32 +533,66 @@
 						inert={!optionsOpen}
 					>
 						<div class="miru-collapse-inner">
-							<div class="flex flex-col gap-2 pt-3 sm:flex-row sm:items-center sm:justify-between">
-								<div class="min-w-0">
-									<label for="tracearr-since-date" class="font-heading text-xs font-semibold text-fg-primary">
-										Only import plays starting on or after (UTC)
-									</label>
-									<p class="mt-0.5 text-xs text-fg-muted">
-										Optional. Leave blank to import all available history.
-									</p>
-								</div>
-								<div class="flex items-center gap-2 shrink-0">
-									<DatePicker
-										id="tracearr-since-date"
-										ariaLabel="Only import plays starting on or after"
-										bind:value={sinceDate}
+							<div class="flex flex-col gap-3 pt-3">
+								<div class="flex items-start justify-between gap-3">
+									<div class="min-w-0">
+										<label for="tracearr-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
+											Upgrade sparse native plays
+										</label>
+										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+											Replace matching point-in-time Plex/Jellyfin native history rows in place with richer Tracearr stream and player telemetry.
+										</p>
+									</div>
+									<Switch
+										id="tracearr-upgrade-sparse"
+										bind:checked={upgradeSparsePlays}
 										disabled={submitting}
 									/>
-									{#if sinceDate}
-										<Button
-											variant="outline"
-											size="sm"
+								</div>
+
+								<div class="flex items-start justify-between gap-3">
+									<div class="min-w-0">
+										<label for="tracearr-dedup-existing" class="font-heading text-xs font-semibold text-fg-primary">
+											Skip plays already in Miru
+										</label>
+										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+											Skip plays that semantically overlap live Miru tracking or linked cross-server watch history.
+										</p>
+									</div>
+									<Switch
+										id="tracearr-dedup-existing"
+										bind:checked={deduplicateExistingPlays}
+										disabled={submitting}
+									/>
+								</div>
+
+								<div class="flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
+									<div class="min-w-0">
+										<label for="tracearr-since-date" class="font-heading text-xs font-semibold text-fg-primary">
+											Only import plays starting on or after (UTC)
+										</label>
+										<p class="mt-0.5 text-xs text-fg-muted">
+											Optional. Leave blank to import all available history.
+										</p>
+									</div>
+									<div class="flex items-center gap-2 shrink-0">
+										<DatePicker
+											id="tracearr-since-date"
+											ariaLabel="Only import plays starting on or after"
+											bind:value={sinceDate}
 											disabled={submitting}
-											onclick={() => (sinceDate = '')}
-										>
-											Clear
-										</Button>
-									{/if}
+										/>
+										{#if sinceDate}
+											<Button
+												variant="outline"
+												size="sm"
+												disabled={submitting}
+												onclick={() => (sinceDate = '')}
+											>
+												Clear
+											</Button>
+										{/if}
+									</div>
 								</div>
 							</div>
 						</div>
@@ -637,12 +705,30 @@
 						{importReport.historyImported}
 					</p>
 				</div>
+				{#if (importReport.historyUpgraded ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">
+							{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
+						</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-accent-hi tabular-nums">
+							{importReport.historyUpgraded}
+						</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
 						{importReport.historySkippedDuplicate}
 					</p>
 				</div>
+				{#if (importReport.historySkippedSemanticDuplicate ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Matched Existing</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{importReport.historySkippedSemanticDuplicate}
+						</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Unsupported Media</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">

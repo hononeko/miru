@@ -4,6 +4,7 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
 	import {
@@ -20,11 +21,13 @@
 	import Button from '$components/ui/Button.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
 		deleteStagedTautulliUpload,
+		fetchServerSparseNativePlayCount,
 		pollTautulliImportJob,
 		startTautulliImportJob,
 		uploadTautulliInChunks,
@@ -45,6 +48,10 @@
 
 	let selectedImportFile = $state<File | null>(null);
 	let selectedImportServerId = $state<string>('');
+	let upgradeSparsePlays = $state(true);
+	let deduplicateExistingPlays = $state(true);
+	let optionsOpen = $state(false);
+	let sparseNativePlayCount = $state<number>(0);
 	let importSubmitting = $state(false);
 	let importError = $state<string | null>(null);
 	let importReport = $state.raw<TautulliImportResponse | null>(null);
@@ -78,6 +85,27 @@
 		if (!plexImportServers.some((srv) => srv.id === selectedImportServerId)) {
 			selectedImportServerId = plexImportServers[0]?.id ?? '';
 		}
+	});
+
+	$effect(() => {
+		const targetId = selectedImportServerId;
+		if (!targetId) {
+			sparseNativePlayCount = 0;
+			return;
+		}
+		const controller = new AbortController();
+		void fetchServerSparseNativePlayCount(targetId, controller.signal)
+			.then((res) => {
+				if (!controller.signal.aborted) {
+					sparseNativePlayCount = res.sparseNativePlayCount;
+				}
+			})
+			.catch(() => {
+				if (!controller.signal.aborted) {
+					sparseNativePlayCount = 0;
+				}
+			});
+		return () => controller.abort();
 	});
 
 	function resolveImportReportServerLabel(serverId: string): string {
@@ -144,12 +172,26 @@
 		const alreadyStaged = stagedUploadId !== null && stagedUploadFile === file;
 		const uploadId = await ensureStagedUpload(file, signal);
 		try {
-			return await startTautulliImportJob({ uploadId, dryRun, serverId: targetServerId, signal });
+			return await startTautulliImportJob({
+				uploadId,
+				dryRun,
+				serverId: targetServerId,
+				upgradeSparsePlays,
+				deduplicateExistingPlays,
+				signal
+			});
 		} catch (err) {
 			if (alreadyStaged && err instanceof MiruApiError && err.status === 404) {
 				clearStagedUpload();
 				const freshId = await ensureStagedUpload(file, signal);
-				return startTautulliImportJob({ uploadId: freshId, dryRun, serverId: targetServerId, signal });
+				return startTautulliImportJob({
+					uploadId: freshId,
+					dryRun,
+					serverId: targetServerId,
+					upgradeSparsePlays,
+					deduplicateExistingPlays,
+					signal
+				});
 			}
 			throw err;
 		}
@@ -234,9 +276,14 @@
 			case 'READING_USERS':
 				return 'Reading Tautulli users…';
 			case 'IMPORTING_HISTORY': {
+				const upgradedSuffix =
+					(progress.historyUpgraded ?? 0) > 0
+						? ` · ${(progress.historyUpgraded ?? 0).toLocaleString()} upgraded`
+						: '';
 				const base =
 					`Importing history… ${progress.rowsRead.toLocaleString()} rows read` +
 					` · ${progress.historyImported.toLocaleString()} imported` +
+					upgradedSuffix +
 					` · ${progress.historySkippedDuplicate.toLocaleString()} duplicates`;
 				return progress.malformedRows > 0
 					? `${base} · ${progress.malformedRows.toLocaleString()} malformed`
@@ -295,6 +342,77 @@
 			</div>
 		</div>
 	{/if}
+
+	{#if sparseNativePlayCount > 0}
+		<div class="flex items-start gap-2 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
+			<Sparkles class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
+			<p class="text-pretty">
+				<span class="font-mono font-semibold text-fg-primary tabular-nums">{sparseNativePlayCount.toLocaleString()}</span>
+				sparse native play{sparseNativePlayCount === 1 ? '' : 's'} on this server will be upgraded in place with richer Tautulli stream &amp; player telemetry when matching plays are found.
+			</p>
+		</div>
+	{/if}
+
+	<div class="border-b border-border px-4 py-3">
+		<button
+			type="button"
+			aria-expanded={optionsOpen}
+			aria-controls="tautulli-import-options"
+			onclick={() => (optionsOpen = !optionsOpen)}
+			class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+		>
+			<span>Import options</span>
+			<ChevronDown
+				aria-hidden="true"
+				class={optionsOpen
+					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+			/>
+		</button>
+		<div
+			id="tautulli-import-options"
+			class="miru-collapse"
+			data-open={optionsOpen ? 'true' : 'false'}
+			aria-hidden={!optionsOpen}
+			inert={!optionsOpen}
+		>
+			<div class="miru-collapse-inner">
+				<div class="flex flex-col gap-3 pt-3">
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0">
+							<label for="tautulli-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
+								Upgrade sparse native plays
+							</label>
+							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+								Replace matching point-in-time Plex/Jellyfin native history rows in place with full Tautulli stream and player telemetry.
+							</p>
+						</div>
+						<Switch
+							id="tautulli-upgrade-sparse"
+							bind:checked={upgradeSparsePlays}
+							disabled={importSubmitting}
+						/>
+					</div>
+
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0">
+							<label for="tautulli-dedup-existing" class="font-heading text-xs font-semibold text-fg-primary">
+								Skip plays already in Miru
+							</label>
+							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+								Skip plays that semantically overlap live Miru tracking or linked cross-server watch history.
+							</p>
+						</div>
+						<Switch
+							id="tautulli-dedup-existing"
+							bind:checked={deduplicateExistingPlays}
+							disabled={importSubmitting}
+						/>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
 
 	<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 		<div class="flex min-w-0 flex-1 items-center gap-3">
@@ -444,10 +562,24 @@
 					</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyImported}</p>
 				</div>
+				{#if (importReport.historyUpgraded ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">
+							{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
+						</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-accent-hi tabular-nums">{importReport.historyUpgraded}</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
 					<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedDuplicate}</p>
 				</div>
+				{#if (importReport.historySkippedSemanticDuplicate ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Matched Existing</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedSemanticDuplicate}</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Malformed</p>
 					<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>

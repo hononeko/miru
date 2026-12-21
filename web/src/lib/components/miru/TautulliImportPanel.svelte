@@ -201,13 +201,14 @@
 		return formatDisambiguatedServerName(matched, servers);
 	}
 
-	function clearStagedUpload() {
+	function clearStagedUpload(): Promise<void> {
 		const previousId = stagedUploadId;
 		stagedUploadId = null;
 		stagedUploadFile = null;
 		if (previousId) {
-			void deleteStagedTautulliUpload(previousId);
+			return deleteStagedTautulliUpload(previousId);
 		}
+		return Promise.resolve();
 	}
 
 	function applySelectedFile(nextFile: File | null) {
@@ -256,6 +257,11 @@
 
 	function switchImportMode(nextMode: TautulliImportMode) {
 		if (importSubmitting || nextMode === importMode) return;
+		if (importMode === 'api') {
+			tautulliApiKey = '';
+		} else {
+			void clearStagedUpload();
+		}
 		importMode = nextMode;
 		importError = null;
 		cancelledNotice = null;
@@ -264,28 +270,38 @@
 		warningsOpen = false;
 	}
 
-	function cancelTautulliImport() {
+	async function cancelTautulliImport() {
 		const apiJobId = activeApiJobId;
 		const wasDryRun = activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
-		importAbortController?.abort();
-		if (importMode === 'api') {
+		const modeAtCancel = importMode;
+		if (modeAtCancel === 'api') {
 			if (apiJobId) {
-				void cancelTautulliImportJob(apiJobId);
+				await cancelTautulliImportJob(apiJobId);
 			}
+			importAbortController?.abort();
 			cancelledNotice = wasDryRun
 				? 'Dry-run preview cancelled.'
 				: importedSoFar > 0
 					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 					: 'Import cancelled. Re-running skips any plays already saved.';
+			if (!wasDryRun && importedSoFar > 0) {
+				sparseCountRefreshNonce += 1;
+				await onImportCompleted?.();
+			}
 			return;
 		}
-		clearStagedUpload();
+		await clearStagedUpload();
+		importAbortController?.abort();
 		cancelledNotice = wasDryRun
 			? 'Dry-run preview cancelled.'
 			: importedSoFar > 0
 				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 				: 'Upload and import cancelled.';
+		if (!wasDryRun && importedSoFar > 0) {
+			sparseCountRefreshNonce += 1;
+			await onImportCompleted?.();
+		}
 	}
 
 	async function runTautulliApiImport(dryRun: boolean) {
@@ -569,6 +585,7 @@
 	}
 
 	onDestroy(() => {
+		tautulliApiKey = '';
 		importAbortController?.abort();
 		if (slimCopyTimer) {
 			clearTimeout(slimCopyTimer);
@@ -579,7 +596,7 @@
 			cliCopyTimer = null;
 		}
 		if (!importSubmitting) {
-			clearStagedUpload();
+			void clearStagedUpload();
 		}
 	});
 </script>

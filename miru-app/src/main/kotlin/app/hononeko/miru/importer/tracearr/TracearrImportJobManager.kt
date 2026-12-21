@@ -207,9 +207,16 @@ class TracearrImportJobManager(
             }
             if (coroutineJob == null || coroutineJob.isCompleted) {
                 entry.lease?.release()
-            }
-            synchronized(stateLock) {
-                jobs.remove(jobId, entry)
+                synchronized(stateLock) {
+                    jobs.remove(jobId, entry)
+                }
+            } else {
+                coroutineJob.invokeOnCompletion {
+                    entry.lease?.release()
+                    synchronized(stateLock) {
+                        jobs.remove(jobId, entry)
+                    }
+                }
             }
         }
 
@@ -235,7 +242,12 @@ class TracearrImportJobManager(
         scopeToCancel.cancel()
         synchronized(stateLock) {
             if (stopped) {
-                jobs.values.forEach { it.lease?.release() }
+                jobs.values.forEach { entry ->
+                    val job = entry.coroutineJob
+                    if (job == null || job.isCompleted) {
+                        entry.lease?.release()
+                    }
+                }
                 jobs.clear()
             }
         }

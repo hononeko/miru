@@ -9,6 +9,7 @@ import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
+import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -42,7 +43,9 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
+import java.sql.Connection
 
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
 
@@ -75,6 +78,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
         database
             .exposedQuery("playback_history_insert") {
+                loadStatsRollupStateForWrite()
                 val resolved = dimensionStore.resolveForRecord(record)
                 PlaybackHistoryTable.insert {
                     populateInsert(
@@ -105,6 +109,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database
             .exposedQuery("playback_history_insert_if_absent") {
+                loadStatsRollupStateForWrite()
                 val resolved = dimensionStore.resolveForRecord(record)
                 val inserted =
                     PlaybackHistoryTable
@@ -338,6 +343,7 @@ class ExposedPlaybackWriteRepository(
             if (deleted == 0) {
                 return@exposedQuery SessionFinalizationOutcome.AlreadyFinalized to PendingDimensionCacheUpdates()
             }
+            loadStatsRollupStateForWrite()
 
             if (request.resumeMergeWindowSeconds > 0) {
                 val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * PLAYBACK_MILLIS_PER_SECOND
@@ -435,6 +441,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database
             .exposedQuery("playback_history_update_merged") {
+                loadStatsRollupStateForWrite()
                 val previousRow =
                     playbackHistoryWithDimensions()
                         .selectAll()
@@ -555,20 +562,21 @@ class ExposedPlaybackWriteRepository(
             val loadedLosers = loadExistingHistoryRowsByIds(verifiedLoserIds)
             if (loadedLosers.isEmpty()) return@exposedQuery 0
 
+            val jdbc = TransactionManager.current().connection.connection as Connection
             val idsToDelete = loadedLosers.keys.toList()
             val actuallyDeletedIds = HashSet<String>(idsToDelete.size)
             for (chunk in idsToDelete.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
-                val deletedInChunk = PlaybackHistoryTable.deleteWhere { PlaybackHistoryTable.id inList chunk }
-                if (deletedInChunk == chunk.size) {
-                    actuallyDeletedIds.addAll(chunk)
-                } else if (deletedInChunk > 0) {
-                    val surviving = findExistingHistoryIds(chunk)
-                    for (id in chunk) {
-                        if (id !in surviving) {
-                            actuallyDeletedIds += id
+                val placeholders = chunk.joinToString(",") { "?" }
+                jdbc
+                    .prepareStatement("DELETE FROM playback_history WHERE id IN ($placeholders) RETURNING id")
+                    .use { stmt ->
+                        chunk.forEachIndexed { idx, id -> stmt.setString(idx + 1, id) }
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                actuallyDeletedIds += rs.getString(1)
+                            }
                         }
                     }
-                }
             }
             if (actuallyDeletedIds.isEmpty()) return@exposedQuery 0
             applyRollupDeleteForRecords(
@@ -707,7 +715,8 @@ class ExposedPlaybackWriteRepository(
     private fun executeSparseUpgradeWrites(
         ready: List<Pair<LoadedHistoryRow, PlaybackHistoryRecord>>,
     ): Pair<Int, PendingDimensionCacheUpdates> {
-        val deviceKeys = ready.map { (_, incoming) -> HistoryDeviceDimKey.fromPlayer(incoming.player) }
+        val mergedPlayers = ready.map { (existing, incoming) -> mergeSparseUpgradePlayer(existing.record.player, incoming.player) }
+        val deviceKeys = mergedPlayers.map { HistoryDeviceDimKey.fromPlayer(it) }
         val profileKeys =
             ready.map { (existing, incoming) ->
                 HistoryStreamProfileDimKey.fromRecord(
@@ -735,6 +744,7 @@ class ExposedPlaybackWriteRepository(
         val rollupMerges = ArrayList<RollupMergeEntry>(ready.size)
         for ((idx, pair) in ready.withIndex()) {
             val (existing, incoming) = pair
+            val mergedPlayer = mergedPlayers[idx]
             val newDeviceDimId = deviceIds.getValue(deviceKeys[idx].fingerprint)
             val newProfileDimId = profileIds.getValue(profileKeys[idx].fingerprint)
             val upgradedMediaPair = mediaUpgrades[idx]
@@ -756,7 +766,7 @@ class ExposedPlaybackWriteRepository(
                     completionPercent = incoming.completionPercent,
                     isWatched = incoming.isWatched,
                     streamTech = incoming.streamTech,
-                    player = incoming.player,
+                    player = mergedPlayer,
                     startedAtMs = incoming.startedAtMs,
                     stoppedAtMs = incoming.stoppedAtMs,
                     primaryTranscodeCause = incoming.primaryTranscodeCause,
@@ -850,6 +860,19 @@ class ExposedPlaybackWriteRepository(
             durationMs = existing.durationMs.takeIf { it > 0L } ?: incoming.durationMs,
             providerGuid = existing.providerGuid ?: incoming.providerGuid,
             grandparentProviderGuid = existing.grandparentProviderGuid ?: incoming.grandparentProviderGuid,
+        )
+
+    private fun mergeSparseUpgradePlayer(
+        existing: PlayerRecord,
+        incoming: PlayerRecord,
+    ): PlayerRecord =
+        PlayerRecord(
+            playerName = incoming.playerName?.takeIf { it.isNotBlank() } ?: existing.playerName,
+            playerProduct = incoming.playerProduct?.takeIf { it.isNotBlank() } ?: existing.playerProduct,
+            playerPlatform = incoming.playerPlatform?.takeIf { it.isNotBlank() } ?: existing.playerPlatform,
+            playerMachineId = incoming.playerMachineId?.takeIf { it.isNotBlank() } ?: existing.playerMachineId,
+            ipAddress = incoming.ipAddress?.takeIf { it.isNotBlank() } ?: existing.ipAddress,
+            location = incoming.location?.takeIf { it.isNotBlank() } ?: existing.location,
         )
 
 

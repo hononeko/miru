@@ -8,7 +8,8 @@ import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	pushState: vi.fn()
 }));
 
 function makeServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {

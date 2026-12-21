@@ -10,7 +10,7 @@ import type {
 	SystemUpdateStatusResponse,
 	TerminationAuditEntryDto
 } from '$api/types';
-import { goto } from '$app/navigation';
+import { goto, pushState } from '$app/navigation';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -18,7 +18,10 @@ import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	pushState: vi.fn((url: string | URL) => {
+		window.history.pushState(null, '', url);
+	})
 }));
 
 function makeRules(): GuardrailRuleDto[] {
@@ -940,7 +943,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		});
 
 		it('preserves mounted import state across sub-tab and Backups tab switches and separates Deduplicate', async () => {
-			const pushStateSpy = vi.spyOn(window.history, 'pushState');
+			vi.mocked(pushState).mockClear();
 			render(AdminPage);
 			await openTautulliImport();
 
@@ -955,7 +958,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			await waitFor(() =>
 				expect(screen.getByRole('heading', { name: 'Duplicate History Reconciliation' })).toBeTruthy()
 			);
-			expect(pushStateSpy).toHaveBeenCalledWith(null, '', expect.stringContaining('source=reconcile'));
+			expect(pushState).toHaveBeenCalledWith(expect.stringContaining('source=reconcile'), {});
 
 			await openTab('Backups');
 			await openTab('Import');

@@ -385,9 +385,11 @@ class TautulliImporterService(
                                     }
                                     previousPageFingerprint = pageFingerprint
 
+                                    var historyRowsInPage = 0
                                     for (row in page.rows) {
                                         currentCoroutineContext().ensureActive()
                                         if (!row.state.isNullOrBlank()) continue
+                                        historyRowsInPage++
                                         rowsReadSoFar++
                                         val play = mapApiHistoryRowToCanonicalPlay(row, warnings)
                                         if (play == null) {
@@ -413,11 +415,18 @@ class TautulliImporterService(
                                         writer.emitPlay(play).bind()
                                     }
 
-                                    start += page.rows.size
+                                    val pageAdvance =
+                                        if (page.rows.size > boundedPageSize) {
+                                            historyRowsInPage.coerceAtMost(boundedPageSize)
+                                        } else {
+                                            page.rows.size
+                                        }
+                                    if (pageAdvance == 0) break
+                                    start += pageAdvance
                                     emitImportingProgress()
 
                                     val reachedTotal = totalRowsEstimate != null && start >= totalRowsEstimate
-                                    val shortFinalPage = totalRowsEstimate == null && page.rows.size < boundedPageSize
+                                    val shortFinalPage = totalRowsEstimate == null && pageAdvance < boundedPageSize
                                     if (reachedTotal || shortFinalPage) break
                                     ensure(pages < MAX_TAUTULLI_API_HISTORY_PAGES) {
                                         MiruError.UpstreamUnavailable(
@@ -508,20 +517,7 @@ class TautulliImporterService(
                     ),
                 )
             }
-            val preferred =
-                plexServers.firstOrNull()
-                    ?: when (servers.size) {
-                        0 -> null
-                        1 -> servers.first()
-                        else ->
-                            raise(
-                                MiruError.ValidationError(
-                                    message =
-                                        "Multiple media servers exist (${servers.size}); specify serverId to select the import target",
-                                    fieldErrors = mapOf("serverId" to "required when multiple media servers are configured"),
-                                ),
-                            )
-                    }
+            val preferred = plexServers.firstOrNull()
             if (preferred != null) {
                 return@either preferred.id
             }
@@ -973,7 +969,7 @@ private fun buildApiCanonicalUser(
 private fun buildApiPageFingerprint(rows: List<TautulliApiHistoryRow>): List<String> =
     rows.map { row ->
         val id = row.referenceId ?: row.rowId ?: row.id ?: 0L
-        val started = row.started ?: row.date ?: 0L
+        val started = row.started?.takeIf { it > 0L } ?: row.date ?: 0L
         "$id:$started:${row.ratingKey.orEmpty()}"
     }
 
@@ -995,7 +991,7 @@ private fun mapApiHistoryRowToCanonicalPlay(
         warnings.addBoundedWarning("Skipped Tautulli API row id=$refId: missing rating_key or title")
         return null
     }
-    val startedAtMs = normalizeTautulliEpochMs(row.started ?: row.date)
+    val startedAtMs = normalizeTautulliEpochMs(row.started?.takeIf { it > 0L } ?: row.date)
     if (startedAtMs <= 0L) {
         warnings.addBoundedWarning("Skipped Tautulli API row id=$refId: invalid or missing started timestamp")
         return null

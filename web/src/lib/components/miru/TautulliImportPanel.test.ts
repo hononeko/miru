@@ -482,4 +482,17 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 		render(TautulliImportPanel, { props: { servers: [] } });
 		expect(screen.getByText(/No Plex server is connected yet/i)).toBeTruthy();
 	});
+
+	it('wipes API key when switching from Live Tautulli API back to SQLite File mode', async () => {
+		render(TautulliImportPanel, { props: { servers: [makePlexServer()] } });
+		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
+		const keyInput = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
+		await fireEvent.input(keyInput, { target: { value: 'super-secret-key' } });
+		expect(keyInput.value).toBe('super-secret-key');
+
+		await fireEvent.click(screen.getByRole('radio', { name: 'SQLite File' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
+		const keyInputAfter = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
+		expect(keyInputAfter.value).toBe('');
+	});
 });

@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.core
 
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -199,9 +200,11 @@ object DuplicateClusterer {
     }
 
     private fun normalizePlatform(raw: String?): String? {
-        val trimmed = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
-        if (trimmed.isEmpty() || trimmed == "unknown") return null
-        return trimmed
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.equals("unknown", ignoreCase = true)) return null
+        val canonical = PlayerPlatformNormalizer.resolvePlatform(platform = trimmed) ?: trimmed
+        val lowered = canonical.trim().lowercase(Locale.ROOT)
+        return lowered.takeIf { it.isNotEmpty() && it != "unknown" }
     }
 
     private fun playsMatch(

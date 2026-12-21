@@ -258,6 +258,14 @@ class DuplicateClustererTest :
             val tautulliIos = tautulli1.copy(id = "p-t-ios", playerPlatform = "ios")
             DuplicateClusterer.clusterEntityPlays(listOf(liveIos, tautulliIos), includeSameServer = true).clusters shouldHaveSize 1
 
+            // Cross-source on the same server with legacy raw platform alias ("iPhoneOS" vs "iOS", "Apple TV" vs "tvOS") DOES match
+            val tautulliLegacyIos = tautulli1.copy(id = "p-t-legacy-ios", playerPlatform = "iPhoneOS")
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, tautulliLegacyIos), includeSameServer = true).clusters shouldHaveSize 1
+
+            val liveTvOs = liveIos.copy(id = "p-live-tvos", playerPlatform = "tvOS")
+            val tautulliAppleTv = tautulli1.copy(id = "p-t-appletv", playerPlatform = "Apple TV")
+            DuplicateClusterer.clusterEntityPlays(listOf(liveTvOs, tautulliAppleTv), includeSameServer = true).clusters shouldHaveSize 1
+
             // Cross-source on the same server where one side lacks platform (sparse native import) DOES match
             val sparseNative =
                 clusterPlay(

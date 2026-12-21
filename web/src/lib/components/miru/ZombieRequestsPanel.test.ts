@@ -533,4 +533,49 @@ describe('ZombieRequestsPanel', () => {
 			expect(screen.getByText('Andor')).toBeTruthy();
 		});
 	});
+
+	it('drops stale extraItems and extraTotalCount when the same query key refetches', async () => {
+		let page1Calls = 0;
+		vi.spyOn(api, 'GET').mockImplementation(((_path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+			const offset = Number(opts?.params?.query?.offset ?? 0);
+			if (offset > 0) {
+				return Promise.resolve({
+					data: makeReport({
+						totalZombieCount: 3,
+						items: [makeItem({ requestId: 103, title: 'Arrival', ratingKey: 'rk-arrival' })]
+					}),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			page1Calls += 1;
+			if (page1Calls === 1) {
+				return Promise.resolve({
+					data: makeReport({ totalZombieCount: 3 }),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: makeReport({
+					totalZombieCount: 1,
+					items: [makeItem({ requestId: 200, title: 'Blade Runner', ratingKey: 'rk-br' })]
+				}),
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(ZombieRequestsPanel);
+		await screen.findByText('Dune: Part Two');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+		expect(await screen.findByText('Arrival')).toBeTruthy();
+
+		// Same-key invalidation refetches page 1 with a fresh report -> stale extraItems & total must clear
+		const { invalidateMiruQueries } = await import('$lib/query/createMiruQuery.svelte');
+		await invalidateMiruQueries('libraries:zombie-requests:');
+
+		await waitFor(() => {
+			expect(screen.getByText('Blade Runner')).toBeTruthy();
+			expect(screen.queryByText('Arrival')).toBeNull();
+		});
+	});
 });

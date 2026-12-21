@@ -226,14 +226,21 @@ class DuplicateReconciliationJobManager(
             val entry =
                 previews[previewId]
                     ?: raise(MiruError.NotFound("ReconcilePreview", previewId))
-            entry.coroutineJob?.let { job ->
-                if (job.isActive) {
-                    job.cancel()
-                    withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) { job.join() }
-                }
+            val coroutineJob = entry.coroutineJob
+            if (coroutineJob != null && coroutineJob.isActive) {
+                coroutineJob.cancel()
+                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) { coroutineJob.join() }
             }
-            synchronized(stateLock) {
-                previews.remove(previewId, entry)
+            if (coroutineJob == null || coroutineJob.isCompleted) {
+                synchronized(stateLock) {
+                    previews.remove(previewId, entry)
+                }
+            } else {
+                coroutineJob.invokeOnCompletion {
+                    synchronized(stateLock) {
+                        previews.remove(previewId, entry)
+                    }
+                }
             }
         }
 
@@ -327,9 +334,16 @@ class DuplicateReconciliationJobManager(
             }
             if (coroutineJob == null || coroutineJob.isCompleted) {
                 entry.lease?.release()
-            }
-            synchronized(stateLock) {
-                applyJobs.remove(jobId, entry)
+                synchronized(stateLock) {
+                    applyJobs.remove(jobId, entry)
+                }
+            } else {
+                coroutineJob.invokeOnCompletion {
+                    entry.lease?.release()
+                    synchronized(stateLock) {
+                        applyJobs.remove(jobId, entry)
+                    }
+                }
             }
         }
 
@@ -358,7 +372,12 @@ class DuplicateReconciliationJobManager(
         scopeToCancel.cancel()
         synchronized(stateLock) {
             if (stopped) {
-                applyJobs.values.forEach { it.lease?.release() }
+                applyJobs.values.forEach { entry ->
+                    val job = entry.coroutineJob
+                    if (job == null || job.isCompleted) {
+                        entry.lease?.release()
+                    }
+                }
                 previews.clear()
                 applyJobs.clear()
             }

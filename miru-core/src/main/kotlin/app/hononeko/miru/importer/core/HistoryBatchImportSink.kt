@@ -196,11 +196,12 @@ class HistoryBatchImportSink(
                     ).bind()
                 }
 
-            importedCount += delta.imported
-            upgradedCount += delta.upgraded
             skippedExactDuplicateCount += delta.skippedExactDuplicate
             skippedSemanticDuplicateCount += delta.skippedSemanticDuplicate
             onBatchFlushed(delta)
+            if (!dryRun) {
+                yield()
+            }
             delta
         }
 
@@ -287,13 +288,17 @@ class HistoryBatchImportSink(
                     for (record in toCommit) {
                         talliesFor(record.userId).imported++
                     }
+                    importedCount += toCommit.size
                     toCommit.size
                 } else {
                     val inserted =
                         withBackgroundWritePriority {
-                            playbackHistoryRepository.insertBatchIfAbsentByImportKey(toCommit)
+                            playbackHistoryRepository
+                                .insertBatchIfAbsentByImportKey(toCommit)
+                                .also { res ->
+                                    res.onRight { count -> importedCount += count }
+                                }
                         }.bind()
-                    yield()
                     val raceDupes = (toCommit.size - inserted).coerceAtLeast(0)
                     skippedExact += raceDupes
                     recordBatchCommitTallies(toCommit, inserted)
@@ -321,14 +326,19 @@ class HistoryBatchImportSink(
                 for (userId in upgradeUsers) {
                     talliesFor(userId).upgraded++
                 }
+                upgradedCount += toUpgrade.size
                 return@either toUpgrade.size
             }
             val upgraded =
                 withBackgroundWritePriority {
-                    playbackHistoryRepository.upgradeSparseBatch(toUpgrade)
+                    playbackHistoryRepository
+                        .upgradeSparseBatch(toUpgrade)
+                        .also { res ->
+                            res.onRight { count -> upgradedCount += count }
+                        }
                 }.bind()
-            yield()
             recordBatchUpgradeTallies(upgradeUsers, upgraded)
+            yield()
             upgraded
         }
 
@@ -377,10 +387,13 @@ class HistoryBatchImportSink(
                     0
                 } else {
                     withBackgroundWritePriority {
-                        playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk)
+                        playbackHistoryRepository
+                            .insertBatchIfAbsentByImportKey(filteredChunk)
+                            .also { res ->
+                                res.onRight { count -> importedCount += count }
+                            }
                     }.bind()
                 }
-            yield()
             val skippedByScoped = (filteredChunk.size - inserted).coerceAtLeast(0)
             recordBatchCommitTallies(filteredChunk, inserted)
             val totalExact = skippedByLegacy + skippedByScoped

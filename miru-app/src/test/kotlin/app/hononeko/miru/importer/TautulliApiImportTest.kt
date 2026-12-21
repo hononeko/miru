@@ -981,6 +981,279 @@ class TautulliApiImportTest :
                 }
             }
         }
+
+        test("TautulliImporterService creates offline Plex placeholder when only non-Plex servers exist") {
+            createApiTestHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf",
+                            slug = "jellyfin-1",
+                            name = "Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mach-1",
+                            baseUrl = "http://jellyfin.local:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo",
+                            slug = "silo-1",
+                            name = "Silo",
+                            serverType = "silo",
+                            machineId = "silo-mach-1",
+                            baseUrl = "http://silo.local:8080",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val fakeSource =
+                    object : TautulliApiDataSource {
+                        override suspend fun fetchUsers(): Either<MiruError, List<TautulliUserRow>> =
+                            Either.Right(
+                                listOf(
+                                    TautulliUserRow(
+                                        userId = "7",
+                                        username = "alice",
+                                        friendlyName = "Alice",
+                                        email = null,
+                                        thumb = null,
+                                        isAdmin = false,
+                                    ),
+                                ),
+                            )
+
+                        override suspend fun fetchHistoryPage(
+                            start: Int,
+                            length: Int,
+                        ): Either<MiruError, TautulliApiHistoryPage> =
+                            if (start == 0) {
+                                Either.Right(
+                                    TautulliApiHistoryPage(
+                                        recordsFiltered = 1,
+                                        recordsTotal = 1,
+                                        rows = listOf(apiRow(101L, "7", "alice", "500", "Dune", 1_700_000_000L, 1_700_007_200L)),
+                                    ),
+                                )
+                            } else {
+                                Either.Right(TautulliApiHistoryPage(recordsFiltered = 1, recordsTotal = 1, rows = emptyList()))
+                            }
+
+                        override fun close() = Unit
+                    }
+
+                val importer = harness.createImporter { _, _ -> Either.Right(fakeSource) }
+                val report =
+                    importer
+                        .importFromApi(
+                            baseUrl = "http://10.0.10.25:8181",
+                            apiKey = "k1",
+                            options = TautulliImportOptions(dryRun = false, serverId = null),
+                        ).shouldBeRight()
+
+                report.serverId shouldBe harness.serverRepo.findAll().shouldBeRight().first { it.serverType == "plex" }.id
+                report.serverId shouldNotContain "srv-jf"
+                report.serverId shouldNotContain "srv-silo"
+                report.historyImported shouldBe 1
+            }
+        }
+
+        test("TautulliImporterService does not skip history rows when active rows are prepended and handles started=0") {
+            createApiTestHarness().use { harness ->
+                val seenStarts = mutableListOf<Int>()
+                val fakeSource =
+                    object : TautulliApiDataSource {
+                        override suspend fun fetchUsers(): Either<MiruError, List<TautulliUserRow>> =
+                            Either.Right(
+                                listOf(
+                                    TautulliUserRow(
+                                        userId = "7",
+                                        username = "alice",
+                                        friendlyName = "Alice",
+                                        email = null,
+                                        thumb = null,
+                                        isAdmin = false,
+                                    ),
+                                ),
+                            )
+
+                        override suspend fun fetchHistoryPage(
+                            start: Int,
+                            length: Int,
+                        ): Either<MiruError, TautulliApiHistoryPage> {
+                            seenStarts += start
+                            return when (start) {
+                                0 ->
+                                    Either.Right(
+                                        TautulliApiHistoryPage(
+                                            recordsFiltered = 2,
+                                            recordsTotal = 2,
+                                            rows =
+                                                listOf(
+                                                    // Prepended active session (must not advance SQL offset)
+                                                    apiRow(
+                                                        refId = 999L,
+                                                        userId = "7",
+                                                        user = "alice",
+                                                        ratingKey = "999",
+                                                        title = "Live Movie",
+                                                        started = 1_700_010_000L,
+                                                        stopped = 1_700_010_100L,
+                                                        state = "playing",
+                                                    ),
+                                                    // Row with started=0, valid date
+                                                    apiRow(
+                                                        refId = 101L,
+                                                        userId = "7",
+                                                        user = "alice",
+                                                        ratingKey = "501",
+                                                        title = "Movie 1",
+                                                        started = 0L,
+                                                        stopped = 1_700_003_600L,
+                                                    ).copy(date = 1_700_000_000L),
+                                                ),
+                                        ),
+                                    )
+                                1 ->
+                                    Either.Right(
+                                        TautulliApiHistoryPage(
+                                            recordsFiltered = 2,
+                                            recordsTotal = 2,
+                                            rows = listOf(apiRow(102L, "7", "alice", "502", "Movie 2", 1_700_005_000L, 1_700_008_600L)),
+                                        ),
+                                    )
+                                else -> Either.Right(TautulliApiHistoryPage(recordsFiltered = 2, recordsTotal = 2, rows = emptyList()))
+                            }
+                        }
+
+                        override fun close() = Unit
+                    }
+
+                val importer = harness.createImporter { _, _ -> Either.Right(fakeSource) }
+                val report =
+                    importer
+                        .importFromApi(
+                            baseUrl = "http://10.0.10.25:8181",
+                            apiKey = "k1",
+                            options = TautulliImportOptions(dryRun = false),
+                            pageSize = 1,
+                        ).shouldBeRight()
+
+                seenStarts shouldBe listOf(0, 1)
+                report.historyImported shouldBe 2
+                report.malformedRows shouldBe 0
+            }
+        }
+
+        test("TautulliApiClient caps response body size, re-validates DNS per request, scrubs cause/encoded key, and ignores NaN") {
+            // 1. Oversized response rejected
+            val oversizedEngine =
+                MockEngine {
+                    respond(
+                        content = """{"response":{"result":"success","data":[${"x".repeat(512)}]}}""",
+                        status = HttpStatusCode.OK,
+                        headers = JSON_HEADERS,
+                    )
+                }
+            TautulliApiClient
+                .create(
+                    rawBaseUrl = "http://tautulli.local:8181",
+                    rawApiKey = "secret+key/1=",
+                    engine = oversizedEngine,
+                    dnsResolver = LAN_DNS_RESOLVER,
+                    maxResponseBytes = 128,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    val err = client.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    err.message shouldContain "exceeded maximum supported size"
+                    err.cause.shouldBeNull()
+                }
+
+            // 2. Mid-import DNS rebinding blocked on subsequent request
+            val calls = AtomicInteger(0)
+            val rebindingDns =
+                DnsResolver {
+                    if (calls.incrementAndGet() <= 2) {
+                        listOf(InetAddress.getByName("10.0.10.25"))
+                    } else {
+                        listOf(InetAddress.getByName("127.0.0.1"))
+                    }
+                }
+            val okEngine =
+                MockEngine {
+                    respond(
+                        content = """{"response":{"result":"success","data":[]}}""",
+                        status = HttpStatusCode.OK,
+                        headers = JSON_HEADERS,
+                    )
+                }
+            TautulliApiClient
+                .create(
+                    rawBaseUrl = "http://rebind.local:8181",
+                    rawApiKey = "secret+key/1=",
+                    engine = okEngine,
+                    dnsResolver = rebindingDns,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    client.fetchUsers().shouldBeRight()
+                    client.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                }
+
+            // 3. Transport failure drops raw cause and scrubs URL-encoded key
+            val secretWithSpecials = "my+secret/key=42"
+            val encodedSecret = "my%2Bsecret%2Fkey%3D42"
+            val failingEngine =
+                MockEngine {
+                    throw java.io.IOException("Failed requesting /api/v2?apikey=$encodedSecret&cmd=get_users")
+                }
+            TautulliApiClient
+                .create(
+                    rawBaseUrl = "http://tautulli.local:8181",
+                    rawApiKey = secretWithSpecials,
+                    engine = failingEngine,
+                    dnsResolver = LAN_DNS_RESOLVER,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    val err = client.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    err.message shouldNotContain secretWithSpecials
+                    err.message shouldNotContain encodedSecret
+                    err.cause.shouldBeNull()
+                }
+
+            // 4. URL host/path edge case http://api/v2 preserved and NaN percent_complete ignored
+            TautulliApiClient.validateBaseUrlSyntax("http://api/v2").shouldBeRight() shouldBe "http://api/v2"
+            val nanEngine =
+                MockEngine {
+                    respond(
+                        content =
+                            """{"response":{"result":"success","data":{"recordsFiltered":1,"recordsTotal":1,"data":[""" +
+                                """{"reference_id":1,"rating_key":"10","title":"Test",""" +
+                                """"started":1700000000,"stopped":1700001000,"percent_complete":"NaN"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = JSON_HEADERS,
+                    )
+                }
+            TautulliApiClient
+                .create(
+                    rawBaseUrl = "http://tautulli.local:8181",
+                    rawApiKey = "k1",
+                    engine = nanEngine,
+                    dnsResolver = LAN_DNS_RESOLVER,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    val page = client.fetchHistoryPage(0, 10).shouldBeRight()
+                    page.rows shouldHaveSize 1
+                    page.rows.single().percentComplete.shouldBeNull()
+                }
+        }
     })
 
 @Suppress("LongParameterList")

@@ -122,6 +122,7 @@ describe('Users page', () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 		cleanup();
 		clearRouteCache();
@@ -233,8 +234,10 @@ describe('Users page', () => {
 		// Filter to Needs Link accounts
 		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
 		await fireEvent.click(within(accessGroup).getByRole('radio', { name: /Needs Link \(1\)/ }));
-		expect(screen.queryByRole('heading', { name: 'Alice' })).toBeNull();
-		expect(screen.queryByRole('heading', { name: 'Guest Plex' })).toBeNull();
+		await waitFor(() => {
+			expect(screen.queryByRole('heading', { name: 'Alice' })).toBeNull();
+			expect(screen.queryByRole('heading', { name: 'Guest Plex' })).toBeNull();
+		});
 		expect(screen.getByRole('heading', { name: 'admin' })).toBeTruthy();
 		expect(screen.getByText(/applies across all servers/i)).toBeTruthy();
 
@@ -357,18 +360,18 @@ describe('Users page', () => {
 		// Search does NOT match the internal synthetic username
 		const filterInput = screen.getByRole('searchbox', { name: 'Filter users' });
 		await fireEvent.input(filterInput, { target: { value: 'unclaimed-abc123456789' } });
-		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull());
 		await fireEvent.input(filterInput, { target: { value: '' } });
 
 		// With Login filter excludes Unclaimed profiles; No Login includes them
 		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
 		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'With Login' }));
-		expect(screen.getByRole('heading', { name: 'Sam' })).toBeTruthy();
-		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
+		await screen.findByRole('heading', { name: 'Sam' });
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull());
 
 		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'No Login' }));
-		expect(screen.getByRole('heading', { name: 'Alex Family' })).toBeTruthy();
-		expect(screen.queryByRole('heading', { name: 'Sam' })).toBeNull();
+		await screen.findByRole('heading', { name: 'Alex Family' });
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Sam' })).toBeNull());
 	});
 
 	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {
@@ -697,7 +700,7 @@ describe('Users page', () => {
 		// Typing filter updates URL
 		const filterInput = screen.getByLabelText('Filter users');
 		await fireEvent.input(filterInput, { target: { value: 'ma' } });
-		expect(cardOrder()).toEqual(['Maya']);
+		await waitFor(() => expect(cardOrder()).toEqual(['Maya']));
 		expect(replaceState).toHaveBeenLastCalledWith('/users?q=ma&sort=recent', {});
 
 		// Restores filters and sort from URL query params on mount
@@ -767,5 +770,216 @@ describe('Users page', () => {
 		expect(carolBadges).toContain('SSO');
 		expect(carolBadges).not.toContain('OIDC');
 		expect(carolBadges).not.toContain('SSO User');
+	});
+
+	it('smoothly resizes the users directory container and transitions cards across filter, sort, and empty-state changes', async () => {
+		const observed = new Map<Element, ResizeObserverCallback>();
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				private cb: ResizeObserverCallback;
+				constructor(cb: ResizeObserverCallback) {
+					this.cb = cb;
+				}
+				observe(target: Element) {
+					observed.set(target, this.cb);
+				}
+				unobserve(target: Element) {
+					observed.delete(target);
+				}
+				disconnect() {
+					observed.clear();
+				}
+			}
+		);
+
+		const users: UserSummaryDto[] = [
+			makeUser('zara', false, 0, { id: 'u-zara', displayName: 'Zara', totalPlays: 40 }),
+			makeUser('alex', false, 0, { id: 'u-alex', displayName: 'Alex', totalPlays: 10 })
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Zara' });
+
+		const directory = screen.getByTestId('users-directory');
+		const roCb = observed.get(directory);
+		expect(roCb).toBeDefined();
+
+		let currentHeight = 360;
+		vi.spyOn(directory, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: 960 }) as DOMRect
+		);
+		const animateSpy = vi.spyOn(directory, 'animate');
+
+		// Baseline observation records initial height without animating
+		roCb?.([], {} as ResizeObserver);
+		expect(animateSpy).not.toHaveBeenCalled();
+
+		// Height change from card rows collapsing triggers smoothResize Web Animation
+		currentHeight = 180;
+		roCb?.([], {} as ResizeObserver);
+		expect(animateSpy).toHaveBeenCalledWith(
+			[{ height: '360px' }, { height: '180px' }],
+			expect.objectContaining({ fill: 'both' })
+		);
+
+		// Filtering to 0 matches transitions to EmptyState and clearing restores the card grid
+		const filterInput = screen.getByRole('searchbox', { name: 'Filter users' });
+		await fireEvent.input(filterInput, { target: { value: 'no-match' } });
+		await screen.findByText(/No users match “no-match”/);
+		await waitFor(() => expect(screen.queryByTestId('users-grid')).toBeNull());
+
+		await fireEvent.click(within(directory).getByRole('button', { name: 'Clear search' }));
+		await screen.findByTestId('users-grid');
+		await waitFor(() => expect(screen.queryByText(/No users match/)).toBeNull());
+		expect(screen.getAllByTestId('user-card')).toHaveLength(2);
+	});
+
+	it('reuses the same card DOM node in place when switching servers for a linked account whose per-server user id differs', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Home Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		const adminAccount = makeAccount('acc-sergiu', 'admin', 'ADMIN', {
+			displayName: 'Sergiu',
+			linkedMediaUserIds: ['u-plex-sergiu', 'u-jf-vehkiya']
+		});
+		const mergedSergiu = makeUser('sergiu', true, 0, {
+			id: 'acc-sergiu',
+			accountId: 'acc-sergiu',
+			displayName: 'Sergiu',
+			totalPlays: 717
+		});
+		const jfVehkiya = makeUser('vehkiya', true, 0, {
+			id: 'u-jf-vehkiya',
+			accountId: 'acc-sergiu',
+			serverId: 'srv-jf',
+			displayName: 'vehkiya',
+			totalPlays: 4
+		});
+		const plexOnlyOther = makeUser('diana', false, 0, {
+			id: 'u-plex-diana',
+			serverId: 'srv-plex',
+			displayName: 'Diana',
+			totalPlays: 596
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			opts?: { params?: { query?: { serverId?: string } } }
+		) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [adminAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (opts?.params?.query?.serverId === 'srv-jf') {
+				return { data: { users: [jfVehkiya] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { users: [mergedSergiu, plexOnlyOther] },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(UsersPage);
+		const initialCard = (await screen.findByRole('heading', { name: 'Sergiu' })).closest('article')!;
+		expect(initialCard).toBeTruthy();
+
+		// Switch to Home Jellyfin -> same accountId stays mounted on the exact same <article> node
+		await fireEvent.click(screen.getByRole('button', { name: /Home Jellyfin/ }));
+		const updatedHeading = await screen.findByRole('heading', { name: 'vehkiya' });
+		expect(updatedHeading.closest('article')).toBe(initialCard);
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Diana' })).toBeNull());
+	});
+
+	it('corrects exiting card positions when swapping disjoint access filters (No Login -> With Login)', async () => {
+		const sergiuAccount = makeAccount('acc-sergiu', 'admin', 'ADMIN', {
+			displayName: 'Sergiu',
+			linkedMediaUserIds: ['u-sergiu']
+		});
+		const sergiu = makeUser('sergiu', true, 0, {
+			id: 'acc-sergiu',
+			accountId: 'acc-sergiu',
+			displayName: 'Sergiu',
+			totalPlays: 717
+		});
+		const diana = makeUser('diana', false, 0, {
+			id: 'u-diana',
+			displayName: 'Diana',
+			totalPlays: 596
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [sergiuAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: { users: [sergiu, diana] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Sergiu' });
+		await waitFor(() => expect(screen.getByRole('button', { name: /Manage Sergiu/ })).toBeTruthy());
+
+		// Start on No Login (only Diana at slot 0,0)
+		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'No Login' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Sergiu' })).toBeNull());
+
+		const grid = screen.getByTestId('users-grid');
+		const dianaWrapper = screen.getByRole('heading', { name: 'Diana' }).closest('article')!.parentElement!;
+
+		// Simulate grid-relative layout: before swap Diana is at (0, 0); once Sergiu inserts before Diana,
+		// Diana shifts to (350, 0) in CSS Grid before Svelte's fix() measures it.
+		vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue({
+			left: 100,
+			top: 200,
+			width: 1050,
+			height: 180
+		} as DOMRect);
+		let dianaRectCalls = 0;
+		vi.spyOn(dianaWrapper, 'getBoundingClientRect').mockImplementation(() => {
+			dianaRectCalls += 1;
+			// Call 1: $effect.pre snapshot (true slot 0,0 -> left=100)
+			// Subsequent calls (Svelte measure/fix + userCardOut): shifted slot 1,0 -> left=450
+			const left = dianaRectCalls === 1 ? 100 : 450;
+			return { left, top: 200, width: 340, height: 180 } as DOMRect;
+		});
+
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'With Login' }));
+
+		// userCardOut prepends a -350px X correction so Diana fades out at her true (0,0) slot
+		expect(dianaWrapper.style.transform).toContain('translate(-350.00px, 0.00px)');
+		await screen.findByRole('heading', { name: 'Sergiu' });
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Diana' })).toBeNull());
 	});
 });

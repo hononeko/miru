@@ -84,13 +84,27 @@ export interface StreamCardTransitionOptions {
 	delay?: number;
 }
 
+/**
+ * Reads any pre-existing transform on a node (notably Svelte `animate:flip`'s `fix()`
+ * translation applied to exiting items right before `out:` transitions start) so
+ * compositor transitions compose with it instead of snapping elements to `(0, 0)`.
+ */
+function existingTransform(node: Element): string {
+	const computed = typeof getComputedStyle === 'function' ? getComputedStyle(node).transform : '';
+	if (computed && computed !== 'none') return computed;
+	const inline = (node as HTMLElement).style?.transform ?? '';
+	return inline && inline !== 'none' ? inline : '';
+}
+
 /** Quick entrance for appearing live stream cards; opacity-only under reduced motion. */
 export function streamCardIn(
-	_node: Element,
+	node: Element,
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 220;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: reduced ? 0 : (options.delay ?? 0),
 		duration: reduced ? Math.min(requested, 100) : requested,
@@ -98,17 +112,19 @@ export function streamCardIn(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t};`
-				: `opacity: ${t}; transform: translateY(${(u * 6).toFixed(2)}px) scale(${(0.98 + 0.02 * t).toFixed(4)});`
+				: `opacity: ${t}; transform: ${prefix}translateY(${(u * 6).toFixed(2)}px) scale(${(0.98 + 0.02 * t).toFixed(4)});`
 	};
 }
 
 /** Faster exit for disappearing live stream cards; opacity-only under reduced motion. */
 export function streamCardOut(
-	_node: Element,
+	node: Element,
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 150;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: 0,
 		duration: reduced ? Math.min(requested, 80) : requested,
@@ -116,7 +132,7 @@ export function streamCardOut(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
-				: `opacity: ${t}; pointer-events: none; transform: translateY(${(-u * 4).toFixed(2)}px) scale(${(0.97 + 0.03 * t).toFixed(4)});`
+				: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 4).toFixed(2)}px) scale(${(0.97 + 0.03 * t).toFixed(4)});`
 	};
 }
 
@@ -125,11 +141,13 @@ export function streamCardOut(
  * opacity-only under reduced motion.
  */
 export function sweepIn(
-	_node: Element,
+	node: Element,
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 260;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: reduced ? 0 : (options.delay ?? 0),
 		duration: reduced ? Math.min(requested, 100) : requested,
@@ -137,17 +155,19 @@ export function sweepIn(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t};`
-				: `opacity: ${t}; transform: translateY(${(-u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
+				: `opacity: ${t}; transform: ${prefix}translateY(${(-u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
 	};
 }
 
 /** Clean exit when an older card is evicted from the bottom of Recently Watched. */
 export function sweepOut(
-	_node: Element,
+	node: Element,
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 150;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: 0,
 		duration: reduced ? Math.min(requested, 80) : requested,
@@ -155,7 +175,7 @@ export function sweepOut(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
-				: `opacity: ${t}; pointer-events: none; transform: translateY(${(u * 4).toFixed(2)}px) scale(${(0.975 + 0.025 * t).toFixed(4)});`
+				: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(u * 4).toFixed(2)}px) scale(${(0.975 + 0.025 * t).toFixed(4)});`
 	};
 }
 
@@ -170,12 +190,14 @@ export interface LogEventTransitionOptions {
  * opacity-only under reduced motion and honors explicit `duration: 0`.
  */
 export function logEventIn(
-	_node: Element,
+	node: Element,
 	options: LogEventTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 220;
 	const y = options.y ?? -8;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: reduced ? 0 : (options.delay ?? 0),
 		duration: reduced ? Math.min(requested, 100) : requested,
@@ -183,7 +205,7 @@ export function logEventIn(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t};`
-				: `opacity: ${t}; transform: translateY(${(u * y || 0).toFixed(2)}px);`
+				: `opacity: ${t}; transform: ${prefix}translateY(${(u * y || 0).toFixed(2)}px);`
 	};
 }
 
@@ -192,12 +214,14 @@ export function logEventIn(
  * opacity-only under reduced motion and honors explicit `duration: 0`.
  */
 export function logEventOut(
-	_node: Element,
+	node: Element,
 	options: LogEventTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 140;
 	const y = options.y ?? 6;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
 	return {
 		delay: 0,
 		duration: reduced ? Math.min(requested, 80) : requested,
@@ -205,7 +229,7 @@ export function logEventOut(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
-				: `opacity: ${t}; pointer-events: none; transform: translateY(${(u * y || 0).toFixed(2)}px);`
+				: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(u * y || 0).toFixed(2)}px);`
 	};
 }
 

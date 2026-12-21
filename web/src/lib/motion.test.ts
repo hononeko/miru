@@ -262,4 +262,28 @@ describe('motion helpers', () => {
 		const withSlide = modalBanner(el);
 		expect(withSlide.css?.(0, 1)).toContain('transform: translateY(-6.00px);');
 	});
+
+	it('preserves Svelte animate:flip fix() transforms in streamCardOut, sweepOut, and logEventOut so exiting grid cards fade in place', () => {
+		const el = document.createElement('div');
+		el.style.transform = 'translate(350px, 195px)';
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+		vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+			transform: 'matrix(1, 0, 0, 1, 350, 195)'
+		} as CSSStyleDeclaration);
+
+		const cardOut = streamCardOut(el);
+		expect(cardOut.css?.(0, 1)).toBe(
+			'opacity: 0; pointer-events: none; transform: matrix(1, 0, 0, 1, 350, 195) translateY(-4.00px) scale(0.9700);'
+		);
+
+		const recentOut = sweepOut(el);
+		expect(recentOut.css?.(0, 1)).toBe(
+			'opacity: 0; pointer-events: none; transform: matrix(1, 0, 0, 1, 350, 195) translateY(4.00px) scale(0.9750);'
+		);
+
+		const rowOut = logEventOut(el);
+		expect(rowOut.css?.(0, 1)).toBe(
+			'opacity: 0; pointer-events: none; transform: matrix(1, 0, 0, 1, 350, 195) translateY(6.00px);'
+		);
+	});
 });

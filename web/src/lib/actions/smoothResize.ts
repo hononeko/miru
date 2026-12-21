@@ -12,6 +12,8 @@ export interface SmoothResizeOptions {
 	enabled?: boolean;
 	/** When true, still animates vertical height changes even when container width changes simultaneously (default false). */
 	animateOnWidthChange?: boolean;
+	/** Whether to apply `overflow: hidden` during height animation (default true; set false for borderless card grids so exiting cards don't clip mid-fade). */
+	clip?: boolean;
 }
 
 /**
@@ -34,6 +36,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 	let settleRaf: number | null = null;
 	let savedOverflow = '';
 	let savedContain = '';
+	let clipped = false;
 
 	function readSize(entry?: ResizeObserverEntry): { height: number; width: number | null } {
 		const box = entry?.borderBoxSize?.[0];
@@ -61,24 +64,33 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		settleRaf = null;
 	}
 
+	function restoreClipStyles() {
+		if (!clipped) return;
+		node.style.overflow = savedOverflow;
+		node.style.contain = savedContain;
+		clipped = false;
+	}
+
 	function cancelActive() {
 		clearSettleRaf();
 		if (activeAnim) {
 			const anim = activeAnim;
 			activeAnim = null;
 			anim.cancel();
-			node.style.overflow = savedOverflow;
-			node.style.contain = savedContain;
+			restoreClipStyles();
 			animating = false;
 		}
 		settling = false;
 	}
 
 	function runResize(fromHeight: number, toHeight: number, isCatchup = false) {
-		savedOverflow = node.style.overflow;
-		savedContain = node.style.contain;
-		node.style.overflow = 'hidden';
-		node.style.contain = 'layout style';
+		if (options.clip !== false) {
+			savedOverflow = node.style.overflow;
+			savedContain = node.style.contain;
+			node.style.overflow = 'hidden';
+			node.style.contain = 'layout style';
+			clipped = true;
+		}
 		animating = true;
 		lastHeight = toHeight;
 
@@ -103,8 +115,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			if (activeAnim !== anim) return;
 			activeAnim = null;
 			anim.cancel();
-			node.style.overflow = savedOverflow;
-			node.style.contain = savedContain;
+			restoreClipStyles();
 			animating = false;
 			const { height: settledHeight, width: settledWidth } = readSize();
 			const widthChanged = didWidthChange(settledWidth);

@@ -226,7 +226,7 @@
 		<Button
 			variant="primary"
 			size="sm"
-			class="self-start shrink-0"
+			class="min-h-11 self-start shrink-0 md:min-h-0"
 			disabled={!canCreate}
 			onclick={openCreateModal}
 			title={canCreate ? undefined : 'Connect at least two media servers to bundle libraries'}
@@ -245,12 +245,18 @@
 			<span class="min-w-0 break-words">{notice}</span>
 			<div class="flex shrink-0 items-center gap-2">
 				{#if undoBundle}
-					<Button variant="outline" size="sm" disabled={undoing} onclick={undoLastBundle}>
+					<Button
+						variant="outline"
+						size="sm"
+						class="min-h-11 md:min-h-0"
+						disabled={undoing}
+						onclick={undoLastBundle}
+					>
 						{undoing ? 'Undoing…' : 'Undo'}
 					</Button>
 					<a
 						href="/libraries"
-						class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="inline-flex min-h-11 items-center gap-1 rounded-md px-2 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring md:min-h-0"
 					>
 						View on Libraries
 						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -325,13 +331,19 @@
 									<Button
 										variant="outline"
 										size="sm"
+										class="min-h-11 md:min-h-0"
 										disabled={quickBundlingKey === key}
 										onclick={() => quickAcceptSuggestion(suggestion)}
 									>
 										{quickBundlingKey === key ? 'Bundling…' : 'Bundle'}
 									</Button>
 								{:else}
-									<Button variant="outline" size="sm" onclick={() => openReviewSuggestion(suggestion)}>
+									<Button
+										variant="outline"
+										size="sm"
+										class="min-h-11 md:min-h-0"
+										onclick={() => openReviewSuggestion(suggestion)}
+									>
 										Review &amp; Bundle
 									</Button>
 								{/if}
@@ -395,7 +407,12 @@
 						</div>
 
 						<div class="flex shrink-0 items-center gap-2">
-							<Button variant="outline" size="sm" onclick={() => openEditModal(bundle)}>
+							<Button
+								variant="outline"
+								size="sm"
+								class="min-h-11 md:min-h-0"
+								onclick={() => openEditModal(bundle)}
+							>
 								Edit
 							</Button>
 							<ConfirmDestructiveButton

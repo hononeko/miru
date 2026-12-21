@@ -373,6 +373,37 @@
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
 
+{#snippet savedToastCapsule(testId: string, pulseCount: number, undoTarget: PaletteId | null)}
+	<div
+		class="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 p-1 shadow-xl backdrop-blur-md"
+	>
+		{#key pulseCount}
+			<span
+				role="status"
+				data-testid={testId}
+				class={cn(
+					'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success-soft pl-2.5 pr-3 font-heading text-xs font-semibold text-success',
+					undoTarget ? 'h-11 sm:h-8' : 'h-8',
+					pulseCount > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+				)}
+			>
+				<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
+				<span>Saved</span>
+			</span>
+		{/key}
+		{#if undoTarget}
+			<button
+				type="button"
+				onclick={() => void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
+				class="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-elevated pl-2.5 pr-3 font-heading text-xs font-semibold text-fg-primary transition-[background-color,color,transform,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle hover:text-accent-hi active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8"
+			>
+				<RotateCcw class="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+				<span>Undo</span>
+			</button>
+		{/if}
+	</div>
+{/snippet}
+
 {#snippet paletteTile(palette: PaletteDefinition)}
 	{@const selected = effectivePaletteId === palette.id}
 	{@const swatch = palette.swatches[themeStore.resolved]}
@@ -584,14 +615,17 @@
 					aria-live="polite"
 					aria-atomic="true"
 					class={cn(
-						'fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
+						'fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
 						appearanceStatus === 'idle' && !appearanceError && 'pointer-events-none'
 					)}
 				>
 					{#if appearanceError}
 						<div
 							role="alert"
-							class="flex flex-wrap items-center gap-2 rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-lg"
+							class={cn(
+								'flex flex-wrap items-center gap-2.5 rounded-xl border border-danger/50 bg-danger-soft text-xs text-danger shadow-xl',
+								failedPaletteRetry ? 'py-2 pr-2 pl-3.5' : 'px-3.5 py-2.5'
+							)}
 						>
 							<span class="min-w-0 flex-1">{appearanceError}</span>
 							{#if failedPaletteRetry}
@@ -599,40 +633,14 @@
 								<button
 									type="button"
 									onclick={() => void updateAppearancePref({ palette: retryTarget })}
-									class="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-lg border border-danger/40 bg-surface px-3 py-1 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2.5"
+									class="inline-flex h-11 shrink-0 cursor-pointer items-center rounded-lg border border-danger/40 bg-surface px-3 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-8 sm:px-2.5"
 								>
 									Retry
 								</button>
 							{/if}
 						</div>
 					{:else if appearanceStatus === 'saved'}
-						<div class="flex items-center gap-1.5 rounded-full border border-border bg-surface/95 p-1 pr-2 shadow-lg backdrop-blur-xs">
-							{#key appearanceSavedPulse}
-								<span
-									role="status"
-									data-testid="appearance-saved-badge"
-									class={cn(
-										'inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
-										appearanceSavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-									)}
-								>
-									<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-									Saved
-								</span>
-							{/key}
-							{#if paletteUndoFrom}
-								{@const undoTarget = paletteUndoFrom}
-								<button
-									type="button"
-									onclick={() =>
-										void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
-									class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2.5"
-								>
-									<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
-									Undo
-								</button>
-							{/if}
-						</div>
+						{@render savedToastCapsule('appearance-saved-badge', appearanceSavedPulse, paletteUndoFrom)}
 					{/if}
 				</div>
 
@@ -925,33 +933,22 @@
 			aria-live="polite"
 			aria-atomic="true"
 			class={cn(
-				'fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
+				'fixed right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6',
+				appearanceStatus === 'saved' || appearanceError
+					? 'bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] md:bottom-20'
+					: 'bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] md:bottom-6',
 				displayStatus === 'idle' && !displayError && 'pointer-events-none'
 			)}
 		>
 			{#if displayError}
 				<div
 					role="alert"
-					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-lg"
+					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-xl"
 				>
 					{displayError}
 				</div>
 			{:else if displayStatus === 'saved'}
-				<div class="flex items-center rounded-full border border-border bg-surface/95 p-1 shadow-lg backdrop-blur-xs">
-					{#key displaySavedPulse}
-						<span
-							role="status"
-							data-testid="display-saved-badge"
-							class={cn(
-								'inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
-								displaySavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-							)}
-						>
-							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-							Saved
-						</span>
-					{/key}
-				</div>
+				{@render savedToastCapsule('display-saved-badge', displaySavedPulse, null)}
 			{/if}
 		</div>
 	</section>

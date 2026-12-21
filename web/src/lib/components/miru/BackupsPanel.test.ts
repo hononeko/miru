@@ -458,9 +458,30 @@ describe('BackupsPanel', () => {
 			});
 		});
 
-		// Open S3 config sheet and save
+		// Mobile backup list buttons match the 44px destructive delete button height
+		const mobileList = screen.getByRole('list', { name: 'Database backups list' });
+		for (const link of Array.from(mobileList.querySelectorAll('a[download]'))) {
+			expect(link.className).toContain('min-h-11');
+		}
+		for (const btn of Array.from(mobileList.querySelectorAll('button')).filter(
+			(b) => !b.getAttribute('aria-label')?.startsWith('Copy SHA-256')
+		)) {
+			expect(btn.className).toContain('min-h-11');
+		}
+
+		// Open S3 config sheet and verify footer buttons match Remove S3 target mobile height
 		await fireEvent.click(screen.getByRole('button', { name: /Configure S3/i }));
 		const saveBtn = await screen.findByRole('button', { name: /Save S3 Target/i });
+		const s3Sheet = saveBtn.closest('[role="dialog"]')!;
+		for (const btn of [
+			s3Sheet.querySelector('button[aria-label="Remove S3 target"]'),
+			saveBtn,
+			Array.from(s3Sheet.querySelectorAll('button')).find((b) => b.textContent?.includes('Test Connection')),
+			Array.from(s3Sheet.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Cancel')
+		]) {
+			expect(btn?.className).toContain('min-h-11');
+			expect(btn?.className).toContain('md:min-h-0');
+		}
 		await fireEvent.click(saveBtn);
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith(

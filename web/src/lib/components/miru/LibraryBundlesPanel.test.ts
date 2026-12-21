@@ -183,8 +183,20 @@ describe('LibraryBundlesPanel', () => {
 
 		await screen.findByText('Detected overlapping libraries');
 		expect(screen.getByText('Inactive · 1 active server')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Bundle' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Review & Bundle' })).toBeTruthy();
+		const bundleBtn = screen.getByRole('button', { name: 'Bundle' });
+		const reviewBtn = screen.getByRole('button', { name: 'Review & Bundle' });
+		const editBtn = screen.getByRole('button', { name: 'Edit' });
+		const removeBtn = screen.getByRole('button', { name: 'Remove Music bundle' });
+		for (const btn of [
+			screen.getByRole('button', { name: 'New Bundle' }),
+			bundleBtn,
+			reviewBtn,
+			editBtn,
+			removeBtn
+		]) {
+			expect(btn.className).toContain('min-h-11');
+			expect(btn.className).toContain('md:min-h-0');
+		}
 
 		// Accepting >=80% suggestion shows Undo + View on Libraries
 		await fireEvent.click(screen.getByRole('button', { name: 'Bundle' }));

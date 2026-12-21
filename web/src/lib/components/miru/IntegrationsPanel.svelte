@@ -788,6 +788,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
+						class="min-h-11 md:min-h-0"
 						disabled={testing || saving}
 						onclick={handleTestConnection}
 					>
@@ -820,7 +821,7 @@
 					variant="primary"
 					size="sm"
 					disabled={saving || testing || !encryptionKeyConfigured}
-					class="w-full sm:w-auto"
+					class="min-h-11 w-full sm:w-auto md:min-h-0"
 				>
 					{#if saving}
 						<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

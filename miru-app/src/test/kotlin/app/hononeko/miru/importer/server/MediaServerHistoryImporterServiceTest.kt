@@ -170,7 +170,8 @@ class MediaServerHistoryImporterServiceTest :
     FunSpec({
         fun openTempSqlite(): DatabaseHandle {
             val dir = Files.createTempDirectory("miru-server-hist-svc-test-")
-            return DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").absolutePathString())).shouldBeRight()
+            return DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").absolutePathString()))
+                .shouldBeRight()
         }
 
         fun serverRecord(
@@ -198,19 +199,85 @@ class MediaServerHistoryImporterServiceTest :
                 val libRepo = ExposedLibraryRepository(handle)
                 val exclRepo = ExposedLibraryExclusionRepository(handle)
 
-                serverRepo.upsert(serverRecord("srv-plex", "main-plex", "Main Plex", "plex", "http://plex:32400")).shouldBeRight()
-                serverRepo.upsert(serverRecord("srv-silo", "home-silo", "Home Silo", "silo", "http://silo:8080")).shouldBeRight()
-                serverRepo.upsert(serverRecord("srv-off", "offline", "Offline Server", "plex", "http://off:32400")).shouldBeRight()
-                serverRepo.upsert(serverRecord("srv-none", "no-export", "Custom Server", "custom", "http://custom:8080")).shouldBeRight()
-
-                userRepo.upsert(UserRecord("u-plex-alice", "srv-plex", "1001", "alice", "Alice", null, null, true, null, 1L, 1L))
+                serverRepo.upsert(serverRecord("srv-plex", "main-plex", "Main Plex", "plex", "http://plex:32400"))
                     .shouldBeRight()
-                userRepo.upsert(UserRecord("u-plex-bob", "srv-plex", "1002", "bob", "Bob", null, null, false, null, 1L, 1L))
+                serverRepo.upsert(serverRecord("srv-silo", "home-silo", "Home Silo", "silo", "http://silo:8080"))
+                    .shouldBeRight()
+                serverRepo.upsert(serverRecord("srv-off", "offline", "Offline Server", "plex", "http://off:32400"))
+                    .shouldBeRight()
+                serverRepo.upsert(
+                    serverRecord(
+                        "srv-none",
+                        "no-export",
+                        "Custom Server",
+                        "custom",
+                        "http://custom:8080"
+                    )
+                ).shouldBeRight()
+
+                userRepo.upsert(
+                    UserRecord(
+                        "u-plex-alice",
+                        "srv-plex",
+                        "1001",
+                        "alice",
+                        "Alice",
+                        null,
+                        null,
+                        true,
+                        null,
+                        1L,
+                        1L
+                    )
+                )
                     .shouldBeRight()
                 userRepo.upsert(
-                    UserRecord("u-plex-old", "srv-plex", "1003", "former", null, null, null, false, null, 1L, 1L, deactivatedAtMs = 5L),
+                    UserRecord(
+                        "u-plex-bob",
+                        "srv-plex",
+                        "1002",
+                        "bob",
+                        "Bob",
+                        null,
+                        null,
+                        false,
+                        null,
+                        1L,
+                        1L
+                    )
+                )
+                    .shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        "u-plex-old",
+                        "srv-plex",
+                        "1003",
+                        "former",
+                        null,
+                        null,
+                        null,
+                        false,
+                        null,
+                        1L,
+                        1L,
+                        deactivatedAtMs = 5L
+                    ),
                 ).shouldBeRight()
-                userRepo.upsert(UserRecord("u-silo-kids", "srv-silo", "p-kids", "kids", "Kids", null, null, false, null, 1L, 1L))
+                userRepo.upsert(
+                    UserRecord(
+                        "u-silo-kids",
+                        "srv-silo",
+                        "p-kids",
+                        "kids",
+                        "Kids",
+                        null,
+                        null,
+                        false,
+                        null,
+                        1L,
+                        1L
+                    )
+                )
                     .shouldBeRight()
 
                 accountRepo.insert(
@@ -227,9 +294,21 @@ class MediaServerHistoryImporterServiceTest :
                 ).shouldBeRight()
                 accountRepo.replaceLinkedMediaUserIds("acct-alice", setOf("u-plex-alice"), 1L).shouldBeRight()
 
-                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, 1L, 1L)).shouldBeRight()
+                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, 1L, 1L))
+                    .shouldBeRight()
                 libRepo.upsertMediaItems(
-                    listOf(MediaItemCacheRecord("srv-plex", "rk-1", "1", "movie", "Dune", year = 2021, addedAtMs = 1L, updatedAtMs = 1L)),
+                    listOf(
+                        MediaItemCacheRecord(
+                            "srv-plex",
+                            "rk-1",
+                            "1",
+                            "movie",
+                            "Dune",
+                            year = 2021,
+                            addedAtMs = 1L,
+                            updatedAtMs = 1L
+                        )
+                    ),
                 ).shouldBeRight()
                 exclRepo.replaceForServer("srv-plex", setOf("9"), 1L).shouldBeRight()
 
@@ -271,7 +350,8 @@ class MediaServerHistoryImporterServiceTest :
         test("inspectPreflight probes Silo /capabilities for 403 scope rejection, unavailable flag, and 404 fallback") {
             openTempSqlite().use { handle ->
                 val serverRepo = ExposedMediaServerRepository(handle)
-                serverRepo.upsert(serverRecord("srv-silo", "silo", "Silo", "silo", "http://silo.local:8080")).shouldBeRight()
+                serverRepo.upsert(serverRecord("srv-silo", "silo", "Silo", "silo", "http://silo.local:8080"))
+                    .shouldBeRight()
 
                 fun siloAdapterResponding(
                     status: HttpStatusCode,
@@ -283,14 +363,18 @@ class MediaServerHistoryImporterServiceTest :
                             createSiloHttpClient(
                                 engine =
                                     MockEngine {
-                                        val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                        val headers =
+                                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                                         respond(body, status = status, headers = headers)
                                     },
                             ),
                     )
 
                 val err403 =
-                    createServerHistoryTestService(handle, mapOf("srv-silo" to siloAdapterResponding(HttpStatusCode.Forbidden)))
+                    createServerHistoryTestService(
+                        handle,
+                        mapOf("srv-silo" to siloAdapterResponding(HttpStatusCode.Forbidden))
+                    )
                         .inspectPreflight("silo")
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
@@ -305,7 +389,10 @@ class MediaServerHistoryImporterServiceTest :
                 unavailable.message shouldContain "not available"
 
                 // Older Silo without /capabilities route returns 404 -> preflight succeeds gracefully
-                createServerHistoryTestService(handle, mapOf("srv-silo" to siloAdapterResponding(HttpStatusCode.NotFound)))
+                createServerHistoryTestService(
+                    handle,
+                    mapOf("srv-silo" to siloAdapterResponding(HttpStatusCode.NotFound))
+                )
                     .inspectPreflight("silo")
                     .shouldBeRight()
                     .historyExportMode shouldBe "PER_PLAY_LOG"
@@ -324,10 +411,40 @@ class MediaServerHistoryImporterServiceTest :
                 val readRepo = ExposedHistoryReadRepository(handle)
 
                 serverRepo.upsert(serverRecord("srv-plex", "plex", "Plex", "plex", "http://plex:32400")).shouldBeRight()
-                serverRepo.upsert(serverRecord("srv-jf", "jf", "Jellyfin", "jellyfin", "http://jf:8096")).shouldBeRight()
-                userRepo.upsert(UserRecord("u-p-alice", "srv-plex", "1001", "alice", null, null, null, true, null, 1L, 1L)).shouldBeRight()
-                userRepo.upsert(UserRecord("u-j-alice", "srv-jf", "jf-u1", "alice", null, null, null, true, null, 1L, 1L)).shouldBeRight()
-                userRepo.upsert(UserRecord("u-p-bob", "srv-plex", "1002", "bob", null, null, null, false, null, 1L, 1L)).shouldBeRight()
+                serverRepo.upsert(serverRecord("srv-jf", "jf", "Jellyfin", "jellyfin", "http://jf:8096"))
+                    .shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        "u-p-alice",
+                        "srv-plex",
+                        "1001",
+                        "alice",
+                        null,
+                        null,
+                        null,
+                        true,
+                        null,
+                        1L,
+                        1L
+                    )
+                ).shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        "u-j-alice",
+                        "srv-jf",
+                        "jf-u1",
+                        "alice",
+                        null,
+                        null,
+                        null,
+                        true,
+                        null,
+                        1L,
+                        1L
+                    )
+                ).shouldBeRight()
+                userRepo.upsert(UserRecord("u-p-bob", "srv-plex", "1002", "bob", null, null, null, false, null, 1L, 1L))
+                    .shouldBeRight()
                 accountRepo.insert(
                     AuthAccountRecord(
                         id = "acct-alice",
@@ -342,8 +459,10 @@ class MediaServerHistoryImporterServiceTest :
                 ).shouldBeRight()
                 accountRepo.replaceLinkedMediaUserIds("acct-alice", setOf("u-p-alice", "u-j-alice"), 1L).shouldBeRight()
 
-                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 2, 0, 2, 0L, 0L, 1L, 1L)).shouldBeRight()
-                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1L, 1L)).shouldBeRight()
+                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 2, 0, 2, 0L, 0L, 1L, 1L))
+                    .shouldBeRight()
+                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1L, 1L))
+                    .shouldBeRight()
                 libRepo.upsertMediaItems(
                     listOf(
                         MediaItemCacheRecord(
@@ -456,7 +575,12 @@ class MediaServerHistoryImporterServiceTest :
                                                 sourcePlayId = "h-1",
                                                 userExternalId = "1001",
                                                 userName = "alice",
-                                                media = StreamMedia("rk-dune", MediaType.MOVIE, "Dune", librarySectionId = "1"),
+                                                media = StreamMedia(
+                                                    "rk-dune",
+                                                    MediaType.MOVIE,
+                                                    "Dune",
+                                                    librarySectionId = "1"
+                                                ),
                                                 startedAtMs = T0 + 149 * MIN_MS,
                                                 stoppedAtMs = T0 + 149 * MIN_MS,
                                                 reportedWatched = true,
@@ -466,7 +590,12 @@ class MediaServerHistoryImporterServiceTest :
                                                 sourcePlayId = "h-active",
                                                 userExternalId = "1001",
                                                 userName = "alice",
-                                                media = StreamMedia("rk-active", MediaType.MOVIE, "Active Film", librarySectionId = "1"),
+                                                media = StreamMedia(
+                                                    "rk-active",
+                                                    MediaType.MOVIE,
+                                                    "Active Film",
+                                                    librarySectionId = "1"
+                                                ),
                                                 startedAtMs = T0,
                                                 stoppedAtMs = T0 + 5 * MIN_MS,
                                             ),
@@ -475,7 +604,12 @@ class MediaServerHistoryImporterServiceTest :
                                                 sourcePlayId = "h-2",
                                                 userExternalId = "1001",
                                                 userName = "alice",
-                                                media = StreamMedia("rk-arrival", MediaType.MOVIE, "Arrival", librarySectionId = "1"),
+                                                media = StreamMedia(
+                                                    "rk-arrival",
+                                                    MediaType.MOVIE,
+                                                    "Arrival",
+                                                    librarySectionId = "1"
+                                                ),
                                                 player =
                                                     MediaServerHistoryPlayer(
                                                         name = "Apple TV",
@@ -496,7 +630,12 @@ class MediaServerHistoryImporterServiceTest :
                                                 sourcePlayId = "h-bob",
                                                 userExternalId = "1002",
                                                 userName = "bob",
-                                                media = StreamMedia("rk-arrival", MediaType.MOVIE, "Arrival", librarySectionId = "1"),
+                                                media = StreamMedia(
+                                                    "rk-arrival",
+                                                    MediaType.MOVIE,
+                                                    "Arrival",
+                                                    librarySectionId = "1"
+                                                ),
                                                 startedAtMs = T0 + 600 * MIN_MS,
                                                 stoppedAtMs = T0 + 600 * MIN_MS,
                                                 reportedWatched = true,
@@ -516,7 +655,12 @@ class MediaServerHistoryImporterServiceTest :
                                                 sourcePlayId = "h-nodate",
                                                 userExternalId = "1001",
                                                 userName = "alice",
-                                                media = StreamMedia("rk-nodate", MediaType.MOVIE, "Undated", librarySectionId = "1"),
+                                                media = StreamMedia(
+                                                    "rk-nodate",
+                                                    MediaType.MOVIE,
+                                                    "Undated",
+                                                    librarySectionId = "1"
+                                                ),
                                                 missingTimestamp = true,
                                             ),
                                             // Episode omitting parentIndex/index upstream -> hydrated from media_items_cache
@@ -552,7 +696,11 @@ class MediaServerHistoryImporterServiceTest :
                     svc
                         .importServerHistory(
                             serverRef = "plex",
-                            options = ServerHistoryImportOptions(dryRun = true, userIds = aliceFilter, deduplicateCrossServer = true),
+                            options = ServerHistoryImportOptions(
+                                dryRun = true,
+                                userIds = aliceFilter,
+                                deduplicateCrossServer = true
+                            ),
                             onProgress = { phases += it.phase },
                         ).shouldBeRight()
                 dryReport.dryRun shouldBe true
@@ -574,7 +722,11 @@ class MediaServerHistoryImporterServiceTest :
                     svc
                         .importServerHistory(
                             serverRef = "plex",
-                            options = ServerHistoryImportOptions(dryRun = false, userIds = aliceFilter, deduplicateCrossServer = true),
+                            options = ServerHistoryImportOptions(
+                                dryRun = false,
+                                userIds = aliceFilter,
+                                deduplicateCrossServer = true
+                            ),
                         ).shouldBeRight()
                 realReport.playsImported shouldBe 2
                 realReport.playsSkippedSemanticDuplicate shouldBe 1
@@ -600,10 +752,235 @@ class MediaServerHistoryImporterServiceTest :
                     svc
                         .importServerHistory(
                             serverRef = "plex",
-                            options = ServerHistoryImportOptions(dryRun = false, userIds = aliceFilter, deduplicateCrossServer = false),
+                            options = ServerHistoryImportOptions(
+                                dryRun = false,
+                                userIds = aliceFilter,
+                                deduplicateCrossServer = false
+                            ),
                         ).shouldBeRight()
                 noDedup.playsImported shouldBe 1
                 noDedup.playsSkippedExactDuplicate shouldBe 2
+            }
+        }
+
+        test("enforces minPlayDurationSeconds on measured-duration plays while preserving point-in-time plays") {
+            val dir = Files.createTempDirectory("miru-server-history-min-duration")
+            val dbPath = dir.resolve("miru.db").absolutePathString()
+            DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo",
+                            slug = "silo",
+                            name = "Home Silo",
+                            serverType = "silo",
+                            machineId = "mid-silo",
+                            baseUrl = "http://silo.local:8080",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            slug = "plex",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mid-plex",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val siloAdapter =
+                    StubHistoryAdapter(
+                        serverType = "silo",
+                        capabilities = MediaServerCapabilities(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+                    ) { _, _, _, _ ->
+                        MediaServerHistoryPage(
+                            items =
+                                listOf(
+                                    // 0-second aborted start -> skipped
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-zero",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia(
+                                            "m-zero",
+                                            MediaType.MOVIE,
+                                            "Aborted Start",
+                                            durationMs = 7_200_000L
+                                        ),
+                                        startedAtMs = T0,
+                                        stoppedAtMs = T0 + 30_000L,
+                                        watchedDurationSec = 0,
+                                        reportedWatched = false,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                    // 90-second episode peek (even if marked completed) -> skipped under 120s
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-short-ep",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia(
+                                            "ep-short",
+                                            MediaType.EPISODE,
+                                            "Short Peek",
+                                            grandparentTitle = "Show",
+                                            durationMs = 2_400_000L
+                                        ),
+                                        startedAtMs = T0 + 2 * MIN_MS,
+                                        stoppedAtMs = T0 + 2 * MIN_MS + 90_000L,
+                                        watchedDurationSec = 90,
+                                        reportedWatched = true,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                    // 180-second movie play -> imported
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-long",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia(
+                                            "m-long",
+                                            MediaType.MOVIE,
+                                            "Real Watch",
+                                            durationMs = 7_200_000L
+                                        ),
+                                        startedAtMs = T0 + 10 * MIN_MS,
+                                        stoppedAtMs = T0 + 13 * MIN_MS,
+                                        watchedDurationSec = 180,
+                                        reportedWatched = false,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                    // 35-second music track -> imported via track exemption (>= 30s)
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-track-ok",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia("tr-ok", MediaType.TRACK, "Song", durationMs = 180_000L),
+                                        startedAtMs = T0 + 20 * MIN_MS,
+                                        stoppedAtMs = T0 + 20 * MIN_MS + 35_000L,
+                                        watchedDurationSec = 35,
+                                        reportedWatched = false,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                    // 15-second completed interlude track -> imported via completed track exemption (>= 10s)
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-track-interlude",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia(
+                                            "tr-int",
+                                            MediaType.TRACK,
+                                            "Interlude",
+                                            durationMs = 18_000L
+                                        ),
+                                        startedAtMs = T0 + 25 * MIN_MS,
+                                        stoppedAtMs = T0 + 25 * MIN_MS + 15_000L,
+                                        viewOffsetMs = 17_000L,
+                                        watchedDurationSec = 15,
+                                        reportedWatched = true,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                    // 5-second aborted track -> skipped (< 10s)
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "silo-track-skip",
+                                        userExternalId = "prof-1",
+                                        userName = "alice",
+                                        media = StreamMedia(
+                                            "tr-skip",
+                                            MediaType.TRACK,
+                                            "Skipped Song",
+                                            durationMs = 180_000L
+                                        ),
+                                        startedAtMs = T0 + 30 * MIN_MS,
+                                        stoppedAtMs = T0 + 30 * MIN_MS + 5_000L,
+                                        watchedDurationSec = 5,
+                                        reportedWatched = false,
+                                        hasMeasuredDuration = true,
+                                    ),
+                                ),
+                        ).right()
+                    }
+                val plexAdapter =
+                    StubHistoryAdapter(
+                        serverType = "plex",
+                        capabilities = MediaServerCapabilities(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+                    ) { _, _, _, _ ->
+                        MediaServerHistoryPage(
+                            items =
+                                listOf(
+                                    // Deleted Plex item with unknown duration (0s) and hasMeasuredDuration = false -> must NOT be skipped
+                                    MediaServerHistoryEntry(
+                                        sourcePlayId = "plex-deleted-1",
+                                        userExternalId = "1001",
+                                        userName = "alice",
+                                        media = StreamMedia("plex-deleted:1", MediaType.MOVIE, "Deleted Movie"),
+                                        startedAtMs = T0 + 50 * MIN_MS,
+                                        stoppedAtMs = T0 + 50 * MIN_MS,
+                                        watchedDurationSec = null,
+                                        reportedWatched = true,
+                                        hasMeasuredDuration = false,
+                                    ),
+                                ),
+                        ).right()
+                    }
+
+                val svc =
+                    createServerHistoryTestService(handle, mapOf("srv-silo" to siloAdapter, "srv-plex" to plexAdapter))
+
+                svc.inspectPreflight("silo").shouldBeRight().defaultMinPlayDurationSeconds shouldBe 120
+
+                val negErr =
+                    svc
+                        .importServerHistory(
+                            "silo",
+                            ServerHistoryImportOptions(dryRun = true, minPlayDurationSeconds = -1)
+                        )
+                        .shouldBeLeft()
+                negErr.shouldBeInstanceOf<MiruError.ValidationError>()
+
+                val dry =
+                    svc
+                        .importServerHistory("silo", ServerHistoryImportOptions(dryRun = true))
+                        .shouldBeRight()
+                dry.playsRead shouldBe 6
+                dry.playsImported shouldBe 3
+                dry.playsSkippedShort shouldBe 3
+                dry.users.single().playsSkippedShort shouldBe 3
+
+                val real =
+                    svc
+                        .importServerHistory("silo", ServerHistoryImportOptions(dryRun = false))
+                        .shouldBeRight()
+                real.playsImported shouldBe 3
+                real.playsSkippedShort shouldBe 3
+                readRepo.query(HistoryFilter(serverId = "srv-silo")).shouldBeRight().totalCount shouldBe 3L
+
+                // Passing minPlayDurationSeconds = 0 disables filtering and imports the remaining 3 short plays
+                val includeShort =
+                    svc
+                        .importServerHistory(
+                            "silo",
+                            ServerHistoryImportOptions(dryRun = false, minPlayDurationSeconds = 0)
+                        )
+                        .shouldBeRight()
+                includeShort.playsImported shouldBe 3
+                includeShort.playsSkippedExactDuplicate shouldBe 3
+                includeShort.playsSkippedShort shouldBe 0
+                readRepo.query(HistoryFilter(serverId = "srv-silo")).shouldBeRight().totalCount shouldBe 6L
+
+                // Point-in-time Plex play with unknown 0s duration is unaffected by 120s minimum
+                val plexReport =
+                    svc
+                        .importServerHistory("plex", ServerHistoryImportOptions(dryRun = false))
+                        .shouldBeRight()
+                plexReport.playsImported shouldBe 1
+                plexReport.playsSkippedShort shouldBe 0
             }
         }
 

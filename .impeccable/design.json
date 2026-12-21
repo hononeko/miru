@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-08T16:39:00+00:00",
+  "generatedAt": "2026-12-20T19:25:00Z",
   "title": "Design System: Miru",
   "extensions": {
     "colorMeta": {
@@ -634,6 +634,11 @@
         "purpose": "Default easing for state changes and entrances."
       },
       {
+        "name": "ease-in-out",
+        "value": "cubic-bezier(0.45, 0, 0.55, 1)",
+        "purpose": "Symmetric transitions and continuous progress motion."
+      },
+      {
         "name": "ease-spring",
         "value": "cubic-bezier(0.34, 1.4, 0.64, 1)",
         "purpose": "Only the theme-toggle icon pop."
@@ -697,7 +702,7 @@
       "refersTo": "button-pine",
       "description": "A confident secondary action in pine green; never an equal beside a primary.",
       "html": "<button class=\"ds-btn ds-btn-pine\">Send Test</button>",
-      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;border:1px solid transparent;cursor:pointer;transition:box-shadow 150ms,transform 150ms}.ds-btn:active{transform:scale(.98)}.ds-btn:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}.ds-btn-pine{background:var(--accent-cyan,#1f4d3a);color:var(--accent-cyan-fg,#fff)}.ds-btn-pine:hover{transform:translateY(-1px);box-shadow:0 4px 14px -3px color-mix(in srgb,var(--accent-cyan,#1f4d3a) 40%,transparent)}"
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;border:1px solid transparent;cursor:pointer;transition:box-shadow 150ms,transform 150ms}.ds-btn:active{transform:scale(.98)}.ds-btn:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}.ds-btn-pine{background:var(--accent,#1f4d3a);color:var(--accent-fg,#fff)}.ds-btn-pine:hover{transform:translateY(-1px);box-shadow:0 4px 14px -3px color-mix(in srgb,var(--accent,#1f4d3a) 40%,transparent)}"
     },
     {
       "name": "Outline Button",
@@ -729,7 +734,7 @@
       "refersTo": "segment-active",
       "description": "One segmented control for small sets of views such as 7d / 30d / 90d (radiogroup by default; tablist when switching panels).",
       "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Time range\"><button role=\"radio\" aria-checked=\"false\">7d</button><button role=\"radio\" aria-checked=\"true\">30d</button><button role=\"radio\" aria-checked=\"false\">90d</button></div>",
-      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-checked=true]{background:var(--accent-cyan-soft,#e6efe9);color:var(--accent-cyan-hi,#12301f);border-color:color-mix(in srgb,var(--accent-cyan,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:1px}"
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-checked=true]{background:var(--accent-soft,#e6efe9);color:var(--accent-hi,#12301f);border-color:color-mix(in srgb,var(--accent,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:1px}"
     },
     {
       "name": "Status Badge",
@@ -761,15 +766,15 @@
       "refersTo": "nav-item-active",
       "description": "Sidebar navigation; the active page sits on a tabby wash with primary text and a tabby-ink icon.",
       "html": "<nav class=\"ds-nav\"><a class=\"is-active\" href=\"#\"><span class=\"ds-nav-lead\"><svg class=\"ds-nav-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"2\"/><path d=\"M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4\"/></svg>Live</span><span class=\"ds-nav-count\">3</span></a><a href=\"#\">History</a><a href=\"#\">Libraries</a></nav>",
-      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;width:208px}.ds-nav a{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:13px;font-weight:500;color:var(--muted-fg,#4d6359);text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav a:hover{background:var(--secondary,#e9eee9);color:var(--foreground,#16302a)}.ds-nav a.is-active{background:var(--primary-soft,#fdf0e3);color:var(--foreground,#16302a);font-weight:600}.ds-nav-lead{display:inline-flex;align-items:center;gap:10px}.ds-nav-ico{width:16px;height:16px;color:var(--primary-text,#a84b18)}.ds-nav-count{padding:2px 8px;border-radius:9999px;background:var(--accent-cyan,#1f4d3a);color:var(--accent-cyan-fg,#fff);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.ds-nav a:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}"
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;width:208px}.ds-nav a{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:13px;font-weight:500;color:var(--muted-fg,#4d6359);text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav a:hover{background:var(--secondary,#e9eee9);color:var(--foreground,#16302a)}.ds-nav a.is-active{background:var(--primary-soft,#fdf0e3);color:var(--foreground,#16302a);font-weight:600}.ds-nav-lead{display:inline-flex;align-items:center;gap:10px}.ds-nav-ico{width:16px;height:16px;color:var(--primary-text,#a84b18)}.ds-nav-count{padding:2px 8px;border-radius:9999px;background:var(--accent,#1f4d3a);color:var(--accent-fg,#fff);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.ds-nav a:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}"
     },
     {
       "name": "Live Stream Card",
       "kind": "custom",
       "refersTo": "card",
-      "description": "Signature: a playing stream with live data glows in tabby; paused cards rest; stale cards switch to a dashed border on canvas with a Last seen badge.",
+      "description": "Signature: 16px concentric media card (12px padding); a playing stream with live data glows in tabby; paused cards rest; stale cards switch to a dashed border on canvas with a Last seen badge.",
       "html": "<article class=\"ds-stream\"><strong>Severance</strong><small>S02 · E05 — Trojan's Horse</small><span class=\"ds-badge-hw2\"><span class=\"ds-stream-dot\"></span>HW Transcode</span><div class=\"ds-track\"><div style=\"width:62%\"></div></div></article>",
-      "css": ".ds-stream{position:relative;display:flex;flex-direction:column;gap:6px;width:280px;padding:16px;border-radius:12px;background:var(--card,#fff);border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 30%,var(--border,#d6dcd6))}.ds-stream::before{content:\"\";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 62%,transparent);box-shadow:0 0 18px -5px color-mix(in srgb,var(--primary,#e07a2c) 34%,transparent);pointer-events:none}.ds-stream strong{font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:15px;color:var(--foreground,#16302a)}.ds-stream small{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:12px;color:var(--muted-fg,#4d6359)}.ds-badge-hw2{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;padding:4px 10px;border-radius:9999px;background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1}.ds-stream-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-track{height:6px;border-radius:9999px;background:var(--muted,#d6dcd6);overflow:hidden}.ds-track div{height:100%;border-radius:9999px;background:var(--primary,#e07a2c)}"
+      "css": ".ds-stream{position:relative;display:flex;flex-direction:column;gap:6px;width:280px;padding:12px;border-radius:16px;background:var(--card,#fff);border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 30%,var(--border,#d6dcd6))}.ds-stream::before{content:\"\";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 62%,transparent);box-shadow:0 0 18px -5px color-mix(in srgb,var(--primary,#e07a2c) 34%,transparent);pointer-events:none}.ds-stream strong{font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:15px;color:var(--foreground,#16302a)}.ds-stream small{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:12px;color:var(--muted-fg,#4d6359)}.ds-badge-hw2{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;padding:4px 10px;border-radius:9999px;background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1}.ds-stream-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-track{height:6px;border-radius:9999px;background:var(--muted,#d6dcd6);overflow:hidden}.ds-track div{height:100%;border-radius:9999px;background:var(--primary,#e07a2c)}"
     }
   ],
   "narrative": {
@@ -812,6 +817,11 @@
         "name": "The Flat-at-Rest Rule",
         "body": "Surfaces are flat at rest and separated by tone and hairline borders. Shadows appear for overlays, for hover lift, and for what is live.",
         "section": "elevation"
+      },
+      {
+        "name": "The Concentric Corners Rule",
+        "body": "Whenever a rounded element sits against a container's padded corners, match the radii by `inner radius ≈ outer radius − padding` (e.g. `rounded-2xl` `16px` + `p-3` `12px` around `rounded-md` `6px` posters/inner blocks; `rounded-xl` `12px` + `p-2` `8px` for inset rows).",
+        "section": "shapes"
       }
     ],
     "dos": [

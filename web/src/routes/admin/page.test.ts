@@ -193,7 +193,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 						configuredServerCount: 1,
 						users: [],
 						unlinkedUsers: [],
-						orderingHints: []
+						orderingHints: [],
+						defaultMinPlayDurationSeconds: 120
 					},
 					response: new Response(null, { status: 200 })
 				};

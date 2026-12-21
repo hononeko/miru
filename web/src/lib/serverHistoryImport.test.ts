@@ -144,7 +144,8 @@ describe('serverHistoryImport helpers', () => {
 			configuredServerCount: 1,
 			users: [],
 			unlinkedUsers: [],
-			orderingHints: []
+			orderingHints: [],
+			defaultMinPlayDurationSeconds: 120
 		};
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(okResult(preflightPayload) as never);
 		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
@@ -169,6 +170,7 @@ describe('serverHistoryImport helpers', () => {
 					playsSkippedExcludedLibrary: 0,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					rateLimitWaitMs: 0
 				},
@@ -195,6 +197,7 @@ describe('serverHistoryImport helpers', () => {
 					playsSkippedExcludedLibrary: 0,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					rateLimitWaitMs: 0
 				},
@@ -265,6 +268,7 @@ describe('serverHistoryImport helpers', () => {
 					playsSkippedExcludedLibrary: 0,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					rateLimitWaitMs: 0
 				},

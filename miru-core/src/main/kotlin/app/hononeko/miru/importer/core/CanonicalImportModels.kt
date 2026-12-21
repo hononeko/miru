@@ -86,6 +86,13 @@ sealed interface CanonicalImportRecord {
         /** True when the upstream source marked an item played without a valid play timestamp (e.g. Jellyfin stock). */
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val missingTimestamp: Boolean = false,
+        /**
+         * True when the source measured actual playback duration for this session (e.g. Silo's
+         * `admin_playback_history`), enabling `minPlayDurationSeconds` filtering parity with live
+         * session tracking. Point-in-time sources (Plex/Jellyfin) leave this `false`.
+         */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val hasMeasuredDuration: Boolean = false,
         val startedAtMs: Long,
         val stoppedAtMs: Long,
     ) : CanonicalImportRecord
@@ -221,6 +228,7 @@ data class CanonicalImportUserSummary(
     val playsSkippedSemanticDuplicate: Int = 0,
     val playsSkippedMissingTimestamp: Int = 0,
     val playsSkippedExcludedLibrary: Int = 0,
+    val playsSkippedShort: Int = 0,
     val malformedPlays: Int = 0,
 )
 
@@ -229,6 +237,11 @@ data class CanonicalImportOptions(
     val serverId: String,
     val dryRun: Boolean = false,
     val watchedThresholdPercent: Int = DEFAULT_CANONICAL_WATCHED_THRESHOLD_PERCENT,
+    /**
+     * Minimum watched duration in seconds required for plays with [CanonicalImportRecord.Play.hasMeasuredDuration]
+     * set to `true` (matching live tracking's `MIN_PLAY_DURATION_SECONDS`). `0` disables short-play filtering.
+     */
+    val minPlayDurationSeconds: Int = 0,
     val batchSize: Int = DEFAULT_CANONICAL_BATCH_SIZE,
     val legacyKeyResolver: LegacyImportKeyResolver? = null,
     /** Whether to upgrade matching same-server sparse native plays in place with richer telemetry (ADR-005). */
@@ -271,5 +284,6 @@ data class CanonicalImportResult(
     val playsSkippedSemanticDuplicate: Int = 0,
     val playsSkippedMissingTimestamp: Int = 0,
     val playsSkippedExcludedLibrary: Int = 0,
+    val playsSkippedShort: Int = 0,
     val userSummaries: List<CanonicalImportUserSummary> = emptyList(),
 )

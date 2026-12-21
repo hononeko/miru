@@ -141,6 +141,14 @@ class MediaServerHistoryImportJobManager(
             ensure(!stopped) {
                 MiruError.Conflict("Media server history import manager is shutting down")
             }
+            request.minPlayDurationSeconds?.let { requestedMin ->
+                ensure(requestedMin >= 0) {
+                    MiruError.ValidationError(
+                        message = "minPlayDurationSeconds must be greater than or equal to 0",
+                        fieldErrors = mapOf("minPlayDurationSeconds" to "must be greater than or equal to 0"),
+                    )
+                }
+            }
             val resolved = importerService.resolveImportableServer(serverRef).bind()
             val server = resolved.record
             purgeExpiredJobs()
@@ -275,6 +283,7 @@ class MediaServerHistoryImportJobManager(
                                 userIds = request.userIds?.toSet(),
                                 deduplicateCrossServer = request.deduplicateCrossServer,
                                 watchedThresholdPercent = watchedThresholdPercent,
+                                minPlayDurationSeconds = request.minPlayDurationSeconds,
                             ),
                         onProgress = { progress ->
                             entry.progress = progress

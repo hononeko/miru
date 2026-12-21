@@ -21,6 +21,7 @@ import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.meetsMinPlayDuration
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -49,6 +50,7 @@ class MediaServerHistoryImporterService(
     private val activeSessionRepository: ActiveSessionRepository,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val defaultWatchedThresholdPercent: Int = DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT,
+    private val defaultMinPlayDurationSeconds: Int = DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     internal data class ResolvedImportServer(
@@ -158,6 +160,7 @@ class MediaServerHistoryImporterService(
                 unlinkedUsers = unlinkedUsers,
                 users = preflightUsers,
                 orderingHints = buildOrderingHints(server, multiServerContext, unlinkedUsers.isNotEmpty()),
+                defaultMinPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
             )
         }
 
@@ -189,12 +192,23 @@ class MediaServerHistoryImporterService(
                     source = "${server.serverType.trim().lowercase(Locale.ROOT)}-native",
                     exportedAtMs = clock(),
                 )
+            options.minPlayDurationSeconds?.let { requestedMin ->
+                ensure(requestedMin >= 0) {
+                    MiruError.ValidationError(
+                        message = "minPlayDurationSeconds must be greater than or equal to 0",
+                        fieldErrors = mapOf("minPlayDurationSeconds" to "must be greater than or equal to 0"),
+                    )
+                }
+            }
             val effectiveThreshold = (options.watchedThresholdPercent ?: defaultWatchedThresholdPercent).coerceIn(1, 100)
+            val effectiveMinPlayDurationSec =
+                (options.minPlayDurationSeconds ?: defaultMinPlayDurationSeconds).coerceAtLeast(0)
             val canonicalOptions =
                 CanonicalImportOptions(
                     serverId = server.id,
                     dryRun = options.dryRun,
                     watchedThresholdPercent = effectiveThreshold,
+                    minPlayDurationSeconds = effectiveMinPlayDurationSec,
                     batchSize = options.batchSize.coerceAtLeast(1),
                     deduplicateCrossServer = options.deduplicateCrossServer,
                     semanticDedupSinceMs = options.sinceMs,
@@ -217,6 +231,8 @@ class MediaServerHistoryImporterService(
                             allowedExternalUserIds = allowedExternalUserIds,
                             activeSessionPairs = activeSessionPairs,
                             hydrationByRatingKey = hydrationByRatingKey,
+                            minPlayDurationSeconds = effectiveMinPlayDurationSec,
+                            watchedThresholdPercent = effectiveThreshold,
                             stats = streamStats,
                             writer = writer,
                             onProgress = onProgress,
@@ -242,6 +258,8 @@ class MediaServerHistoryImporterService(
         allowedExternalUserIds: Set<String>?,
         activeSessionPairs: Set<Pair<String, String>>,
         hydrationByRatingKey: Map<String, MediaItemHistoryHydrationRecord>,
+        minPlayDurationSeconds: Int,
+        watchedThresholdPercent: Int,
         stats: MutableStreamStats,
         writer: app.hononeko.miru.importer.core.CanonicalImportWriter,
         onProgress: (ServerHistoryImportProgress) -> Unit,
@@ -285,6 +303,8 @@ class MediaServerHistoryImporterService(
                     stats.playsRead++
                     if (play.missingTimestamp) {
                         stats.playsSkippedMissingTimestamp++
+                    } else if (isBelowImportMinDuration(play, minPlayDurationSeconds, watchedThresholdPercent)) {
+                        stats.playsSkippedShort++
                     }
                     writer.emitPlay(play).bind()
                 }
@@ -353,6 +373,7 @@ class MediaServerHistoryImporterService(
             playsSkippedExcludedLibrary = totalExcluded,
             playsSkippedActiveSession = stats.skippedActiveSession,
             playsSkippedUnsupportedMedia = stats.adapterSkippedUnsupported,
+            playsSkippedShort = canonicalResult.playsSkippedShort,
             malformedPlays = canonicalResult.malformedPlays,
             users =
                 canonicalResult.userSummaries.map { summary ->
@@ -367,6 +388,7 @@ class MediaServerHistoryImporterService(
                         playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
                         playsSkippedMissingTimestamp = summary.playsSkippedMissingTimestamp,
                         playsSkippedExcludedLibrary = summary.playsSkippedExcludedLibrary,
+                        playsSkippedShort = summary.playsSkippedShort,
                         malformedPlays = summary.malformedPlays,
                     )
                 },
@@ -407,7 +429,7 @@ class MediaServerHistoryImporterService(
             val type = server.serverType.trim().lowercase(Locale.ROOT)
             if (type == "plex") {
                 add(
-                    "If you already use Tautulli or Tracearr for this Plex server, import there first to preserve " +
+                    "If you already use Tautulli or Tracearr for this Plex server, import their history first to preserve " +
                         "full codec and transcode telemetry.",
                 )
             }
@@ -436,6 +458,7 @@ class MediaServerHistoryImporterService(
         var adapterSkippedExcluded: Int = 0
         var skippedActiveSession: Int = 0
         var adapterSkippedUnsupported: Int = 0
+        var playsSkippedShort: Int = 0
 
         fun toProgress(phase: ServerHistoryImportPhase): ServerHistoryImportProgress =
             ServerHistoryImportProgress(
@@ -450,8 +473,28 @@ class MediaServerHistoryImporterService(
                 playsSkippedExcludedLibrary = adapterSkippedExcluded,
                 playsSkippedActiveSession = skippedActiveSession,
                 playsSkippedUnsupportedMedia = adapterSkippedUnsupported,
+                playsSkippedShort = playsSkippedShort,
             )
     }
+}
+
+private fun isBelowImportMinDuration(
+    play: CanonicalImportRecord.Play,
+    minPlayDurationSeconds: Int,
+    watchedThresholdPercent: Int,
+): Boolean {
+    if (minPlayDurationSeconds <= 0 || !play.hasMeasuredDuration) return false
+    val durationMs = play.media.durationMs.coerceAtLeast(0L)
+    val watchedSec = play.watchedDurationSec.coerceAtLeast(0)
+    val isWatched =
+        play.reportedWatched == true ||
+            (durationMs > 0L && (play.viewOffsetMs.coerceAtLeast(0L) * 100.0 / durationMs) >= watchedThresholdPercent)
+    return !meetsMinPlayDuration(
+        mediaType = play.media.mediaType,
+        watchedDurationSec = watchedSec,
+        isWatched = isWatched,
+        minPlayDurationSeconds = minPlayDurationSeconds,
+    )
 }
 
 private fun ServerHistoryImportReport.toDoneProgress(
@@ -470,6 +513,7 @@ private fun ServerHistoryImportReport.toDoneProgress(
         playsSkippedExcludedLibrary = playsSkippedExcludedLibrary,
         playsSkippedActiveSession = playsSkippedActiveSession,
         playsSkippedUnsupportedMedia = playsSkippedUnsupportedMedia,
+        playsSkippedShort = playsSkippedShort,
         malformedPlays = malformedPlays,
     )
 
@@ -522,6 +566,7 @@ internal fun MediaServerHistoryEntry.toCanonicalPlay(
         reportedCompletionPercent = reportedCompletionPercent,
         reportedWatched = reportedWatched,
         missingTimestamp = missingTimestamp,
+        hasMeasuredDuration = hasMeasuredDuration,
         streamTech = toCanonicalStreamTech(),
         player = toCanonicalPlayer(),
     )

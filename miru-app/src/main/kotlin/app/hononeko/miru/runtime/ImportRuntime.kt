@@ -200,6 +200,7 @@ internal fun createImportRuntime(
                     activeSessionRepository = activeSessionRepository,
                     authAccountRepository = authAccountRepository,
                     defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                    defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
                 )
             } else {
                 null

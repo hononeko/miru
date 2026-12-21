@@ -4381,6 +4381,8 @@ export interface components {
             unlinkedUsers: components["schemas"]["ServerHistoryPreflightUnlinkedUserDto"][];
             users: components["schemas"]["ServerHistoryPreflightUserDto"][];
             orderingHints: string[];
+            /** @description Miru's configured MIN_PLAY_DURATION_SECONDS applied by default to servers that report measured session playback durations (e.g. Silo). */
+            defaultMinPlayDurationSeconds: number;
         };
         StartServerHistoryImportRequest: {
             /** @default false */
@@ -4390,6 +4392,8 @@ export interface components {
             userIds?: string[] | null;
             /** @default true */
             deduplicateCrossServer: boolean;
+            /** @description Minimum watched duration in seconds for measured-duration history plays (e.g. Silo). Omit or pass null to use Miru's configured MIN_PLAY_DURATION_SECONDS; pass 0 to include all plays regardless of duration. */
+            minPlayDurationSeconds?: number | null;
         };
         ServerHistoryImportProgress: {
             phase: components["schemas"]["ServerHistoryImportPhase"];
@@ -4403,6 +4407,7 @@ export interface components {
             playsSkippedExcludedLibrary: number;
             playsSkippedActiveSession: number;
             playsSkippedUnsupportedMedia: number;
+            playsSkippedShort: number;
             malformedPlays: number;
             /** Format: int64 */
             rateLimitWaitMs: number;
@@ -4418,6 +4423,7 @@ export interface components {
             playsSkippedSemanticDuplicate: number;
             playsSkippedMissingTimestamp: number;
             playsSkippedExcludedLibrary: number;
+            playsSkippedShort: number;
             malformedPlays: number;
         };
         ServerHistoryImportReport: {
@@ -4440,6 +4446,7 @@ export interface components {
             playsSkippedExcludedLibrary: number;
             playsSkippedActiveSession: number;
             playsSkippedUnsupportedMedia: number;
+            playsSkippedShort: number;
             malformedPlays: number;
             users: components["schemas"]["ServerHistoryImportUserReport"][];
             warnings: string[];

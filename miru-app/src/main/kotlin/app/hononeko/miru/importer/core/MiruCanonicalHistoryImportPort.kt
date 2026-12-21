@@ -23,6 +23,7 @@ import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.meetsMinPlayDuration
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -120,6 +121,7 @@ class MiruCanonicalHistoryImportPort(
             val normalizedSource = manifest.source.trim().lowercase()
             val nowMs = clock()
             val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
+            val minPlayDurationSec = options.minPlayDurationSeconds.coerceAtLeast(0)
             val batchSize = options.batchSize.coerceAtLeast(1)
             val normalizedExcludedSections =
                 options.excludedSectionKeys
@@ -193,6 +195,7 @@ class MiruCanonicalHistoryImportPort(
             var playsRead = 0
             var playsSkippedMissingTimestamp = 0
             var playsSkippedExcludedLibrary = 0
+            var playsSkippedShort = 0
             var malformedPlays = 0
 
             val writer =
@@ -233,6 +236,21 @@ class MiruCanonicalHistoryImportPort(
                                 return@either
                             }
 
+                            val playCompletion = evaluatePlayCompletion(play, thresholdPercent)
+                            if (minPlayDurationSec > 0 &&
+                                play.hasMeasuredDuration &&
+                                !meetsMinPlayDuration(
+                                    mediaType = playCompletion.mediaType,
+                                    watchedDurationSec = playCompletion.watchedDurationSec,
+                                    isWatched = playCompletion.isWatched,
+                                    minPlayDurationSeconds = minPlayDurationSec,
+                                )
+                            ) {
+                                playsSkippedShort++
+                                summary.playsSkippedShort++
+                                return@either
+                            }
+
                             val miruUserId =
                                 userState.miruUserIdByExternalId[extUserId]
                                     ?: ensureUserResolved(
@@ -251,7 +269,7 @@ class MiruCanonicalHistoryImportPort(
                                     serverId = serverId,
                                     miruUserId = miruUserId,
                                     play = play,
-                                    watchedThresholdPercent = thresholdPercent,
+                                    completion = playCompletion,
                                 )
                             if (semanticDeduplicator != null || sparsePlayUpgrader != null) {
                                 if (play.media.externalGuids.isNotEmpty()) {
@@ -298,6 +316,7 @@ class MiruCanonicalHistoryImportPort(
                 playsSkippedSemanticDuplicate = historySink.skippedSemanticDuplicateCount,
                 playsSkippedMissingTimestamp = playsSkippedMissingTimestamp,
                 playsSkippedExcludedLibrary = playsSkippedExcludedLibrary,
+                playsSkippedShort = playsSkippedShort,
                 userSummaries = userSummaries,
             )
         }
@@ -413,13 +432,20 @@ class MiruCanonicalHistoryImportPort(
         return null
     }
 
-    private fun buildPlaybackHistoryRecord(
-        source: String,
-        serverId: String,
-        miruUserId: String,
+    private data class EvaluatedPlayCompletion(
+        val mediaType: String,
+        val durationMs: Long,
+        val viewOffsetMs: Long,
+        val watchedDurationSec: Int,
+        val pausedDurationSec: Int,
+        val completionPercent: Double,
+        val isWatched: Boolean,
+    )
+
+    private fun evaluatePlayCompletion(
         play: CanonicalImportRecord.Play,
         watchedThresholdPercent: Int,
-    ): PlaybackHistoryRecord {
+    ): EvaluatedPlayCompletion {
         val mediaType = play.media.mediaType.trim().lowercase().ifEmpty { "unknown" }
         val isTrack = mediaType == "track"
         val durationMs = play.media.durationMs.coerceAtLeast(0L)
@@ -446,6 +472,24 @@ class MiruCanonicalHistoryImportPort(
                 completionPercent >= watchedThresholdPercent.toDouble() ||
                 (isTrack && play.trackWatchedHint)
 
+        return EvaluatedPlayCompletion(
+            mediaType = mediaType,
+            durationMs = durationMs,
+            viewOffsetMs = viewOffsetMs,
+            watchedDurationSec = watchedDurationSec,
+            pausedDurationSec = pausedDurationSec,
+            completionPercent = completionPercent,
+            isWatched = isWatched,
+        )
+    }
+
+    private fun buildPlaybackHistoryRecord(
+        source: String,
+        serverId: String,
+        miruUserId: String,
+        play: CanonicalImportRecord.Play,
+        completion: EvaluatedPlayCompletion,
+    ): PlaybackHistoryRecord {
         val streamTech = play.streamTech.toPersistenceStreamTech()
         val importKey = CanonicalImportKeyBuilder.resolveImportKey(source, serverId, play)
 
@@ -459,7 +503,7 @@ class MiruCanonicalHistoryImportPort(
                     media =
                         MediaMetadataRecord(
                             ratingKey = play.media.ratingKey,
-                            mediaType = mediaType,
+                            mediaType = completion.mediaType,
                             title = play.media.title,
                             parentTitle = play.media.parentTitle,
                             grandparentTitle = play.media.grandparentTitle,
@@ -468,7 +512,7 @@ class MiruCanonicalHistoryImportPort(
                             year = play.media.year,
                             thumbPath = play.media.thumbPath,
                             librarySectionKey = play.media.librarySectionKey,
-                            durationMs = durationMs,
+                            durationMs = completion.durationMs,
                             providerGuid =
                                 play.media.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
                                     ?: MediaProviderGuid.selectPrimary(MediaProviderGuid.normalizeAll(play.media.externalGuids)),
@@ -478,11 +522,11 @@ class MiruCanonicalHistoryImportPort(
                                         MediaProviderGuid.normalizeAll(play.media.grandparentExternalGuids),
                                     ),
                         ),
-                    viewOffsetMs = viewOffsetMs,
-                    watchedDurationSec = watchedDurationSec,
-                    pausedDurationSec = pausedDurationSec,
-                    completionPercent = completionPercent,
-                    isWatched = isWatched,
+                    viewOffsetMs = completion.viewOffsetMs,
+                    watchedDurationSec = completion.watchedDurationSec,
+                    pausedDurationSec = completion.pausedDurationSec,
+                    completionPercent = completion.completionPercent,
+                    isWatched = completion.isWatched,
                     streamTech = streamTech,
                     player =
                         PlayerRecord(
@@ -508,6 +552,7 @@ class MiruCanonicalHistoryImportPort(
         var playsRead: Int = 0
         var playsSkippedMissingTimestamp: Int = 0
         var playsSkippedExcludedLibrary: Int = 0
+        var playsSkippedShort: Int = 0
         var malformedPlays: Int = 0
     }
 
@@ -578,6 +623,7 @@ class MiruCanonicalHistoryImportPort(
                     playsSkippedSemanticDuplicate = tallies.skippedSemanticDuplicate,
                     playsSkippedMissingTimestamp = entry.playsSkippedMissingTimestamp,
                     playsSkippedExcludedLibrary = entry.playsSkippedExcludedLibrary,
+                    playsSkippedShort = entry.playsSkippedShort,
                     malformedPlays = entry.malformedPlays,
                 )
             }

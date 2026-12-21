@@ -385,6 +385,7 @@ class SiloPlaybackHistoryExportTest :
             onlyEnded.stoppedAtMs shouldBe expectedEnd
             onlyEnded.startedAtMs shouldBe (expectedEnd - 600_000L)
             onlyEnded.watchedDurationSec shouldBe 600
+            onlyEnded.hasMeasuredDuration shouldBe true
 
             val onlyStarted =
                 SiloMapper.mapPlaybackHistoryEntry(
@@ -403,6 +404,7 @@ class SiloPlaybackHistoryExportTest :
             onlyStarted.startedAtMs shouldBe expectedStart
             onlyStarted.stoppedAtMs shouldBe (expectedStart + 240_000L)
             onlyStarted.watchedDurationSec shouldBe 240
+            onlyStarted.hasMeasuredDuration shouldBe true
         }
 
         test("Silo native export deduplicates live plays and imports pre-Miru plays with telemetry and GUID hydration") {

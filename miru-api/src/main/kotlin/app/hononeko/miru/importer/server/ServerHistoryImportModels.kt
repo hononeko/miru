@@ -4,6 +4,7 @@ import app.hononeko.miru.http.ProblemDetails
 import kotlinx.serialization.Serializable
 
 const val DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT = 85
+const val DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS = 120
 const val DEFAULT_SERVER_HISTORY_BATCH_SIZE = 2_500
 const val MAX_SERVER_HISTORY_IMPORT_WARNINGS = 50
 
@@ -63,6 +64,7 @@ data class ServerHistoryPreflightResponse(
     val unlinkedUsers: List<ServerHistoryPreflightUnlinkedUserDto>,
     val users: List<ServerHistoryPreflightUserDto>,
     val orderingHints: List<String>,
+    val defaultMinPlayDurationSeconds: Int = DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS,
 )
 
 @Serializable
@@ -71,6 +73,7 @@ data class StartServerHistoryImportRequest(
     val sinceMs: Long? = null,
     val userIds: List<String>? = null,
     val deduplicateCrossServer: Boolean = true,
+    val minPlayDurationSeconds: Int? = null,
 )
 
 @Serializable
@@ -86,6 +89,7 @@ data class ServerHistoryImportProgress(
     val playsSkippedExcludedLibrary: Int = 0,
     val playsSkippedActiveSession: Int = 0,
     val playsSkippedUnsupportedMedia: Int = 0,
+    val playsSkippedShort: Int = 0,
     val malformedPlays: Int = 0,
     val rateLimitWaitMs: Long = 0L,
 )
@@ -102,6 +106,7 @@ data class ServerHistoryImportUserReport(
     val playsSkippedSemanticDuplicate: Int,
     val playsSkippedMissingTimestamp: Int,
     val playsSkippedExcludedLibrary: Int,
+    val playsSkippedShort: Int = 0,
     val malformedPlays: Int,
 )
 
@@ -125,6 +130,7 @@ data class ServerHistoryImportReport(
     val playsSkippedExcludedLibrary: Int,
     val playsSkippedActiveSession: Int,
     val playsSkippedUnsupportedMedia: Int,
+    val playsSkippedShort: Int = 0,
     val malformedPlays: Int,
     val users: List<ServerHistoryImportUserReport>,
     val warnings: List<String>,
@@ -151,5 +157,6 @@ data class ServerHistoryImportOptions(
     val userIds: Set<String>? = null,
     val deduplicateCrossServer: Boolean = true,
     val watchedThresholdPercent: Int? = null,
+    val minPlayDurationSeconds: Int? = null,
     val batchSize: Int = DEFAULT_SERVER_HISTORY_BATCH_SIZE,
 )

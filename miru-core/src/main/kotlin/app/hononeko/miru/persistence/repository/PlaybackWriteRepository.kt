@@ -2,7 +2,9 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -63,6 +65,24 @@ interface PlaybackWriteRepository {
     ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
 
     suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean>
+
+    /**
+     * Atomically upgrades existing same-server sparse native plays (`plex-native:` / `jellyfin-native:`)
+     * in place with richer telemetry and replaces `external_import_key`, maintaining all 9 write-through
+     * stats rollup tables and `stats_rollup_state` in the same transaction (ADR-005).
+     */
+    suspend fun upgradeSparseBatch(
+        upgrades: List<PlaybackHistoryUpgrade>,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
+
+    /**
+     * Atomically removes duplicate plays whose paired `keeperId` still exists in `playback_history`
+     * (and is not itself being removed), subtracting write-through deltas from all 9 rollup tables and
+     * updating `stats_rollup_state` in the same transaction (ADR-005).
+     */
+    suspend fun deleteDuplicatesBatch(
+        removals: List<DuplicateRemovalSpec>,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 
     /** Whether [finalizeActiveSession] atomically deletes the active session row in the same transaction. */
     val claimsActiveSessionOnFinalize: Boolean

@@ -1,16 +1,23 @@
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.PlayRichness
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
+import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
 import app.hononeko.miru.persistence.model.mergeHistoryCandidate
 import app.hononeko.miru.persistence.rollup.RollupHistoryEntry
+import app.hononeko.miru.persistence.rollup.RollupMergeEntry
+import app.hononeko.miru.persistence.rollup.applyRollupBatchMerge
+import app.hononeko.miru.persistence.rollup.applyRollupDeleteForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupMerge
 import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsChunked
@@ -445,6 +452,287 @@ class ExposedPlaybackWriteRepository(
                 updated
             }
 
+    override suspend fun upgradeSparseBatch(
+        upgrades: List<PlaybackHistoryUpgrade>,
+    ): Either<MiruError.PersistenceError, Int> {
+        if (upgrades.isEmpty()) return Either.Right(0)
+        val deduped = dedupeSparseUpgrades(upgrades)
+        if (deduped.isEmpty()) return Either.Right(0)
+
+        return database
+            .exposedQuery("playback_history_upgrade_sparse_batch") {
+                val existingById = loadExistingHistoryRowsByIds(deduped.map { it.targetId })
+                if (existingById.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
+
+                val eligible =
+                    deduped.mapNotNull { spec ->
+                        val existing = existingById[spec.targetId] ?: return@mapNotNull null
+                        val incoming = spec.upgradedRecord
+                        val ok =
+                            PlayRichness.canUpgrade(
+                                existingServerId = existing.record.serverId,
+                                existingUserId = existing.record.userId,
+                                existingExternalImportKey = existing.record.externalImportKey,
+                                incomingServerId = incoming.serverId,
+                                incomingUserId = incoming.userId,
+                                incomingExternalImportKey = incoming.externalImportKey,
+                            )
+                        if (ok) existing to incoming else null
+                    }
+                if (eligible.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
+
+                val conflictingKeys = findConflictingImportKeys(eligible.mapNotNull { it.second.externalImportKey })
+                val ready =
+                    eligible.filter { (_, incoming) ->
+                        val key = incoming.externalImportKey
+                        key == null || key !in conflictingKeys
+                    }
+                if (ready.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
+
+                executeSparseUpgradeWrites(ready)
+            }.map { (upgradedCount, pending) ->
+                commitDimensionUpdates(pending)
+                upgradedCount
+            }
+    }
+
+    override suspend fun deleteDuplicatesBatch(
+        removals: List<DuplicateRemovalSpec>,
+    ): Either<MiruError.PersistenceError, Int> {
+        if (removals.isEmpty()) return Either.Right(0)
+        val uniqueByLoser = LinkedHashMap<String, DuplicateRemovalSpec>(removals.size)
+        for (spec in removals) {
+            if (spec.loserId.isBlank() || spec.keeperId.isBlank() || spec.loserId == spec.keeperId) continue
+            uniqueByLoser.putIfAbsent(spec.loserId, spec)
+        }
+        if (uniqueByLoser.isEmpty()) return Either.Right(0)
+
+        val candidateLoserIds = uniqueByLoser.keys
+        val nonOverlapping = uniqueByLoser.values.filter { it.keeperId !in candidateLoserIds }
+        if (nonOverlapping.isEmpty()) return Either.Right(0)
+
+        return database.exposedQuery("playback_history_delete_duplicates_batch") {
+            val keeperIds = nonOverlapping.mapTo(LinkedHashSet()) { it.keeperId }
+            val existingKeeperIds = findExistingHistoryIds(keeperIds)
+            val verifiedLoserIds =
+                nonOverlapping
+                    .filter { it.keeperId in existingKeeperIds }
+                    .map { it.loserId }
+            if (verifiedLoserIds.isEmpty()) return@exposedQuery 0
+
+            val loadedLosers = loadExistingHistoryRowsByIds(verifiedLoserIds)
+            if (loadedLosers.isEmpty()) return@exposedQuery 0
+
+            val idsToDelete = loadedLosers.keys.toList()
+            for (chunk in idsToDelete.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable.deleteWhere { PlaybackHistoryTable.id inList chunk }
+            }
+            applyRollupDeleteForRecords(
+                loadedLosers.values.map { row ->
+                    RollupHistoryEntry(
+                        record = row.record,
+                        deviceDimId = row.deviceDimId,
+                        streamProfileDimId = row.streamProfileDimId,
+                        mediaEntityId = row.mediaEntityId,
+                    )
+                },
+            )
+            loadedLosers.size
+        }
+    }
+
+    private data class LoadedHistoryRow(
+        val record: PlaybackHistoryRecord,
+        val deviceDimId: Int,
+        val streamProfileDimId: Int,
+        val mediaDimId: Long,
+        val mediaEntityId: Long?,
+    )
+
+    private fun dedupeSparseUpgrades(upgrades: List<PlaybackHistoryUpgrade>): List<PlaybackHistoryUpgrade> {
+        val seenTargets = HashSet<String>(upgrades.size)
+        val seenIncomingKeys = HashSet<String>(upgrades.size)
+        val result = ArrayList<PlaybackHistoryUpgrade>(upgrades.size)
+        for (spec in upgrades) {
+            if (spec.targetId.isBlank() || !seenTargets.add(spec.targetId)) continue
+            val key = spec.upgradedRecord.externalImportKey
+            if (key != null && !seenIncomingKeys.add(key)) continue
+            result += spec
+        }
+        return result
+    }
+
+    private fun loadExistingHistoryRowsByIds(ids: Collection<String>): Map<String, LoadedHistoryRow> {
+        val loaded = LinkedHashMap<String, LoadedHistoryRow>(ids.size)
+        for (chunk in ids.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+            playbackHistoryWithDimensions()
+                .selectAll()
+                .where { PlaybackHistoryTable.id inList chunk }
+                .forEach { row ->
+                    val record = row.toPlaybackHistoryRecord()
+                    loaded[record.id] =
+                        LoadedHistoryRow(
+                            record = record,
+                            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
+                            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
+                            mediaDimId = row[PlaybackHistoryTable.mediaDimId],
+                            mediaEntityId = row[HistoryMediaDimTable.mediaEntityId],
+                        )
+                }
+        }
+        return loaded
+    }
+
+    private fun findExistingHistoryIds(ids: Collection<String>): Set<String> {
+        val existing = HashSet<String>(ids.size)
+        for (chunk in ids.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+            PlaybackHistoryTable
+                .select(PlaybackHistoryTable.id)
+                .where { PlaybackHistoryTable.id inList chunk }
+                .forEach { row -> existing += row[PlaybackHistoryTable.id] }
+        }
+        return existing
+    }
+
+    private fun findConflictingImportKeys(keys: Collection<String>): Set<String> {
+        if (keys.isEmpty()) return emptySet()
+        val existing = HashSet<String>()
+        for (chunk in keys.distinct().chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+            PlaybackHistoryTable
+                .select(PlaybackHistoryTable.externalImportKey)
+                .where { PlaybackHistoryTable.externalImportKey inList chunk }
+                .forEach { row -> row[PlaybackHistoryTable.externalImportKey]?.let(existing::add) }
+        }
+        return existing
+    }
+
+    private fun executeSparseUpgradeWrites(
+        ready: List<Pair<LoadedHistoryRow, PlaybackHistoryRecord>>,
+    ): Pair<Int, PendingDimensionCacheUpdates> {
+        val deviceKeys = ready.map { (_, incoming) -> HistoryDeviceDimKey.fromPlayer(incoming.player) }
+        val profileKeys = ready.map { (_, incoming) -> HistoryStreamProfileDimKey.fromRecord(incoming) }
+        val (deviceIds, pendingDevices) = dimensionStore.resolveDeviceIds(deviceKeys)
+        val (profileIds, pendingProfiles) = dimensionStore.resolveStreamProfileIds(profileKeys)
+
+        val mediaUpgrades = LinkedHashMap<Int, Pair<HistoryMediaDimKey, MediaMetadataRecord>>()
+        for ((idx, pair) in ready.withIndex()) {
+            val (existing, incoming) = pair
+            if (needsMediaDimUpgrade(existing.record.media, incoming.media, existing.mediaEntityId)) {
+                val mergedMedia = mergeSparseUpgradeMedia(existing.record.media, incoming.media)
+                mediaUpgrades[idx] = HistoryMediaDimKey.fromMedia(existing.record.serverId, mergedMedia) to mergedMedia
+            }
+        }
+        val resolvedMediaByFp =
+            if (mediaUpgrades.isNotEmpty()) {
+                dimensionStore.resolveMediaIdsWithEntities(mediaUpgrades.values)
+            } else {
+                emptyMap()
+            }
+
+        val rollupMerges = ArrayList<RollupMergeEntry>(ready.size)
+        for ((idx, pair) in ready.withIndex()) {
+            val (existing, incoming) = pair
+            val newDeviceDimId = deviceIds.getValue(deviceKeys[idx].fingerprint)
+            val newProfileDimId = profileIds.getValue(profileKeys[idx].fingerprint)
+            val upgradedMediaPair = mediaUpgrades[idx]
+            val (newMediaDimId, newMediaEntityId, effectiveMedia) =
+                if (upgradedMediaPair != null) {
+                    val (dimId, entityId) = resolvedMediaByFp.getValue(upgradedMediaPair.first.fingerprint)
+                    Triple(dimId, entityId ?: existing.mediaEntityId, upgradedMediaPair.second)
+                } else {
+                    Triple(existing.mediaDimId, existing.mediaEntityId, existing.record.media)
+                }
+
+            val afterRecord =
+                existing.record.copy(
+                    externalImportKey = incoming.externalImportKey,
+                    media = effectiveMedia,
+                    viewOffsetMs = incoming.viewOffsetMs,
+                    watchedDurationSec = incoming.watchedDurationSec,
+                    pausedDurationSec = incoming.pausedDurationSec,
+                    completionPercent = incoming.completionPercent,
+                    isWatched = incoming.isWatched,
+                    streamTech = incoming.streamTech,
+                    player = incoming.player,
+                    startedAtMs = incoming.startedAtMs,
+                    stoppedAtMs = incoming.stoppedAtMs,
+                    primaryTranscodeCause = incoming.primaryTranscodeCause,
+                    transcodeCauses = incoming.transcodeCauses,
+                )
+
+            PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq existing.record.id }) { stmt ->
+                populateSparseUpgradeUpdate(
+                    stmt = stmt,
+                    record = afterRecord,
+                    deviceDimId = newDeviceDimId,
+                    streamProfileDimId = newProfileDimId,
+                    mediaDimId = newMediaDimId,
+                    updateMediaDim = upgradedMediaPair != null,
+                )
+            }
+            rollupMerges +=
+                RollupMergeEntry(
+                    previous =
+                        RollupHistoryEntry(
+                            record = existing.record,
+                            deviceDimId = existing.deviceDimId,
+                            streamProfileDimId = existing.streamProfileDimId,
+                            mediaEntityId = existing.mediaEntityId,
+                        ),
+                    after =
+                        RollupHistoryEntry(
+                            record = afterRecord,
+                            deviceDimId = newDeviceDimId,
+                            streamProfileDimId = newProfileDimId,
+                            mediaEntityId = newMediaEntityId,
+                        ),
+                )
+        }
+
+        applyRollupBatchMerge(rollupMerges)
+        return ready.size to PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles)
+    }
+
+    private fun needsMediaDimUpgrade(
+        existing: MediaMetadataRecord,
+        incoming: MediaMetadataRecord,
+        existingMediaEntityId: Long?,
+    ): Boolean =
+        (existing.durationMs == 0L && incoming.durationMs > 0L) ||
+            (existing.librarySectionKey.isNullOrBlank() && !incoming.librarySectionKey.isNullOrBlank()) ||
+            (existing.parentIndex == null && incoming.parentIndex != null) ||
+            (existing.mediaIndex == null && incoming.mediaIndex != null) ||
+            (existing.year == null && incoming.year != null) ||
+            (existing.thumbPath.isNullOrBlank() && !incoming.thumbPath.isNullOrBlank()) ||
+            (existing.ratingKey.startsWith("plex-deleted:") && !incoming.ratingKey.startsWith("plex-deleted:")) ||
+            (
+                existingMediaEntityId == null &&
+                    (!incoming.providerGuid.isNullOrBlank() || !incoming.grandparentProviderGuid.isNullOrBlank())
+            )
+
+    private fun mergeSparseUpgradeMedia(
+        existing: MediaMetadataRecord,
+        incoming: MediaMetadataRecord,
+    ): MediaMetadataRecord =
+        existing.copy(
+            ratingKey =
+                if (existing.ratingKey.startsWith("plex-deleted:") && incoming.ratingKey.isNotBlank()) {
+                    incoming.ratingKey
+                } else {
+                    existing.ratingKey
+                },
+            parentTitle = existing.parentTitle ?: incoming.parentTitle,
+            grandparentTitle = existing.grandparentTitle ?: incoming.grandparentTitle,
+            parentIndex = existing.parentIndex ?: incoming.parentIndex,
+            mediaIndex = existing.mediaIndex ?: incoming.mediaIndex,
+            year = existing.year ?: incoming.year,
+            thumbPath = existing.thumbPath?.takeIf { it.isNotBlank() } ?: incoming.thumbPath,
+            librarySectionKey = existing.librarySectionKey?.takeIf { it.isNotBlank() } ?: incoming.librarySectionKey,
+            durationMs = existing.durationMs.takeIf { it > 0L } ?: incoming.durationMs,
+            providerGuid = existing.providerGuid ?: incoming.providerGuid,
+            grandparentProviderGuid = existing.grandparentProviderGuid ?: incoming.grandparentProviderGuid,
+        )
+
 
     override suspend fun reconcileStatsRollupsChunked(
         nowMs: Long,
@@ -510,5 +798,33 @@ private fun populateMergeUpdate(
     if (updateStartedAt) {
         stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
     }
+    stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
+}
+
+@Suppress("LongParameterList")
+private fun populateSparseUpgradeUpdate(
+    stmt: UpdateBuilder<*>,
+    record: PlaybackHistoryRecord,
+    deviceDimId: Int,
+    streamProfileDimId: Int,
+    mediaDimId: Long,
+    updateMediaDim: Boolean,
+) {
+    stmt[PlaybackHistoryTable.externalImportKey] = record.externalImportKey
+    stmt[PlaybackHistoryTable.viewOffsetMs] = record.viewOffsetMs
+    stmt[PlaybackHistoryTable.watchedDurationSec] = record.watchedDurationSec
+    stmt[PlaybackHistoryTable.pausedDurationSec] = record.pausedDurationSec
+    stmt[PlaybackHistoryTable.completionPercent] = record.completionPercent
+    stmt[PlaybackHistoryTable.isWatched] = record.isWatched
+    stmt[PlaybackHistoryTable.bandwidthKbps] = record.streamTech.bandwidthKbps
+    stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
+    stmt[PlaybackHistoryTable.location] = record.player.location
+    stmt[PlaybackHistoryTable.deviceDimId] = deviceDimId
+    stmt[PlaybackHistoryTable.streamProfileDimId] = streamProfileDimId
+    if (updateMediaDim) {
+        stmt[PlaybackHistoryTable.mediaDimId] = mediaDimId
+        stmt[PlaybackHistoryTable.ratingKey] = record.media.ratingKey
+    }
+    stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
     stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
 }

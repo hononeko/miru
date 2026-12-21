@@ -1090,3 +1090,65 @@ data class MediaItemHistoryHydrationRecord(
     val parentIndex: Int? = null,
     val mediaIndex: Int? = null,
 )
+
+/**
+ * Specification to upgrade one existing sparse native `playback_history` row ([targetId]) in place
+ * with a richer same-server play ([upgradedRecord]) while keeping all 9 rollup tables in sync (ADR-005).
+ */
+data class PlaybackHistoryUpgrade(
+    val targetId: String,
+    val upgradedRecord: PlaybackHistoryRecord,
+)
+
+/**
+ * Specification to remove one duplicate `playback_history` row ([loserId]) only if its paired
+ * surviving [keeperId] still exists inside the same write transaction (ADR-005).
+ */
+data class DuplicateRemovalSpec(
+    val loserId: String,
+    val keeperId: String,
+)
+
+/**
+ * Compact projection of an existing sparse native play (`plex-native:` or `jellyfin-native:`) loaded
+ * via `idx_playback_history_sparse_native` for ingest-time upgrade matching (ADR-005).
+ */
+data class SparseUpgradeCandidateRecord(
+    val id: String,
+    val serverId: String,
+    val userId: String,
+    val externalImportKey: String,
+    val mediaEntityId: Long,
+    val mediaType: String,
+    val title: String,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+)
+
+/**
+ * Compact Pass-1 candidate row streamed per canonical viewer for bounded-memory duplicate
+ * reconciliation (ADR-005 §4.1). Carries only boolean telemetry-presence flags (zero codec/player
+ * string allocations) and populates [title] only for episodes needing title-fallback matching.
+ */
+data class ReconcileCandidateRecord(
+    val id: String,
+    val serverId: String,
+    val userId: String,
+    val externalImportKey: String?,
+    val mediaEntityId: Long,
+    val mediaType: String,
+    val title: String,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+    val watchedDurationSec: Int,
+    val hasCodec: Boolean,
+    val hasExplicitDecision: Boolean,
+    val hasEnrichedTech: Boolean,
+    val hasResolutionOrChannels: Boolean,
+    val hasPlayerIdentity: Boolean,
+    val hasPlatformOrOrigin: Boolean,
+)

@@ -80,6 +80,8 @@ private val HISTORY_WRITE_METHODS =
         "insertIfAbsentByImportKey",
         "insertBatchIfAbsentByImportKey",
         "updateMergedSession",
+        "upgradeSparseBatch",
+        "deleteDuplicatesBatch",
         "finalizeActiveSession",
         "reconcileStatsRollupsIfNeeded",
     )

@@ -292,6 +292,7 @@ private fun FunSpecRootScope.registerHistoryGraphAndAnalyticsContractTests(ctx: 
     historyLegacyColumnsWipedParityTests(ctx)
     cqrsPlaybackWriteReadParityTests(ctx)
     semanticDedupPersistenceTests(ctx)
+    sparseUpgradeAndDuplicateReconcileContractTests { ctx().handle }
     enrichedMetadataPersistenceTests(ctx)
     mediaGraphWriteOptimizationTests(ctx)
     canonicalMediaGuidLookupTests(ctx)

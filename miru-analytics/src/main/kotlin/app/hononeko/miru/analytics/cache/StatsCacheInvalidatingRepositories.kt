@@ -1,6 +1,8 @@
 package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -42,12 +44,19 @@ import arrow.core.Either
  *   structural changes.
  */
 
-/** Plays: finalized sessions, resume merges, bulk imports, and rollup reconciliations. */
+/**
+ * Plays: finalized sessions, resume merges, bulk imports, sparse upgrades, duplicate removals, and
+ * rollup reconciliations. Explicit delegation ensures any new [PlaybackWriteRepository] write method
+ * cannot silently bypass [StatsResultCache] invalidation.
+ */
 class StatsInvalidatingPlaybackWriteRepository(
     private val delegate: PlaybackWriteRepository,
     private val invalidate: () -> Unit,
     private val invalidatePlayback: (serverId: String?, userId: String?) -> Unit = { _, _ -> invalidate() },
-) : PlaybackWriteRepository by delegate {
+) : PlaybackWriteRepository {
+    override val claimsActiveSessionOnFinalize: Boolean
+        get() = delegate.claimsActiveSessionOnFinalize
+
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
         invalidatingResult(
             onSuccess = { invalidatePlayback(record.serverId, record.userId) },
@@ -71,12 +80,50 @@ class StatsInvalidatingPlaybackWriteRepository(
             write = { delegate.insertBatchIfAbsentByImportKey(records) },
         )
 
+    override suspend fun findExistingImportKeys(keys: Set<String>): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findExistingImportKeys(keys)
+
+    override suspend fun findExistingImportKeysForServer(
+        serverId: String,
+        keys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findExistingImportKeysForServer(serverId, keys)
+
+    override suspend fun findLatestMergeCandidate(
+        serverId: String,
+        userId: String,
+        ratingKey: String,
+        minStoppedAtMs: Long,
+        playerMachineId: String?,
+    ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> =
+        delegate.findLatestMergeCandidate(serverId, userId, ratingKey, minStoppedAtMs, playerMachineId)
+
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         invalidatingWhen(
             onMatch = { invalidatePlayback(record.serverId, record.userId) },
             onFailure = invalidate,
             shouldInvalidate = { it },
             write = { delegate.updateMergedSession(record) },
+        )
+
+    override suspend fun upgradeSparseBatch(
+        upgrades: List<PlaybackHistoryUpgrade>,
+    ): Either<MiruError.PersistenceError, Int> =
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.upgradeSparseBatch(upgrades) },
+        )
+
+    override suspend fun deleteDuplicatesBatch(
+        removals: List<DuplicateRemovalSpec>,
+    ): Either<MiruError.PersistenceError, Int> =
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.deleteDuplicatesBatch(removals) },
         )
 
     override suspend fun finalizeActiveSession(

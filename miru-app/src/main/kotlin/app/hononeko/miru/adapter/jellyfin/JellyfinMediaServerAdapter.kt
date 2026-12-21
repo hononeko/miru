@@ -170,7 +170,15 @@ class JellyfinMediaServerAdapter(
         val users: List<MediaUser>,
         val sectionKeys: List<String>,
         val excludedSectionKeys: Set<String>,
-    )
+        val allowedExternalUserIds: Set<String>?,
+    ) {
+        fun matches(
+            excludedSectionKeys: Set<String>,
+            allowedExternalUserIds: Set<String>?,
+        ): Boolean =
+            this.excludedSectionKeys == excludedSectionKeys &&
+                this.allowedExternalUserIds == allowedExternalUserIds
+    }
 
     private data class HistoryCursorState(
         val userIndex: Int,
@@ -930,6 +938,7 @@ class JellyfinMediaServerAdapter(
         pageSize: Int,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
     ): Either<MiruError, MediaServerHistoryPage> =
         either {
             ensure(pageSize > 0) {
@@ -943,7 +952,14 @@ class JellyfinMediaServerAdapter(
                 excludedSectionKeys
                     .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                     .toSet()
-            val plan = resolveHistoryPlan(refresh = cursor == null, excludedSectionKeys = normalizedExcluded).bind()
+            val normalizedAllowedUsers =
+                allowedExternalUserIds?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }?.toSet()
+            val plan =
+                resolveHistoryPlan(
+                    refresh = cursor == null,
+                    excludedSectionKeys = normalizedExcluded,
+                    allowedExternalUserIds = normalizedAllowedUsers,
+                ).bind()
             if (plan.users.isEmpty() || plan.sectionKeys.isEmpty()) {
                 return@either MediaServerHistoryPage(items = emptyList(), nextCursor = null, totalEstimated = 0)
             }
@@ -1061,31 +1077,45 @@ class JellyfinMediaServerAdapter(
     private suspend fun resolveHistoryPlan(
         refresh: Boolean,
         excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
     ): Either<MiruError, HistoryExportPlan> =
         either {
             historyPlanMutex.withLock {
                 val existing = cachedHistoryPlan
-                if (!refresh && existing != null && existing.excludedSectionKeys == excludedSectionKeys) {
+                if (!refresh && existing != null && existing.matches(excludedSectionKeys, allowedExternalUserIds)) {
                     return@either existing
                 }
             }
+            val compactAllowed =
+                allowedExternalUserIds?.mapTo(HashSet()) { it.replace("-", "").lowercase() }
             val users =
                 fetchUsers()
                     .bind()
-                    .filter { ID_REGEX.matches(it.externalId) }
-                    .sortedBy { it.externalId }
+                    .filter { user ->
+                        ID_REGEX.matches(user.externalId) &&
+                            (
+                                allowedExternalUserIds == null ||
+                                    user.externalId in allowedExternalUserIds ||
+                                    (compactAllowed != null && user.externalId.replace("-", "").lowercase() in compactAllowed)
+                            )
+                    }.sortedBy { it.externalId }
             val sectionKeys =
-                fetchLibrarySections()
-                    .bind()
-                    .filter { it.type != LibrarySectionType.PHOTO && it.sectionKey !in excludedSectionKeys }
-                    .map { it.sectionKey }
-                    .distinct()
-                    .sorted()
+                if (users.isEmpty()) {
+                    emptyList()
+                } else {
+                    fetchLibrarySections()
+                        .bind()
+                        .filter { it.type != LibrarySectionType.PHOTO && it.sectionKey !in excludedSectionKeys }
+                        .map { it.sectionKey }
+                        .distinct()
+                        .sorted()
+                }
             val plan =
                 HistoryExportPlan(
                     users = users,
                     sectionKeys = sectionKeys,
                     excludedSectionKeys = excludedSectionKeys,
+                    allowedExternalUserIds = allowedExternalUserIds,
                 )
             historyPlanMutex.withLock { cachedHistoryPlan = plan }
             plan

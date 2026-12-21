@@ -12408,6 +12408,7 @@ private suspend fun seedSemanticDedupFixture(ctx: ContractContext) {
                     updatedAtMs = 1_000L,
                     providerGuid = "tvdb://90001",
                     grandparentProviderGuid = "tvdb://393189",
+                    grandparentExternalGuids = listOf("tvdb://393189", "tmdb://83867"),
                 ),
                 MediaItemCacheRecord(
                     serverId = "srv-silo",
@@ -12424,6 +12425,7 @@ private suspend fun seedSemanticDedupFixture(ctx: ContractContext) {
                     updatedAtMs = 1_000L,
                     providerGuid = "tvdb://90001",
                     grandparentProviderGuid = "tvdb://393189",
+                    grandparentExternalGuids = listOf("tvdb://393189", "tmdb://83867"),
                 ),
             ),
         ).shouldBeRight()
@@ -12526,6 +12528,16 @@ private fun buildSemanticDedupLookupInputs(): List<CanonicalMediaEntityLookupInp
         CanonicalMediaEntityLookupInput("srv-silo", "s-track-9", "track", "Time", grandparentTitle = "Hans Zimmer"),
         // 8: Brand-new unknown movie -> omitted from map, never inserted
         CanonicalMediaEntityLookupInput("srv-silo", "s-new-movie", "movie", "Brand New Film Never Seen", year = 2026),
+        // 9: Episode on uncached server matching ONLY via secondary grandparentExternalGuids (cross-scheme tmdb://)
+        CanonicalMediaEntityLookupInput(
+            "srv-silo",
+            "s-ep-alt-guid",
+            "episode",
+            "Aldhani",
+            grandparentTitle = "Andor (Localized)",
+            grandparentProviderGuid = "imdb://tt0000000",
+            grandparentExternalGuids = listOf("tmdb://83867"),
+        ),
     )
 
 private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> ContractContext) {
@@ -12563,6 +12575,7 @@ private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> Co
             resolved[6] shouldBe epRow.mediaEntityId
             resolved[7] shouldBe trackRow.mediaEntityId
             resolved[8] shouldBe null
+            resolved[9] shouldBe epRow.mediaEntityId
             countMediaEntities(ctx) shouldBe entitiesBefore
         }
 
@@ -12588,6 +12601,9 @@ private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> Co
 
             val andor = plexHydration["p-ep-101"].shouldNotBeNull()
             andor.grandparentProviderGuid shouldBe "tvdb://393189"
+            andor.grandparentExternalGuids shouldBe listOf("tvdb://393189", "tmdb://83867")
+            andor.parentIndex shouldBe 1
+            andor.mediaIndex shouldBe 1
 
             val siloHydration = libRepo.findHistoryHydrationByServer("srv-silo").shouldBeRight()
             siloHydration.keys shouldBe setOf("s-ep-101")

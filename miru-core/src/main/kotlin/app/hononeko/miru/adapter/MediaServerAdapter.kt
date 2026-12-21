@@ -126,14 +126,25 @@ interface MediaServerAdapter {
     ): Either<MiruError, Unit>
 
     /**
+     * Optional lightweight pre-flight probe verifying that watch-history export is permitted and
+     * available on the upstream server (e.g., Silo's `/playback-history/capabilities` scope check).
+     * Adapters without a dedicated capabilities endpoint default to success.
+     */
+    suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> = Either.Right(Unit)
+
+    /**
      * Fetches one page of historical playback records from the media server when
      * [MediaServerCapabilities.historyExportMode] is not [HistoryExportMode.NONE].
+     *
+     * When [allowedExternalUserIds] is non-null, providers that fan out per user (such as Jellyfin)
+     * restrict upstream requests to the specified external user IDs.
      */
     suspend fun fetchPlaybackHistory(
         cursor: String? = null,
         pageSize: Int = DEFAULT_HISTORY_PAGE_SIZE,
         sinceMs: Long? = null,
         excludedSectionKeys: Set<String> = emptySet(),
+        allowedExternalUserIds: Set<String>? = null,
     ): Either<MiruError, MediaServerHistoryPage> =
         Either.Left(
             MiruError.UpstreamUnavailable(

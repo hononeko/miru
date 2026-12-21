@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.foldTitleForGraph
 import kotlin.math.abs
 
 const val DEFAULT_SEMANTIC_DEDUP_TOLERANCE_MS = 300_000L
+const val DEFAULT_TRACK_SEMANTIC_DEDUP_TOLERANCE_MS = 30_000L
 const val DEFAULT_MIN_INTERVAL_SPAN_MS = 60_000L
 private const val MIN_INTERVAL_OVERLAP_CAP_MS = 60_000L
 private const val MIN_INTERVAL_OVERLAP_RATIO = 0.25
@@ -16,10 +17,14 @@ private const val INITIAL_BUCKET_CAPACITY = 4
  * `media_entities.id`, episodes carry an [episodeDiscriminator] (`ep:<season>:<episode>` when
  * indices exist, or `epTitle:<foldedTitle>` fallback) so consecutive episodes in a binge-watch
  * never collide while still matching across Plex, Jellyfin, and Silo.
+ *
+ * Tracks carry [isTrack] = `true` so [SemanticDeduplicator] applies the tighter
+ * [DEFAULT_TRACK_SEMANTIC_DEDUP_TOLERANCE_MS] cap rather than the 5-minute video window.
  */
 data class SemanticMediaKey(
     val mediaEntityId: Long,
     val episodeDiscriminator: String = "",
+    val isTrack: Boolean = false,
 )
 
 /**
@@ -65,8 +70,11 @@ object SemanticDeduplicator {
         mediaIndex: Int?,
         title: String,
     ): SemanticPlayMediaKeys {
-        if (!mediaType.trim().equals("episode", ignoreCase = true)) {
-            return SemanticPlayMediaKeys(primary = SemanticMediaKey(mediaEntityId = mediaEntityId))
+        val normalizedType = mediaType.trim().lowercase()
+        if (normalizedType != "episode") {
+            return SemanticPlayMediaKeys(
+                primary = SemanticMediaKey(mediaEntityId = mediaEntityId, isTrack = normalizedType == "track"),
+            )
         }
         val foldedTitle = foldTitleForGraph(title)
         val titleKey =
@@ -94,25 +102,39 @@ object SemanticDeduplicator {
     /**
      * Evaluates whether [incoming] and [existing] represent the same play for the same canonical
      * viewer and media item under ADR-004 §5.2:
+     * - Effective tolerance is capped to [DEFAULT_TRACK_SEMANTIC_DEDUP_TOLERANCE_MS] when [isTrack] is `true`.
      * - **Interval vs. Interval:** unpadded overlap >= `min(60s, 25% of shorter span)` OR
-     *   `|startA - startB| <= toleranceMs` OR `|stopA - stopB| <= toleranceMs`.
-     * - **Point vs. Interval:** point timestamp lies inside `[interval.start - toleranceMs, interval.stop + toleranceMs]`.
-     * - **Point vs. Point:** `|tA - tB| <= toleranceMs`.
+     *   `|startA - startB| <= boundaryTol` OR `|stopA - stopB| <= boundaryTol`, where
+     *   `boundaryTol = min(effectiveTolerance, max(0, shorterSpan / 2 - 1))` so back-to-back plays
+     *   of short items (e.g., 3-minute songs or 5-minute episodes) never collapse.
+     * - **Point vs. Interval:** timestamp-only point (`span == 0`) inside `[interval.start - effectiveTol, interval.stop + effectiveTol]`;
+     *   positive-span short play requires overlap or proportionally capped boundary proximity.
+     * - **Point vs. Point:** two positive-span short plays require overlap or proportionally capped boundary proximity;
+     *   if either is a timestamp-only point (`span == 0`), `|tA - tB| <= effectiveTol`.
      */
     fun isMatch(
         incoming: SemanticPlayWindow,
         existing: SemanticPlayWindow,
         toleranceMs: Long = DEFAULT_SEMANTIC_DEDUP_TOLERANCE_MS,
         minIntervalSpanMs: Long = DEFAULT_MIN_INTERVAL_SPAN_MS,
+        isTrack: Boolean = false,
     ): Boolean =
         isMatchRaw(
             aStart = incoming.effectiveStartMs,
             aStop = incoming.effectiveStopMs,
             bStart = existing.effectiveStartMs,
             bStop = existing.effectiveStopMs,
-            toleranceMs = toleranceMs.coerceAtLeast(0L),
+            toleranceMs = effectiveToleranceFor(toleranceMs, isTrack),
             minIntervalSpanMs = minIntervalSpanMs.coerceAtLeast(1L),
         )
+
+    internal fun effectiveToleranceFor(
+        toleranceMs: Long,
+        isTrack: Boolean,
+    ): Long {
+        val safeTolerance = toleranceMs.coerceAtLeast(0L)
+        return if (isTrack) minOf(safeTolerance, DEFAULT_TRACK_SEMANTIC_DEDUP_TOLERANCE_MS) else safeTolerance
+    }
 
     internal fun isMatchRaw(
         aStart: Long,
@@ -128,33 +150,111 @@ object SemanticDeduplicator {
         val bIsInterval = bSpan >= minIntervalSpanMs
 
         return when {
-            aIsInterval && bIsInterval -> {
-                val overlapMs = minOf(aStop, bStop) - maxOf(aStart, bStart)
-                val shorterSpan = minOf(aSpan, bSpan)
-                val requiredOverlapMs =
-                    minOf(
-                        MIN_INTERVAL_OVERLAP_CAP_MS,
-                        (shorterSpan * MIN_INTERVAL_OVERLAP_RATIO).toLong(),
-                    ).coerceAtLeast(1L)
-                overlapMs >= requiredOverlapMs ||
-                    abs(aStart - bStart) <= toleranceMs ||
-                    abs(aStop - bStop) <= toleranceMs
-            }
+            aIsInterval && bIsInterval ->
+                matchesTwoSpans(
+                    aStart = aStart,
+                    aStop = aStop,
+                    aSpan = aSpan,
+                    bStart = bStart,
+                    bStop = bStop,
+                    bSpan = bSpan,
+                    effectiveToleranceMs = toleranceMs,
+                    overlapCapMs = MIN_INTERVAL_OVERLAP_CAP_MS,
+                )
 
-            aIsInterval -> {
-                val lo = (aStart - toleranceMs).coerceAtLeast(0L)
-                val hi = aStop + toleranceMs
-                bStop in lo..hi
-            }
+            aIsInterval ->
+                matchesPointAndInterval(
+                    intStart = aStart,
+                    intStop = aStop,
+                    intSpan = aSpan,
+                    ptStart = bStart,
+                    ptStop = bStop,
+                    ptSpan = bSpan,
+                    effectiveToleranceMs = toleranceMs,
+                )
 
-            bIsInterval -> {
-                val lo = (bStart - toleranceMs).coerceAtLeast(0L)
-                val hi = bStop + toleranceMs
-                aStop in lo..hi
-            }
+            bIsInterval ->
+                matchesPointAndInterval(
+                    intStart = bStart,
+                    intStop = bStop,
+                    intSpan = bSpan,
+                    ptStart = aStart,
+                    ptStop = aStop,
+                    ptSpan = aSpan,
+                    effectiveToleranceMs = toleranceMs,
+                )
+
+            aSpan > 0L && bSpan > 0L ->
+                matchesTwoSpans(
+                    aStart = aStart,
+                    aStop = aStop,
+                    aSpan = aSpan,
+                    bStart = bStart,
+                    bStop = bStop,
+                    bSpan = bSpan,
+                    effectiveToleranceMs = toleranceMs,
+                    overlapCapMs = MIN_INTERVAL_OVERLAP_CAP_MS,
+                )
 
             else -> abs(aStop - bStop) <= toleranceMs
         }
+    }
+
+    private fun proportionalBoundaryTolerance(
+        effectiveToleranceMs: Long,
+        shorterSpanMs: Long,
+    ): Long {
+        val halfSpanCap = ((shorterSpanMs / 2L) - 1L).coerceAtLeast(0L)
+        return minOf(effectiveToleranceMs, halfSpanCap)
+    }
+
+    @Suppress("LongParameterList")
+    private fun matchesTwoSpans(
+        aStart: Long,
+        aStop: Long,
+        aSpan: Long,
+        bStart: Long,
+        bStop: Long,
+        bSpan: Long,
+        effectiveToleranceMs: Long,
+        overlapCapMs: Long,
+    ): Boolean {
+        val overlapMs = minOf(aStop, bStop) - maxOf(aStart, bStart)
+        val shorterSpan = minOf(aSpan, bSpan)
+        val requiredOverlapMs =
+            minOf(
+                overlapCapMs,
+                (shorterSpan * MIN_INTERVAL_OVERLAP_RATIO).toLong(),
+            ).coerceAtLeast(1L)
+        val boundaryToleranceMs = proportionalBoundaryTolerance(effectiveToleranceMs, shorterSpan)
+        return overlapMs >= requiredOverlapMs ||
+            abs(aStart - bStart) <= boundaryToleranceMs ||
+            abs(aStop - bStop) <= boundaryToleranceMs
+    }
+
+    @Suppress("LongParameterList")
+    private fun matchesPointAndInterval(
+        intStart: Long,
+        intStop: Long,
+        intSpan: Long,
+        ptStart: Long,
+        ptStop: Long,
+        ptSpan: Long,
+        effectiveToleranceMs: Long,
+    ): Boolean {
+        if (ptSpan == 0L) {
+            val lo = (intStart - effectiveToleranceMs).coerceAtLeast(0L)
+            val hi = intStop + effectiveToleranceMs
+            return ptStop in lo..hi
+        }
+        val overlapMs = minOf(intStop, ptStop) - maxOf(intStart, ptStart)
+        if (overlapMs > 0L) {
+            return true
+        }
+        val pad = proportionalBoundaryTolerance(effectiveToleranceMs, minOf(intSpan, ptSpan))
+        val lo = (intStart - pad).coerceAtLeast(0L)
+        val hi = intStop + pad
+        return ptStop in lo..hi
     }
 }
 
@@ -322,22 +422,23 @@ class SemanticDedupIndex(
     ): Boolean {
         val start = window.effectiveStartMs
         val stop = window.effectiveStopMs
+        val effectiveTolerance = SemanticDeduplicator.effectiveToleranceFor(toleranceMs, mediaKeys.primary.isTrack)
         if (mediaKeys.hasEpisodeIndices) {
             if (primaryBuckets[BucketKey(viewerKey, mediaKeys.primary)]
-                    ?.hasMatch(start, stop, toleranceMs, minIntervalSpanMs) == true
+                    ?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true
             ) {
                 return true
             }
             val titleKey = mediaKeys.titleKey ?: return false
             return unindexedTitleBuckets[BucketKey(viewerKey, titleKey)]
-                ?.hasMatch(start, stop, toleranceMs, minIntervalSpanMs) == true
+                ?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true
         }
         if (mediaKeys.primary.episodeDiscriminator.startsWith("epTitle:")) {
             return allTitleBuckets[BucketKey(viewerKey, mediaKeys.primary)]
-                ?.hasMatch(start, stop, toleranceMs, minIntervalSpanMs) == true
+                ?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true
         }
         return primaryBuckets[BucketKey(viewerKey, mediaKeys.primary)]
-            ?.hasMatch(start, stop, toleranceMs, minIntervalSpanMs) == true
+            ?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true
     }
 
     /**

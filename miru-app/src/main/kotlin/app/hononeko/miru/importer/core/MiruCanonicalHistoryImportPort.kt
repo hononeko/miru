@@ -140,6 +140,7 @@ class MiruCanonicalHistoryImportPort(
                 )
 
             val pendingExternalGuids = HashMap<String, List<String>>()
+            val pendingGrandparentExternalGuids = HashMap<String, List<String>>()
             val semanticDeduplicator: BatchSemanticDeduplicator? =
                 if (options.deduplicateCrossServer && historyReadRepository != null) {
                     SessionSemanticDeduplicator(
@@ -148,6 +149,7 @@ class MiruCanonicalHistoryImportPort(
                         pendingExternalGuids = pendingExternalGuids,
                         toleranceMs = options.semanticDedupToleranceMs,
                         sinceMs = options.semanticDedupSinceMs,
+                        pendingGrandparentExternalGuids = pendingGrandparentExternalGuids,
                     )
                 } else {
                     null
@@ -162,6 +164,7 @@ class MiruCanonicalHistoryImportPort(
                     semanticDeduplicator = semanticDeduplicator,
                     onBatchFlushed = { delta ->
                         pendingExternalGuids.clear()
+                        pendingGrandparentExternalGuids.clear()
                         options.onBatchFlushed(delta)
                     },
                 )
@@ -230,8 +233,13 @@ class MiruCanonicalHistoryImportPort(
                                     play = play,
                                     watchedThresholdPercent = thresholdPercent,
                                 )
-                            if (semanticDeduplicator != null && play.media.externalGuids.isNotEmpty()) {
-                                pendingExternalGuids[record.id] = play.media.externalGuids
+                            if (semanticDeduplicator != null) {
+                                if (play.media.externalGuids.isNotEmpty()) {
+                                    pendingExternalGuids[record.id] = play.media.externalGuids
+                                }
+                                if (play.media.grandparentExternalGuids.isNotEmpty()) {
+                                    pendingGrandparentExternalGuids[record.id] = play.media.grandparentExternalGuids
+                                }
                             }
                             historySink.add(record).bind()
                         }
@@ -442,7 +450,11 @@ class MiruCanonicalHistoryImportPort(
                             providerGuid =
                                 play.media.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
                                     ?: MediaProviderGuid.selectPrimary(MediaProviderGuid.normalizeAll(play.media.externalGuids)),
-                            grandparentProviderGuid = play.media.grandparentProviderGuid,
+                            grandparentProviderGuid =
+                                play.media.grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: MediaProviderGuid.selectPrimary(
+                                        MediaProviderGuid.normalizeAll(play.media.grandparentExternalGuids),
+                                    ),
                         ),
                     viewOffsetMs = viewOffsetMs,
                     watchedDurationSec = watchedDurationSec,

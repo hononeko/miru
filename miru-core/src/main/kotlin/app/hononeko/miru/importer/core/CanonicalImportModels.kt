@@ -107,6 +107,8 @@ data class CanonicalImportMedia(
     val providerGuid: String? = null,
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val grandparentExternalGuids: List<String> = emptyList(),
 )
 
 @Serializable

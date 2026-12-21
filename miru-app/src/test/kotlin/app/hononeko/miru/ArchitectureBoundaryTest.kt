@@ -549,4 +549,27 @@ class ArchitectureBoundaryTest :
                 forbiddenSubpackages,
             )
         }
+
+        test("importer.server.. stays provider-agnostic and isolated from concrete media adapters and sibling importers") {
+            val serverImporterFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.server")
+            val forbidden =
+                listOf(
+                    "$ROOT_PKG.adapter.plex",
+                    "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                )
+            assertNoForbiddenImports("importer.server..", serverImporterFiles, forbidden)
+            assertNoForbiddenFqns("importer.server..", serverImporterFiles, forbidden)
+            assertNoForbiddenImports(
+                scopeLabel = "importer.server.. -> sibling importers",
+                files = serverImporterFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = {
+                    matchesPrefix(it, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(it, "$ROOT_PKG.importer.server")
+                },
+            )
+        }
     })

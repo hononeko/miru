@@ -79,6 +79,47 @@ class SemanticDeduplicatorTest :
                 SemanticDeduplicator.isMatch(first, second) shouldBe false
             }
 
+            test("back-to-back short episodes (5m) and back-to-back music tracks (3m and 25s) are NOT collapsed") {
+                // 5-minute kids episode back-to-back: boundary tolerance capped below 2.5m
+                val ep1 = SemanticPlayWindow(BASE_TS, BASE_TS + 5 * ONE_MIN)
+                val ep2 = SemanticPlayWindow(BASE_TS + 5 * ONE_MIN, BASE_TS + 10 * ONE_MIN)
+                SemanticDeduplicator.isMatch(ep1, ep2) shouldBe false
+                // Overlapping duplicate of the same 5-minute episode still matches
+                val ep1Dup = SemanticPlayWindow(BASE_TS + 30 * ONE_SEC, BASE_TS + 5 * ONE_MIN + 30 * ONE_SEC)
+                SemanticDeduplicator.isMatch(ep1, ep1Dup) shouldBe true
+
+                // 3-minute song on repeat
+                val song1 = SemanticPlayWindow(BASE_TS, BASE_TS + 3 * ONE_MIN)
+                val song2 = SemanticPlayWindow(BASE_TS + 3 * ONE_MIN + ONE_SEC, BASE_TS + 6 * ONE_MIN + ONE_SEC)
+                SemanticDeduplicator.isMatch(song1, song2, isTrack = true) shouldBe false
+                // Duplicate 3-minute song with 10s skew matches
+                val song1Dup = SemanticPlayWindow(BASE_TS + 10 * ONE_SEC, BASE_TS + 3 * ONE_MIN + 10 * ONE_SEC)
+                SemanticDeduplicator.isMatch(song1, song1Dup, isTrack = true) shouldBe true
+
+                // 25-second interlude track on repeat (both positive-span < 60s)
+                val short1 = SemanticPlayWindow(BASE_TS, BASE_TS + 25 * ONE_SEC)
+                val short2 = SemanticPlayWindow(BASE_TS + 25 * ONE_SEC, BASE_TS + 50 * ONE_SEC)
+                val short1Overlap = SemanticPlayWindow(BASE_TS + 5 * ONE_SEC, BASE_TS + 30 * ONE_SEC)
+                SemanticDeduplicator.isMatch(short1, short2, isTrack = true) shouldBe false
+                SemanticDeduplicator.isMatch(short1, short1Overlap, isTrack = true) shouldBe true
+
+                // Timestamp-only (span = 0) track point plays honor the 30s track tolerance cap
+                val trackPtA = SemanticPlayWindow(BASE_TS, BASE_TS)
+                val trackPt25s = SemanticPlayWindow(BASE_TS + 25 * ONE_SEC, BASE_TS + 25 * ONE_SEC)
+                val trackPt31s = SemanticPlayWindow(BASE_TS + 31 * ONE_SEC, BASE_TS + 31 * ONE_SEC)
+                SemanticDeduplicator.isMatch(trackPtA, trackPt25s, isTrack = true) shouldBe true
+                SemanticDeduplicator.isMatch(trackPtA, trackPt31s, isTrack = true) shouldBe false
+
+                // Positive-span short play vs interval: disjoint short play is NOT collapsed, overlapping one IS
+                val clip = SemanticPlayWindow(BASE_TS, BASE_TS + 2 * ONE_MIN)
+                val disjointShort = SemanticPlayWindow(BASE_TS + 2 * ONE_MIN + 20 * ONE_SEC, BASE_TS + 2 * ONE_MIN + 50 * ONE_SEC)
+                val overlappingShort = SemanticPlayWindow(BASE_TS + 110 * ONE_SEC, BASE_TS + 140 * ONE_SEC)
+                SemanticDeduplicator.isMatch(clip, disjointShort) shouldBe false
+                SemanticDeduplicator.isMatch(disjointShort, clip) shouldBe false
+                SemanticDeduplicator.isMatch(clip, overlappingShort) shouldBe true
+                SemanticDeduplicator.isMatch(overlappingShort, clip) shouldBe true
+            }
+
             test("point vs interval matches inside tolerance-padded interval and rejects 1ms outside") {
                 val interval = SemanticPlayWindow(BASE_TS + 10 * ONE_MIN, BASE_TS + 55 * ONE_MIN)
                 val atLowerBound = SemanticPlayWindow(BASE_TS + 5 * ONE_MIN, BASE_TS + 5 * ONE_MIN)
@@ -166,6 +207,16 @@ class SemanticDeduplicatorTest :
 
                 index.checkAndRecord("account:a1", movieKeys, window) shouldBe false
                 index.checkAndRecord("account:a2", movieKeys, window) shouldBe false
+
+                // Tracks propagate isTrack = true through SemanticDedupIndex so back-to-back 3m plays stay distinct
+                val trackKeys = SemanticDeduplicator.buildMediaKeys(450L, "track", null, null, "Time")
+                trackKeys.primary.isTrack shouldBe true
+                val play1 = SemanticPlayWindow(BASE_TS, BASE_TS + 3 * ONE_MIN)
+                val play2 = SemanticPlayWindow(BASE_TS + 3 * ONE_MIN + ONE_SEC, BASE_TS + 6 * ONE_MIN + ONE_SEC)
+                val play1Dup = SemanticPlayWindow(BASE_TS + 10 * ONE_SEC, BASE_TS + 3 * ONE_MIN + 10 * ONE_SEC)
+                index.checkAndRecord("account:a1", trackKeys, play1) shouldBe false
+                index.checkAndRecord("account:a1", trackKeys, play2) shouldBe false
+                index.checkAndRecord("account:a1", trackKeys, play1Dup) shouldBe true
             }
 
             test("grows buckets and maintains exact binary search across out-of-order and long-span intervals") {
@@ -261,6 +312,7 @@ class SemanticDeduplicatorTest :
             test("default fetchPlaybackHistory returns UpstreamUnavailable and DelegatingMediaServerAdapter forwards calls") {
                 val baseAdapter = FakeMinimalAdapter()
                 baseAdapter.capabilities.historyExportMode shouldBe HistoryExportMode.NONE
+                baseAdapter.probePlaybackHistoryAvailability().shouldBeRight() shouldBe Unit
                 val err = baseAdapter.fetchPlaybackHistory(cursor = "c1", pageSize = 50, sinceMs = 100L).shouldBeLeft()
                 err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
@@ -288,17 +340,21 @@ class SemanticDeduplicatorTest :
                 val historyAdapter = FakeMinimalAdapter(historyPage = expectedPage)
                 val delegating = DelegatingMediaServerAdapter(historyAdapter)
                 delegating.capabilities.historyExportMode shouldBe HistoryExportMode.PER_PLAY_LOG
+                delegating.probePlaybackHistoryAvailability().shouldBeRight() shouldBe Unit
+                historyAdapter.probeCalled shouldBe true
                 delegating
                     .fetchPlaybackHistory(
                         cursor = "c0",
                         pageSize = 25,
                         sinceMs = 500L,
                         excludedSectionKeys = setOf("sec-1"),
+                        allowedExternalUserIds = setOf("ext-u1"),
                     ).shouldBeRight() shouldBe expectedPage
                 historyAdapter.lastCursor shouldBe "c0"
                 historyAdapter.lastPageSize shouldBe 25
                 historyAdapter.lastSinceMs shouldBe 500L
                 historyAdapter.lastExcluded shouldBe setOf("sec-1")
+                historyAdapter.lastAllowedUsers shouldBe setOf("ext-u1")
             }
         }
     })
@@ -337,6 +393,8 @@ private class FakeMinimalAdapter(
     var lastPageSize: Int? = null
     var lastSinceMs: Long? = null
     var lastExcluded: Set<String>? = null
+    var lastAllowedUsers: Set<String>? = null
+    var probeCalled: Boolean = false
 
     override val serverType: String = "plex"
 
@@ -385,17 +443,24 @@ private class FakeMinimalAdapter(
         reason: String,
     ): Either<MiruError, Unit> = Either.Right(Unit)
 
+    override suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> {
+        probeCalled = true
+        return super.probePlaybackHistoryAvailability()
+    }
+
     override suspend fun fetchPlaybackHistory(
         cursor: String?,
         pageSize: Int,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
     ): Either<MiruError, MediaServerHistoryPage> {
         lastCursor = cursor
         lastPageSize = pageSize
         lastSinceMs = sinceMs
         lastExcluded = excludedSectionKeys
+        lastAllowedUsers = allowedExternalUserIds
         return historyPage?.let { Either.Right(it) }
-            ?: super.fetchPlaybackHistory(cursor, pageSize, sinceMs, excludedSectionKeys)
+            ?: super.fetchPlaybackHistory(cursor, pageSize, sinceMs, excludedSectionKeys, allowedExternalUserIds)
     }
 }

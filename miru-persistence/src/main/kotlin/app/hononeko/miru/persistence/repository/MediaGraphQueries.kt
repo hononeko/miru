@@ -1072,11 +1072,18 @@ internal object MediaGraphQueries {
             "episode" -> {
                 val showTitle = normalizeShowTitle(input.grandparentTitle, input.title)
                 val normTitle = foldTitleForGraph(showTitle)
+                val showGuids =
+                    MediaProviderGuid.normalizeAll(
+                        buildList(input.grandparentExternalGuids.size + 1) {
+                            input.grandparentProviderGuid?.let(::add)
+                            addAll(input.grandparentExternalGuids)
+                        },
+                    )
                 HistoryEntityLookupSpec(
                     index = index,
                     rawMediaType = rawType,
                     targetMediaType = "show",
-                    allGuids = MediaProviderGuid.normalizeAll(listOfNotNull(input.grandparentProviderGuid)),
+                    allGuids = showGuids,
                     normTitle = normTitle,
                     fallbackKey = normTitle.takeIf { it.isNotEmpty() }?.let { buildFallbackCanonicalKey("show", it, null, null) },
                 )

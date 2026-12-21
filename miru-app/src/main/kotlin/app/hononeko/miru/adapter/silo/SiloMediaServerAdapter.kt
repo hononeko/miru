@@ -708,11 +708,31 @@ class SiloMediaServerAdapter(
             }.bind()
         }
 
+    override suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> =
+        either {
+            fetchPlaybackHistoryCapabilities().fold(
+                ifLeft = { error ->
+                    // Older Silo versions may not expose /capabilities; only fail fast on auth/reachability errors.
+                    if (error !is MiruError.NotFound) {
+                        raise(error)
+                    }
+                },
+                ifRight = { caps ->
+                    ensure(caps.available) {
+                        MiruError.Conflict(
+                            "Silo reports that watch history export is not available on this server.",
+                        )
+                    }
+                },
+            )
+        }
+
     override suspend fun fetchPlaybackHistory(
         cursor: String?,
         pageSize: Int,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
     ): Either<MiruError, MediaServerHistoryPage> =
         either {
             ensure(pageSize > 0) {

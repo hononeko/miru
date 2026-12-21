@@ -2115,14 +2115,14 @@ class ExposedLibraryRepository(
                     MediaItemsCacheTable.providerGuid,
                     MediaItemsCacheTable.externalGuidsJson,
                     MediaItemsCacheTable.grandparentProviderGuid,
+                    MediaItemsCacheTable.grandparentExternalGuidsJson,
+                    MediaItemsCacheTable.parentIndex,
+                    MediaItemsCacheTable.mediaIndex,
                 ).where { MediaItemsCacheTable.serverId eq normalizedServerId }
                 .forEach { row ->
                     val ratingKey = row[MediaItemsCacheTable.ratingKey]
-                    val externalGuids =
-                        row[MediaItemsCacheTable.externalGuidsJson]
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { raw -> Either.catch { MiruJson.decodeFromString<List<String>>(raw) }.getOrNull() }
-                            .orEmpty()
+                    val externalGuids = decodeStringListJson(row[MediaItemsCacheTable.externalGuidsJson])
+                    val grandparentExternalGuids = decodeStringListJson(row[MediaItemsCacheTable.grandparentExternalGuidsJson])
                     result[ratingKey] =
                         MediaItemHistoryHydrationRecord(
                             ratingKey = ratingKey,
@@ -2133,6 +2133,9 @@ class ExposedLibraryRepository(
                             providerGuid = row[MediaItemsCacheTable.providerGuid],
                             externalGuids = externalGuids,
                             grandparentProviderGuid = row[MediaItemsCacheTable.grandparentProviderGuid],
+                            grandparentExternalGuids = grandparentExternalGuids,
+                            parentIndex = row[MediaItemsCacheTable.parentIndex],
+                            mediaIndex = row[MediaItemsCacheTable.mediaIndex],
                         )
                 }
             result

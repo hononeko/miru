@@ -4,7 +4,6 @@ import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.ServerAdapterResolver
-import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.CanonicalImportMedia
@@ -91,7 +90,7 @@ class MediaServerHistoryImporterService(
             val resolved = resolveImportableServer(serverRef).bind()
             val server = resolved.record
 
-            probeSiloCapabilitiesIfApplicable(resolved.adapter).bind()
+            resolved.adapter.probePlaybackHistoryAvailability().bind()
 
             val allServers = mediaServerRepository.findAll().bind()
             val cachedItemCount = libraryRepository.countCachedItemsByServer(server.id).bind()
@@ -219,26 +218,6 @@ class MediaServerHistoryImporterService(
             report
         }
 
-    private suspend fun probeSiloCapabilitiesIfApplicable(adapter: MediaServerAdapter): Either<MiruError, Unit> =
-        either {
-            if (adapter !is SiloMediaServerAdapter) return@either
-            adapter.fetchPlaybackHistoryCapabilities().fold(
-                ifLeft = { error ->
-                    // Older Silo versions may not expose /capabilities; only fail fast on auth/reachability errors.
-                    if (error !is MiruError.NotFound) {
-                        raise(error)
-                    }
-                },
-                ifRight = { caps ->
-                    ensure(caps.available) {
-                        MiruError.Conflict(
-                            "Silo reports that watch history export is not available on this server.",
-                        )
-                    }
-                },
-            )
-        }
-
     @Suppress("LongParameterList")
     private suspend fun streamAdapterHistoryPages(
         adapter: MediaServerAdapter,
@@ -264,6 +243,7 @@ class MediaServerHistoryImporterService(
                             pageSize = MediaServerAdapter.DEFAULT_HISTORY_PAGE_SIZE,
                             sinceMs = sinceMs,
                             excludedSectionKeys = excludedSectionKeys,
+                            allowedExternalUserIds = allowedExternalUserIds,
                         ).bind()
 
                 stats.pagesFetched = pages
@@ -517,23 +497,7 @@ internal fun MediaServerHistoryEntry.toCanonicalPlay(
         sourcePlayId = sourcePlayId,
         userExternalId = userExternalId,
         userName = userName,
-        media =
-            CanonicalImportMedia(
-                ratingKey = media.ratingKey,
-                mediaType = media.mediaType.name.lowercase(Locale.ROOT),
-                title = media.title,
-                parentTitle = media.parentTitle,
-                grandparentTitle = media.grandparentTitle,
-                parentIndex = media.parentIndex,
-                mediaIndex = media.index,
-                year = media.year ?: cached?.year,
-                thumbPath = media.thumbPath ?: cached?.thumbPath,
-                librarySectionKey = media.librarySectionId ?: cached?.sectionKey,
-                durationMs = effectiveDurationMs,
-                providerGuid = media.providerGuid ?: cached?.providerGuid,
-                externalGuids = media.externalGuids.ifEmpty { cached?.externalGuids.orEmpty() },
-                grandparentProviderGuid = media.grandparentProviderGuid ?: cached?.grandparentProviderGuid,
-            ),
+        media = toCanonicalMedia(cached = cached, effectiveDurationMs = effectiveDurationMs),
         startedAtMs = resolvedStartMs,
         stoppedAtMs = resolvedStopMs,
         viewOffsetMs = resolvedViewOffsetMs,
@@ -542,41 +506,67 @@ internal fun MediaServerHistoryEntry.toCanonicalPlay(
         reportedCompletionPercent = reportedCompletionPercent,
         reportedWatched = reportedWatched,
         missingTimestamp = missingTimestamp,
-        streamTech =
-            technical?.let { tech ->
-                CanonicalImportStreamTech(
-                    streamDecision = tech.decision.name.lowercase(Locale.ROOT),
-                    videoDecision = tech.videoDecision?.name?.lowercase(Locale.ROOT),
-                    audioDecision = tech.audioDecision?.name?.lowercase(Locale.ROOT),
-                    hwTranscode = tech.isHwTranscode,
-                    videoCodec = tech.videoCodec,
-                    audioCodec = tech.audioCodec,
-                    videoResolution = tech.videoResolution,
-                    bandwidthKbps = tech.bitrateKbps,
-                    transcodeVideoCodec = tech.transcodeVideoCodec,
-                    transcodeAudioCodec = tech.transcodeAudioCodec,
-                    container = tech.container,
-                    transcodeContainer = tech.transcodeContainer,
-                    subtitleDecision = tech.subtitleDecision,
-                    subtitleCodec = tech.subtitleCodec,
-                    transcodeVideoResolution = tech.transcodeVideoResolution,
-                    audioChannels = tech.audioChannels,
-                    transcodeAudioChannels = tech.transcodeAudioChannels,
-                    hdrToneMapped = tech.hdrToneMapped,
-                    serverTranscodeReasons = tech.serverTranscodeReasons,
-                )
-            } ?: CanonicalImportStreamTech(),
-        player =
-            player?.let { p ->
-                CanonicalImportPlayer(
-                    playerName = p.name,
-                    playerPlatform = p.platform,
-                    playerPlatformVersion = p.platformVersion,
-                    playerProduct = p.product,
-                    playerMachineId = p.machineIdentifier,
-                    ipAddress = p.ipAddress,
-                    location = p.location?.name?.lowercase(Locale.ROOT),
-                )
-            } ?: CanonicalImportPlayer(),
+        streamTech = toCanonicalStreamTech(),
+        player = toCanonicalPlayer(),
     )
 }
+
+private fun MediaServerHistoryEntry.toCanonicalMedia(
+    cached: MediaItemHistoryHydrationRecord?,
+    effectiveDurationMs: Long,
+): CanonicalImportMedia =
+    CanonicalImportMedia(
+        ratingKey = media.ratingKey,
+        mediaType = media.mediaType.name.lowercase(Locale.ROOT),
+        title = media.title,
+        parentTitle = media.parentTitle,
+        grandparentTitle = media.grandparentTitle,
+        parentIndex = media.parentIndex ?: cached?.parentIndex,
+        mediaIndex = media.index ?: cached?.mediaIndex,
+        year = media.year ?: cached?.year,
+        thumbPath = media.thumbPath ?: cached?.thumbPath,
+        librarySectionKey = media.librarySectionId ?: cached?.sectionKey,
+        durationMs = effectiveDurationMs,
+        providerGuid = media.providerGuid ?: cached?.providerGuid,
+        externalGuids = media.externalGuids.ifEmpty { cached?.externalGuids.orEmpty() },
+        grandparentProviderGuid = media.grandparentProviderGuid ?: cached?.grandparentProviderGuid,
+        grandparentExternalGuids = cached?.grandparentExternalGuids.orEmpty(),
+    )
+
+private fun MediaServerHistoryEntry.toCanonicalStreamTech(): CanonicalImportStreamTech =
+    technical?.let { tech ->
+        CanonicalImportStreamTech(
+            streamDecision = tech.decision.name.lowercase(Locale.ROOT),
+            videoDecision = tech.videoDecision?.name?.lowercase(Locale.ROOT),
+            audioDecision = tech.audioDecision?.name?.lowercase(Locale.ROOT),
+            hwTranscode = tech.isHwTranscode,
+            videoCodec = tech.videoCodec,
+            audioCodec = tech.audioCodec,
+            videoResolution = tech.videoResolution,
+            bandwidthKbps = tech.bitrateKbps,
+            transcodeVideoCodec = tech.transcodeVideoCodec,
+            transcodeAudioCodec = tech.transcodeAudioCodec,
+            container = tech.container,
+            transcodeContainer = tech.transcodeContainer,
+            subtitleDecision = tech.subtitleDecision,
+            subtitleCodec = tech.subtitleCodec,
+            transcodeVideoResolution = tech.transcodeVideoResolution,
+            audioChannels = tech.audioChannels,
+            transcodeAudioChannels = tech.transcodeAudioChannels,
+            hdrToneMapped = tech.hdrToneMapped,
+            serverTranscodeReasons = tech.serverTranscodeReasons,
+        )
+    } ?: CanonicalImportStreamTech()
+
+private fun MediaServerHistoryEntry.toCanonicalPlayer(): CanonicalImportPlayer =
+    player?.let { p ->
+        CanonicalImportPlayer(
+            playerName = p.name,
+            playerPlatform = p.platform,
+            playerPlatformVersion = p.platformVersion,
+            playerProduct = p.product,
+            playerMachineId = p.machineIdentifier,
+            ipAddress = p.ipAddress,
+            location = p.location?.name?.lowercase(Locale.ROOT),
+        )
+    } ?: CanonicalImportPlayer()

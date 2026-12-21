@@ -3,6 +3,10 @@ package app.hononeko.miru.adapter.runtime
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.SecretDecryptor
 import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -17,7 +21,22 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
+import java.util.Locale
 import java.util.UUID
+
+/**
+ * Constructs the default built-in [MediaServerProvider] registry keyed by lowercase `serverType`
+ * for standalone CLI tools and runtime composition roots without leaking concrete provider types
+ * into source-agnostic services or importers.
+ */
+fun createBuiltInMediaServerProviders(
+    sharedHttpEngine: SharedMediaServerHttpEngine,
+): Map<String, MediaServerProvider> =
+    listOf(
+        PlexMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
+        JellyfinMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
+        SiloMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
+    ).associateBy { it.serverType.lowercase(Locale.ROOT) }
 
 /**
  * Convenience composition-root factory constructing a [ServerInstanceRuntime] backed by Exposed

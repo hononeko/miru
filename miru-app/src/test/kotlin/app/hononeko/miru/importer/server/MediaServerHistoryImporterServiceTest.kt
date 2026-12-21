@@ -19,6 +19,8 @@ import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
 import app.hononeko.miru.adapter.silo.SiloConfig
 import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
@@ -78,6 +80,7 @@ internal class StubHistoryAdapter(
         excludedSectionKeys: Set<String>,
     ) -> Either<MiruError, MediaServerHistoryPage> = { _, _, _, _ -> MediaServerHistoryPage(emptyList()).right() },
 ) : MediaServerAdapter {
+    var lastAllowedExternalUserIds: Set<String>? = null
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity("mid-$serverType", "Stub $serverType", "1.0").right()
 
@@ -124,8 +127,11 @@ internal class StubHistoryAdapter(
         pageSize: Int,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
-    ): Either<MiruError, MediaServerHistoryPage> =
-        pageHandler(cursor, pageSize, sinceMs, excludedSectionKeys)
+        allowedExternalUserIds: Set<String>?,
+    ): Either<MiruError, MediaServerHistoryPage> {
+        lastAllowedExternalUserIds = allowedExternalUserIds
+        return pageHandler(cursor, pageSize, sinceMs, excludedSectionKeys)
+    }
 }
 
 internal fun createServerHistoryTestService(
@@ -337,6 +343,7 @@ class MediaServerHistoryImporterServiceTest :
                 accountRepo.replaceLinkedMediaUserIds("acct-alice", setOf("u-p-alice", "u-j-alice"), 1L).shouldBeRight()
 
                 libRepo.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 2, 0, 2, 0L, 0L, 1L, 1L)).shouldBeRight()
+                libRepo.upsertSection(LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1L, 1L)).shouldBeRight()
                 libRepo.upsertMediaItems(
                     listOf(
                         MediaItemCacheRecord(
@@ -365,6 +372,23 @@ class MediaServerHistoryImporterServiceTest :
                             addedAtMs = 1L,
                             updatedAtMs = 1L,
                             providerGuid = "tmdb://329865",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-andor-ep1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Kassa",
+                            grandparentTitle = "Andor",
+                            grandparentRatingKey = "rk-andor",
+                            parentIndex = 1,
+                            mediaIndex = 1,
+                            year = 2022,
+                            durationMs = 2_400_000L,
+                            addedAtMs = 1L,
+                            updatedAtMs = 1L,
+                            grandparentProviderGuid = "tvdb://393189",
+                            grandparentExternalGuids = listOf("tvdb://393189", "tmdb://83867"),
                         ),
                     ),
                 ).shouldBeRight()
@@ -495,6 +519,23 @@ class MediaServerHistoryImporterServiceTest :
                                                 media = StreamMedia("rk-nodate", MediaType.MOVIE, "Undated", librarySectionId = "1"),
                                                 missingTimestamp = true,
                                             ),
+                                            // Episode omitting parentIndex/index upstream -> hydrated from media_items_cache
+                                            MediaServerHistoryEntry(
+                                                sourcePlayId = "h-ep-1",
+                                                userExternalId = "1001",
+                                                userName = "alice",
+                                                media =
+                                                    StreamMedia(
+                                                        ratingKey = "rk-andor-ep1",
+                                                        mediaType = MediaType.EPISODE,
+                                                        title = "Kassa",
+                                                        grandparentTitle = "Andor",
+                                                        librarySectionId = "2",
+                                                    ),
+                                                startedAtMs = T0 + 700 * MIN_MS,
+                                                stoppedAtMs = T0 + 700 * MIN_MS,
+                                                reportedWatched = true,
+                                            ),
                                         ),
                                     nextCursor = null,
                                 ).right()
@@ -515,8 +556,8 @@ class MediaServerHistoryImporterServiceTest :
                             onProgress = { phases += it.phase },
                         ).shouldBeRight()
                 dryReport.dryRun shouldBe true
-                dryReport.playsRead shouldBe 3
-                dryReport.playsImported shouldBe 1
+                dryReport.playsRead shouldBe 4
+                dryReport.playsImported shouldBe 2
                 dryReport.playsSkippedSemanticDuplicate shouldBe 1
                 dryReport.playsSkippedMissingTimestamp shouldBe 1
                 dryReport.playsSkippedExcludedLibrary shouldBe 1
@@ -524,6 +565,7 @@ class MediaServerHistoryImporterServiceTest :
                 dryReport.playsSkippedUnsupportedMedia shouldBe 2
                 dryReport.users shouldHaveSize 1
                 dryReport.users.single().linkedAccountId shouldBe "acct-alice"
+                plexAdapter.lastAllowedExternalUserIds shouldBe setOf("1001")
                 readRepo.query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().totalCount shouldBe 0L
                 phases.first() shouldBe ServerHistoryImportPhase.PREFLIGHT
                 phases.last() shouldBe ServerHistoryImportPhase.DONE
@@ -534,10 +576,12 @@ class MediaServerHistoryImporterServiceTest :
                             serverRef = "plex",
                             options = ServerHistoryImportOptions(dryRun = false, userIds = aliceFilter, deduplicateCrossServer = true),
                         ).shouldBeRight()
-                realReport.playsImported shouldBe 1
+                realReport.playsImported shouldBe 2
                 realReport.playsSkippedSemanticDuplicate shouldBe 1
 
-                val stored = readRepo.query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().items.single()
+                val storedItems = readRepo.query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().items
+                storedItems shouldHaveSize 2
+                val stored = storedItems.single { it.media.ratingKey == "rk-arrival" }
                 stored.media.title shouldBe "Arrival"
                 stored.media.year shouldBe 2016
                 stored.media.durationMs shouldBe 6_960_000L
@@ -545,6 +589,11 @@ class MediaServerHistoryImporterServiceTest :
                 stored.startedAtMs shouldBe (T0 + 500 * MIN_MS - 6_960_000L)
                 stored.stoppedAtMs shouldBe (T0 + 500 * MIN_MS)
                 stored.externalImportKey shouldBe "plex-native:srv-plex:h-2"
+
+                val storedEp = storedItems.single { it.media.ratingKey == "rk-andor-ep1" }
+                storedEp.media.parentIndex shouldBe 1
+                storedEp.media.mediaIndex shouldBe 1
+                storedEp.media.durationMs shouldBe 2_400_000L
 
                 // Disabling cross-server dedup imports the overlapping Dune play too
                 val noDedup =
@@ -554,7 +603,14 @@ class MediaServerHistoryImporterServiceTest :
                             options = ServerHistoryImportOptions(dryRun = false, userIds = aliceFilter, deduplicateCrossServer = false),
                         ).shouldBeRight()
                 noDedup.playsImported shouldBe 1
-                noDedup.playsSkippedExactDuplicate shouldBe 1
+                noDedup.playsSkippedExactDuplicate shouldBe 2
+            }
+        }
+
+        test("createBuiltInMediaServerProviders registers plex, jellyfin, and silo providers") {
+            SharedMediaServerHttpEngine().use { engine ->
+                val providers = createBuiltInMediaServerProviders(engine)
+                providers.keys shouldBe setOf("plex", "jellyfin", "silo")
             }
         }
     })

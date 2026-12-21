@@ -1223,6 +1223,7 @@ class PlexMediaServerAdapter(
         pageSize: Int,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
     ): Either<MiruError, MediaServerHistoryPage> =
         either {
             ensure(pageSize > 0) {
@@ -1247,6 +1248,7 @@ class PlexMediaServerAdapter(
                     parameter("X-Plex-Container-Size", pageSize)
                     parameter("sort", "viewedAt:desc")
                     if (sinceMs != null && sinceMs > 0L) {
+                        // Ktor inserts '=' between name and value, producing Plex's inclusive "viewedAt>=<epochSec>".
                         url.encodedParameters.append("viewedAt>", (sinceMs / 1_000L).toString())
                     }
                 }.bind()
@@ -1261,7 +1263,20 @@ class PlexMediaServerAdapter(
                 }
             val ownerUser =
                 if (rawRows.any { it.accountID?.trim() == LOCAL_OWNER_USER_ID }) {
-                    resolveOwnerBestEffort()
+                    val resolvedOwner = resolveOwnerBestEffort()
+                    if (normalizedPlexTvBaseUrl != null &&
+                        (resolvedOwner == null || resolvedOwner.externalId == LOCAL_OWNER_USER_ID)
+                    ) {
+                        raise(
+                            MiruError.UpstreamUnavailable(
+                                provider = PROVIDER_NAME,
+                                message =
+                                    "Could not resolve Plex server owner identity from plex.tv; retry once plex.tv " +
+                                        "is reachable so owner history is not imported under local account ID '$LOCAL_OWNER_USER_ID'.",
+                            ),
+                        )
+                    }
+                    resolvedOwner
                 } else {
                     null
                 }

@@ -259,4 +259,66 @@ class JellyfinPlaybackHistoryExportTest :
             val ioErr = adapter.fetchPlaybackHistory().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             ioErr.message shouldNotContain JF_HIST_KEY
         }
+
+        test("pushes allowedExternalUserIds down so unselected Jellyfin users are never queried") {
+            val queriedPaths = mutableListOf<String>()
+            val engine =
+                MockEngine { req ->
+                    queriedPaths += req.url.encodedPath
+                    when (req.url.encodedPath) {
+                        "/Users" ->
+                            respond(
+                                content =
+                                    """[""" +
+                                        """{"Id":"aaaa-1111","Name":"alice","Policy":{"IsAdministrator":true}},""" +
+                                        """{"Id":"bbbb-2222","Name":"bob","Policy":{"IsAdministrator":false}}""" +
+                                        """]""",
+                                headers = jfJsonHeaders(),
+                            )
+
+                        "/Library/VirtualFolders" ->
+                            respond(
+                                content = """[{"ItemId":"sec-movies","Name":"Movies","CollectionType":"movies"}]""",
+                                headers = jfJsonHeaders(),
+                            )
+
+                        "/Users/bbbb-2222/Items" ->
+                            respond(
+                                content =
+                                    """{"TotalRecordCount":1,"StartIndex":0,"Items":[""" +
+                                        """{"Id":"mov-bob","Name":"Bob Movie","Type":"Movie","RunTimeTicks":60000000000,""" +
+                                        """"UserData":{"Played":true,"LastPlayedDate":"2025-05-01T18:00:00Z"}}""" +
+                                        """]}""",
+                                headers = jfJsonHeaders(),
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                JellyfinMediaServerAdapter(
+                    config = JellyfinConfig(baseUrl = JF_HIST_URL, apiKey = JF_HIST_KEY),
+                    httpClient = createJellyfinHttpClient(engine = engine),
+                )
+
+            // Match hyphenless compact UUID as well as exact ID; alice (/Users/aaaa-1111/Items) is never queried
+            val page =
+                adapter
+                    .fetchPlaybackHistory(allowedExternalUserIds = setOf("BBBB2222"))
+                    .shouldBeRight()
+            page.items shouldHaveSize 1
+            page.items.single().userExternalId shouldBe "bbbb-2222"
+            queriedPaths.none { it.contains("aaaa-1111") } shouldBe true
+
+            // Unmatched user filter returns empty immediately without fetching library sections or user items
+            queriedPaths.clear()
+            val emptyPage =
+                adapter
+                    .fetchPlaybackHistory(allowedExternalUserIds = setOf("nonexistent"))
+                    .shouldBeRight()
+            emptyPage.items shouldHaveSize 0
+            emptyPage.totalEstimated shouldBe 0
+            queriedPaths.none { it == "/Library/VirtualFolders" || it.endsWith("/Items") } shouldBe true
+        }
     })

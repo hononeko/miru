@@ -5,9 +5,7 @@ import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
-import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
-import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
-import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
+import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.AppConfigLoader
@@ -180,12 +178,7 @@ object ServerHistoryCli {
     ): Either<MiruError, OpenedCliAdapter> =
         either {
             val sharedHttpEngine = SharedMediaServerHttpEngine()
-            val providers: Map<String, MediaServerProvider> =
-                listOf(
-                    PlexMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
-                    JellyfinMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
-                    SiloMediaServerProvider(sharedHttpEngine = sharedHttpEngine),
-                ).associateBy { it.serverType.lowercase(Locale.ROOT) }
+            val providers: Map<String, MediaServerProvider> = createBuiltInMediaServerProviders(sharedHttpEngine)
 
             val provider =
                 providers[record.serverType.trim().lowercase(Locale.ROOT)]

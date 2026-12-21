@@ -27,6 +27,7 @@ internal class SessionSemanticDeduplicator(
     private val pendingExternalGuids: Map<String, List<String>>,
     toleranceMs: Long,
     sinceMs: Long?,
+    private val pendingGrandparentExternalGuids: Map<String, List<String>> = emptyMap(),
 ) : BatchSemanticDeduplicator {
     private val effectiveToleranceMs = toleranceMs.coerceAtLeast(0L)
     private val minStoppedAtMs: Long? = sinceMs?.let { (it - effectiveToleranceMs).coerceAtLeast(0L) }
@@ -60,6 +61,7 @@ internal class SessionSemanticDeduplicator(
                         providerGuid = record.media.providerGuid,
                         externalGuids = pendingExternalGuids[record.id].orEmpty(),
                         grandparentProviderGuid = record.media.grandparentProviderGuid,
+                        grandparentExternalGuids = pendingGrandparentExternalGuids[record.id].orEmpty(),
                     )
                 }
             val resolvedEntityIds = historyReadRepository.resolveExistingMediaEntityIds(lookupInputs).bind()
@@ -171,7 +173,15 @@ internal class SessionSemanticDeduplicator(
         val type = input.mediaType.trim().lowercase(Locale.ROOT)
         return when (type) {
             "episode" -> {
-                val showGuid = MediaProviderGuid.normalize(input.grandparentProviderGuid)
+                val showGuid =
+                    MediaProviderGuid.selectPrimary(
+                        MediaProviderGuid.normalizeAll(
+                            buildList(input.grandparentExternalGuids.size + 1) {
+                                input.grandparentProviderGuid?.let(::add)
+                                addAll(input.grandparentExternalGuids)
+                            },
+                        ),
+                    )
                 if (showGuid != null) {
                     "guid:show:$showGuid"
                 } else {

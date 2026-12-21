@@ -526,4 +526,188 @@ class MiruCanonicalHistoryImportPortSemanticDedupTest :
                 handle.close()
             }
         }
+
+        test("preserves back-to-back 3-minute song repeats and deduplicates episodes via secondary grandparentExternalGuids") {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(createTempDbPath())).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+                val writeRepo = ExposedPlaybackWriteRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+                val libraryRepo = ExposedLibraryRepository(handle)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            slug = "plex",
+                            name = "Plex",
+                            serverType = "plex",
+                            machineId = "mach-plex",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo",
+                            slug = "silo",
+                            name = "Silo",
+                            serverType = "silo",
+                            machineId = "mach-silo",
+                            baseUrl = "http://silo:8080",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(UserRecord("u-p", "srv-plex", "p-1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L))
+                    .shouldBeRight()
+                userRepo
+                    .upsert(UserRecord("u-s", "srv-silo", "s-1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L))
+                    .shouldBeRight()
+                accountRepo
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acct-1",
+                            username = "alice",
+                            usernameNormalized = "alice",
+                            role = "USER",
+                            authProvider = "LOCAL",
+                            passwordHash = "hash",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accountRepo.replaceLinkedMediaUserIds("acct-1", setOf("u-p", "u-s"), 1_000L).shouldBeRight()
+
+                // Seed Plex show entity with both tvdb and tmdb GUIDs + an episode play
+                libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+                    .shouldBeRight()
+                libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex",
+                                ratingKey = "p-ep-1",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Kassa",
+                                grandparentTitle = "Andor",
+                                grandparentRatingKey = "p-show-1",
+                                parentIndex = 1,
+                                mediaIndex = 1,
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                                grandparentProviderGuid = "tvdb://393189",
+                                grandparentExternalGuids = listOf("tvdb://393189", "tmdb://83867"),
+                            ),
+                        ),
+                    ).shouldBeRight()
+                writeRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "ph-plex-andor",
+                            serverId = "srv-plex",
+                            userId = "u-p",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "p-ep-1",
+                                    mediaType = "episode",
+                                    title = "Kassa",
+                                    grandparentTitle = "Andor",
+                                    parentIndex = 1,
+                                    mediaIndex = 1,
+                                    durationMs = 40 * MIN_MS,
+                                    grandparentProviderGuid = "tvdb://393189",
+                                ),
+                            viewOffsetMs = 40 * MIN_MS,
+                            watchedDurationSec = 2_400,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord("direct_play"),
+                            player = PlayerRecord(),
+                            startedAtMs = T0,
+                            stoppedAtMs = T0 + 40 * MIN_MS,
+                        ),
+                    ).shouldBeRight()
+
+                val port =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = writeRepo,
+                        authAccountRepository = accountRepo,
+                        historyReadRepository = readRepo,
+                    )
+
+                val trackMedia =
+                    CanonicalImportMedia(
+                        ratingKey = "s-track-1",
+                        mediaType = "track",
+                        title = "Time",
+                        grandparentTitle = "Hans Zimmer",
+                        durationMs = 3 * MIN_MS,
+                    )
+                val result =
+                    port
+                        .importRecords(
+                            records =
+                                sequenceOf(
+                                    CanonicalImportRecord.Manifest(source = "silo-native", exportedAtMs = T0 + 100 * MIN_MS),
+                                    // Two back-to-back 3-minute replays of the same song must BOTH import
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "song-1",
+                                        userExternalId = "s-1",
+                                        userName = "alice",
+                                        media = trackMedia,
+                                        startedAtMs = T0 + 100 * MIN_MS,
+                                        stoppedAtMs = T0 + 103 * MIN_MS,
+                                        watchedDurationSec = 180,
+                                    ),
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "song-2",
+                                        userExternalId = "s-1",
+                                        userName = "alice",
+                                        media = trackMedia,
+                                        startedAtMs = T0 + 103 * MIN_MS + 1_000L,
+                                        stoppedAtMs = T0 + 106 * MIN_MS + 1_000L,
+                                        watchedDurationSec = 180,
+                                    ),
+                                    // Cross-server episode matched ONLY via secondary grandparentExternalGuids (tmdb://83867)
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "ep-dup",
+                                        userExternalId = "s-1",
+                                        userName = "alice",
+                                        media =
+                                            CanonicalImportMedia(
+                                                ratingKey = "s-ep-localized",
+                                                mediaType = "episode",
+                                                title = "Kassa",
+                                                grandparentTitle = "Andor (Localized Title)",
+                                                parentIndex = 1,
+                                                mediaIndex = 1,
+                                                durationMs = 40 * MIN_MS,
+                                                grandparentProviderGuid = "imdb://tt9999999",
+                                                grandparentExternalGuids = listOf("tmdb://83867"),
+                                            ),
+                                        startedAtMs = T0 + 1 * MIN_MS,
+                                        stoppedAtMs = T0 + 40 * MIN_MS,
+                                        watchedDurationSec = 2_400,
+                                    ),
+                                ),
+                            options = CanonicalImportOptions(serverId = "srv-silo", deduplicateCrossServer = true),
+                        ).shouldBeRight()
+
+                result.playsImported shouldBe 2
+                result.playsSkippedSemanticDuplicate shouldBe 1
+                readRepo.query(HistoryFilter(serverId = "srv-silo")).shouldBeRight().totalCount shouldBe 2L
+            } finally {
+                handle.close()
+            }
+        }
     })

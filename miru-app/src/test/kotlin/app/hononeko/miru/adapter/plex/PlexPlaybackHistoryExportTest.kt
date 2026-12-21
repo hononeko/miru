@@ -193,10 +193,13 @@ class PlexPlaybackHistoryExportTest :
                             capturedRawUrl = req.url.toString()
                             respond(
                                 content =
-                                    """{"MediaContainer":{"size":2,"totalSize":50,"offset":0,"Metadata":[""" +
+                                    """{"MediaContainer":{"size":3,"totalSize":50,"offset":0,"Metadata":[""" +
                                         """{"historyKey":"/status/sessions/history/201","ratingKey":"11",""" +
                                         """"type":"movie","title":"Recent Film","librarySectionID":"1",""" +
                                         """"accountID":1,"deviceID":9,"viewedAt":1750005000},""" +
+                                        """{"historyKey":"/status/sessions/history/201b","ratingKey":"11b",""" +
+                                        """"type":"movie","title":"Exact Boundary Film","librarySectionID":"1",""" +
+                                        """"accountID":1,"deviceID":9,"viewedAt":1750000000},""" +
                                         """{"historyKey":"/status/sessions/history/202","ratingKey":"12",""" +
                                         """"type":"movie","title":"Older Film","librarySectionID":"1",""" +
                                         """"accountID":1,"deviceID":9,"viewedAt":1749990000}""" +
@@ -227,12 +230,55 @@ class PlexPlaybackHistoryExportTest :
                     .fetchPlaybackHistory(cursor = null, pageSize = 20, sinceMs = 1_750_000_000_000L)
                     .shouldBeRight()
             capturedRawUrl shouldContain "viewedAt>=1750000000"
-            page.items shouldHaveSize 1
-            page.items.single().media.title shouldBe "Recent Film"
-            page.items.single().userExternalId shouldBe "1"
-            page.items.single().player.shouldBeNull()
+            page.items shouldHaveSize 2
+            page.items[0].media.title shouldBe "Recent Film"
+            page.items[0].userExternalId shouldBe "1"
+            page.items[0].player.shouldBeNull()
+            page.items[1].media.title shouldBe "Exact Boundary Film"
             // Stopped early because an entry older than sinceMs was reached
             page.nextCursor.shouldBeNull()
+        }
+
+        test("fails closed when plex.tv is configured and unreachable during owner account 1 reconciliation") {
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/status/sessions/history/all" ->
+                            respond(
+                                content =
+                                    """{"MediaContainer":{"size":1,"totalSize":1,"offset":0,"Metadata":[""" +
+                                        """{"historyKey":"/status/sessions/history/301","ratingKey":"55",""" +
+                                        """"type":"movie","title":"Owner Movie","librarySectionID":"1",""" +
+                                        """"accountID":1,"viewedAt":1750005000}""" +
+                                        """]}}""",
+                                headers = plexJsonHeaders(),
+                            )
+
+                        "/api/v2/user" -> respond("", status = HttpStatusCode.ServiceUnavailable)
+                        "/accounts" ->
+                            respond(
+                                """{"MediaContainer":{"Account":[{"id":1,"name":"local-owner"}]}}""",
+                                headers = plexJsonHeaders(),
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                PlexMediaServerAdapter(
+                    config = PlexConfig(baseUrl = PLEX_HIST_URL, token = PLEX_HIST_TOKEN),
+                    httpClient =
+                        createPlexHttpClient(
+                            engine = engine,
+                            allowedOrigins = plexAllowedRestOrigins(PLEX_HIST_URL, PLEX_TV_HIST_URL),
+                        ),
+                    plexTvBaseUrl = PLEX_TV_HIST_URL,
+                )
+
+            val err = adapter.fetchPlaybackHistory().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            err.message shouldContain "plex.tv"
+            err.message shouldContain "'1'"
         }
 
         test("validates cursor/pageSize and redacts token on IO errors") {

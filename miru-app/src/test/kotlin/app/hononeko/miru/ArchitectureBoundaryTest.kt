@@ -155,7 +155,7 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenFqns("session.. & library..", files, forbidden)
         }
 
-        test("concrete media adapters (plex, jellyfin, silo) stay isolated from each other and tables/HTTP/analytics") {
+        test("concrete media adapters (plex, jellyfin, silo) stay isolated from each other and tables/HTTP/analytics/importers") {
             val sharedForbidden =
                 listOf(
                     "$ROOT_PKG.persistence.table",
@@ -164,31 +164,27 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.http",
                     "$ROOT_PKG.analytics",
                     "$ROOT_PKG.session",
+                    "$ROOT_PKG.importer",
                 )
             val plexFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.plex")
             val jellyfinFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.jellyfin")
             val siloFiles = filesInPackageOrSubpackages("$ROOT_PKG.adapter.silo")
 
-            assertNoForbiddenImports(
-                "adapter.plex..",
-                plexFiles,
-                sharedForbidden + "$ROOT_PKG.adapter.jellyfin" + "$ROOT_PKG.adapter.silo",
-            )
-            assertNoForbiddenImports(
-                "adapter.jellyfin..",
-                jellyfinFiles,
-                sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.silo",
-            )
-            if (siloFiles.isNotEmpty()) {
-                assertNoForbiddenImports(
-                    "adapter.silo..",
-                    siloFiles,
-                    sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.jellyfin",
-                )
-            }
+            val plexForbidden = sharedForbidden + "$ROOT_PKG.adapter.jellyfin" + "$ROOT_PKG.adapter.silo"
+            val jellyfinForbidden = sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.silo"
+            val siloForbidden = sharedForbidden + "$ROOT_PKG.adapter.plex" + "$ROOT_PKG.adapter.jellyfin"
+
+            assertNoForbiddenImports("adapter.plex..", plexFiles, plexForbidden)
+            assertNoForbiddenFqns("adapter.plex..", plexFiles, plexForbidden)
+
+            assertNoForbiddenImports("adapter.jellyfin..", jellyfinFiles, jellyfinForbidden)
+            assertNoForbiddenFqns("adapter.jellyfin..", jellyfinFiles, jellyfinForbidden)
+
+            assertNoForbiddenImports("adapter.silo..", siloFiles, siloForbidden)
+            assertNoForbiddenFqns("adapter.silo..", siloFiles, siloForbidden)
         }
 
-        test("importer.core.. is source-agnostic and Tautulli/Tracearr importers do not cross-import") {
+        test("importer.core.. is source-agnostic and Tautulli/Tracearr/Server importers do not cross-import") {
             val coreFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.core")
             assertNoForbiddenImports(
                 scopeLabel = "importer.core..",
@@ -197,11 +193,28 @@ class ArchitectureBoundaryTest :
                 ignoreImport = { matchesPrefix(it, "$ROOT_PKG.importer.core") },
             )
 
+            val coreModuleImporterFiles = coreFiles.filter { it.moduleName == "miru-core" }
+            val coreModuleForbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.adapter.plex",
+                    "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
+                )
+            assertNoForbiddenImports("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
+            assertNoForbiddenFqns("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
+
             val tautulliFiles = filesInExactPackage("$ROOT_PKG.importer")
             assertNoForbiddenImports(
                 scopeLabel = "importer (Tautulli)",
                 files = tautulliFiles,
-                forbiddenPrefixes = listOf("$ROOT_PKG.importer.tracearr"),
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer.tracearr", "$ROOT_PKG.importer.server"),
             )
 
             val tracearrFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr")
@@ -212,6 +225,17 @@ class ArchitectureBoundaryTest :
                 ignoreImport = {
                     matchesPrefix(it, "$ROOT_PKG.importer.core") ||
                         matchesPrefix(it, "$ROOT_PKG.importer.tracearr")
+                },
+            )
+
+            val serverImporterFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.server")
+            assertNoForbiddenImports(
+                scopeLabel = "importer.server..",
+                files = serverImporterFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = {
+                    matchesPrefix(it, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(it, "$ROOT_PKG.importer.server")
                 },
             )
         }

@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer.core
 
 import java.security.MessageDigest
+import java.util.Locale
 
 private const val CLUSTER_ID_HEX_LENGTH = 16
 private const val HEX_MASK = 0xFF
@@ -24,6 +25,8 @@ data class ClusterablePlay(
     val stoppedAtMs: Long,
     val watchedDurationSec: Int,
     val assessment: PlayRichnessAssessment,
+    val externalImportKey: String? = null,
+    val playerPlatform: String? = null,
 ) {
     val window: SemanticPlayWindow
         get() = SemanticPlayWindow(startedAtMs = startedAtMs, stoppedAtMs = stoppedAtMs)
@@ -72,6 +75,8 @@ object DuplicateClusterer {
         val keys: SemanticPlayMediaKeys,
         val effectiveStartMs: Long,
         val effectiveStopMs: Long,
+        val ingestionSource: String,
+        val normalizedPlatform: String?,
     )
 
     @Suppress("LongParameterList")
@@ -103,6 +108,8 @@ object DuplicateClusterer {
                             ),
                         effectiveStartMs = w.effectiveStartMs,
                         effectiveStopMs = w.effectiveStopMs,
+                        ingestionSource = PlayRichness.classifyIngestionSource(play.externalImportKey),
+                        normalizedPlatform = normalizePlatform(play.playerPlatform),
                     )
                 }.sortedWith(
                     compareBy<IndexedPlay> { it.effectiveStartMs }
@@ -122,7 +129,7 @@ object DuplicateClusterer {
             var j = i + 1
             while (j < n && indexed[j].effectiveStartMs <= maxPossibleBStart) {
                 val b = indexed[j]
-                if ((includeSameServer || a.play.serverId != b.play.serverId) &&
+                if (canComparePair(a, b, includeSameServer) &&
                     playsMatch(a, b, safeToleranceMs, safeMinSpanMs)
                 ) {
                     adjacency[i] += j
@@ -173,6 +180,28 @@ object DuplicateClusterer {
             clusters = clusters.sortedWith(compareBy<DuplicateCluster> { it.keeper.startedAtMs }.thenBy { it.clusterId }),
             ambiguousClusters = ambiguous,
         )
+    }
+
+    private fun canComparePair(
+        a: IndexedPlay,
+        b: IndexedPlay,
+        includeSameServer: Boolean,
+    ): Boolean {
+        if (a.play.serverId != b.play.serverId) return true
+        if (!includeSameServer) return false
+        // Same-server reconciliation targets cross-source overlaps (e.g. Live Miru vs Tautulli/native
+        // import), never two real sessions from the same tracker (e.g. Live Miru device handoff from
+        // iOS to Android TV). Conflicting known platforms on the same server are also distinct sessions.
+        if (a.ingestionSource == b.ingestionSource) return false
+        val platA = a.normalizedPlatform
+        val platB = b.normalizedPlatform
+        return platA == null || platB == null || platA == platB
+    }
+
+    private fun normalizePlatform(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+        if (trimmed.isEmpty() || trimmed == "unknown") return null
+        return trimmed
     }
 
     private fun playsMatch(

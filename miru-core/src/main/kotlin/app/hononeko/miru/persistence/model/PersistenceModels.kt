@@ -1151,4 +1151,5 @@ data class ReconcileCandidateRecord(
     val hasResolutionOrChannels: Boolean,
     val hasPlayerIdentity: Boolean,
     val hasPlatformOrOrigin: Boolean,
+    val playerPlatform: String? = null,
 )

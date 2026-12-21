@@ -29,6 +29,8 @@ import {
 	formatRelativeTime,
 	formatStreamDecision,
 	formatSubtitleDecision,
+	formatTimeRange,
+	formatTimeRangeFull,
 	formatTimeZoneShortLabel,
 	formatTimestamp,
 	getApiKeyStatus,
@@ -411,6 +413,33 @@ describe('Miru telemetry formatters', () => {
 		expect(formatDateTime(sample, { dateFormat: 'iso', timeFormat: '24h' })).toBe('2026-11-22 21:05');
 		expect(formatDateTime(sample, { dateFormat: 'mdy', timeFormat: '12h' })).toBe('Nov 22, 2026 9:05 PM');
 		expect(formatDateTime(sample, { dateFormat: 'dmy', timeFormat: '12h' })).toBe('22/11/2026 9:05 PM');
+
+		// Start–stop playback time windows
+		const rangeEndSameDay = new Date(2026, 10, 22, 21, 41, 0).getTime();
+		const rangeNextDay = new Date(2026, 10, 23, 0, 15, 0).getTime();
+		expect(formatTimeRange(null, null)).toBe('—');
+		expect(formatTimeRange(sample, rangeEndSameDay, { dateFormat: 'iso', timeFormat: '24h' })).toBe('21:05–21:41');
+		expect(formatTimeRange(sample, rangeEndSameDay, { dateFormat: 'mdy', timeFormat: '12h' })).toBe(
+			'9:05 PM–9:41 PM'
+		);
+		expect(formatTimeRange(sample, sample, { dateFormat: 'iso', timeFormat: '24h' })).toBe('21:05');
+		expect(formatTimeRange(sample, sample + 30_000, { dateFormat: 'iso', timeFormat: '24h' })).toBe('21:05');
+		expect(formatTimeRangeFull(null, null)).toBe('—');
+		expect(formatTimeRangeFull(sample, sample, { dateFormat: 'iso', timeFormat: '24h' })).toBe('2026-11-22 21:05');
+		expect(formatTimeRangeFull(sample, rangeEndSameDay, { dateFormat: 'iso', timeFormat: '24h' })).toBe(
+			'2026-11-22 21:05 – 2026-11-22 21:41'
+		);
+		expect(formatTimeRange(sample, rangeNextDay, { dateFormat: 'iso', timeFormat: '24h' })).toBe(
+			'2026-11-22 21:05 – 2026-11-23 00:15'
+		);
+		expect(
+			formatTimeRange(
+				new Date(2026, 10, 23, 0, 2, 0).getTime(),
+				rangeNextDay,
+				{ dateFormat: 'iso', timeFormat: '24h' },
+				sample
+			)
+		).toBe('2026-11-23 00:02–00:15');
 
 		// One way to show when something happened: relative within a day, otherwise the date and the time
 		const prefs = { dateFormat: 'iso', timeFormat: '24h' } as const;

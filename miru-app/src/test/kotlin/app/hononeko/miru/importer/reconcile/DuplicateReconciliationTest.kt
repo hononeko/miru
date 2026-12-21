@@ -624,4 +624,68 @@ class DuplicateReconciliationTest :
                 afterOut.toString(StandardCharsets.UTF_8) shouldContain "duplicateClusters:        0"
             }
         }
+
+        test("does not flag same-server Live Miru device handoff (iOS to Android TV) even when includeSameServer=true") {
+            withReconcileDb { handle, _ ->
+                seedMultiServerHistory(handle)
+                val history = ExposedPlaybackHistoryRepository(handle)
+                val handoffBase = Instant.parse("2025-07-05T21:09:00Z").toEpochMilli()
+
+                // Diana-style handoff: 31m 58s on Plezy iOS, paused while switching to Plezy Android TV for remaining 23m 7s
+                history
+                    .insert(
+                        reconcilePlay(
+                            id = "ph-handoff-ios",
+                            serverId = "srv-plex",
+                            userId = "u-plex-bob",
+                            ratingKey = "p-mov-handoff",
+                            title = "Top Gear Special",
+                            year = 2003,
+                            providerGuid = "tmdb://999001",
+                            startedAtMs = handoffBase,
+                            stoppedAtMs = handoffBase + 1_918_000L,
+                            watchedDurationSec = 1_918,
+                            streamTech = StreamTechRecord("direct_play", videoCodec = "h264", videoResolution = "sd"),
+                            player = PlayerRecord(playerProduct = "Plezy", playerPlatform = "iOS"),
+                            externalImportKey = null,
+                        ),
+                    ).shouldBeRight()
+                history
+                    .insert(
+                        reconcilePlay(
+                            id = "ph-handoff-tv",
+                            serverId = "srv-plex",
+                            userId = "u-plex-bob",
+                            ratingKey = "p-mov-handoff",
+                            title = "Top Gear Special",
+                            year = 2003,
+                            providerGuid = "tmdb://999001",
+                            startedAtMs = handoffBase + 1_800_000L,
+                            stoppedAtMs = handoffBase + 3_187_000L,
+                            watchedDurationSec = 1_387,
+                            streamTech = StreamTechRecord("direct_play", videoCodec = "h264", videoResolution = "sd"),
+                            player = PlayerRecord(playerProduct = "Plezy", playerPlatform = "Android TV"),
+                            externalImportKey = null,
+                        ),
+                    ).shouldBeRight()
+
+                val service =
+                    DuplicateReconciliationService(
+                        historyReadRepository = ExposedHistoryReadRepository(handle),
+                        playbackWriteRepository = ExposedPlaybackWriteRepository(handle),
+                        mediaServerRepository = ExposedMediaServerRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        authAccountRepository = ExposedAuthAccountRepository(handle),
+                    )
+                val snapshot =
+                    service
+                        .scanDuplicates("p-handoff", StartReconcilePreviewRequest(includeSameServer = true))
+                        .shouldBeRight()
+
+                // Still only the 3 legitimate clusters (Inception cross-server, Dune cross-server, Bob live vs plex-native)
+                snapshot.summary.duplicateClusterCount shouldBe 3
+                snapshot.clusters.none { it.keeperId.startsWith("ph-handoff-") } shouldBe true
+                snapshot.clusters.flatMap { it.loserIds }.none { it.startsWith("ph-handoff-") } shouldBe true
+            }
+        }
     })

@@ -654,6 +654,77 @@ export function formatDateTime(
 	return `${formatDateFromParts(parts, prefs?.dateFormat)} ${formatTimeFromParts(parts, prefs?.timeFormat)}`;
 }
 
+/**
+ * Formats a playback start–stop time window (e.g. `21:09–21:41`, or `21:09` for point-in-time
+ * sparse imports or sub-minute plays where start and stop format to the same minute). Includes
+ * dates when the interval crosses midnight or falls on a different calendar day than
+ * `referenceDayMs`.
+ */
+export function formatTimeRange(
+	startedAtMs: number | null | undefined,
+	stoppedAtMs: number | null | undefined,
+	prefs?: UserDateTimePrefs,
+	referenceDayMs?: number | null
+): string {
+	const hasStart = typeof startedAtMs === 'number' && Number.isFinite(startedAtMs) && startedAtMs > 0;
+	const hasStop = typeof stoppedAtMs === 'number' && Number.isFinite(stoppedAtMs) && stoppedAtMs > 0;
+	if (!hasStart && !hasStop) return '—';
+	const startMs = hasStart ? startedAtMs : (stoppedAtMs as number);
+	const stopMs = hasStop ? stoppedAtMs : (startedAtMs as number);
+	const lo = Math.min(startMs, stopMs);
+	const hi = Math.max(startMs, stopMs);
+
+	const startParts = getZonedDateTimeParts(lo, prefs?.timeZone);
+	const stopParts = getZonedDateTimeParts(hi, prefs?.timeZone);
+	const startDateKey = `${startParts.year}-${startParts.month}-${startParts.day}`;
+	const stopDateKey = `${stopParts.year}-${stopParts.month}-${stopParts.day}`;
+	const refParts =
+		typeof referenceDayMs === 'number' && Number.isFinite(referenceDayMs) && referenceDayMs > 0
+			? getZonedDateTimeParts(referenceDayMs, prefs?.timeZone)
+			: null;
+	const refDateKey = refParts ? `${refParts.year}-${refParts.month}-${refParts.day}` : null;
+
+	const startTime = formatTimeFromParts(startParts, prefs?.timeFormat);
+	const stopTime = formatTimeFromParts(stopParts, prefs?.timeFormat);
+	const sameCalendarDay = startDateKey === stopDateKey;
+
+	if (lo === hi || (sameCalendarDay && startTime === stopTime)) {
+		if (refDateKey && startDateKey !== refDateKey) {
+			return `${formatDateFromParts(startParts, prefs?.dateFormat)} ${startTime}`;
+		}
+		return startTime;
+	}
+
+	if (sameCalendarDay) {
+		if (refDateKey && startDateKey !== refDateKey) {
+			return `${formatDateFromParts(startParts, prefs?.dateFormat)} ${startTime}–${stopTime}`;
+		}
+		return `${startTime}–${stopTime}`;
+	}
+
+	return `${formatDateFromParts(startParts, prefs?.dateFormat)} ${startTime} – ${formatDateFromParts(stopParts, prefs?.dateFormat)} ${stopTime}`;
+}
+
+/**
+ * Full date+time tooltip label for a playback window (single timestamp when start and stop match).
+ */
+export function formatTimeRangeFull(
+	startedAtMs: number | null | undefined,
+	stoppedAtMs: number | null | undefined,
+	prefs?: UserDateTimePrefs
+): string {
+	const hasStart = typeof startedAtMs === 'number' && Number.isFinite(startedAtMs) && startedAtMs > 0;
+	const hasStop = typeof stoppedAtMs === 'number' && Number.isFinite(stoppedAtMs) && stoppedAtMs > 0;
+	if (!hasStart && !hasStop) return '—';
+	const startMs = hasStart ? startedAtMs : (stoppedAtMs as number);
+	const stopMs = hasStop ? stoppedAtMs : (startedAtMs as number);
+	const lo = Math.min(startMs, stopMs);
+	const hi = Math.max(startMs, stopMs);
+	const startFormatted = formatDateTime(lo, prefs);
+	const stopFormatted = formatDateTime(hi, prefs);
+	return startFormatted === stopFormatted ? startFormatted : `${startFormatted} – ${stopFormatted}`;
+}
+
 export function formatRelativeTime(
 	timestampMs: number | null | undefined,
 	nowMsOrPrefs: number | UserDateTimePrefs = Date.now(),

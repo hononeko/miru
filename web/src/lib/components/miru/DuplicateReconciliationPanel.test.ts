@@ -478,6 +478,12 @@ describe('DuplicateReconciliationPanel', () => {
 		await waitFor(() => expect(screen.getByText('Movie Alpha (2010)')).toBeTruthy());
 		expect(screen.getByText('Movie Beta (2010)')).toBeTruthy();
 
+		// Keep and Remove cards render semantic <time> start–stop windows aligned in card headers
+		const timeWindowNodes = document.querySelectorAll('time[datetime]');
+		expect(timeWindowNodes.length).toBeGreaterThanOrEqual(4);
+		expect(timeWindowNodes[0].textContent?.trim()).toMatch(/^\d{1,2}:\d{2}/);
+		expect(timeWindowNodes[0].getAttribute('title')).toContain(' – ');
+
 		// Bulk deselect all on page -> 0 plays to remove
 		await fireEvent.click(screen.getByRole('button', { name: 'Deselect all on page' }));
 		await waitFor(() => {

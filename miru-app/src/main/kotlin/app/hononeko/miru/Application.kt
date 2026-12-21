@@ -88,6 +88,7 @@ import app.hononeko.miru.http.webhookRoutes
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -1779,6 +1780,7 @@ fun Application.miruModule(
     tautulliImportJobManager: TautulliImportJobManager? = null,
     tracearrImportJobManager: TracearrImportJobManager? = null,
     serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
     importRuntime: AdminImportRuntime? = null,
     tautulliCompatService: TautulliCompatService? = null,
     plexOAuthService: PlexOAuthService? = null,
@@ -1813,6 +1815,7 @@ fun Application.miruModule(
             tautulliImportJobManager = tautulliImportJobManager,
             tracearrImportJobManager = tracearrImportJobManager,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
+            duplicateReconciliationJobManager = duplicateReconciliationJobManager,
         )
     ensureSseShutdownJob()
     if (realtime != null) {
@@ -2039,6 +2042,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             tautulliImportJobManager = importRuntime.tautulliImportJobManager,
             tracearrImportJobManager = importRuntime.tracearrImportJobManager,
             serverHistoryImportJobManager = importRuntime.serverHistoryImportJobManager,
+            duplicateReconciliationJobManager = importRuntime.duplicateReconciliationJobManager,
             leadershipState = leadershipState,
             tempDir = tautulliTempDir,
         )

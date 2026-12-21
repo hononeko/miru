@@ -2312,6 +2312,352 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/reconcile/preview:
+    post:
+      tags: [Admin]
+      operationId: startReconcilePreview
+      summary: Start an asynchronous post-hoc duplicate reconciliation preview scan
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartReconcilePreviewRequest'
+      responses:
+        '202':
+          description: Duplicate reconciliation preview scan accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcilePreviewResponse'
+        '400':
+          description: Invalid scan options
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another reconciliation preview or apply job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Admin rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/reconcile/previews/{previewId}:
+    get:
+      tags: [Admin]
+      operationId: getReconcilePreview
+      summary: Poll status, progress, and summary of a duplicate reconciliation preview scan
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: previewId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current duplicate reconciliation preview snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcilePreviewResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Preview not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: deleteReconcilePreview
+      summary: Cancel a running preview scan or discard a cached preview snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: previewId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Preview cancelled or deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Preview not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/reconcile/previews/{previewId}/pairs:
+    get:
+      tags: [Admin]
+      operationId: listReconcilePreviewPairs
+      summary: Hydrate a paginated page of Keep-vs-Remove duplicate clusters for a completed preview
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: previewId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Paginated hydrated duplicate clusters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcilePairsPageResponse'
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Preview not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Preview has not completed yet
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/reconcile/apply:
+    post:
+      tags: [Admin]
+      operationId: startReconcileApplyJob
+      summary: Start an asynchronous job removing non-excluded duplicate plays from a completed preview
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartReconcileApplyRequest'
+      responses:
+        '202':
+          description: Duplicate reconciliation apply job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileApplyJobResponse'
+        '400':
+          description: Invalid apply request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Preview not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Preview not ready, already applied, or another mutating import/reconciliation job is running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Admin rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/reconcile/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getReconcileApplyJob
+      summary: Poll status, progress, report, or failure details of a duplicate reconciliation apply job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current duplicate reconciliation apply job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconcileApplyJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Apply job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: deleteReconcileApplyJob
+      summary: Cancel a running apply job or delete a finished apply job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Apply job cancelled or deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Apply job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/guardrails:
     get:
       tags: [Admin]
@@ -12928,6 +13274,348 @@ components:
         report:
           allOf:
             - $ref: '#/components/schemas/ServerHistoryImportReport'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    ReconcilePreviewStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    ReconcileApplyJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    StartReconcilePreviewRequest:
+      type: object
+      properties:
+        includeSameServer:
+          type: boolean
+          description: Include same-server overlapping plays in duplicate detection (defaults to false)
+        preferredServerId:
+          type: string
+          nullable: true
+          description: Optional media server ID or slug preferred when breaking ties between rich plays
+        serverIds:
+          type: array
+          nullable: true
+          items:
+            type: string
+        userIds:
+          type: array
+          nullable: true
+          items:
+            type: string
+        sinceMs:
+          type: integer
+          format: int64
+          nullable: true
+        untilMs:
+          type: integer
+          format: int64
+          nullable: true
+        toleranceSeconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: Semantic match tolerance in seconds (defaults to 300)
+
+    ReconcileServerBreakdownDto:
+      type: object
+      required: [serverId, serverName, serverType, keepCount, removeCount]
+      properties:
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        keepCount:
+          type: integer
+        removeCount:
+          type: integer
+
+    ReconcilePlayDetailDto:
+      type: object
+      required:
+        - historyId
+        - serverId
+        - serverName
+        - serverType
+        - userId
+        - username
+        - mediaType
+        - title
+        - startedAtMs
+        - stoppedAtMs
+        - watchedDurationSec
+        - completionPercent
+        - provenanceTier
+        - hasStreamTelemetry
+        - richnessScore
+      properties:
+        historyId:
+          type: string
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        userId:
+          type: string
+        username:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        grandparentTitle:
+          type: string
+          nullable: true
+        parentIndex:
+          type: integer
+          nullable: true
+        mediaIndex:
+          type: integer
+          nullable: true
+        year:
+          type: integer
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        stoppedAtMs:
+          type: integer
+          format: int64
+        watchedDurationSec:
+          type: integer
+        completionPercent:
+          type: number
+          format: double
+        provenanceTier:
+          type: string
+          enum: [LIVE_MIRU, RICH_IMPORT, SPARSE_NATIVE]
+        hasStreamTelemetry:
+          type: boolean
+        richnessScore:
+          type: integer
+        streamDecision:
+          type: string
+          nullable: true
+        videoCodec:
+          type: string
+          nullable: true
+        videoResolution:
+          type: string
+          nullable: true
+        playerName:
+          type: string
+          nullable: true
+        playerPlatform:
+          type: string
+          nullable: true
+        externalImportKey:
+          type: string
+          nullable: true
+
+    ReconcilePairDto:
+      type: object
+      required: [clusterId, keeper, losers, watchDurationSecToRemove]
+      properties:
+        clusterId:
+          type: string
+        keeper:
+          $ref: '#/components/schemas/ReconcilePlayDetailDto'
+        losers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcilePlayDetailDto'
+        watchDurationSecToRemove:
+          type: integer
+          format: int64
+
+    ReconcileAmbiguousClusterDto:
+      type: object
+      required: [plays]
+      properties:
+        plays:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcilePlayDetailDto'
+
+    ReconcilePreviewSummaryDto:
+      type: object
+      required:
+        - scannedPlays
+        - duplicateClusterCount
+        - playsToRemoveCount
+        - watchDurationSecToRemove
+        - ambiguousClusterCount
+        - linkedMultiServerAccountCount
+        - unlinkedMultiServerUserCount
+        - serverBreakdown
+        - ambiguousSamples
+      properties:
+        scannedPlays:
+          type: integer
+          format: int64
+        duplicateClusterCount:
+          type: integer
+        playsToRemoveCount:
+          type: integer
+        watchDurationSecToRemove:
+          type: integer
+          format: int64
+        ambiguousClusterCount:
+          type: integer
+        linkedMultiServerAccountCount:
+          type: integer
+        unlinkedMultiServerUserCount:
+          type: integer
+        serverBreakdown:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileServerBreakdownDto'
+        ambiguousSamples:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcileAmbiguousClusterDto'
+
+    ReconcilePreviewProgressDto:
+      type: object
+      required: [viewersScanned, viewersTotal, playsScanned, clustersFound]
+      properties:
+        viewersScanned:
+          type: integer
+        viewersTotal:
+          type: integer
+        playsScanned:
+          type: integer
+          format: int64
+        clustersFound:
+          type: integer
+
+    ReconcilePreviewResponse:
+      type: object
+      required: [previewId, status, includeSameServer, toleranceSeconds, progress, startedAtMs]
+      properties:
+        previewId:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReconcilePreviewStatus'
+        includeSameServer:
+          type: boolean
+        preferredServerId:
+          type: string
+          nullable: true
+        toleranceSeconds:
+          type: integer
+        progress:
+          $ref: '#/components/schemas/ReconcilePreviewProgressDto'
+        summary:
+          allOf:
+            - $ref: '#/components/schemas/ReconcilePreviewSummaryDto'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        expiresAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    ReconcilePairsPageResponse:
+      type: object
+      required: [previewId, offset, limit, total, items]
+      properties:
+        previewId:
+          type: string
+        offset:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconcilePairDto'
+
+    StartReconcileApplyRequest:
+      type: object
+      required: [previewId]
+      properties:
+        previewId:
+          type: string
+        excludedClusterIds:
+          type: array
+          items:
+            type: string
+
+    ReconcileApplyProgressDto:
+      type: object
+      required: [clustersProcessed, clustersTotal, playsRemoved, playsSkipped]
+      properties:
+        clustersProcessed:
+          type: integer
+        clustersTotal:
+          type: integer
+        playsRemoved:
+          type: integer
+        playsSkipped:
+          type: integer
+
+    ReconcileApplyReportDto:
+      type: object
+      required: [previewId, clustersApplied, clustersExcluded, playsRemoved, playsSkipped, watchDurationSecRemoved]
+      properties:
+        previewId:
+          type: string
+        clustersApplied:
+          type: integer
+        clustersExcluded:
+          type: integer
+        playsRemoved:
+          type: integer
+        playsSkipped:
+          type: integer
+        watchDurationSecRemoved:
+          type: integer
+          format: int64
+
+    ReconcileApplyJobResponse:
+      type: object
+      required: [jobId, previewId, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        previewId:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReconcileApplyJobStatus'
+        progress:
+          $ref: '#/components/schemas/ReconcileApplyProgressDto'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/ReconcileApplyReportDto'
           nullable: true
         error:
           allOf:

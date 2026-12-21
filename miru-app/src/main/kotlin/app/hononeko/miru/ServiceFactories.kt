@@ -22,6 +22,7 @@ import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -52,16 +53,24 @@ data class AdminImportRuntime(
     val tautulliImportJobManager: TautulliImportJobManager? = null,
     val tracearrImportJobManager: TracearrImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
 ) {
     val jobLifecycles: List<ImportJobLifecycle>
-        get() = listOfNotNull(tautulliImportJobManager, tracearrImportJobManager, serverHistoryImportJobManager)
+        get() =
+            listOfNotNull(
+                tautulliImportJobManager,
+                tracearrImportJobManager,
+                serverHistoryImportJobManager,
+                duplicateReconciliationJobManager,
+            )
 
     val hasAnyRoutes: Boolean
         get() =
             tautulliImporterService != null ||
                 tautulliImportJobManager != null ||
                 tracearrImportJobManager != null ||
-                serverHistoryImportJobManager != null
+                serverHistoryImportJobManager != null ||
+                duplicateReconciliationJobManager != null
 }
 
 /*

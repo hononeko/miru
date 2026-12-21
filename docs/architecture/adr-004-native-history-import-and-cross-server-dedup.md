@@ -1,6 +1,6 @@
 # ADR-004: Native Media Server History Import & Cross-Server Deduplication
 
-> **Status:** Proposed  
+> **Status:** Implemented  
 > **Date:** 2026-12-20  
 > **Scope:** `miru-core` (`adapter/`, `importer/core/`, `persistence/repository/`), `miru-persistence` (`ExposedHistoryReadRepository`, `MediaGraphQueries`), `miru-api` (`AdminImportRoutes`, `ServerDtos`, `openapi.yaml`), `miru-app` (`adapter/{plex,jellyfin,silo}`, `importer/server/`, `runtime/`), `web/` (`ServerHistoryImportPanel`, `AddServerModal`, `admin/+page.svelte`, `history/+page.svelte`)  
 > **Related Work:** `MRU-280` (semantic cross-server dedup & adapter contract), `MRU-281` (Plex & Jellyfin native history exporters), `MRU-282` (Silo `/api/v2` watch-history spike), `MRU-283` (Silo native history exporter), `MRU-284` (server history importer service, HTTP API & CLI), `MRU-285` (Media Server history import UI & onboarding handoffs), [`docs/architecture/tracearr-import.md`](tracearr-import.md), [`docs/architecture/adr-003-external-integrations-and-api-edges.md`](adr-003-external-integrations-and-api-edges.md), [`DESIGN.md`](../../DESIGN.md), [`PRODUCT.md`](../../PRODUCT.md), [`docs/integrating.md`](../integrating.md)

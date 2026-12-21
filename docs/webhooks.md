@@ -220,7 +220,8 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `limitType` | string | Rate-limit bucket tripped (`ip` or `account`). |
 | `clientIp` | string | Client IP address that triggered rate limiting. |
 | `retryAfterSeconds` | integer | Seconds the client must wait before retrying. |
-| `jobId` | string | Async Tautulli import job ID. |
+| `source` | string | Import source identifier (`tautulli`, `tracearr`, or `server`). |
+| `jobId` | string | Async import job ID (Tautulli, Tracearr, or native media server). |
 | `dryRun` | boolean | Whether the import job ran in dry-run preview mode. |
 | `usersUpserted` | integer | Number of users discovered/upserted during the import. |
 | `historyImported` | integer | Number of new playback history rows imported. |

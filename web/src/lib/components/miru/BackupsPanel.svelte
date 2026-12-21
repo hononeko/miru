@@ -1217,7 +1217,7 @@ docker compose start miru`;
 								<a
 									href={downloadHref(backup)}
 									download={backup.filename}
-									class={buttonVariants({ variant: 'secondary', size: 'sm', class: 'flex-1' })}
+									class={buttonVariants({ variant: 'secondary', size: 'sm', class: 'min-h-11 flex-1' })}
 								>
 									<Download class="h-3.5 w-3.5" aria-hidden="true" />
 									<span>Download</span>
@@ -1226,7 +1226,7 @@ docker compose start miru`;
 									<Button
 										variant="outline"
 										size="sm"
-										class="flex-1"
+										class="min-h-11 flex-1"
 										onclick={() => handleUploadBackupToS3(backup)}
 										disabled={uploadingS3Ids[backup.id] === true || isBusy}
 									>
@@ -1243,7 +1243,7 @@ docker compose start miru`;
 									<Button
 										variant="outline"
 										size="sm"
-										class="flex-1"
+										class="min-h-11 flex-1"
 										onclick={() => handleVerifyBackup(backup)}
 										disabled={verifyingIds[backup.id] === true}
 									>

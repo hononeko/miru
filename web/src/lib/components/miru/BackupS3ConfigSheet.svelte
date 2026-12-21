@@ -525,6 +525,7 @@
 					type="button"
 					variant="outline"
 					size="sm"
+					class="min-h-11 md:min-h-0"
 					disabled={testing || saving}
 					onclick={handleTestConnection}
 				>
@@ -556,13 +557,20 @@
 					type="button"
 					variant="ghost"
 					size="sm"
+					class="min-h-11 md:min-h-0"
 					disabled={saving}
 					onclick={() => onOpenChange(false)}
 				>
 					{envManaged ? 'Close' : 'Cancel'}
 				</Button>
 				{#if !envManaged}
-					<Button type="submit" variant="primary" size="sm" disabled={saving}>
+					<Button
+						type="submit"
+						variant="primary"
+						size="sm"
+						class="min-h-11 md:min-h-0"
+						disabled={saving}
+					>
 						{#if saving}
 							<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
 							<span>Saving…</span>

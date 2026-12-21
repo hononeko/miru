@@ -118,6 +118,14 @@ describe('IntegrationsPanel', () => {
 		await waitFor(() => {
 			expect(screen.getByTestId('seerr-notice').textContent).toContain('Seerr settings saved');
 		});
+		for (const btn of [
+			screen.getByRole('button', { name: /Test Connection/i }),
+			screen.getByRole('button', { name: 'Remove Seerr integration' }),
+			screen.getByRole('button', { name: 'Save Settings' })
+		]) {
+			expect(btn.className).toContain('min-h-11');
+			expect(btn.className).toContain('md:min-h-0');
+		}
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
 			body: {
 				baseUrl: 'http://seerr.local:5055',

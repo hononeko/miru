@@ -804,6 +804,15 @@ describe('Settings page (/settings)', () => {
 			});
 			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
 		});
+		const savedBadgeWithUndo = within(appearance).getByTestId('appearance-saved-badge');
+		const undoBtn = within(appearance).getByRole('button', { name: 'Undo' });
+		const toastCapsule = savedBadgeWithUndo.parentElement!;
+		expect(toastCapsule.className).toContain('p-1');
+		expect(toastCapsule.className).not.toContain('pr-2');
+		expect(savedBadgeWithUndo.className).toContain('h-11');
+		expect(savedBadgeWithUndo.className).toContain('sm:h-8');
+		expect(undoBtn.className).toContain('h-11');
+		expect(undoBtn.className).toContain('sm:h-8');
 		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
 		expect(within(appearance).getByTestId('active-palette-summary').textContent).toContain('OLED Cobalt');
 		expect(within(appearance).getByRole('button', { name: 'Reset to default' })).toBeTruthy();

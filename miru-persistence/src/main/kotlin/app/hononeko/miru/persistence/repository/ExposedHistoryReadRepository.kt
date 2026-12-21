@@ -413,6 +413,7 @@ class ExposedHistoryReadRepository(
             hasResolutionOrChannels = !videoRes.isNullOrBlank() || (audioCh != null && audioCh > 0),
             hasPlayerIdentity = !playerProduct.isNullOrBlank() || !playerName.isNullOrBlank(),
             hasPlatformOrOrigin = !playerPlatform.isNullOrBlank() || !ip.isNullOrBlank() || !loc.isNullOrBlank(),
+            playerPlatform = playerPlatform?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

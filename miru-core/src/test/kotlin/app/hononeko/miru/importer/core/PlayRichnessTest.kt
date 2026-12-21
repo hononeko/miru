@@ -25,6 +25,15 @@ class PlayRichnessTest :
             PlayRichness.classifyProvenanceTier("silo-native:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
             PlayRichness.classifyProvenanceTier("tautulli:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
             PlayRichness.classifyProvenanceTier("tracearr:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
+
+            PlayRichness.classifyIngestionSource(null) shouldBe PlayRichness.INGESTION_SOURCE_LIVE
+            PlayRichness.classifyIngestionSource("   ") shouldBe PlayRichness.INGESTION_SOURCE_LIVE
+            PlayRichness.classifyIngestionSource("tautulli:srv-1:1") shouldBe "tautulli"
+            PlayRichness.classifyIngestionSource("TAUTULLI:42") shouldBe "tautulli"
+            PlayRichness.classifyIngestionSource("tracearr:srv-1:99") shouldBe "tracearr"
+            PlayRichness.classifyIngestionSource("plex-native:srv-1:1") shouldBe "plex-native"
+            PlayRichness.classifyIngestionSource("jellyfin-native:srv-1:1") shouldBe "jellyfin-native"
+            PlayRichness.classifyIngestionSource("silo-native:srv-1:1") shouldBe "silo-native"
         }
 
         test("scores telemetry presence only (0..9) and keeps sparse native hasStreamTelemetry=false") {

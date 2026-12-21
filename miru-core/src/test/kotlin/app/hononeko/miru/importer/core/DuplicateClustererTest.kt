@@ -27,6 +27,13 @@ private fun clusterPlay(
     watchedDurationSec: Int = ((stoppedAtMs - startedAtMs) / 1_000L).toInt().coerceAtLeast(0),
     assessment: PlayRichnessAssessment = RICH_TELEMETRY,
     mediaEntityId: Long = 100L,
+    externalImportKey: String? =
+        when (assessment.provenanceTier) {
+            PlayProvenanceTier.LIVE_MIRU -> null
+            PlayProvenanceTier.SPARSE_NATIVE -> "plex-native:$serverId:$id"
+            PlayProvenanceTier.RICH_IMPORT -> "tautulli:$serverId:$id"
+        },
+    playerPlatform: String? = null,
 ): ClusterablePlay =
     ClusterablePlay(
         id = id,
@@ -41,6 +48,8 @@ private fun clusterPlay(
         stoppedAtMs = stoppedAtMs,
         watchedDurationSec = watchedDurationSec,
         assessment = assessment,
+        externalImportKey = externalImportKey,
+        playerPlatform = playerPlatform,
     )
 
 class DuplicateClustererTest :
@@ -174,9 +183,9 @@ class DuplicateClustererTest :
 
         test("with includeSameServer=false, two plays on srv-1 plus one overlapping play on srv-2 are flagged ambiguous") {
             val base = 1_750_000_000_000L
-            val s1a = clusterPlay("p-s1a", "srv-1", base, base + 3_600_000L)
-            val s1b = clusterPlay("p-s1b", "srv-1", base + 5_000L, base + 3_605_000L)
-            val s2 = clusterPlay("p-s2", "srv-2", base + 10_000L, base + 3_610_000L)
+            val s1a = clusterPlay("p-s1a", "srv-1", base, base + 3_600_000L, assessment = LIVE_TELEMETRY)
+            val s1b = clusterPlay("p-s1b", "srv-1", base + 5_000L, base + 3_605_000L, assessment = RICH_TELEMETRY)
+            val s2 = clusterPlay("p-s2", "srv-2", base + 10_000L, base + 3_610_000L, assessment = SPARSE_ASSESSMENT)
 
             val crossOnly = DuplicateClusterer.clusterEntityPlays(listOf(s1a, s1b, s2), includeSameServer = false)
             crossOnly.clusters.shouldBeEmpty()
@@ -186,5 +195,101 @@ class DuplicateClustererTest :
             withSame.ambiguousClusters.shouldBeEmpty()
             withSame.clusters shouldHaveSize 1
             withSame.clusters.single().losers shouldHaveSize 2
+        }
+
+        test("same-server overlaps never pair same-source sessions or conflicting known platforms") {
+            val base = 1_750_000_000_000L
+
+            // Device handoff on same server: Live Miru on iOS (60%) overlapping Live Miru on Android TV (100%)
+            val liveIos =
+                clusterPlay(
+                    id = "p-live-ios",
+                    serverId = "srv-plex",
+                    startedAtMs = base,
+                    stoppedAtMs = base + 1_918_000L,
+                    assessment = LIVE_TELEMETRY,
+                    externalImportKey = null,
+                    playerPlatform = "iOS",
+                )
+            val liveAndroidTv =
+                clusterPlay(
+                    id = "p-live-tv",
+                    serverId = "srv-plex",
+                    startedAtMs = base + 1_800_000L,
+                    stoppedAtMs = base + 3_187_000L,
+                    assessment = LIVE_TELEMETRY,
+                    externalImportKey = null,
+                    playerPlatform = "Android TV",
+                )
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, liveAndroidTv), includeSameServer = true).let { res ->
+                res.clusters.shouldBeEmpty()
+                res.ambiguousClusters.shouldBeEmpty()
+            }
+
+            // Even on the same platform, two Live Miru rows or two Tautulli rows on the same server are not paired
+            val liveIos2 = liveIos.copy(id = "p-live-ios-2", startedAtMs = base + 5_000L)
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, liveIos2), includeSameServer = true).clusters.shouldBeEmpty()
+
+            val tautulli1 =
+                clusterPlay(
+                    id = "p-t1",
+                    serverId = "srv-plex",
+                    startedAtMs = base,
+                    stoppedAtMs = base + 1_900_000L,
+                    assessment = RICH_TELEMETRY,
+                    externalImportKey = "tautulli:srv-plex:101",
+                    playerPlatform = "iOS",
+                )
+            val tautulli2 =
+                tautulli1.copy(
+                    id = "p-t2",
+                    startedAtMs = base + 1_800_000L,
+                    stoppedAtMs = base + 3_100_000L,
+                    externalImportKey = "tautulli:srv-plex:102",
+                    playerPlatform = "iOS",
+                )
+            DuplicateClusterer.clusterEntityPlays(listOf(tautulli1, tautulli2), includeSameServer = true).clusters.shouldBeEmpty()
+
+            // Cross-source on the same server with conflicting known platforms (iOS vs Android TV) must NOT match
+            val tautulliTv = tautulli1.copy(id = "p-t-tv", playerPlatform = "Android TV")
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, tautulliTv), includeSameServer = true).clusters.shouldBeEmpty()
+
+            // Cross-source on the same server with matching platform (case-insensitive) DOES match
+            val tautulliIos = tautulli1.copy(id = "p-t-ios", playerPlatform = "ios")
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, tautulliIos), includeSameServer = true).clusters shouldHaveSize 1
+
+            // Cross-source on the same server where one side lacks platform (sparse native import) DOES match
+            val sparseNative =
+                clusterPlay(
+                    id = "p-sparse",
+                    serverId = "srv-plex",
+                    startedAtMs = base + 1_915_000L,
+                    stoppedAtMs = base + 1_915_000L,
+                    assessment = SPARSE_ASSESSMENT,
+                    externalImportKey = "plex-native:srv-plex:1",
+                    playerPlatform = null,
+                )
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, sparseNative), includeSameServer = true).clusters shouldHaveSize 1
+
+            // Cross-server matching still pairs overlapping plays even with same source or different platforms
+            val otherServerLive = liveAndroidTv.copy(id = "p-silo-live", serverId = "srv-silo")
+            DuplicateClusterer.clusterEntityPlays(listOf(liveIos, otherServerLive), includeSameServer = false).clusters shouldHaveSize 1
+
+            // Two Live Miru sessions on srv-plex + one overlapping Silo play stays ambiguous even with includeSameServer=true
+            val siloOverlap =
+                clusterPlay(
+                    id = "p-silo-overlap",
+                    serverId = "srv-silo",
+                    startedAtMs = base + 1_820_000L,
+                    stoppedAtMs = base + 1_910_000L,
+                    assessment = SPARSE_ASSESSMENT,
+                    externalImportKey = "silo-native:srv-silo:1",
+                )
+            DuplicateClusterer
+                .clusterEntityPlays(listOf(liveIos, liveAndroidTv, siloOverlap), includeSameServer = true)
+                .let { res ->
+                    res.clusters.shouldBeEmpty()
+                    res.ambiguousClusters shouldHaveSize 1
+                }
         }
     })

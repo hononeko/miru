@@ -551,6 +551,8 @@ class DuplicateReconciliationService(
             startedAtMs = startedAtMs,
             stoppedAtMs = stoppedAtMs,
             watchedDurationSec = watchedDurationSec,
+            externalImportKey = externalImportKey,
+            playerPlatform = playerPlatform,
             assessment =
                 PlayRichness.assess(
                     PlayTelemetrySignals(

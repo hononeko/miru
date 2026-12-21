@@ -16,6 +16,7 @@
 		ReconcileApplyProgressDto,
 		ReconcileApplyReportDto,
 		ReconcilePairsPageResponse,
+		ReconcilePlayDetailDto,
 		ReconcilePreviewProgressDto,
 		ReconcilePreviewResponse
 	} from '$api/types';
@@ -43,7 +44,7 @@
 	} from '$lib/duplicateReconciliation';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import { formatDurationSec, formatTimestamp } from '$lib/utils';
+	import { formatDurationSec, formatTimeRange, formatTimeRangeFull, formatTimestamp } from '$lib/utils';
 	import { preferencesStore } from '$stores/preferences.svelte';
 
 	const AUTO_PREFERRED_SERVER = '__auto__';
@@ -565,7 +566,7 @@
 						Include same-server overlaps
 					</label>
 					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-						Detect duplicate plays recorded twice on the same server (for example, live tracking plus an external import).
+						Match overlaps from different sources on the same server (for example, live tracking plus an import); same-source sessions and different devices are skipped.
 					</p>
 				</div>
 				<Switch
@@ -1022,6 +1023,38 @@
 							{/each}
 						</div>
 					{:else if pairsPage && pairsPage.items.length > 0}
+						{#snippet reconcilePlayCard(play: ReconcilePlayDetailDto, role: 'keep' | 'remove', referenceDayMs: number)}
+							<div
+								class={role === 'keep'
+									? 'flex flex-col gap-1 rounded-md bg-elevated/55 px-2.5 py-2 text-xs'
+									: 'flex flex-col gap-1 rounded-md bg-danger-soft/40 px-2.5 py-2 text-xs'}
+							>
+								<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+									<StatusBadge tone={role === 'keep' ? 'success' : 'danger'}>
+										{role === 'keep' ? 'Keep' : 'Remove'}
+									</StatusBadge>
+									<ServerBadge serverType={play.serverType} compact />
+									<span class="font-medium text-fg-primary">{play.serverName}</span>
+									<Tag tone="neutral">{formatProvenanceLabel(play.provenanceTier)}</Tag>
+									<time
+										datetime={Number.isFinite(play.startedAtMs) && play.startedAtMs > 0
+											? new Date(play.startedAtMs).toISOString()
+											: undefined}
+										title={formatTimeRangeFull(play.startedAtMs, play.stoppedAtMs, preferencesStore.prefs)}
+										class="ml-auto shrink-0 font-mono text-xs text-fg-secondary tabular-nums"
+									>
+										{formatTimeRange(play.startedAtMs, play.stoppedAtMs, preferencesStore.prefs, referenceDayMs)}
+									</time>
+								</div>
+								<p class="text-fg-secondary text-pretty">
+									{formatPlayTelemetrySummary(play)}
+								</p>
+								<p class="text-xs text-fg-muted">
+									<span class="font-mono tabular-nums">{formatDurationSec(play.watchedDurationSec)}</span> · <span class="font-mono tabular-nums">{Math.round(play.completionPercent)}%</span> · Telemetry completeness: <span class="font-mono tabular-nums">{play.richnessScore}/9</span>
+								</p>
+							</div>
+						{/snippet}
+
 						<div class="flex flex-col divide-y divide-border rounded-lg bg-canvas/45">
 							{#each pairsPage.items as pair (pair.clusterId)}
 								{@const included = !excludedClusterIds.has(pair.clusterId)}
@@ -1048,40 +1081,12 @@
 										</span>
 									</div>
 
-									<div class="grid grid-cols-1 gap-2 pl-6 sm:grid-cols-2">
-										<!-- Keep Card -->
-										<div class="flex flex-col gap-1 rounded-md bg-elevated/55 px-2.5 py-2 text-xs">
-											<div class="flex flex-wrap items-center gap-1.5">
-												<StatusBadge tone="success">Keep</StatusBadge>
-												<ServerBadge serverType={pair.keeper.serverType} compact />
-												<span class="font-medium text-fg-primary">{pair.keeper.serverName}</span>
-												<Tag tone="neutral">{formatProvenanceLabel(pair.keeper.provenanceTier)}</Tag>
-											</div>
-											<p class="text-fg-secondary text-pretty">
-												{formatPlayTelemetrySummary(pair.keeper)}
-											</p>
-											<p class="text-xs text-fg-muted">
-												<span class="font-mono tabular-nums">{formatDurationSec(pair.keeper.watchedDurationSec)}</span> · <span class="font-mono tabular-nums">{Math.round(pair.keeper.completionPercent)}%</span> · Telemetry completeness: <span class="font-mono tabular-nums">{pair.keeper.richnessScore}/9</span>
-											</p>
-										</div>
+									<div class="grid grid-cols-1 gap-2 pl-0 sm:grid-cols-2 sm:pl-6.5">
+										{@render reconcilePlayCard(pair.keeper, 'keep', pair.keeper.stoppedAtMs)}
 
-										<!-- Remove Card(s) -->
 										<div class="flex flex-col gap-1.5">
 											{#each pair.losers as loser (loser.historyId)}
-												<div class="flex flex-col gap-1 rounded-md bg-danger-soft/40 px-2.5 py-2 text-xs">
-													<div class="flex flex-wrap items-center gap-1.5">
-														<StatusBadge tone="danger">Remove</StatusBadge>
-														<ServerBadge serverType={loser.serverType} compact />
-														<span class="font-medium text-fg-primary">{loser.serverName}</span>
-														<Tag tone="neutral">{formatProvenanceLabel(loser.provenanceTier)}</Tag>
-													</div>
-													<p class="text-fg-secondary text-pretty">
-														{formatPlayTelemetrySummary(loser)}
-													</p>
-													<p class="text-xs text-fg-muted">
-														<span class="font-mono tabular-nums">{formatDurationSec(loser.watchedDurationSec)}</span> · <span class="font-mono tabular-nums">{Math.round(loser.completionPercent)}%</span> · Telemetry completeness: <span class="font-mono tabular-nums">{loser.richnessScore}/9</span>
-													</p>
-												</div>
+												{@render reconcilePlayCard(loser, 'remove', pair.keeper.stoppedAtMs)}
 											{/each}
 										</div>
 									</div>
@@ -1167,12 +1172,35 @@
 						Chained 3+ overlapping plays are never auto-deleted so back-to-back rewatches stay safe.
 					</p>
 					{#if ambiguousOpen && summary.ambiguousSamples.length > 0}
-						<ul id="reconcile-ambiguous-list" class="mt-2 flex flex-col gap-1.5 border-t border-border/60 pt-2">
+						<ul id="reconcile-ambiguous-list" class="mt-2 flex flex-col gap-2 border-t border-border/60 pt-2">
 							{#each summary.ambiguousSamples as group, idx (idx)}
 								{@const first = group.plays[0]}
-								<li class="text-fg-secondary">
-									<span class="font-medium text-fg-primary">{first ? formatReconcileMediaTitle(first) : 'Play group'}</span>
-									(<span class="font-mono tabular-nums">{group.plays.length}</span> overlapping plays across {group.plays.map((p) => p.serverName).join(', ')})
+								<li class="flex flex-col gap-1 text-fg-secondary">
+									<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+										<span class="font-medium text-fg-primary">{first ? formatReconcileMediaTitle(first) : 'Play group'}</span>
+										<span class="text-fg-muted">
+											<span class="font-mono tabular-nums">{group.plays.length}</span> overlapping plays
+										</span>
+									</div>
+									<div class="flex flex-wrap items-center gap-1.5">
+										{#each group.plays as play (play.historyId)}
+											<span class="inline-flex items-center gap-1.5 rounded-md bg-canvas/60 px-2 py-0.5 text-xs">
+												<span class="font-medium text-fg-primary">{play.serverName}</span>
+												{#if play.playerPlatform}
+													<span class="text-fg-muted">· {play.playerPlatform}</span>
+												{/if}
+												<time
+													datetime={Number.isFinite(play.startedAtMs) && play.startedAtMs > 0
+														? new Date(play.startedAtMs).toISOString()
+														: undefined}
+													title={formatTimeRangeFull(play.startedAtMs, play.stoppedAtMs, preferencesStore.prefs)}
+													class="font-mono text-fg-secondary tabular-nums"
+												>
+													{formatTimeRange(play.startedAtMs, play.stoppedAtMs, preferencesStore.prefs, first?.stoppedAtMs)}
+												</time>
+											</span>
+										{/each}
+									</div>
 								</li>
 							{/each}
 						</ul>

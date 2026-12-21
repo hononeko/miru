@@ -735,6 +735,7 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
             movieCand.hasResolutionOrChannels.shouldBeTrue()
             movieCand.hasPlayerIdentity.shouldBeTrue()
             movieCand.hasPlatformOrOrigin.shouldBeTrue()
+            movieCand.playerPlatform shouldBe "tvOS"
 
             val epCand = streamed.single { it.id == "p-ep-sparse" }
             epCand.title shouldBe "Kassa"
@@ -746,6 +747,7 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
             epCand.hasResolutionOrChannels.shouldBeFalse()
             epCand.hasPlayerIdentity.shouldBeFalse()
             epCand.hasPlatformOrOrigin.shouldBeFalse()
+            epCand.playerPlatform shouldBe null
 
             // Empty userIds filter fails closed
             val emptyStream = mutableListOf<ReconcileCandidateRecord>()

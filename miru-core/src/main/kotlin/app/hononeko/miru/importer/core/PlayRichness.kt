@@ -114,12 +114,26 @@ data class PlayKeeperCandidate(
  * Pure, framework-free play provenance & telemetry richness evaluator (ADR-005 §2.1).
  */
 object PlayRichness {
+    const val INGESTION_SOURCE_LIVE: String = "live"
+
     const val MAX_RICHNESS_SCORE: Int =
         WEIGHT_CODECS + WEIGHT_DECISION + WEIGHT_ENRICHED_TECH + WEIGHT_GEOMETRY + WEIGHT_PLAYER + WEIGHT_ORIGIN
 
     fun isSparseNativeImportKey(externalImportKey: String?): Boolean {
         val key = externalImportKey?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         return SPARSE_NATIVE_KEY_PREFIXES.any { prefix -> key.startsWith(prefix) }
+    }
+
+    /**
+     * Classifies the ingestion source prefix of a history row (`"live"` when [externalImportKey] is
+     * null/blank, otherwise the lowercased prefix before `:`, e.g. `"tautulli"`, `"tracearr"`,
+     * `"plex-native"`, `"jellyfin-native"`, `"silo-native"`).
+     */
+    fun classifyIngestionSource(externalImportKey: String?): String {
+        val key = externalImportKey?.trim()?.takeIf { it.isNotEmpty() } ?: return INGESTION_SOURCE_LIVE
+        val colonIdx = key.indexOf(':')
+        val prefix = if (colonIdx > 0) key.substring(0, colonIdx) else key
+        return prefix.lowercase(Locale.ROOT)
     }
 
     fun classifyProvenanceTier(externalImportKey: String?): PlayProvenanceTier =

@@ -356,4 +356,49 @@ describe('smoothResize action', () => {
 		);
 		handle?.destroy?.();
 	});
+
+	it('animates height without setting overflow: hidden when clip is false', () => {
+		const hooks: { ro: ResizeObserverCallback | null } = { ro: null };
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+
+		let currentHeight = 380;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: 960 }) as DOMRect
+		);
+		const animateMock = vi.fn(
+			() =>
+				({
+					cancel: vi.fn(),
+					finished: Promise.resolve(),
+					currentTime: 0,
+					onfinish: null,
+					oncancel: null
+				}) as unknown as Animation
+		);
+		el.animate = animateMock;
+
+		const handle = smoothResize(el, { clip: false });
+		hooks.ro?.([], {} as ResizeObserver);
+
+		currentHeight = 185;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledWith(
+			[{ height: '380px' }, { height: '185px' }],
+			expect.objectContaining({ fill: 'both' })
+		);
+		expect(el.style.overflow).toBe('');
+		expect(el.style.contain).toBe('');
+		handle?.destroy?.();
+	});
 });

@@ -370,6 +370,13 @@ data class MediaServerHistoryEntry(
     val reportedCompletionPercent: Double? = null,
     val reportedWatched: Boolean? = null,
     val missingTimestamp: Boolean = false,
+    /**
+     * True when the server actually measured session playback duration (e.g. Silo's
+     * `admin_playback_history`), so Miru's `minPlayDurationSeconds` filter can drop accidental
+     * 0-second/aborted plays in parity with live tracking. Point-in-time sources (Plex/Jellyfin)
+     * leave this `false`.
+     */
+    val hasMeasuredDuration: Boolean = false,
 )
 
 /**

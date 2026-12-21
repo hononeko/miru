@@ -92,6 +92,7 @@ function makePreflight(
 			}
 		],
 		orderingHints: [],
+		defaultMinPlayDurationSeconds: 120,
 		...overrides
 	};
 }
@@ -301,6 +302,7 @@ describe('ServerHistoryImportPanel', () => {
 						playsSkippedExcludedLibrary: 0,
 						playsSkippedActiveSession: 0,
 						playsSkippedUnsupportedMedia: 0,
+						playsSkippedShort: 0,
 						malformedPlays: 0,
 						rateLimitWaitMs: 0
 					},
@@ -339,6 +341,7 @@ describe('ServerHistoryImportPanel', () => {
 					playsSkippedExcludedLibrary: 1,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					rateLimitWaitMs: 0
 				},
@@ -361,6 +364,7 @@ describe('ServerHistoryImportPanel', () => {
 					playsSkippedExcludedLibrary: 1,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					users: [
 						{
@@ -374,6 +378,7 @@ describe('ServerHistoryImportPanel', () => {
 							playsSkippedSemanticDuplicate: 2,
 							playsSkippedMissingTimestamp: 0,
 							playsSkippedExcludedLibrary: 0,
+							playsSkippedShort: 0,
 							malformedPlays: 0
 						},
 						{
@@ -387,6 +392,7 @@ describe('ServerHistoryImportPanel', () => {
 							playsSkippedSemanticDuplicate: 0,
 							playsSkippedMissingTimestamp: 0,
 							playsSkippedExcludedLibrary: 1,
+							playsSkippedShort: 0,
 							malformedPlays: 0
 						}
 					],
@@ -458,6 +464,7 @@ describe('ServerHistoryImportPanel', () => {
 					playsSkippedExcludedLibrary: 0,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					rateLimitWaitMs: 0
 				},
@@ -480,6 +487,7 @@ describe('ServerHistoryImportPanel', () => {
 					playsSkippedExcludedLibrary: 0,
 					playsSkippedActiveSession: 0,
 					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 0,
 					malformedPlays: 0,
 					users: [],
 					warnings: []
@@ -510,6 +518,7 @@ describe('ServerHistoryImportPanel', () => {
 						playsSkippedExcludedLibrary: 0,
 						playsSkippedActiveSession: 0,
 						playsSkippedUnsupportedMedia: 0,
+						playsSkippedShort: 0,
 						malformedPlays: 0,
 						rateLimitWaitMs: 0
 					},
@@ -532,5 +541,150 @@ describe('ServerHistoryImportPanel', () => {
 		expect((screen.getByRole('button', { name: 'Import History' }) as HTMLButtonElement).disabled).toBe(
 			true
 		);
+	});
+
+	it('renders the Silo short-play filter toggle, Below Min Duration KPI, and --min-duration 0 escape hatch', async () => {
+		const silo = makeServer({
+			id: 'srv-silo-1',
+			slug: 'silo',
+			name: 'Home Silo',
+			serverType: 'silo'
+		});
+		const postBodies: unknown[] = [];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/preflight') {
+				return okResult(
+					makePreflight({
+						serverId: 'srv-silo-1',
+						serverSlug: 'silo',
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						defaultMinPlayDurationSeconds: 120
+					})
+				);
+			}
+			const job: ServerHistoryImportJobResponse = {
+				jobId: 'job-silo',
+				serverId: 'srv-silo-1',
+				serverName: 'Home Silo',
+				serverType: 'silo',
+				dryRun: true,
+				status: 'COMPLETED',
+				progress: {
+					phase: 'DONE',
+					pagesFetched: 1,
+					playsRead: 108,
+					totalEstimated: 108,
+					playsImported: 2,
+					playsSkippedExactDuplicate: 0,
+					playsSkippedSemanticDuplicate: 76,
+					playsSkippedMissingTimestamp: 0,
+					playsSkippedExcludedLibrary: 0,
+					playsSkippedActiveSession: 0,
+					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 30,
+					malformedPlays: 0,
+					rateLimitWaitMs: 0
+				},
+				report: {
+					dryRun: true,
+					deduplicateCrossServer: true,
+					serverId: 'srv-silo-1',
+					serverSlug: 'silo',
+					serverName: 'Home Silo',
+					serverType: 'silo',
+					historyExportMode: 'PER_PLAY_LOG',
+					usersDiscovered: 1,
+					usersUpserted: 0,
+					playsRead: 108,
+					playsImported: 2,
+					playsSkippedDuplicate: 76,
+					playsSkippedExactDuplicate: 0,
+					playsSkippedSemanticDuplicate: 76,
+					playsSkippedMissingTimestamp: 0,
+					playsSkippedExcludedLibrary: 0,
+					playsSkippedActiveSession: 0,
+					playsSkippedUnsupportedMedia: 0,
+					playsSkippedShort: 30,
+					malformedPlays: 0,
+					users: [
+						{
+							userId: 'u-1',
+							externalUserId: 'ext-1',
+							username: 'alice',
+							linkedAccountId: 'acc-1',
+							playsRead: 108,
+							playsImported: 2,
+							playsSkippedExactDuplicate: 0,
+							playsSkippedSemanticDuplicate: 76,
+							playsSkippedMissingTimestamp: 0,
+							playsSkippedExcludedLibrary: 0,
+							playsSkippedShort: 30,
+							malformedPlays: 0
+						}
+					],
+					warnings: []
+				},
+				startedAtMs: 1_700_000_000_000,
+				finishedAtMs: 1_700_000_001_000
+			};
+			return okResult(job);
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (_path: string, opts?: { body?: unknown }) => {
+			postBodies.push(opts?.body);
+			return okResult(
+				{
+					jobId: 'job-silo',
+					serverId: 'srv-silo-1',
+					serverName: 'Home Silo',
+					serverType: 'silo',
+					dryRun: true,
+					status: 'RUNNING',
+					progress: {
+						phase: 'PREFLIGHT',
+						pagesFetched: 0,
+						playsRead: 0,
+						playsImported: 0,
+						playsSkippedExactDuplicate: 0,
+						playsSkippedSemanticDuplicate: 0,
+						playsSkippedMissingTimestamp: 0,
+						playsSkippedExcludedLibrary: 0,
+						playsSkippedActiveSession: 0,
+						playsSkippedUnsupportedMedia: 0,
+						playsSkippedShort: 0,
+						malformedPlays: 0,
+						rateLimitWaitMs: 0
+					},
+					startedAtMs: 1_700_000_000_000
+				},
+				202
+			);
+		}) as never);
+
+		render(ServerHistoryImportPanel, {
+			props: { servers: [silo] }
+		});
+
+		await waitFor(() => expect(screen.getByText('Per-play log')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /Import options/i }));
+		const skipShortSwitch = screen.getByRole('switch', { name: 'Skip plays under 120s' });
+		expect(skipShortSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await waitFor(() => expect(screen.getByText('Below Min Duration')).toBeTruthy());
+		expect(screen.getAllByText('30').length).toBeGreaterThan(0);
+		expect(postBodies[0]).not.toHaveProperty('minPlayDurationSeconds');
+
+		await fireEvent.click(skipShortSwitch);
+		expect(skipShortSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(screen.getByRole('button', { name: /CLI import for large histories/i }));
+		expect(screen.getByText(/--min-duration 0/)).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Preview Dry Run' }));
+		await waitFor(() => expect(postBodies).toHaveLength(2));
+		expect(postBodies[1]).toMatchObject({ minPlayDurationSeconds: 0 });
 	});
 });

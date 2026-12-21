@@ -303,7 +303,7 @@ class ServerHistoryImportRoutesAndCliTest :
             val realOut = ByteArrayOutputStream()
             val realCode =
                 ServerHistoryCli.run(
-                    args = listOf("--server=srv-plex"),
+                    args = listOf("--server=srv-plex", "--min-duration=60"),
                     out = PrintStream(realOut),
                     env = env,
                     hocon = null,
@@ -311,6 +311,16 @@ class ServerHistoryImportRoutesAndCliTest :
                 )
             realCode shouldBe 0
             realOut.toString() shouldContain "IMPORT"
+
+            val badMinErr = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server=srv-plex", "--min-duration", "-5"),
+                err = PrintStream(badMinErr),
+                env = env,
+                hocon = null,
+                adapterOpener = opener,
+            ) shouldBe 1
+            badMinErr.toString() shouldContain "Invalid --min-duration"
 
             DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
                 ExposedHistoryReadRepository(handle)

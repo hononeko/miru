@@ -27,15 +27,28 @@ fun canMergeFinalizedCandidate(
     return !(isTrack && candidate.isWatched)
 }
 
-fun meetsMinPlayDuration(request: SessionFinalizationRequest): Boolean {
-    val minSec = request.minPlayDurationSeconds
-    if (request.watchedDurationSec >= minSec) return true
-    if (!request.session.media.mediaType.equals("track", ignoreCase = true)) return false
+fun meetsMinPlayDuration(
+    mediaType: String,
+    watchedDurationSec: Int,
+    isWatched: Boolean,
+    minPlayDurationSeconds: Int,
+): Boolean {
+    val minSec = minPlayDurationSeconds.coerceAtLeast(0)
+    if (watchedDurationSec >= minSec) return true
+    if (!mediaType.equals("track", ignoreCase = true)) return false
     val trackMinSec = minOf(minSec, TRACK_MIN_PLAY_DURATION_SECONDS)
-    if (request.watchedDurationSec >= trackMinSec) return true
+    if (watchedDurationSec >= trackMinSec) return true
     val completedTrackMinSec = minOf(minSec, TRACK_COMPLETED_MIN_DURATION_SECONDS)
-    return request.isWatched && request.watchedDurationSec >= completedTrackMinSec
+    return isWatched && watchedDurationSec >= completedTrackMinSec
 }
+
+fun meetsMinPlayDuration(request: SessionFinalizationRequest): Boolean =
+    meetsMinPlayDuration(
+        mediaType = request.session.media.mediaType,
+        watchedDurationSec = request.watchedDurationSec,
+        isWatched = request.isWatched,
+        minPlayDurationSeconds = request.minPlayDurationSeconds,
+    )
 
 /**
  * Slim CQRS write/command port for live session finalization, bulk historical imports, and

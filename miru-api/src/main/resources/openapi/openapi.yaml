@@ -13039,6 +13039,7 @@ components:
         - unlinkedUsers
         - users
         - orderingHints
+        - defaultMinPlayDurationSeconds
       properties:
         serverId:
           type: string
@@ -13077,6 +13078,10 @@ components:
           type: array
           items:
             type: string
+        defaultMinPlayDurationSeconds:
+          type: integer
+          minimum: 0
+          description: Miru's configured MIN_PLAY_DURATION_SECONDS applied by default to servers that report measured session playback durations (e.g. Silo).
 
     StartServerHistoryImportRequest:
       type: object
@@ -13096,6 +13101,11 @@ components:
         deduplicateCrossServer:
           type: boolean
           default: true
+        minPlayDurationSeconds:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Minimum watched duration in seconds for measured-duration history plays (e.g. Silo). Omit or pass null to use Miru's configured MIN_PLAY_DURATION_SECONDS; pass 0 to include all plays regardless of duration.
 
     ServerHistoryImportProgress:
       type: object
@@ -13110,6 +13120,7 @@ components:
         - playsSkippedExcludedLibrary
         - playsSkippedActiveSession
         - playsSkippedUnsupportedMedia
+        - playsSkippedShort
         - malformedPlays
         - rateLimitWaitMs
       properties:
@@ -13136,6 +13147,8 @@ components:
           type: integer
         playsSkippedUnsupportedMedia:
           type: integer
+        playsSkippedShort:
+          type: integer
         malformedPlays:
           type: integer
         rateLimitWaitMs:
@@ -13154,6 +13167,7 @@ components:
         - playsSkippedSemanticDuplicate
         - playsSkippedMissingTimestamp
         - playsSkippedExcludedLibrary
+        - playsSkippedShort
         - malformedPlays
       properties:
         userId:
@@ -13176,6 +13190,8 @@ components:
         playsSkippedMissingTimestamp:
           type: integer
         playsSkippedExcludedLibrary:
+          type: integer
+        playsSkippedShort:
           type: integer
         malformedPlays:
           type: integer
@@ -13200,6 +13216,7 @@ components:
         - playsSkippedExcludedLibrary
         - playsSkippedActiveSession
         - playsSkippedUnsupportedMedia
+        - playsSkippedShort
         - malformedPlays
         - users
         - warnings
@@ -13241,6 +13258,8 @@ components:
         playsSkippedActiveSession:
           type: integer
         playsSkippedUnsupportedMedia:
+          type: integer
+        playsSkippedShort:
           type: integer
         malformedPlays:
           type: integer

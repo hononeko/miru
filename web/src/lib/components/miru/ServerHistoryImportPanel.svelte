@@ -130,6 +130,7 @@
 	let optionsOpen = $state(false);
 	let sinceDate = $state('');
 	let deduplicateCrossServer = $state(true);
+	let skipShortPlays = $state(true);
 	let filterByUsers = $state(false);
 	let selectedUserIds = $state<Record<string, boolean>>({});
 
@@ -156,6 +157,11 @@
 		}
 	});
 
+	const defaultMinPlayDurationSeconds = $derived(preflight?.defaultMinPlayDurationSeconds ?? 120);
+	const supportsMinDurationFilter = $derived(
+		preflight?.serverType.toLowerCase() === 'silo' && defaultMinPlayDurationSeconds > 0
+	);
+
 	const selectedUserIdList = $derived.by((): string[] | null => {
 		if (!filterByUsers || !preflight) return null;
 		const ids = preflight.users
@@ -169,6 +175,7 @@
 			serverRef: selectedServerRef,
 			sinceDate: sinceDate.trim(),
 			deduplicateCrossServer,
+			skipShortPlays: supportsMinDurationFilter ? skipShortPlays : true,
 			users: selectedUserIdList
 		})
 	);
@@ -199,6 +206,9 @@
 		if (!deduplicateCrossServer) {
 			parts.push('--no-cross-server-dedup');
 		}
+		if (supportsMinDurationFilter && !skipShortPlays) {
+			parts.push('--min-duration 0');
+		}
 		return parts.join(' ');
 	});
 
@@ -218,6 +228,7 @@
 			tags.push(`${selectedUserIdList.length} user${selectedUserIdList.length === 1 ? '' : 's'}`);
 		}
 		if (!deduplicateCrossServer) tags.push('dedup off');
+		if (supportsMinDurationFilter && !skipShortPlays) tags.push('short plays included');
 		return tags.length > 0 ? ` (${tags.join(', ')})` : '';
 	});
 
@@ -235,6 +246,7 @@
 		cancelledNotice = null;
 		deepSyncError = null;
 		showAllUnlinked = false;
+		skipShortPlays = true;
 		filterByUsers = false;
 		selectedUserIds = {};
 	}
@@ -319,6 +331,7 @@
 			playsSkippedExcludedLibrary: 0,
 			playsSkippedActiveSession: 0,
 			playsSkippedUnsupportedMedia: 0,
+			playsSkippedShort: 0,
 			malformedPlays: 0,
 			rateLimitWaitMs: 0
 		};
@@ -330,7 +343,8 @@
 					dryRun,
 					sinceMs: parseSinceMs(sinceDate),
 					userIds: selectedUserIdList,
-					deduplicateCrossServer
+					deduplicateCrossServer,
+					...(supportsMinDurationFilter && !skipShortPlays ? { minPlayDurationSeconds: 0 } : {})
 				},
 				controller.signal
 			);
@@ -390,7 +404,12 @@
 	}
 
 	function userSkippedTotal(user: ServerHistoryImportReport['users'][number]): number {
-		return user.playsSkippedMissingTimestamp + user.playsSkippedExcludedLibrary + user.malformedPlays;
+		return (
+			user.playsSkippedMissingTimestamp +
+			user.playsSkippedExcludedLibrary +
+			user.playsSkippedShort +
+			user.malformedPlays
+		);
 	}
 </script>
 
@@ -480,7 +499,7 @@
 								type="button"
 								onclick={() => onSwitchSource('tracearr')}
 								class="cursor-pointer rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>Tracearr</button>{:else}Tautulli or Tracearr{/if}? Import there first for full codec and transcode history.
+							>Tracearr</button>{:else}Tautulli or Tracearr{/if}? Import their history first for full codec and transcode details.
 					</p>
 				{:else if preflight?.multiServerContext}
 					<p class="text-xs text-fg-muted text-pretty">
@@ -701,6 +720,26 @@
 								/>
 							</div>
 
+							<!-- Minimum play duration filter (measured-duration servers like Silo) -->
+							{#if supportsMinDurationFilter}
+								<div class="flex items-start justify-between gap-3 border-t border-border/70 pt-3">
+									<div class="min-w-0">
+										<label for="server-history-skip-short" class="font-heading text-xs font-semibold text-fg-primary">
+											Skip plays under {defaultMinPlayDurationSeconds}s
+										</label>
+										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+											Matches Miru’s live minimum play duration so brief peeks and 0-second starts aren’t imported.
+										</p>
+									</div>
+									<Switch
+										id="server-history-skip-short"
+										bind:checked={skipShortPlays}
+										disabled={submitting}
+										aria-label={`Skip plays under ${defaultMinPlayDurationSeconds}s`}
+									/>
+								</div>
+							{/if}
+
 							<!-- Optional user filter -->
 							{#if preflight && (preflight.users?.length ?? 0) > 0}
 								<div class="flex flex-col gap-2 border-t border-border/70 pt-3">
@@ -872,6 +911,14 @@
 			{@const showNoPlayDateKpi =
 				importReport.playsSkippedMissingTimestamp > 0 ||
 				importReport.historyExportMode === 'LAST_PLAYED_ONLY'}
+			{@const showShortPlayKpi = importReport.playsSkippedShort > 0}
+			{@const extraKpiCount = (showNoPlayDateKpi ? 1 : 0) + (showShortPlayKpi ? 1 : 0)}
+			{@const hasNonDuplicateSkips =
+				importReport.playsSkippedShort > 0 ||
+				importReport.playsSkippedMissingTimestamp > 0 ||
+				importReport.playsSkippedExcludedLibrary > 0 ||
+				importReport.playsSkippedActiveSession > 0 ||
+				importReport.malformedPlays > 0}
 			<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div class="flex flex-wrap items-center gap-2">
@@ -898,16 +945,24 @@
 
 				{#if isZeroChangeDryRun}
 					<div class="rounded-lg bg-elevated/55 px-3 py-2.5 text-xs text-fg-secondary">
-						All
-						<span class="font-mono font-semibold text-fg-primary tabular-nums">
-							{importReport.playsRead.toLocaleString()}
-						</span>
-						play{importReport.playsRead === 1 ? '' : 's'} from {importReport.serverName} are already in Miru — nothing new to import.
+						{#if hasNonDuplicateSkips}
+							No new plays to import from {importReport.serverName} — all
+							<span class="font-mono font-semibold text-fg-primary tabular-nums">
+								{importReport.playsRead.toLocaleString()}
+							</span>
+							play{importReport.playsRead === 1 ? '' : 's'} were already in Miru or skipped.
+						{:else}
+							All
+							<span class="font-mono font-semibold text-fg-primary tabular-nums">
+								{importReport.playsRead.toLocaleString()}
+							</span>
+							play{importReport.playsRead === 1 ? '' : 's'} from {importReport.serverName} are already in Miru — nothing new to import.
+						{/if}
 					</div>
 				{/if}
 
 				<div
-					class={showNoPlayDateKpi
+					class={extraKpiCount > 0
 						? 'grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3 lg:grid-cols-6'
 						: 'grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3 lg:grid-cols-5'}
 				>
@@ -937,6 +992,14 @@
 							{importReport.playsSkippedSemanticDuplicate.toLocaleString()}
 						</p>
 					</div>
+					{#if showShortPlayKpi}
+						<div>
+							<p class="text-xs font-medium text-fg-muted">Below Min Duration</p>
+							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+								{importReport.playsSkippedShort.toLocaleString()}
+							</p>
+						</div>
+					{/if}
 					{#if showNoPlayDateKpi}
 						<div>
 							<p class="text-xs font-medium text-fg-muted">No Play Date</p>

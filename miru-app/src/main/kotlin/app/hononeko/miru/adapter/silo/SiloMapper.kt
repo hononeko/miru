@@ -694,6 +694,7 @@ object SiloMapper {
             pausedDurationSec = pausedSec,
             reportedWatched = dto.completed,
             missingTimestamp = missingTimestamp,
+            hasMeasuredDuration = !missingTimestamp && watchedDurationSec != null,
         )
     }
 

@@ -42,7 +42,7 @@ private const val DEFAULT_CLI_POLL_INTERVAL_SECONDS = 60
 object ServerHistoryCli {
     private const val USAGE =
         "Usage: import server --server <slug-or-uuid> [--since <ISO-8601>] [--user <externalUserId>...] " +
-            "[--dry-run] [--no-cross-server-dedup]"
+            "[--min-duration <seconds>] [--dry-run] [--no-cross-server-dedup]"
 
     data class OpenedCliAdapter(
         val resolver: ServerAdapterResolver,
@@ -56,6 +56,7 @@ object ServerHistoryCli {
         val serverRef: String = "",
         val sinceMs: Long? = null,
         val userIds: Set<String> = emptySet(),
+        val minPlayDurationSeconds: Int? = null,
         val dryRun: Boolean = false,
         val deduplicateCrossServer: Boolean = true,
     )
@@ -140,6 +141,7 @@ object ServerHistoryCli {
                         activeSessionRepository = ExposedActiveSessionRepository(handle),
                         authAccountRepository = ExposedAuthAccountRepository(handle),
                         defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
+                        defaultMinPlayDurationSeconds = config.session.minPlayDurationSeconds,
                     )
 
                 val result =
@@ -153,6 +155,7 @@ object ServerHistoryCli {
                                     userIds = parsed.userIds.takeIf { it.isNotEmpty() },
                                     deduplicateCrossServer = parsed.deduplicateCrossServer,
                                     watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                    minPlayDurationSeconds = parsed.minPlayDurationSeconds,
                                 ),
                         )
                     }
@@ -265,6 +268,7 @@ object ServerHistoryCli {
         var serverRef: String? = null
         var sinceMs: Long? = null
         val userIds = linkedSetOf<String>()
+        var minPlayDurationSeconds: Int? = null
         var dryRun = false
         var deduplicateCrossServer = true
         var index = 0
@@ -309,6 +313,17 @@ object ServerHistoryCli {
                     if (value.isNotEmpty()) userIds += value
                 }
 
+                arg == "--min-duration" -> {
+                    if (index + 1 >= args.size) {
+                        err.println("Missing value for --min-duration.")
+                        return null
+                    }
+                    minPlayDurationSeconds = parseMinDuration(args[++index], err) ?: return null
+                }
+
+                arg.startsWith("--min-duration=") ->
+                    minPlayDurationSeconds = parseMinDuration(arg.substringAfter("="), err) ?: return null
+
                 else -> {
                     err.println("Unknown option '$arg'.")
                     err.println(USAGE)
@@ -328,9 +343,22 @@ object ServerHistoryCli {
             serverRef = serverRef,
             sinceMs = sinceMs,
             userIds = userIds,
+            minPlayDurationSeconds = minPlayDurationSeconds,
             dryRun = dryRun,
             deduplicateCrossServer = deduplicateCrossServer,
         )
+    }
+
+    private fun parseMinDuration(
+        raw: String,
+        err: PrintStream,
+    ): Int? {
+        val parsed = raw.trim().toIntOrNull()
+        if (parsed == null || parsed < 0) {
+            err.println("Invalid --min-duration '$raw': expected a non-negative integer in seconds (0 disables filtering).")
+            return null
+        }
+        return parsed
     }
 
     private fun parseSinceTimestamp(
@@ -364,6 +392,9 @@ object ServerHistoryCli {
         }
         if (report.playsSkippedActiveSession > 0) {
             out.println("  Skipped (active stream):    ${report.playsSkippedActiveSession}")
+        }
+        if (report.playsSkippedShort > 0) {
+            out.println("  Skipped (short play):       ${report.playsSkippedShort}")
         }
         if (report.malformedPlays > 0) {
             out.println("  Malformed plays:            ${report.malformedPlays}")

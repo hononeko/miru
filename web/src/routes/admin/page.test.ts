@@ -1318,7 +1318,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		await waitFor(
 			() => {
 				expect(screen.getByText('Studio Jellyfin Connected')).toBeTruthy();
-				expect(screen.getByText(/Miru hot-reloaded the live Jellyfin pipeline/)).toBeTruthy();
+				expect(screen.getByText('Live monitoring is active — no restart needed.')).toBeTruthy();
 			},
 			{ timeout: 3_000 }
 		);
@@ -1962,7 +1962,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 					excludedSectionKeys: []
 				}
 			});
-			expect(screen.getByText('Home Plex Saved')).toBeTruthy();
+			expect(screen.getByText('Home Plex Connected')).toBeTruthy();
 		});
 	});
 });

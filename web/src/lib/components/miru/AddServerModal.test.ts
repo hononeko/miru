@@ -174,13 +174,14 @@ describe('AddServerModal', () => {
 		const jellyfinRadio = within(providerGroup).getByRole('radio', { name: /Jellyfin/i });
 		const siloRadio = within(providerGroup).getByRole('radio', { name: /Silo/i });
 
-		// Select Silo (which forces manual API key connect)
+		// Select Silo (single direct flow — omits redundant Connection method picker)
 		await fireEvent.click(siloRadio);
 		expect(siloRadio.getAttribute('aria-checked')).toBe('true');
+		expect(screen.queryByRole('radiogroup', { name: 'Connection method' })).toBeNull();
 
-		// Switch to Jellyfin — should restore Quick Connect rather than staying stuck on manual
-		const methodGroup = screen.getByRole('radiogroup', { name: 'Connection method' });
+		// Switch to Jellyfin — restores Connection method picker with Quick Connect selected
 		await fireEvent.click(jellyfinRadio);
+		const methodGroup = screen.getByRole('radiogroup', { name: 'Connection method' });
 		expect(within(methodGroup).getByRole('radio', { name: /Quick Connect/i }).getAttribute('aria-checked')).toBe('true');
 
 		// ArrowLeft moves from Jellyfin back to Plex and restores Plex OAuth
@@ -280,7 +281,7 @@ describe('AddServerModal', () => {
 			})
 		);
 		expect(onConnected).toHaveBeenCalledWith("Connected Silo server 'Home Silo' (silo-home).");
-		expect(screen.getByText('Miru hot-reloaded the live Silo pipeline without restarting.')).toBeTruthy();
+		expect(screen.getByText('Live monitoring is active — no restart needed.')).toBeTruthy();
 		expect(screen.getByText(/Monitoring 1 of 2 libraries · 1 excluded/i)).toBeTruthy();
 	});
 
@@ -990,12 +991,30 @@ describe('AddServerModal', () => {
 		expect(screen.getByText('Music')).toBeTruthy();
 		expect(screen.queryByText('Live TV')).toBeNull();
 
-		// Select Navidrome -> Username & Password is default method
+		// Select Navidrome -> single direct flow so Step 0 omits duplicate Connection method picker;
+		// the auth method choice lives once on Step 1 with Username & Password pre-selected.
 		await fireEvent.click(screen.getByRole('radio', { name: /Navidrome/i }));
-		expect(screen.getByRole('radio', { name: /Username & Password/i }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByRole('radio', { name: /API Key \/ Token/i })).toBeTruthy();
+		expect(screen.queryByRole('radiogroup', { name: 'Connection method' })).toBeNull();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		// Title drops "Manually" for providers without an OAuth/Quick Connect flow,
+		// and supportsLibraries=false shows a 2-step stepper and direct "Save & Connect Server" CTA.
+		expect(screen.getByRole('heading', { name: 'Connect Navidrome' })).toBeTruthy();
+		const stepList = screen.getByRole('list', { name: 'Navidrome connection steps' });
+		expect(within(stepList).getByText('Credentials')).toBeTruthy();
+		expect(within(stepList).getByText('Connected')).toBeTruthy();
+		expect(within(stepList).queryByText('Choose Libraries')).toBeNull();
+
+		// SegmentedControl auth toggle supports ArrowRight / ArrowLeft keyboard navigation
+		const authGroup = screen.getByRole('radiogroup', { name: 'Authentication method' });
+		const userPassRadio = within(authGroup).getByRole('radio', { name: /Username & Password/i });
+		const tokenRadio = within(authGroup).getByRole('radio', { name: /API Key \/ Token/i });
+		expect(userPassRadio.getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(userPassRadio, { key: 'ArrowRight' });
+		expect(tokenRadio.getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(tokenRadio, { key: 'ArrowLeft' });
+		expect(userPassRadio.getAttribute('aria-checked')).toBe('true');
 
 		await fireEvent.input(screen.getByLabelText(/Navidrome Server URL/i), {
 			target: { value: 'http://192.168.1.50:4533' }
@@ -1008,9 +1027,10 @@ describe('AddServerModal', () => {
 			target: { value: naviPassword }
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
 
 		await screen.findByText('Home Navidrome Connected');
+		expect(screen.getByText('Live monitoring is active — no restart needed.')).toBeTruthy();
 		// historyExportMode is NONE so Import Watch History CTA is hidden
 		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
 
@@ -1038,5 +1058,172 @@ describe('AddServerModal', () => {
 			})
 		);
 		expect(onConnected).toHaveBeenCalled();
+	});
+
+	it('uses provider-specific placeholders and non-credential URL autocomplete for OpenSubsonic and Navidrome', async () => {
+		const baseCaps = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: false,
+			supportsRealtime: false,
+			supportsDeepLinks: false,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: false,
+			supportsUserIdentity: true,
+			supportedMediaTypes: ['artist' as const, 'album' as const, 'track' as const],
+			historyExportMode: 'NONE' as const
+		};
+
+		const providers = [
+			{
+				serverType: 'navidrome' as const,
+				displayName: 'Navidrome',
+				category: 'MUSIC' as const,
+				sortOrder: 10,
+				authMethods: ['USERNAME_PASSWORD' as const, 'TOKEN' as const],
+				capabilities: { ...baseCaps, supportsRealtime: true, supportsDeepLinks: true }
+			},
+			{
+				serverType: 'opensubsonic' as const,
+				displayName: 'OpenSubsonic',
+				category: 'MUSIC' as const,
+				sortOrder: 11,
+				authMethods: ['TOKEN' as const, 'USERNAME_PASSWORD' as const],
+				capabilities: baseCaps
+			}
+		];
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add' },
+				existingServers: [],
+				availableProviders: providers,
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		// OpenSubsonic defaults to TOKEN auth; its Server URL must declare autocomplete="url" and password-manager ignores
+		// so browsers do not offer email/username autofill when followed by the password-masked API key input.
+		const providerGroup = screen.getByRole('radiogroup', { name: 'Media server type' });
+		await fireEvent.click(within(providerGroup).getByRole('radio', { name: /^OpenSubsonic/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		const osUrlInput = screen.getByLabelText(/OpenSubsonic Server URL/i) as HTMLInputElement;
+		const osSlugInput = screen.getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		const osExternalUrlInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+		const osTokenInput = screen.getByLabelText(/OpenSubsonic API Key/i) as HTMLInputElement;
+
+		expect(osUrlInput.placeholder).toBe('http://192.168.1.50:4747');
+		expect(osUrlInput.getAttribute('autocomplete')).toBe('url');
+		expect(osUrlInput.getAttribute('name')).toBe('server-base-url');
+		expect(osUrlInput.hasAttribute('data-1p-ignore')).toBe(true);
+		expect(osUrlInput.getAttribute('data-lpignore')).toBe('true');
+		expect(osUrlInput.getAttribute('data-bwignore')).toBe('true');
+		expect(osTokenInput.getAttribute('autocomplete')).toBe('off');
+		expect(osTokenInput.hasAttribute('data-1p-ignore')).toBe(true);
+		expect(osSlugInput.placeholder).toBe('e.g. opensubsonic-home');
+		expect(osExternalUrlInput.placeholder).toBe('https://opensubsonic.example.com');
+		expect(osExternalUrlInput.getAttribute('autocomplete')).toBe('url');
+
+		// Switch back and check Navidrome placeholders
+		await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+		const providerGroupAfterBack = screen.getByRole('radiogroup', { name: 'Media server type' });
+		await fireEvent.click(within(providerGroupAfterBack).getByRole('radio', { name: /^Navidrome/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		const naviUrlInput = screen.getByLabelText(/Navidrome Server URL/i) as HTMLInputElement;
+		const naviSlugInput = screen.getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		const naviExternalUrlInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+
+		expect(naviUrlInput.placeholder).toBe('http://192.168.1.50:4533');
+		expect(naviUrlInput.getAttribute('autocomplete')).toBe('url');
+		expect(naviSlugInput.placeholder).toBe('e.g. navidrome-home');
+		expect(naviExternalUrlInput.placeholder).toBe('https://navidrome.example.com');
+	});
+
+	it('smoothly animates dialog height across provider and step changes without losing observation on form switch', async () => {
+		const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+		const origRO = globalThis.ResizeObserver;
+		const origAnimate = HTMLElement.prototype.animate;
+		globalThis.ResizeObserver = class MockResizeObserver {
+			private entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+			constructor(cb: ResizeObserverCallback) {
+				this.entry = { cb, targets: new Set() };
+				observers.push(this.entry);
+			}
+			observe(target: Element) {
+				this.entry.targets.add(target);
+			}
+			unobserve(target: Element) {
+				this.entry.targets.delete(target);
+			}
+			disconnect() {
+				this.entry.targets.clear();
+			}
+		} as unknown as typeof ResizeObserver;
+		const triggerResizeFor = (target: Element) => {
+			for (const entry of observers) {
+				if (entry.targets.has(target)) entry.cb([], {} as ResizeObserver);
+			}
+		};
+		const animateMock = vi.fn(() => {
+			const anim = {
+				currentTime: 0,
+				finished: Promise.resolve(),
+				onfinish: null as (() => void) | null,
+				oncancel: null as (() => void) | null,
+				cancel() {}
+			};
+			return anim as unknown as Animation;
+		});
+		HTMLElement.prototype.animate = animateMock;
+
+		try {
+			render(AddServerModal, {
+				props: {
+					open: true,
+					mode: { kind: 'add' },
+					existingServers: [],
+					maxServers: 5,
+					activeCount: 0,
+					onOpenChange: vi.fn(),
+					onConnected: vi.fn()
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			expect(observers.some((o) => o.targets.has(dialog))).toBe(true);
+
+			let currentHeight = 560;
+			vi.spyOn(dialog, 'getBoundingClientRect').mockImplementation(
+				() => ({ height: currentHeight, width: 620 }) as DOMRect
+			);
+
+			// Baseline height measurement records initial height without animating
+			triggerResizeFor(dialog);
+			expect(animateMock).not.toHaveBeenCalled();
+
+			// Step into Silo connect flow (switches Modal onsubmit from undefined -> handler)
+			await fireEvent.click(screen.getByRole('radio', { name: /Silo/i }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+			// Same dialog element stays observed so smooth expand/contract animates smoothly
+			expect(observers.some((o) => o.targets.has(dialog))).toBe(true);
+			currentHeight = 640;
+			triggerResizeFor(dialog);
+			expect(animateMock).toHaveBeenCalledWith(
+				[{ height: '560px' }, { height: '640px' }],
+				expect.objectContaining({ duration: 240, fill: 'both' })
+			);
+		} finally {
+			globalThis.ResizeObserver = origRO;
+			HTMLElement.prototype.animate = origAnimate;
+		}
 	});
 });

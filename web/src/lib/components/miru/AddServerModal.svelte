@@ -8,6 +8,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
+	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
@@ -26,8 +27,10 @@
 		PlexSelectServerResponse
 	} from '$api/types';
 	import LibrarySelectionList from '$components/miru/LibrarySelectionList.svelte';
+	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -88,6 +91,56 @@
 		{ category: 'MUSIC', label: 'Music' },
 		{ category: 'LIVE_TV', label: 'Live TV' }
 	];
+
+	type ProviderPlaceholders = {
+		url: string;
+		slug: string;
+		externalUrl: string;
+	};
+
+	const PROVIDER_PLACEHOLDERS: Record<string, ProviderPlaceholders> = {
+		plex: {
+			url: 'http://192.168.1.50:32400',
+			slug: 'e.g. plex-4k',
+			externalUrl: 'https://plex.example.com'
+		},
+		jellyfin: {
+			url: 'http://192.168.1.50:8096',
+			slug: 'e.g. jellyfin-studio',
+			externalUrl: 'https://jellyfin.example.com'
+		},
+		silo: {
+			url: 'http://192.168.1.50:8080',
+			slug: 'e.g. silo-home',
+			externalUrl: 'https://silo.example.com'
+		},
+		navidrome: {
+			url: 'http://192.168.1.50:4533',
+			slug: 'e.g. navidrome-home',
+			externalUrl: 'https://navidrome.example.com'
+		},
+		opensubsonic: {
+			url: 'http://192.168.1.50:4747',
+			slug: 'e.g. opensubsonic-home',
+			externalUrl: 'https://opensubsonic.example.com'
+		},
+		dispatcharr: {
+			url: 'http://192.168.1.50:9191',
+			slug: 'e.g. dispatcharr-tv',
+			externalUrl: 'https://dispatcharr.example.com'
+		},
+		nodecasttv: {
+			url: 'http://192.168.1.50:3000',
+			slug: 'e.g. nodecasttv-home',
+			externalUrl: 'https://nodecasttv.example.com'
+		}
+	};
+
+	const DEFAULT_PROVIDER_PLACEHOLDERS: ProviderPlaceholders = {
+		url: 'http://192.168.1.50:8080',
+		slug: 'e.g. my-server',
+		externalUrl: 'https://server.example.com'
+	};
 
 	export type AddServerMode =
 		| {
@@ -166,6 +219,11 @@
 		{ step: 3, label: 'Connected', shortLabel: 'Done' }
 	];
 
+	const MANUAL_WIZARD_STEPS_DIRECT: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
+		{ step: 1, label: 'Credentials', shortLabel: 'Connect' },
+		{ step: 2, label: 'Connected', shortLabel: 'Done' }
+	];
+
 	let activeFlow = $state<ActiveFlow>('choose');
 	let selectedProvider = $state<ServerProviderType>('plex');
 	let selectedMethod = $state<ServerOnboardingMethod>('oauth');
@@ -203,6 +261,7 @@
 	let jellyfinConnectResult = $state<JellyfinQuickConnectPollResponse | null>(null);
 	let jellyfinQuickConnectHref = $state<string | null>(null);
 	let jellyfinQuickConnectTargetUrl = $state('');
+	let jellyfinAttemptedSubmit = $state(false);
 	let jellyfinPollTimerId: ReturnType<typeof setInterval> | null = null;
 	let jellyfinCountdownTimerId: ReturnType<typeof setInterval> | null = null;
 
@@ -218,6 +277,7 @@
 	let manualSlugInput = $state('');
 	let manualExternalUrlInput = $state('');
 	let manualError = $state<string | null>(null);
+	let manualAttemptedSubmit = $state(false);
 	let manualResult = $state<ConnectMediaServerResponse | null>(null);
 
 	// Shared pre-save library discovery state
@@ -230,6 +290,15 @@
 	let lastSavedMonitoredCount = $state<number | null>(null);
 	let lastSavedTotalLibraries = $state<number | null>(null);
 	let hadExistingServersOnOpen = $state(false);
+	let bannerTransitionCount = $state(0);
+
+	function onBannerTransitionStart() {
+		bannerTransitionCount += 1;
+	}
+
+	function onBannerTransitionEnd() {
+		bannerTransitionCount = Math.max(0, bannerTransitionCount - 1);
+	}
 
 	let wasOpen = false;
 
@@ -302,14 +371,6 @@
 					: 1
 	);
 
-	const manualWizardStepIndex = $derived<number>(
-		manualStep === 'done'
-			? 3
-			: manualStep === 'libraries' || manualStep === 'submitting'
-				? 2
-				: 1
-	);
-
 	const remainingPlexCountdown = $derived.by(() => {
 		const remainingSec = Math.max(0, Math.floor((oauthExpiresAtMs - nowTickMs) / 1000));
 		const mins = Math.floor(remainingSec / 60);
@@ -345,8 +406,14 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return isReconnecting ? 'Reconnect Jellyfin Server' : 'Connect Jellyfin Server';
 		}
+		if (selectedProvider === 'plex') {
+			return isReconnecting ? 'Reconnect Plex with Token' : 'Connect Plex with Token';
+		}
+		if (selectedProvider === 'jellyfin') {
+			return isReconnecting ? 'Reconnect Jellyfin with API Key' : 'Connect Jellyfin with API Key';
+		}
 		const label = providerLabel(selectedProvider);
-		return isReconnecting ? `Reconnect ${label} Manually` : `Connect ${label} Manually`;
+		return isReconnecting ? `Reconnect ${label}` : `Connect ${label}`;
 	});
 
 	const isInLibrariesStep = $derived(
@@ -382,9 +449,73 @@
 		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0] ?? DEFAULT_AVAILABLE_PROVIDERS[0]
 	);
 
+	const manualSupportsLibraries = $derived(selectedProviderDescriptor.capabilities.supportsLibraries);
+	const manualWizardSteps = $derived(
+		manualSupportsLibraries ? MANUAL_WIZARD_STEPS : MANUAL_WIZARD_STEPS_DIRECT
+	);
+	const manualWizardStepIndex = $derived<number>(
+		manualStep === 'done'
+			? manualSupportsLibraries
+				? 3
+				: 2
+			: manualSupportsLibraries && (manualStep === 'libraries' || manualStep === 'submitting')
+				? 2
+				: 1
+	);
+
+	const manualAuthOptions = $derived<ReadonlyArray<SegmentOption<'TOKEN' | 'USERNAME_PASSWORD'>>>(
+		selectedProviderDescriptor.authMethods.map((method) =>
+			method === 'USERNAME_PASSWORD'
+				? { value: 'USERNAME_PASSWORD', label: 'Username & Password', icon: UserRound }
+				: { value: 'TOKEN', label: 'API Key / Token', icon: KeyRound }
+		)
+	);
+
+	const manualAuthTip = $derived.by<{ recommended: boolean; text: string } | null>(() => {
+		if (selectedProviderDescriptor.authMethods.length <= 1) return null;
+		if (selectedProvider === 'navidrome') {
+			return manualAuthMethod === 'USERNAME_PASSWORD'
+				? {
+						recommended: true,
+						text: 'Native Navidrome API with real-time SSE updates and full metadata.'
+					}
+				: {
+						recommended: false,
+						text: 'Uses a Navidrome Subsonic API key with periodic polling (no real-time SSE).'
+					};
+		}
+		if (selectedProvider === 'opensubsonic') {
+			return manualAuthMethod === 'TOKEN'
+				? {
+						recommended: true,
+						text: 'Uses OpenSubsonic API key auth without storing an account password.'
+					}
+				: {
+						recommended: false,
+						text: 'Fallback for Subsonic servers without API key support (salted MD5).'
+					};
+		}
+		if (selectedProvider === 'dispatcharr') {
+			return manualAuthMethod === 'USERNAME_PASSWORD'
+				? {
+						recommended: true,
+						text: 'Signs in with a Dispatcharr account to monitor active live TV streams.'
+					}
+				: {
+						recommended: false,
+						text: 'Authenticates directly using a Dispatcharr API token instead of a password.'
+					};
+		}
+		return null;
+	});
+
+	const manualPlaceholders = $derived(
+		PROVIDER_PLACEHOLDERS[selectedProvider] ?? DEFAULT_PROVIDER_PLACEHOLDERS
+	);
+
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
-			return `Choose a media server type and connection method (${activeCount} of ${maxServers} active)`;
+			return `Choose a media server to connect (${activeCount} of ${maxServers} active)`;
 		}
 		if (isInLibrariesStep) {
 			return 'Choose which libraries Miru monitors before saving. Excluded libraries skip initial syncs and live tracking.';
@@ -397,6 +528,9 @@
 		}
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
+		}
+		if (selectedProviderDescriptor.authMethods.length > 1) {
+			return `Connect directly using your ${providerLabel(selectedProvider)} server URL and credentials`;
 		}
 		if (manualAuthMethod === 'USERNAME_PASSWORD') {
 			return `Connect directly using your ${providerLabel(selectedProvider)} server URL, username, and password`;
@@ -478,19 +612,19 @@
 	function providerDescription(provider: MediaServerProviderDescriptorDto): string {
 		switch (provider.serverType) {
 			case 'plex':
-				return 'Plex Media Server via plex.tv OAuth or a manual X-Plex-Token.';
+				return 'Plex Media Server for movies, shows, and music.';
 			case 'jellyfin':
-				return 'Jellyfin server via Quick Connect (admin) or a manual API key.';
+				return 'Self-hosted Jellyfin media server.';
 			case 'silo':
-				return 'Silo server via native API v2 key with live WebSocket updates.';
+				return 'Silo media server with real-time WebSocket updates.';
 			case 'navidrome':
-				return 'Navidrome music server via username/password (native API + SSE) or OpenSubsonic API key.';
+				return 'Navidrome music server with live playback tracking.';
 			case 'opensubsonic':
-				return 'OpenSubsonic / Subsonic-compatible music server via API key or salted username/password.';
+				return 'Subsonic & OpenSubsonic-compatible music servers.';
 			case 'dispatcharr':
-				return 'Dispatcharr Live TV server via username/password or API token.';
+				return 'Dispatcharr IPTV proxy and live TV server.';
 			case 'nodecasttv':
-				return 'NodeCast TV Live TV server via API token.';
+				return 'NodeCast TV live television server.';
 			default:
 				return `${provider.displayName} media server.`;
 		}
@@ -499,14 +633,12 @@
 	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
 		if (provider === 'plex') return ['oauth', 'manual'];
 		if (provider === 'jellyfin') return ['quick-connect', 'manual'];
+		// Direct-credential providers have a single onboarding flow; when a provider
+		// supports multiple credential types (e.g. Navidrome, OpenSubsonic, Dispatcharr),
+		// the authentication method is chosen once on the credentials step.
 		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
-		const authMethods = descriptor?.authMethods ?? ['TOKEN'];
-		const mapped: ServerOnboardingMethod[] = [];
-		for (const auth of authMethods) {
-			const method: ServerOnboardingMethod = auth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual';
-			if (!mapped.includes(method)) mapped.push(method);
-		}
-		return mapped.length > 0 ? mapped : ['manual'];
+		const defaultAuth = descriptor?.authMethods[0] ?? 'TOKEN';
+		return [defaultAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual'];
 	}
 
 	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
@@ -613,6 +745,7 @@
 		manualSlugInput = '';
 		manualExternalUrlInput = server?.externalUrl ?? '';
 		manualError = null;
+		manualAttemptedSubmit = false;
 		manualResult = null;
 		resetProbedLibraryState();
 	}
@@ -625,6 +758,7 @@
 		jellyfinExternalUrlInput = server?.externalUrl ?? '';
 		jellyfinSlugInput = '';
 		jellyfinError = null;
+		jellyfinAttemptedSubmit = false;
 		jellyfinAttemptId = null;
 		jellyfinCode = '';
 		jellyfinCodeCopied = false;
@@ -653,6 +787,7 @@
 	}
 
 	function initializeForMode(nextMode: AddServerMode) {
+		bannerTransitionCount = 0;
 		hadExistingServersOnOpen = existingServers.length > 0;
 		stopAllTimers();
 		resetPlexState();
@@ -716,6 +851,7 @@
 			initializeForMode(mode);
 		} else if (!open && wasOpen) {
 			wasOpen = false;
+			bannerTransitionCount = 0;
 			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
@@ -1065,6 +1201,7 @@
 
 	async function startJellyfinQuickConnect(e?: SubmitEvent) {
 		e?.preventDefault();
+		jellyfinAttemptedSubmit = true;
 		const url = jellyfinUrlInput.trim();
 		const externalUrl = jellyfinExternalUrlInput.trim();
 		const slug = normalizeServerSlug(jellyfinSlugInput);
@@ -1076,6 +1213,7 @@
 			jellyfinError = jellyfinSlugError;
 			return;
 		}
+		jellyfinAttemptedSubmit = false;
 		invalidateJellyfinFlow();
 		const token = jellyfinFlowToken;
 		jellyfinStep = 'starting';
@@ -1305,6 +1443,7 @@
 
 	async function handleManualProbeSubmit(e?: SubmitEvent, isRetry = false) {
 		e?.preventDefault();
+		manualAttemptedSubmit = true;
 		const baseUrl = manualUrlInput.trim();
 		const externalUrl = manualExternalUrlInput.trim();
 		const slug = normalizeServerSlug(manualSlugInput);
@@ -1334,6 +1473,7 @@
 			manualError = manualSlugError;
 			return;
 		}
+		manualAttemptedSubmit = false;
 
 		if (isRetry) {
 			libraryRescanning = true;
@@ -1490,7 +1630,7 @@
 				>People</a>
 				before importing {serverName}.
 			{:else}
-				Live monitoring is active. You can backfill past plays from {serverName} now or anytime under Admin → Import.
+				You can backfill past plays from {serverName} now or anytime under Admin → Import.
 			{/if}
 		</p>
 	{/if}
@@ -1572,6 +1712,10 @@
 		{#if probedLibrariesUnavailable}
 			<div
 				transition:modalBanner={{ duration: 220 }}
+				onintrostart={onBannerTransitionStart}
+				onintroend={onBannerTransitionEnd}
+				onoutrostart={onBannerTransitionStart}
+				onoutroend={onBannerTransitionEnd}
 				role="status"
 				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
 			>
@@ -1635,63 +1779,17 @@
 	{/if}
 {/snippet}
 
-{#snippet providerGlyph(serverType: ServerProviderType, active: boolean)}
-	{@const iconClass = cn('h-4 w-4 shrink-0', active ? 'text-accent-hi' : 'text-fg-secondary')}
-	{#if serverType === 'plex'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
-		</svg>
-	{:else if serverType === 'jellyfin'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path
-				d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
-				fill="currentColor"
-				fill-rule="evenodd"
-			/>
-		</svg>
-	{:else if serverType === 'silo'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path
-				d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
-				fill="currentColor"
-			/>
-		</svg>
-	{:else if serverType === 'navidrome'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5" />
-			<circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4" />
-			<circle cx="8" cy="8" r="0.8" fill="currentColor" />
-		</svg>
-	{:else if serverType === 'opensubsonic'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path
-				d="M6.2 12.1a1.8 1.8 0 1 1-1.8-1.8c.3 0 .6.1.8.2V4.7l6.8-1.7v7.5a1.8 1.8 0 1 1-1.8-1.8c.3 0 .6.1.8.2V5.3L6.2 6.5v5.6Z"
-				fill="currentColor"
-			/>
-		</svg>
-	{:else if serverType === 'dispatcharr'}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path
-				d="M5.2 2.4 8 5.2l2.8-2.8M3 5.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.5"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-			/>
-			<path d="M6.6 8.1 10 9.5l-3.4 1.4V8.1Z" fill="currentColor" />
-		</svg>
-	{:else}
-		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
-			<path
-				d="M3.2 12.8a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Zm0-4.4a4.4 4.4 0 0 1 4.4 4.4M3.2 4.8a8 8 0 0 1 8 8"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.5"
-				stroke-linecap="round"
-			/>
-			<circle cx="3.2" cy="11.6" r="1.1" fill="currentColor" />
-		</svg>
+{#snippet wizardHeader()}
+	{#if activeFlow === 'plex-oauth'}
+		{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
+	{:else if activeFlow === 'jellyfin-qc'}
+		{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
+	{:else if activeFlow === 'manual'}
+		{@render wizardStepBar(
+			manualWizardSteps,
+			manualWizardStepIndex,
+			`${providerLabel(selectedProvider)} connection steps`
+		)}
 	{/if}
 {/snippet}
 
@@ -1700,25 +1798,22 @@
 	onOpenChange={handleClose}
 	size="lg"
 	busy={modalBusy}
+	smoothHeight={bannerTransitionCount === 0}
 	onsubmit={modalSubmitHandler}
 	autoFocusSelector={modalAutoFocus}
 	title={modalTitle}
 	description={modalDescription}
+	headerExtra={activeFlow !== 'choose' ? wizardHeader : undefined}
 >
-	{#snippet headerExtra()}
-		{#if activeFlow === 'plex-oauth'}
-			{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
-		{:else if activeFlow === 'jellyfin-qc'}
-			{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
-		{:else if activeFlow === 'manual'}
-			{@render wizardStepBar(MANUAL_WIZARD_STEPS, manualWizardStepIndex, 'Manual connection steps')}
-		{/if}
-	{/snippet}
 
 	{#snippet banner()}
 		{#if activeBannerError}
 			<div
 				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				onintrostart={onBannerTransitionStart}
+				onintroend={onBannerTransitionEnd}
+				onoutrostart={onBannerTransitionStart}
+				onoutroend={onBannerTransitionEnd}
 				role="alert"
 				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
 			>
@@ -1729,13 +1824,13 @@
 
 	{#if activeFlow === 'choose'}
 		<div class="flex flex-col gap-5">
-			<div class="flex flex-col gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">1. Media Server Type</span>
-				<div role="radiogroup" aria-label="Media server type" class="flex flex-col gap-3">
+			<div class="flex flex-col gap-2.5">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Media server</span>
+				<div role="radiogroup" aria-label="Media server type" class="flex flex-col gap-4">
 					{#each groupedProviders as group (group.category)}
 						<div class="flex flex-col gap-2" data-provider-category={group.category}>
 							{#if groupedProviders.length > 1}
-								<span class="text-[11px] font-semibold tracking-wider text-fg-muted uppercase">
+								<span class="font-heading text-xs font-semibold tracking-wide text-fg-muted uppercase">
 									{group.label}
 								</span>
 							{/if}
@@ -1764,7 +1859,10 @@
 									>
 										<span class="flex w-full items-center justify-between gap-2">
 											<span class="flex min-w-0 items-center gap-2">
-												{@render providerGlyph(provider.serverType, checked)}
+												<ServerProviderGlyph
+													serverType={provider.serverType}
+													class={cn('h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')}
+												/>
 												<span class="font-heading text-sm font-semibold text-fg-primary">
 													{provider.displayName}
 												</span>
@@ -1782,95 +1880,70 @@
 				</div>
 			</div>
 
-			<div class="flex flex-col gap-2 border-t border-border pt-4">
-				<span class="font-heading text-xs font-semibold text-fg-primary">2. Connection Method</span>
-				<div role="radiogroup" aria-label="Connection method" class="flex flex-col gap-2">
-					{#each availableMethods as method, idx (method)}
-						{@const checked = selectedMethod === method}
-						{@const recommended = idx === 0}
-						<button
-							type="button"
-							role="radio"
-							aria-checked={checked}
-							tabindex={checked ? 0 : -1}
-							onclick={() => (selectedMethod = method)}
-							onkeydown={(e) =>
-								moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
-							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								checked
-									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-							)}
-						>
-							<span class="flex min-w-0 items-start gap-2.5">
-								{#if method === 'oauth'}
-									<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else if method === 'quick-connect'}
-									<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else if method === 'credentials'}
-									<UserRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else}
-									<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{/if}
-								<span class="min-w-0">
-									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-										{#if method === 'oauth'}
-											Plex OAuth
-										{:else if method === 'quick-connect'}
-											Quick Connect
-										{:else if method === 'credentials'}
-											Username &amp; Password
-										{:else if selectedProvider === 'plex'}
-											Manual Token Connect
-										{:else if selectedProvider === 'silo'}
-											API Key Connect
-										{:else if selectedProvider === 'jellyfin'}
-											Manual API Key Connect
-										{:else}
-											API Key / Token
-										{/if}
-										{#if recommended}
-											<Tag tone="accent">Recommended</Tag>
-										{/if}
-									</span>
-									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
-										{#if method === 'oauth'}
-											Sign in with plex.tv and choose from every Plex Media Server on your account.
-										{:else if method === 'quick-connect'}
-											Pair with a one-time code approved by a Jellyfin administrator account.
-										{:else if method === 'credentials'}
-											{#if selectedProvider === 'navidrome'}
-												Sign in with your Navidrome username and password for native API, real-time SSE, and full metadata — encrypted at rest.
-											{:else if selectedProvider === 'opensubsonic'}
-												Sign in with username and password using salted MD5 Subsonic authentication — encrypted at rest.
+			{#if availableMethods.length > 1}
+				<div class="flex flex-col gap-2.5 border-t border-border pt-4">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Connection method</span>
+					<div role="radiogroup" aria-label="Connection method" class="flex flex-col gap-2">
+						{#each availableMethods as method, idx (method)}
+							{@const checked = selectedMethod === method}
+							{@const recommended = idx === 0}
+							<button
+								type="button"
+								role="radio"
+								aria-checked={checked}
+								tabindex={checked ? 0 : -1}
+								onclick={() => (selectedMethod = method)}
+								onkeydown={(e) =>
+									moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
+								class={cn(
+									'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+									checked
+										? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
+										: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
+								)}
+							>
+								<span class="flex min-w-0 items-start gap-2.5">
+									{#if method === 'oauth'}
+										<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{:else if method === 'quick-connect'}
+										<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{:else}
+										<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{/if}
+									<span class="min-w-0">
+										<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
+											{#if method === 'oauth'}
+												Plex OAuth
+											{:else if method === 'quick-connect'}
+												Quick Connect
+											{:else if selectedProvider === 'plex'}
+												Manual Token Connect
 											{:else}
-												Sign in with your {providerLabel(selectedProvider)} username and password — encrypted at rest.
+												Manual API Key Connect
 											{/if}
-										{:else if selectedProvider === 'plex'}
-											Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.
-										{:else if selectedProvider === 'silo'}
-											Enter your Silo server URL and a scoped admin API key (
-											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-											+ optional
-											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
-										{:else if selectedProvider === 'jellyfin'}
-											Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.
-										{:else if selectedProvider === 'navidrome'}
-											Enter your Navidrome server URL and OpenSubsonic API key (polling mode) — encrypted at rest.
-										{:else if selectedProvider === 'opensubsonic'}
-											Enter your OpenSubsonic server URL and API key (apiKeyAuthentication) — encrypted at rest.
-										{:else}
-											Enter your {providerLabel(selectedProvider)} server URL and API token — encrypted at rest.
-										{/if}
+											{#if recommended}
+												<Tag tone="accent">Recommended</Tag>
+											{/if}
+										</span>
+										<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
+											{#if method === 'oauth'}
+												Sign in with plex.tv and choose from the Plex servers on your account.
+											{:else if method === 'quick-connect'}
+												Pair with a one-time code approved by a Jellyfin administrator.
+											{:else if selectedProvider === 'plex'}
+												Connect directly with your Plex server URL and X-Plex-Token.
+											{:else}
+												Connect directly with your Jellyfin server URL and an administrator API key.
+											{/if}
+										</span>
 									</span>
 								</span>
-							</span>
-							{@render radioIndicator(checked)}
-						</button>
-					{/each}
+								{@render radioIndicator(checked)}
+							</button>
+						{/each}
+					</div>
 				</div>
-			</div>
+			{/if}
 		</div>
 	{:else if activeFlow === 'plex-oauth'}
 		{#if plexStep === 'scanning-libraries'}
@@ -2102,6 +2175,8 @@
 									<input
 										id="plex-oauth-external-url-input"
 										type="url"
+										autocomplete="url"
+										spellcheck="false"
 										bind:value={plexExternalUrlInput}
 										placeholder="https://plex.example.com"
 										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2119,20 +2194,19 @@
 			{@render librarySelectionStep(() => void handleProbePlexLibraries(true))}
 		{:else if plexStep === 'done' && plexSelectResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{plexSelectResult.serverName} Saved
+						{plexSelectResult.serverName} Connected
 					</p>
 					<p class="mt-1 font-mono text-xs text-fg-secondary">
 						{plexSelectResult.baseUrl} · {plexSelectResult.slug}
 					</p>
 					<p class="mt-2 text-xs text-fg-secondary text-pretty">
 						{#if plexSelectResult.hotReloaded}
-							Miru hot-reloaded the live Plex pipeline without restarting.
+							Live monitoring is active — no restart needed.
 						{:else}
 							Credentials saved.
 						{/if}
@@ -2150,10 +2224,19 @@
 					<input
 						id="jellyfin-server-url-input"
 						type="url"
+						name="jellyfin-server-url"
+						autocomplete="url"
+						spellcheck="false"
 						required
 						placeholder="http://192.168.1.50:8096"
 						bind:value={jellyfinUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						aria-invalid={jellyfinAttemptedSubmit && !jellyfinUrlInput.trim() ? 'true' : undefined}
+						class={cn(
+							'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+							jellyfinAttemptedSubmit && !jellyfinUrlInput.trim()
+								? 'border-danger focus:border-danger focus:ring-danger/40'
+								: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+						)}
 					/>
 					<span class="text-xs text-fg-muted text-pretty">
 						Enter the base URL Miru should use to reach your Jellyfin server (<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">http://</code> or <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://</code>).
@@ -2197,6 +2280,9 @@
 						<input
 							id="jellyfin-qc-external-url-input"
 							type="url"
+							name="jellyfin-external-url"
+							autocomplete="url"
+							spellcheck="false"
 							placeholder="https://jellyfin.example.com"
 							bind:value={jellyfinExternalUrlInput}
 							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2288,8 +2374,7 @@
 			</div>
 		{:else if jellyfinStep === 'error'}
 			<div
-				in:modalBanner={{ duration: 220 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
 			>
 				<AlertTriangle class="h-6 w-6 text-danger" />
 				<div class="max-w-sm">
@@ -2315,8 +2400,7 @@
 			</div>
 		{:else if jellyfinStep === 'done' && jellyfinConnectResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
@@ -2334,7 +2418,7 @@
 					</p>
 					<p class="mt-2 text-xs text-fg-secondary text-pretty">
 						{#if jellyfinConnectResult.hotReloaded}
-							Miru hot-reloaded the live Jellyfin pipeline without restarting.
+							Live monitoring is active — no restart needed.
 						{:else}
 							Credentials saved.
 						{/if}
@@ -2347,8 +2431,12 @@
 	{:else if activeFlow === 'manual'}
 		{#if manualStep === 'probing'}
 			{@render libraryScanningSkeleton(
-				`Verifying ${providerLabel(selectedProvider)} credentials & scanning libraries…`,
-				'Checking server health and discovering available library sections.'
+				manualSupportsLibraries
+					? `Verifying ${providerLabel(selectedProvider)} credentials & scanning libraries…`
+					: `Verifying ${providerLabel(selectedProvider)} credentials…`,
+				manualSupportsLibraries
+					? 'Checking server health and discovering available library sections.'
+					: 'Checking server reachability and authenticating credentials.'
 			)}
 		{:else if manualStep === 'libraries'}
 			{@render librarySelectionStep(() => void handleManualProbeSubmit(undefined, true))}
@@ -2360,14 +2448,15 @@
 						Saving {providerLabel(selectedProvider)} server connection…
 					</p>
 					<p class="text-xs text-fg-muted">
-						Encrypting credentials, saving library exclusions, and activating live monitoring.
+						{manualSupportsLibraries
+							? 'Encrypting credentials, saving library exclusions, and activating live monitoring.'
+							: 'Encrypting credentials and activating live monitoring.'}
 					</p>
 				</div>
 			</div>
 		{:else if manualStep === 'done' && manualResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
@@ -2379,7 +2468,7 @@
 					</p>
 					<p class="mt-2 text-xs text-fg-secondary text-pretty">
 						{#if manualResult.hotReloaded}
-							Miru hot-reloaded the live {providerLabel(manualResult.serverType)} pipeline without restarting.
+							Live monitoring is active — no restart needed.
 						{:else}
 							Credentials saved encrypted at rest.
 						{/if}
@@ -2397,22 +2486,22 @@
 					<input
 						id="manual-server-url-input"
 						type="url"
+						name="server-base-url"
+						autocomplete="url"
+						spellcheck="false"
+						data-1p-ignore
+						data-lpignore="true"
+						data-bwignore="true"
 						required
-						placeholder={selectedProvider === 'plex'
-							? 'http://192.168.1.50:32400'
-							: selectedProvider === 'silo'
-								? 'http://192.168.1.50:8080'
-								: selectedProvider === 'navidrome'
-									? 'http://192.168.1.50:4533'
-									: selectedProvider === 'opensubsonic'
-										? 'http://192.168.1.50:4747'
-										: selectedProvider === 'dispatcharr'
-											? 'http://192.168.1.50:9191'
-											: selectedProvider === 'nodecasttv'
-												? 'http://192.168.1.50:3000'
-												: 'http://192.168.1.50:8096'}
+						placeholder={manualPlaceholders.url}
 						bind:value={manualUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						aria-invalid={manualAttemptedSubmit && !manualUrlInput.trim() ? 'true' : undefined}
+						class={cn(
+							'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+							manualAttemptedSubmit && !manualUrlInput.trim()
+								? 'border-danger focus:border-danger focus:ring-danger/40'
+								: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+						)}
 					/>
 					<span class="text-xs text-fg-muted text-pretty">
 						Direct HTTP/HTTPS address Miru uses to reach the server.
@@ -2422,94 +2511,118 @@
 				{#if selectedProviderDescriptor.authMethods.length > 1}
 					<div class="flex flex-col gap-1.5">
 						<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Method</span>
-						<div
-							role="radiogroup"
-							aria-label="Authentication method"
-							class="grid grid-cols-2 gap-2"
-						>
-							{#each selectedProviderDescriptor.authMethods as method (method)}
-								{@const active = manualAuthMethod === method}
-								<button
-									type="button"
-									role="radio"
-									aria-checked={active}
-									onclick={() => {
-										manualAuthMethod = method as 'TOKEN' | 'USERNAME_PASSWORD';
-										manualError = null;
-									}}
+						<SegmentedControl
+							options={manualAuthOptions}
+							value={manualAuthMethod}
+							onchange={(next) => {
+								manualAuthMethod = next;
+								manualShowToken = false;
+								manualError = null;
+								manualAttemptedSubmit = false;
+							}}
+							label="Authentication method"
+							fullWidth
+							size="md"
+							surface="canvas"
+							mobileTouchTarget
+						/>
+						{#if manualAuthTip}
+							<div
+								data-testid="auth-method-tip"
+								class={cn(
+									'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed text-fg-secondary transition-colors duration-150',
+									manualAuthTip.recommended
+										? 'border-accent/30 bg-accent-soft/35'
+										: 'border-border/70 bg-elevated/60'
+								)}
+							>
+								<Info
+									aria-hidden="true"
 									class={cn(
-										'flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-										active
-											? 'border-accent bg-accent-soft/75 text-fg-primary ring-1 ring-accent'
-											: 'border-border bg-elevated/50 text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+										'mt-0.5 h-3.5 w-3.5 shrink-0',
+										manualAuthTip.recommended ? 'text-accent-hi' : 'text-fg-muted'
 									)}
-								>
-									{#if method === 'USERNAME_PASSWORD'}
-										<UserRound class="h-3.5 w-3.5 shrink-0" />
-										Username &amp; Password
-									{:else}
-										<KeyRound class="h-3.5 w-3.5 shrink-0" />
-										API Key / Token
+								/>
+								<p class="min-w-0 text-pretty">
+									{#if manualAuthTip.recommended}
+										<span class="font-semibold text-fg-primary">Recommended.</span>{' '}
 									{/if}
-								</button>
-							{/each}
-						</div>
+									{manualAuthTip.text}
+								</p>
+							</div>
+						{/if}
 					</div>
 				{/if}
 
 				{#if manualAuthMethod === 'USERNAME_PASSWORD'}
-					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-						<label class="flex flex-col gap-1">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								Username
-							</span>
-							<input
-								id="manual-server-username-input"
-								type="text"
-								required
-								autocomplete="username"
-								placeholder="Enter username"
-								bind:value={manualUsernameInput}
-								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-							/>
-						</label>
-
-						<div class="flex flex-col gap-1">
-							<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
-								Password
-							</label>
-							<div class="relative">
+					<div class="flex flex-col gap-1">
+						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+							<label class="flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									Username
+								</span>
 								<input
-									id="manual-server-password-input"
-									type={manualShowToken ? 'text' : 'password'}
+									id="manual-server-username-input"
+									type="text"
+									name="server-username"
 									required
-									autocomplete="current-password"
-									placeholder="Enter password"
-									bind:value={manualPasswordInput}
-									class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									autocomplete="username"
+									placeholder="Enter username"
+									bind:value={manualUsernameInput}
+									aria-invalid={manualAttemptedSubmit && !manualUsernameInput.trim() ? 'true' : undefined}
+									class={cn(
+										'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+										manualAttemptedSubmit && !manualUsernameInput.trim()
+											? 'border-danger focus:border-danger focus:ring-danger/40'
+											: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+									)}
 								/>
-								<button
-									type="button"
-									aria-label={manualShowToken ? 'Hide password' : 'Show password'}
-									aria-pressed={manualShowToken}
-									onclick={() => (manualShowToken = !manualShowToken)}
-									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-								>
-									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
-										<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
-											<EyeOff class="h-4 w-4" />
+							</label>
+
+							<div class="flex flex-col gap-1">
+								<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
+									Password
+								</label>
+								<div class="relative">
+									<input
+										id="manual-server-password-input"
+										type={manualShowToken ? 'text' : 'password'}
+										name="server-password"
+										required
+										autocomplete="current-password"
+										placeholder="Enter password"
+										bind:value={manualPasswordInput}
+										aria-invalid={manualAttemptedSubmit && manualPasswordInput.length === 0 ? 'true' : undefined}
+										class={cn(
+											'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+											manualAttemptedSubmit && manualPasswordInput.length === 0
+												? 'border-danger focus:border-danger focus:ring-danger/40'
+												: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+										)}
+									/>
+									<button
+										type="button"
+										aria-label={manualShowToken ? 'Hide password' : 'Show password'}
+										aria-pressed={manualShowToken}
+										onclick={() => (manualShowToken = !manualShowToken)}
+										class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									>
+										<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+											<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
+												<EyeOff class="h-4 w-4" />
+											</span>
+											<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
+												<Eye class="h-4 w-4" />
+											</span>
 										</span>
-										<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
-											<Eye class="h-4 w-4" />
-										</span>
-									</span>
-								</button>
+									</button>
+								</div>
 							</div>
 						</div>
+						<span class="text-xs text-fg-muted text-pretty">
+							Encrypted with AES-256-GCM at rest and never logged.
+						</span>
 					</div>
-					<span class="-mt-2 text-xs text-fg-muted text-pretty">
-						Password is encrypted with AES-256-GCM before saving and never logged or returned in API responses.
-					</span>
 				{:else}
 					<div class="flex flex-col gap-1">
 						<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
@@ -2519,23 +2632,42 @@
 									? 'Silo API Key'
 									: selectedProvider === 'jellyfin'
 										? 'Jellyfin API Key'
-										: `${providerLabel(selectedProvider)} API Key / Token`}
+										: selectedProvider === 'navidrome'
+											? 'Navidrome API Key'
+											: selectedProvider === 'opensubsonic'
+												? 'OpenSubsonic API Key'
+												: `${providerLabel(selectedProvider)} API Key / Token`}
 						</label>
 						<div class="relative">
 							<input
 								id="manual-server-token-input"
 								type={manualShowToken ? 'text' : 'password'}
+								name="server-api-token"
 								required
 								autocomplete="off"
+								spellcheck="false"
+								data-1p-ignore
+								data-lpignore="true"
+								data-bwignore="true"
 								placeholder={selectedProvider === 'plex'
 									? 'Paste X-Plex-Token'
 									: selectedProvider === 'silo'
 										? 'Paste Silo API key (sa_…)'
 										: selectedProvider === 'jellyfin'
 											? 'Paste Jellyfin administrator API key'
-											: `Paste ${providerLabel(selectedProvider)} API key or token`}
+											: selectedProvider === 'navidrome'
+												? 'Paste Navidrome API key'
+												: selectedProvider === 'opensubsonic'
+													? 'Paste OpenSubsonic API key'
+													: `Paste ${providerLabel(selectedProvider)} API key or token`}
 								bind:value={manualTokenInput}
-								class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+								aria-invalid={manualAttemptedSubmit && !manualTokenInput.trim() ? 'true' : undefined}
+								class={cn(
+									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+									manualAttemptedSubmit && !manualTokenInput.trim()
+										? 'border-danger focus:border-danger focus:ring-danger/40'
+										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+								)}
 							/>
 							<button
 								type="button"
@@ -2564,13 +2696,13 @@
 								for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
 								Encrypted with AES-256-GCM at rest.
 							{:else}
-								Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
+								Encrypted with AES-256-GCM at rest and never logged.
 							{/if}
 						</span>
 					</div>
 				{/if}
 
-				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+				<div class="flex flex-col gap-4 border-t border-border pt-4">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
 					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 						<label class="flex flex-col gap-1">
@@ -2580,11 +2712,10 @@
 							<input
 								id="manual-server-slug-input"
 								type="text"
-								placeholder={selectedProvider === 'plex'
-									? 'e.g. plex-4k'
-									: selectedProvider === 'silo'
-										? 'e.g. silo-home'
-										: 'e.g. jellyfin-studio'}
+								name="server-slug"
+								autocomplete="off"
+								spellcheck="false"
+								placeholder={manualPlaceholders.slug}
 								bind:value={manualSlugInput}
 								aria-invalid={manualSlugError ? 'true' : undefined}
 								aria-describedby="manual-server-slug-hint"
@@ -2609,6 +2740,8 @@
 							<input
 								id="manual-server-name-input"
 								type="text"
+								name="server-display-name"
+								autocomplete="off"
 								placeholder="Defaults to server name"
 								bind:value={manualNameInput}
 								class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2624,16 +2757,22 @@
 						<input
 							id="manual-server-external-url-input"
 							type="url"
-							placeholder={selectedProvider === 'plex'
-								? 'https://plex.example.com'
-								: selectedProvider === 'silo'
-									? 'https://silo.example.com'
-									: 'https://jellyfin.example.com'}
+							name="server-external-url"
+							autocomplete="url"
+							spellcheck="false"
+							data-1p-ignore
+							data-lpignore="true"
+							data-bwignore="true"
+							placeholder={manualPlaceholders.externalUrl}
 							bind:value={manualExternalUrlInput}
 							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 						<span class="text-xs text-fg-muted text-pretty">
-							Browser-reachable URL used for media links and outbound webhooks.
+							{#if selectedProviderDescriptor.capabilities.supportsDeepLinks}
+								Browser-reachable URL used for &ldquo;Open in {providerLabel(selectedProvider)}&rdquo; links and webhooks.
+							{:else}
+								Optional browser-reachable URL used for server links and outbound webhooks.
+							{/if}
 						</span>
 					</label>
 				</div>
@@ -2887,7 +3026,11 @@
 						disabled={!manualUrlInput.trim() || manualCredentialsMissing || Boolean(manualSlugError)}
 					>
 						<Link2 class="h-3.5 w-3.5" />
-						Continue to Libraries
+						{manualSupportsLibraries
+							? 'Continue to Libraries'
+							: isReconnecting
+								? 'Reconnect Server'
+								: 'Save & Connect Server'}
 					</Button>
 				</div>
 			{:else if manualStep === 'libraries'}
@@ -2927,7 +3070,11 @@
 				{@render doneFooterActions(manualResult?.slug ?? manualResult?.serverId)}
 			{:else}
 				<span class="text-xs text-fg-muted">
-					{manualStep === 'probing' ? 'Scanning libraries…' : 'Saving connection…'}
+					{manualStep === 'probing'
+						? manualSupportsLibraries
+							? 'Scanning libraries…'
+							: 'Verifying connection…'
+						: 'Saving connection…'}
 				</span>
 				<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
 					Cancel

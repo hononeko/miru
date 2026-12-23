@@ -4,6 +4,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
 	type ModalSize = 'sm' | 'md' | 'lg';
@@ -31,6 +32,8 @@
 		novalidate?: boolean;
 		/** Optional CSS selector inside the dialog to auto-focus on desktop (fine-pointer) devices when opened. */
 		autoFocusSelector?: string;
+		/** Smoothly animate vertical height changes as step/body content expands or contracts. */
+		smoothHeight?: boolean;
 		headerExtra?: Snippet;
 		banner?: Snippet;
 		children?: Snippet;
@@ -49,6 +52,7 @@
 		onsubmit,
 		novalidate = false,
 		autoFocusSelector,
+		smoothHeight = false,
 		headerExtra,
 		banner,
 		children,
@@ -99,6 +103,29 @@
 			}
 		});
 		return () => drag.destroy();
+	});
+
+	let resizeHandle: ReturnType<typeof smoothResize> | null = null;
+
+	$effect(() => {
+		const el = contentEl;
+		if (!el) return;
+		const handle = smoothResize(el, {
+			duration: 240,
+			enabled: untrack(() => open && smoothHeight)
+		});
+		resizeHandle = handle;
+		return () => {
+			if (resizeHandle === handle) resizeHandle = null;
+			handle?.destroy?.();
+		};
+	});
+
+	$effect(() => {
+		resizeHandle?.update?.({
+			duration: 240,
+			enabled: open && smoothHeight
+		});
 	});
 </script>
 

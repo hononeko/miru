@@ -490,6 +490,9 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
 		}
+		if (selectedProviderDescriptor.authMethods.length > 1) {
+			return `Connect directly using your ${providerLabel(selectedProvider)} server URL and credentials`;
+		}
 		if (manualAuthMethod === 'USERNAME_PASSWORD') {
 			return `Connect directly using your ${providerLabel(selectedProvider)} server URL, username, and password`;
 		}
@@ -2467,7 +2470,7 @@
 				</label>
 
 				{#if selectedProviderDescriptor.authMethods.length > 1}
-					<div class="flex flex-col gap-1.5">
+					<div class="flex flex-col gap-1">
 						<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Method</span>
 						<SegmentedControl
 							options={manualAuthOptions}
@@ -2488,78 +2491,80 @@
 				{/if}
 
 				{#if manualAuthMethod === 'USERNAME_PASSWORD'}
-					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-						<label class="flex flex-col gap-1">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								Username
-							</span>
-							<input
-								id="manual-server-username-input"
-								type="text"
-								name="server-username"
-								required
-								autocomplete="username"
-								placeholder="Enter username"
-								bind:value={manualUsernameInput}
-								aria-invalid={manualAttemptedSubmit && !manualUsernameInput.trim() ? 'true' : undefined}
-								class={cn(
-									'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-									manualAttemptedSubmit && !manualUsernameInput.trim()
-										? 'border-danger focus:border-danger focus:ring-danger/40'
-										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-								)}
-							/>
-						</label>
-
-						<div class="flex flex-col gap-1">
-							<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
-								Password
-							</label>
-							<div class="relative">
+					<div class="flex flex-col gap-1">
+						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+							<label class="flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									Username
+								</span>
 								<input
-									id="manual-server-password-input"
-									type={manualShowToken ? 'text' : 'password'}
-									name="server-password"
+									id="manual-server-username-input"
+									type="text"
+									name="server-username"
 									required
-									autocomplete="current-password"
-									placeholder="Enter password"
-									bind:value={manualPasswordInput}
-									aria-invalid={manualAttemptedSubmit && manualPasswordInput.length === 0 ? 'true' : undefined}
+									autocomplete="username"
+									placeholder="Enter username"
+									bind:value={manualUsernameInput}
+									aria-invalid={manualAttemptedSubmit && !manualUsernameInput.trim() ? 'true' : undefined}
 									class={cn(
-										'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-										manualAttemptedSubmit && manualPasswordInput.length === 0
+										'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+										manualAttemptedSubmit && !manualUsernameInput.trim()
 											? 'border-danger focus:border-danger focus:ring-danger/40'
 											: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
 									)}
 								/>
-								<button
-									type="button"
-									aria-label={manualShowToken ? 'Hide password' : 'Show password'}
-									aria-pressed={manualShowToken}
-									onclick={() => (manualShowToken = !manualShowToken)}
-									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-								>
-									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
-										<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
-											<EyeOff class="h-4 w-4" />
+							</label>
+
+							<div class="flex flex-col gap-1">
+								<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
+									Password
+								</label>
+								<div class="relative">
+									<input
+										id="manual-server-password-input"
+										type={manualShowToken ? 'text' : 'password'}
+										name="server-password"
+										required
+										autocomplete="current-password"
+										placeholder="Enter password"
+										bind:value={manualPasswordInput}
+										aria-invalid={manualAttemptedSubmit && manualPasswordInput.length === 0 ? 'true' : undefined}
+										class={cn(
+											'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+											manualAttemptedSubmit && manualPasswordInput.length === 0
+												? 'border-danger focus:border-danger focus:ring-danger/40'
+												: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+										)}
+									/>
+									<button
+										type="button"
+										aria-label={manualShowToken ? 'Hide password' : 'Show password'}
+										aria-pressed={manualShowToken}
+										onclick={() => (manualShowToken = !manualShowToken)}
+										class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									>
+										<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+											<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
+												<EyeOff class="h-4 w-4" />
+											</span>
+											<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
+												<Eye class="h-4 w-4" />
+											</span>
 										</span>
-										<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
-											<Eye class="h-4 w-4" />
-										</span>
-									</span>
-								</button>
+									</button>
+								</div>
 							</div>
 						</div>
+						<span class="text-xs text-fg-muted text-pretty">
+							{#if selectedProvider === 'navidrome'}
+								Native Navidrome API with real-time SSE updates. Encrypted with AES-256-GCM at rest.
+							{:else if selectedProvider === 'opensubsonic'}
+								Salted MD5 Subsonic authentication. Encrypted with AES-256-GCM at rest.
+							{:else}
+								Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
+							{/if}
+						</span>
 					</div>
-					<span class="-mt-2 text-xs text-fg-muted text-pretty">
-						{#if selectedProvider === 'navidrome'}
-							Uses Navidrome’s native API with real-time SSE updates. Credentials are encrypted with AES-256-GCM at rest and never logged.
-						{:else if selectedProvider === 'opensubsonic'}
-							Uses per-request salted MD5 Subsonic tokens. Credentials are encrypted with AES-256-GCM at rest and never logged.
-						{:else}
-							Credentials are encrypted with AES-256-GCM at rest and never logged or returned in API responses.
-						{/if}
-					</span>
 				{:else}
 					<div class="flex flex-col gap-1">
 						<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
@@ -2625,9 +2630,9 @@
 								for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
 								Encrypted with AES-256-GCM at rest.
 							{:else if selectedProvider === 'navidrome'}
-								Uses OpenSubsonic polling mode. Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
+								OpenSubsonic polling mode. Encrypted with AES-256-GCM at rest.
 							{:else if selectedProvider === 'opensubsonic'}
-								Uses OpenSubsonic API key authentication (apiKeyAuthentication). Encrypted with AES-256-GCM at rest and never logged.
+								OpenSubsonic API key authentication. Encrypted with AES-256-GCM at rest.
 							{:else}
 								Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
 							{/if}
@@ -2635,7 +2640,7 @@
 					</div>
 				{/if}
 
-				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+				<div class="flex flex-col gap-4 border-t border-border pt-4">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
 					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 						<label class="flex flex-col gap-1">

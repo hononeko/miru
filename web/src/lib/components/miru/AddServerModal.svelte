@@ -289,6 +289,15 @@
 	let lastSavedMonitoredCount = $state<number | null>(null);
 	let lastSavedTotalLibraries = $state<number | null>(null);
 	let hadExistingServersOnOpen = $state(false);
+	let bannerTransitionCount = $state(0);
+
+	function onBannerTransitionStart() {
+		bannerTransitionCount += 1;
+	}
+
+	function onBannerTransitionEnd() {
+		bannerTransitionCount = Math.max(0, bannerTransitionCount - 1);
+	}
 
 	let wasOpen = false;
 
@@ -467,7 +476,7 @@
 
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
-			return `Choose a media server type and connection method (${activeCount} of ${maxServers} active)`;
+			return `Choose a media server to connect (${activeCount} of ${maxServers} active)`;
 		}
 		if (isInLibrariesStep) {
 			return 'Choose which libraries Miru monitors before saving. Excluded libraries skip initial syncs and live tracking.';
@@ -582,14 +591,12 @@
 	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
 		if (provider === 'plex') return ['oauth', 'manual'];
 		if (provider === 'jellyfin') return ['quick-connect', 'manual'];
+		// Direct-credential providers have a single onboarding flow; when a provider
+		// supports multiple credential types (e.g. Navidrome, OpenSubsonic, Dispatcharr),
+		// the authentication method is chosen once on the credentials step.
 		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
-		const authMethods = descriptor?.authMethods ?? ['TOKEN'];
-		const mapped: ServerOnboardingMethod[] = [];
-		for (const auth of authMethods) {
-			const method: ServerOnboardingMethod = auth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual';
-			if (!mapped.includes(method)) mapped.push(method);
-		}
-		return mapped.length > 0 ? mapped : ['manual'];
+		const defaultAuth = descriptor?.authMethods[0] ?? 'TOKEN';
+		return [defaultAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual'];
 	}
 
 	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
@@ -738,6 +745,7 @@
 	}
 
 	function initializeForMode(nextMode: AddServerMode) {
+		bannerTransitionCount = 0;
 		hadExistingServersOnOpen = existingServers.length > 0;
 		stopAllTimers();
 		resetPlexState();
@@ -801,6 +809,7 @@
 			initializeForMode(mode);
 		} else if (!open && wasOpen) {
 			wasOpen = false;
+			bannerTransitionCount = 0;
 			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
@@ -1661,6 +1670,10 @@
 		{#if probedLibrariesUnavailable}
 			<div
 				transition:modalBanner={{ duration: 220 }}
+				onintrostart={onBannerTransitionStart}
+				onintroend={onBannerTransitionEnd}
+				onoutrostart={onBannerTransitionStart}
+				onoutroend={onBannerTransitionEnd}
 				role="status"
 				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
 			>
@@ -1743,6 +1756,7 @@
 	onOpenChange={handleClose}
 	size="lg"
 	busy={modalBusy}
+	smoothHeight={bannerTransitionCount === 0}
 	onsubmit={modalSubmitHandler}
 	autoFocusSelector={modalAutoFocus}
 	title={modalTitle}
@@ -1754,6 +1768,10 @@
 		{#if activeBannerError}
 			<div
 				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				onintrostart={onBannerTransitionStart}
+				onintroend={onBannerTransitionEnd}
+				onoutrostart={onBannerTransitionStart}
+				onoutroend={onBannerTransitionEnd}
 				role="alert"
 				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
 			>
@@ -1820,95 +1838,70 @@
 				</div>
 			</div>
 
-			<div class="flex flex-col gap-2.5 border-t border-border pt-4">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Connection method</span>
-				<div role="radiogroup" aria-label="Connection method" class="flex flex-col gap-2">
-					{#each availableMethods as method, idx (method)}
-						{@const checked = selectedMethod === method}
-						{@const recommended = idx === 0}
-						<button
-							type="button"
-							role="radio"
-							aria-checked={checked}
-							tabindex={checked ? 0 : -1}
-							onclick={() => (selectedMethod = method)}
-							onkeydown={(e) =>
-								moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
-							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								checked
-									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-							)}
-						>
-							<span class="flex min-w-0 items-start gap-2.5">
-								{#if method === 'oauth'}
-									<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else if method === 'quick-connect'}
-									<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else if method === 'credentials'}
-									<UserRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{:else}
-									<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
-								{/if}
-								<span class="min-w-0">
-									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-										{#if method === 'oauth'}
-											Plex OAuth
-										{:else if method === 'quick-connect'}
-											Quick Connect
-										{:else if method === 'credentials'}
-											Username &amp; Password
-										{:else if selectedProvider === 'plex'}
-											Manual Token Connect
-										{:else if selectedProvider === 'silo'}
-											API Key Connect
-										{:else if selectedProvider === 'jellyfin'}
-											Manual API Key Connect
-										{:else}
-											API Key / Token
-										{/if}
-										{#if recommended}
-											<Tag tone="accent">Recommended</Tag>
-										{/if}
-									</span>
-									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
-										{#if method === 'oauth'}
-											Sign in with plex.tv and choose from the Plex servers on your account.
-										{:else if method === 'quick-connect'}
-											Pair with a one-time code approved by a Jellyfin administrator.
-										{:else if method === 'credentials'}
-											{#if selectedProvider === 'navidrome'}
-												Native Navidrome API with real-time SSE playback events and full metadata.
-											{:else if selectedProvider === 'opensubsonic'}
-												Subsonic salted MD5 authentication using your server username and password.
+			{#if availableMethods.length > 1}
+				<div class="flex flex-col gap-2.5 border-t border-border pt-4">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Connection method</span>
+					<div role="radiogroup" aria-label="Connection method" class="flex flex-col gap-2">
+						{#each availableMethods as method, idx (method)}
+							{@const checked = selectedMethod === method}
+							{@const recommended = idx === 0}
+							<button
+								type="button"
+								role="radio"
+								aria-checked={checked}
+								tabindex={checked ? 0 : -1}
+								onclick={() => (selectedMethod = method)}
+								onkeydown={(e) =>
+									moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
+								class={cn(
+									'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+									checked
+										? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
+										: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
+								)}
+							>
+								<span class="flex min-w-0 items-start gap-2.5">
+									{#if method === 'oauth'}
+										<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{:else if method === 'quick-connect'}
+										<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{:else}
+										<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+									{/if}
+									<span class="min-w-0">
+										<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
+											{#if method === 'oauth'}
+												Plex OAuth
+											{:else if method === 'quick-connect'}
+												Quick Connect
+											{:else if selectedProvider === 'plex'}
+												Manual Token Connect
 											{:else}
-												Sign in with your {providerLabel(selectedProvider)} username and password.
+												Manual API Key Connect
 											{/if}
-										{:else if selectedProvider === 'plex'}
-											Connect directly with your Plex server URL and X-Plex-Token.
-										{:else if selectedProvider === 'silo'}
-											Connect with a scoped admin API key (
-											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-											+ optional
-											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
-										{:else if selectedProvider === 'jellyfin'}
-											Connect directly with your Jellyfin server URL and an administrator API key.
-										{:else if selectedProvider === 'navidrome'}
-											Connect with an OpenSubsonic API key using periodic polling.
-										{:else if selectedProvider === 'opensubsonic'}
-											Connect with an OpenSubsonic API key (apiKeyAuthentication).
-										{:else}
-											Connect directly with your {providerLabel(selectedProvider)} server URL and API token.
-										{/if}
+											{#if recommended}
+												<Tag tone="accent">Recommended</Tag>
+											{/if}
+										</span>
+										<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
+											{#if method === 'oauth'}
+												Sign in with plex.tv and choose from the Plex servers on your account.
+											{:else if method === 'quick-connect'}
+												Pair with a one-time code approved by a Jellyfin administrator.
+											{:else if selectedProvider === 'plex'}
+												Connect directly with your Plex server URL and X-Plex-Token.
+											{:else}
+												Connect directly with your Jellyfin server URL and an administrator API key.
+											{/if}
+										</span>
 									</span>
 								</span>
-							</span>
-							{@render radioIndicator(checked)}
-						</button>
-					{/each}
+								{@render radioIndicator(checked)}
+							</button>
+						{/each}
+					</div>
 				</div>
-			</div>
+			{/if}
 		</div>
 	{:else if activeFlow === 'plex-oauth'}
 		{#if plexStep === 'scanning-libraries'}
@@ -2159,8 +2152,7 @@
 			{@render librarySelectionStep(() => void handleProbePlexLibraries(true))}
 		{:else if plexStep === 'done' && plexSelectResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
@@ -2340,8 +2332,7 @@
 			</div>
 		{:else if jellyfinStep === 'error'}
 			<div
-				in:modalBanner={{ duration: 220 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
 			>
 				<AlertTriangle class="h-6 w-6 text-danger" />
 				<div class="max-w-sm">
@@ -2367,8 +2358,7 @@
 			</div>
 		{:else if jellyfinStep === 'done' && jellyfinConnectResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
@@ -2424,8 +2414,7 @@
 			</div>
 		{:else if manualStep === 'done' && manualResult}
 			<div
-				in:modalBanner={{ duration: 240 }}
-				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
 			>
 				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
@@ -2637,6 +2626,8 @@
 								Encrypted with AES-256-GCM at rest.
 							{:else if selectedProvider === 'navidrome'}
 								Uses OpenSubsonic polling mode. Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
+							{:else if selectedProvider === 'opensubsonic'}
+								Uses OpenSubsonic API key authentication (apiKeyAuthentication). Encrypted with AES-256-GCM at rest and never logged.
 							{:else}
 								Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
 							{/if}

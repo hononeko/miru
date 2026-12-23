@@ -174,13 +174,14 @@ describe('AddServerModal', () => {
 		const jellyfinRadio = within(providerGroup).getByRole('radio', { name: /Jellyfin/i });
 		const siloRadio = within(providerGroup).getByRole('radio', { name: /Silo/i });
 
-		// Select Silo (which forces manual API key connect)
+		// Select Silo (single direct flow — omits redundant Connection method picker)
 		await fireEvent.click(siloRadio);
 		expect(siloRadio.getAttribute('aria-checked')).toBe('true');
+		expect(screen.queryByRole('radiogroup', { name: 'Connection method' })).toBeNull();
 
-		// Switch to Jellyfin — should restore Quick Connect rather than staying stuck on manual
-		const methodGroup = screen.getByRole('radiogroup', { name: 'Connection method' });
+		// Switch to Jellyfin — restores Connection method picker with Quick Connect selected
 		await fireEvent.click(jellyfinRadio);
+		const methodGroup = screen.getByRole('radiogroup', { name: 'Connection method' });
 		expect(within(methodGroup).getByRole('radio', { name: /Quick Connect/i }).getAttribute('aria-checked')).toBe('true');
 
 		// ArrowLeft moves from Jellyfin back to Plex and restores Plex OAuth
@@ -990,10 +991,10 @@ describe('AddServerModal', () => {
 		expect(screen.getByText('Music')).toBeTruthy();
 		expect(screen.queryByText('Live TV')).toBeNull();
 
-		// Select Navidrome -> Username & Password is default method
+		// Select Navidrome -> single direct flow so Step 0 omits duplicate Connection method picker;
+		// the auth method choice lives once on Step 1 with Username & Password pre-selected.
 		await fireEvent.click(screen.getByRole('radio', { name: /Navidrome/i }));
-		expect(screen.getByRole('radio', { name: /Username & Password/i }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByRole('radio', { name: /API Key \/ Token/i })).toBeTruthy();
+		expect(screen.queryByRole('radiogroup', { name: 'Connection method' })).toBeNull();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
@@ -1144,5 +1145,85 @@ describe('AddServerModal', () => {
 		expect(naviUrlInput.getAttribute('autocomplete')).toBe('url');
 		expect(naviSlugInput.placeholder).toBe('e.g. navidrome-home');
 		expect(naviExternalUrlInput.placeholder).toBe('https://navidrome.example.com');
+	});
+
+	it('smoothly animates dialog height across provider and step changes without losing observation on form switch', async () => {
+		const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+		const origRO = globalThis.ResizeObserver;
+		const origAnimate = HTMLElement.prototype.animate;
+		globalThis.ResizeObserver = class MockResizeObserver {
+			private entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+			constructor(cb: ResizeObserverCallback) {
+				this.entry = { cb, targets: new Set() };
+				observers.push(this.entry);
+			}
+			observe(target: Element) {
+				this.entry.targets.add(target);
+			}
+			unobserve(target: Element) {
+				this.entry.targets.delete(target);
+			}
+			disconnect() {
+				this.entry.targets.clear();
+			}
+		} as unknown as typeof ResizeObserver;
+		const triggerResizeFor = (target: Element) => {
+			for (const entry of observers) {
+				if (entry.targets.has(target)) entry.cb([], {} as ResizeObserver);
+			}
+		};
+		const animateMock = vi.fn(() => {
+			const anim = {
+				currentTime: 0,
+				finished: Promise.resolve(),
+				onfinish: null as (() => void) | null,
+				oncancel: null as (() => void) | null,
+				cancel() {}
+			};
+			return anim as unknown as Animation;
+		});
+		HTMLElement.prototype.animate = animateMock;
+
+		try {
+			render(AddServerModal, {
+				props: {
+					open: true,
+					mode: { kind: 'add' },
+					existingServers: [],
+					maxServers: 5,
+					activeCount: 0,
+					onOpenChange: vi.fn(),
+					onConnected: vi.fn()
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			expect(observers.some((o) => o.targets.has(dialog))).toBe(true);
+
+			let currentHeight = 560;
+			vi.spyOn(dialog, 'getBoundingClientRect').mockImplementation(
+				() => ({ height: currentHeight, width: 620 }) as DOMRect
+			);
+
+			// Baseline height measurement records initial height without animating
+			triggerResizeFor(dialog);
+			expect(animateMock).not.toHaveBeenCalled();
+
+			// Step into Silo connect flow (switches Modal onsubmit from undefined -> handler)
+			await fireEvent.click(screen.getByRole('radio', { name: /Silo/i }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+			// Same dialog element stays observed so smooth expand/contract animates smoothly
+			expect(observers.some((o) => o.targets.has(dialog))).toBe(true);
+			currentHeight = 640;
+			triggerResizeFor(dialog);
+			expect(animateMock).toHaveBeenCalledWith(
+				[{ height: '560px' }, { height: '640px' }],
+				expect.objectContaining({ duration: 240, fill: 'both' })
+			);
+		} finally {
+			globalThis.ResizeObserver = origRO;
+			HTMLElement.prototype.animate = origAnimate;
+		}
 	});
 });

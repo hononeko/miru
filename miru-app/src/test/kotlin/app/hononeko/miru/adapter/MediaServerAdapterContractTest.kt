@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.silo.SiloConfig
 import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -43,11 +44,11 @@ import java.io.IOException
 
 private const val PLEX_CONTRACT_URL = "http://plex.contract.local:32400"
 private const val PLEX_TV_CONTRACT_URL = "http://plextv.contract.local"
-private const val PLEX_CONTRACT_TOKEN = "plex-contract-secret-token-777"
+private val PLEX_CONTRACT_TOKEN = TestCredentials.plexToken(seed = "plex-contract")
 private const val JF_CONTRACT_URL = "http://jellyfin.contract.local:8096"
-private const val JF_CONTRACT_KEY = "jf-contract-secret-key-888"
+private val JF_CONTRACT_KEY = TestCredentials.jellyfinApiKey(seed = "jellyfin-contract")
 private const val SILO_CONTRACT_URL = "http://silo.contract.local:8080"
-private const val SILO_CONTRACT_KEY = "sa_silo_contract_secret_999"
+private val SILO_CONTRACT_KEY = TestCredentials.siloApiKey(seed = "silo-contract")
 
 private fun jsonHeaders() = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
 
@@ -1221,7 +1222,7 @@ private val SILO_CONTRACT_SHOW_JSON =
     """.trimIndent()
 
 private const val LIVETV_CONTRACT_URL = "http://livetv.contract.local:9191"
-private const val LIVETV_CONTRACT_TOKEN = "livetv-secret-token-555"
+private val LIVETV_CONTRACT_TOKEN = TestCredentials.token(prefix = "livetv", seed = "livetv-contract")
 
 private val LIVE_TV_ONLY_CAPABILITIES =
     MediaServerCapabilities(

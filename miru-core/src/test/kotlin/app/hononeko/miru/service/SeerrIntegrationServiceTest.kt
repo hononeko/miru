@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
@@ -23,7 +24,7 @@ import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 
-private const val TEST_ENCRYPTION_KEY = "seerr-integration-service-test-encryption-key-32!!"
+private val TEST_ENCRYPTION_KEY = TestCredentials.encryptionKey(seed = "seerr-integration-service")
 
 private class InMemoryExternalIntegrationRepo : ExternalIntegrationRepository {
     val store = LinkedHashMap<IntegrationType, ExternalIntegrationRecord>()
@@ -163,9 +164,10 @@ class SeerrIntegrationServiceTest :
             missingKey.fieldErrors shouldContainKey "apiKey"
 
             // Initial save with API key succeeds
+            val initialApiKey = TestCredentials.apiKey(prefix = "seerr")
             val created =
                 service
-                    .saveConfig(baseUrl = "http://seerr.local:5055/", apiKey = "secret-key-1", enabled = true)
+                    .saveConfig(baseUrl = "http://seerr.local:5055/", apiKey = initialApiKey, enabled = true)
                     .shouldBeRight()
             created.configured shouldBe true
             created.baseUrl shouldBe "http://seerr.local:5055"
@@ -188,7 +190,7 @@ class SeerrIntegrationServiceTest :
             testOutcome.ok shouldBe true
             testOutcome.version shouldBe "2.3.0"
             client.lastTestBaseUrl shouldBe "https://requests.example.com"
-            client.lastTestApiKey shouldBe "secret-key-1"
+            client.lastTestApiKey shouldBe initialApiKey
 
             // Control-character API key returns remapped apiKey validation error
             val badKey =
@@ -218,12 +220,14 @@ class SeerrIntegrationServiceTest :
                 .fieldErrors shouldContainKey "apiKey"
 
             // Draft overrides take precedence over stored settings
-            service.saveConfig(baseUrl = "http://saved.local:5055", apiKey = "saved-key", enabled = true).shouldBeRight()
+            val savedKey = TestCredentials.apiKey(prefix = "seerr")
+            val draftKey = TestCredentials.apiKey(prefix = "seerr")
+            service.saveConfig(baseUrl = "http://saved.local:5055", apiKey = savedKey, enabled = true).shouldBeRight()
             service
-                .testConnection(baseUrlOverride = "http://draft.local:5055", apiKeyOverride = "draft-key")
+                .testConnection(baseUrlOverride = "http://draft.local:5055", apiKeyOverride = draftKey)
                 .shouldBeRight()
             client.lastTestBaseUrl shouldBe "http://draft.local:5055"
-            client.lastTestApiKey shouldBe "draft-key"
+            client.lastTestApiKey shouldBe draftKey
 
             // Upstream failure propagates
             client.onTestConnection = { _, _ ->
@@ -234,7 +238,12 @@ class SeerrIntegrationServiceTest :
 
         test("deleteConfig removes settings and optionally clears cached requests") {
             val (service, seerrRepo, invalidations) = newHarness()
-            service.saveConfig(baseUrl = "http://seerr.local:5055", apiKey = "secret-key", enabled = true).shouldBeRight()
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr"),
+                    enabled = true,
+                ).shouldBeRight()
             seerrRepo.upsertBatch(
                 listOf(
                     SeerrRequestCacheRecord(
@@ -257,7 +266,12 @@ class SeerrIntegrationServiceTest :
             seerrRepo.count().shouldBeRight() shouldBe 1L
 
             // Re-save and delete clearing cache
-            service.saveConfig(baseUrl = "http://seerr.local:5055", apiKey = "secret-key-2", enabled = true).shouldBeRight()
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr"),
+                    enabled = true,
+                ).shouldBeRight()
             val clearRes = service.deleteConfig(clearCache = true).shouldBeRight()
             clearRes.deletedConfig shouldBe true
             clearRes.clearedCachedRequests shouldBe 1
@@ -268,13 +282,14 @@ class SeerrIntegrationServiceTest :
 
         test("persists, updates, validates, and clears externalUrl and showExternalUrlToViewers without re-entering API key") {
             val (service, _, _) = newHarness()
+            val seerrKey = TestCredentials.apiKey(prefix = "seerr")
 
             // Reject invalid externalUrl with externalUrl field error
             val invalidExt =
                 service
                     .saveConfig(
                         baseUrl = "http://seerr.local:5055",
-                        apiKey = "secret-key",
+                        apiKey = seerrKey,
                         enabled = true,
                         externalUrl = "https://seerr.example.com?bad=query",
                         showExternalUrlToViewers = true,
@@ -287,7 +302,7 @@ class SeerrIntegrationServiceTest :
                 service
                     .saveConfig(
                         baseUrl = "http://seerr.local:5055",
-                        apiKey = "secret-key",
+                        apiKey = seerrKey,
                         enabled = true,
                         externalUrl = "https://requests.example.com/",
                         showExternalUrlToViewers = false,

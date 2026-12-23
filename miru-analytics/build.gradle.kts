@@ -9,4 +9,6 @@ dependencies {
     implementation(libs.arrow.core)
     implementation(libs.arrow.fx.coroutines)
     implementation(libs.slf4j.api)
+
+    testImplementation(testFixtures(project(":miru-core")))
 }

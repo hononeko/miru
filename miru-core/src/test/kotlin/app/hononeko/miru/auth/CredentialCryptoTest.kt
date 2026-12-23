@@ -12,11 +12,11 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 
 class CredentialCryptoTest :
     FunSpec({
-        val validKey = "0123456789abcdef0123456789abcdef"
-        val otherKey = "fedcba9876543210fedcba9876543210"
+        val validKey = TestCredentials.encryptionKey()
+        val otherKey = TestCredentials.encryptionKey()
 
         test("encrypts and decrypts round-trip with v2 HKDF-separated AES-GCM envelope and unique IVs") {
-            val secretToken = "plex-super-secret-oauth-token-12345"
+            val secretToken = TestCredentials.plexToken()
 
             val enc1 =
                 CredentialCrypto
@@ -43,7 +43,7 @@ class CredentialCryptoTest :
         }
 
         test("rejects cross-purpose and cross-record ciphertext transplantation via HKDF subkeys and GCM AAD") {
-            val mediaToken = "plex-secret-token-abc"
+            val mediaToken = TestCredentials.plexToken()
             val encMedia =
                 CredentialCrypto
                     .encrypt(mediaToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
@@ -74,9 +74,10 @@ class CredentialCryptoTest :
                 .shouldBeInstanceOf<MiruError.InternalError>()
 
             // Same recordId across webhook signing secret vs auth header columns fails
+            val webhookSigningSecret = TestCredentials.webhookSecret()
             val encSigning =
                 CredentialCrypto
-                    .encrypt("wh-signing-secret", validKey, CredentialPurpose.WEBHOOK_SIGNING_SECRET, recordId = "wh-1")
+                    .encrypt(webhookSigningSecret, validKey, CredentialPurpose.WEBHOOK_SIGNING_SECRET, recordId = "wh-1")
                     .shouldBeRight()
             CredentialCrypto
                 .decrypt(encSigning, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-1")
@@ -84,13 +85,14 @@ class CredentialCryptoTest :
                 .shouldBeInstanceOf<MiruError.InternalError>()
 
             // External integration secret is isolated by purpose and recordId AAD
+            val integrationApiKey = TestCredentials.apiKey(prefix = "seerr")
             val encIntegration =
                 CredentialCrypto
-                    .encrypt("seerr-api-key-secret", validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-1")
+                    .encrypt(integrationApiKey, validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-1")
                     .shouldBeRight()
             CredentialCrypto
                 .decrypt(encIntegration, validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-1")
-                .shouldBeRight() shouldBe "seerr-api-key-secret"
+                .shouldBeRight() shouldBe integrationApiKey
             CredentialCrypto
                 .decrypt(encIntegration, validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-2")
                 .shouldBeLeft()
@@ -102,7 +104,7 @@ class CredentialCryptoTest :
         }
 
         test("maintains backward-compatible decryption for legacy v1 persisted ciphertexts") {
-            val legacySecret = "legacy-v1-stored-secret"
+            val legacySecret = TestCredentials.token(prefix = "legacy")
             val legacyEncrypted = CredentialCrypto.encryptLegacyV1(legacySecret, validKey).shouldBeRight()
             legacyEncrypted shouldStartWith "v1:"
             CredentialCrypto.isEncryptedPayload(legacyEncrypted) shouldBe true
@@ -119,7 +121,7 @@ class CredentialCryptoTest :
         }
 
         test("rejects tampered ciphertext or IV without leaking key or plaintext") {
-            val secretToken = "plex-token-tamper-check"
+            val secretToken = TestCredentials.plexToken()
             val encrypted =
                 CredentialCrypto
                     .encrypt(secretToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-tamper")
@@ -138,7 +140,7 @@ class CredentialCryptoTest :
         }
 
         test("fails decryption with wrong encryption key") {
-            val secretToken = "plex-token-wrong-key"
+            val secretToken = TestCredentials.plexToken()
             val encrypted =
                 CredentialCrypto
                     .encrypt(secretToken, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-9")

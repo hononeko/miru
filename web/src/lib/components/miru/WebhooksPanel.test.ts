@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
+import { testWebhookSecret } from '$testing/testCredentials';
 import type { WebhookDeliveryDto, WebhookTargetDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import WebhooksPanel from './WebhooksPanel.svelte';
@@ -206,8 +207,9 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByRole('button', { name: /Authentication & Signing/i })).toBeTruthy()
 		);
 		await fireEvent.click(screen.getByRole('button', { name: /Authentication & Signing/i }));
+		const signingSecret = testWebhookSecret();
 		await fireEvent.input(screen.getByLabelText(/HMAC Signing Secret/i), {
-			target: { value: 'my-hmac-secret' }
+			target: { value: signingSecret }
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
@@ -217,7 +219,7 @@ describe('WebhooksPanel', () => {
 				body: expect.objectContaining({
 					name: 'Alert Receiver',
 					url: 'http://192.168.1.50:9000/hook',
-					signingSecret: 'my-hmac-secret',
+					signingSecret,
 					enabled: true
 				})
 			});

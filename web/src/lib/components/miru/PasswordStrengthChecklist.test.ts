@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it } from 'vitest';
+import { testPassword, testWeakPassword } from '$testing/testCredentials';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.svelte';
 
 describe('PasswordStrengthChecklist', () => {
@@ -28,7 +29,7 @@ describe('PasswordStrengthChecklist', () => {
 		const { container } = render(PasswordStrengthChecklist, {
 			props: {
 				id: 'pwd-rules',
-				password: 'abc'
+				password: testWeakPassword()
 			}
 		});
 
@@ -55,7 +56,7 @@ describe('PasswordStrengthChecklist', () => {
 		render(PasswordStrengthChecklist, {
 			props: {
 				id: 'pwd-rules',
-				password: ['Strong', 'Pass', '1234'].join('')
+				password: testPassword()
 			}
 		});
 		const metItems = Array.from(

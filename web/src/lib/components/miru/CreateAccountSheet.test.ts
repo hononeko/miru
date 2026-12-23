@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AccountResponse, UserSummaryDto } from '$api/types';
+import { testPassword, testWeakPassword } from '$testing/testCredentials';
 import CreateAccountSheet from './CreateAccountSheet.svelte';
 
 const mediaUser: UserSummaryDto = {
@@ -71,7 +72,7 @@ describe('CreateAccountSheet', () => {
 		expect(passwordInput.getAttribute('aria-describedby')).toContain('create-account-password-rules');
 		expect(document.getElementById('create-account-password-rules')).toBeTruthy();
 
-		const fixturePwd = ['Valid', 'Pass', '1234'].join('');
+		const fixturePwd = testPassword();
 		await fireEvent.input(passwordInput, { target: { value: fixturePwd } });
 		expect(screen.getByRole('list', { name: 'Password requirements' })).toBeTruthy();
 
@@ -143,7 +144,7 @@ describe('CreateAccountSheet', () => {
 
 		// Weak password focuses password input
 		await fireEvent.input(emailInput, { target: { value: 'valid@example.com' } });
-		await fireEvent.input(passwordInput, { target: { value: 'short' } });
+		await fireEvent.input(passwordInput, { target: { value: testWeakPassword() } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
 		expect(passwordInput.getAttribute('aria-invalid')).toBe('true');
 		expect(document.activeElement).toBe(passwordInput);
@@ -188,7 +189,7 @@ describe('CreateAccountSheet', () => {
 
 		await fireEvent.input(screen.getByLabelText(/Username/i), { target: { value: 'alex_plex' } });
 		await fireEvent.input(screen.getByLabelText('Password'), {
-			target: { value: ['Valid', 'Pass', '1234'].join('') }
+			target: { value: testPassword() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
 

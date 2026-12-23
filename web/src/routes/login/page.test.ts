@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
 import { consumePendingAuthRedirect } from '$lib/authRedirect';
 import { authStore } from '$stores/auth.svelte';
+import { testPassword, testWeakPassword } from '$testing/testCredentials';
 import LoginPage from './+page.svelte';
 
 const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/login') }));
@@ -100,7 +101,7 @@ describe('Login page OIDC click handling', () => {
 			expect(ssoLink.className).not.toContain('bg-accent');
 
 			await fireEvent.input(usernameInput, { target: { value: 'admin' } });
-			await fireEvent.input(passwordInput, { target: { value: 'wrong' } });
+			await fireEvent.input(passwordInput, { target: { value: testWeakPassword() } });
 			await fireEvent.submit(submitBtn.closest('form')!);
 
 			const firstAlert = await screen.findByRole('alert');
@@ -137,15 +138,16 @@ describe('Login page OIDC click handling', () => {
 		expect(consumePendingAuthRedirect()).toBe('/info?rating_key=42');
 
 		// Reset OIDC pending state via pageshow so local submit button becomes enabled again
+		const loginPassword = testPassword();
 		await fireEvent(window, new Event('pageshow'));
 		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'admin' } });
-		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'SecretPass123!' } });
+		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: loginPassword } });
 		await fireEvent.submit(screen.getByRole('button', { name: 'Sign In' }).closest('form')!);
 
 		await waitFor(() => {
 			expect(goto).toHaveBeenCalledWith('/info?rating_key=42');
 		});
-		expect(loginSpy).toHaveBeenCalledWith('admin', 'SecretPass123!');
+		expect(loginSpy).toHaveBeenCalledWith('admin', loginPassword);
 	});
 
 	it('rejects unsafe external ?next=//evil.com for both local login and OIDC redirect storage', async () => {
@@ -169,7 +171,7 @@ describe('Login page OIDC click handling', () => {
 
 		await fireEvent(window, new Event('pageshow'));
 		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'admin' } });
-		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'SecretPass123!' } });
+		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: testPassword() } });
 		await fireEvent.submit(screen.getByRole('button', { name: 'Sign In' }).closest('form')!);
 
 		await waitFor(() => {

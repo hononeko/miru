@@ -10,6 +10,7 @@ import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { themeStore } from '$stores/theme.svelte';
+import { testPassword, testWeakPassword } from '$testing/testCredentials';
 import SettingsPage from './+page.svelte';
 
 let registeredBeforeNavigate: ((nav: unknown) => void) | null = null;
@@ -580,14 +581,15 @@ describe('Settings page (/settings)', () => {
 		await fireEvent.click(within(security).getByRole('button', { name: 'Hide current password' }));
 		expect(currentInput.type).toBe('password');
 
-		const fixtureCurrent = ['Test', 'Current', '0001'].join('');
-		const fixtureNext = ['Test', 'Updated', '0002'].join('');
-		const fixtureMismatch = ['Test', 'Mismatch', '0003'].join('');
+		const fixtureCurrent = testPassword();
+		const fixtureNext = testPassword();
+		const fixtureMismatch = testPassword();
+		const weakPwd = testWeakPassword();
 
 		// Weak password caught client-side with aria-invalid + focus
 		await fireEvent.input(currentInput, { target: { value: fixtureCurrent } });
-		await fireEvent.input(newInput, { target: { value: 'weak' } });
-		await fireEvent.input(confirmInput, { target: { value: 'weak' } });
+		await fireEvent.input(newInput, { target: { value: weakPwd } });
+		await fireEvent.input(confirmInput, { target: { value: weakPwd } });
 		expect(updateBtn.disabled).toBe(false);
 		await fireEvent.click(updateBtn);
 		expect(within(security).getByRole('alert').textContent).toContain('12 characters');
@@ -707,8 +709,10 @@ describe('Settings page (/settings)', () => {
 		const newInput = within(security).getByLabelText('New password') as HTMLInputElement;
 		const confirmInput = within(security).getByLabelText('Confirm new password') as HTMLInputElement;
 
-		await fireEvent.input(currentInput, { target: { value: 'WrongCurrent1' } });
-		await fireEvent.input(newInput, { target: { value: 'StrongNewPass1' } });
+		const wrongCurrentPwd = testPassword();
+		const strongNewPwd = testPassword();
+		await fireEvent.input(currentInput, { target: { value: wrongCurrentPwd } });
+		await fireEvent.input(newInput, { target: { value: strongNewPwd } });
 		await fireEvent.submit(form);
 		expect(within(security).getByRole('alert').textContent).toContain('Please confirm your new password.');
 		expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
@@ -719,7 +723,7 @@ describe('Settings page (/settings)', () => {
 			error: { title: 'Unauthorized', detail: 'Current password is incorrect.', status: 401 },
 			response: new Response(null, { status: 401 })
 		} as never);
-		await fireEvent.input(confirmInput, { target: { value: 'StrongNewPass1' } });
+		await fireEvent.input(confirmInput, { target: { value: strongNewPwd } });
 		await fireEvent.click(within(security).getByRole('button', { name: 'Update password' }));
 		await waitFor(() => {
 			expect(within(security).getByRole('alert').textContent).toContain('Current password is incorrect.');

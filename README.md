@@ -6,7 +6,7 @@
 [![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/)
 [![Security](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/security.json)](https://hononeko.github.io/miru/#scans-heading)
 
-Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
+Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo** — with opt-in music server support for **Navidrome** and **OpenSubsonic**.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and **SQLite / PostgreSQL** persistence — bundling a **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into an **83.9 MiB** Distroless container.
 
@@ -28,13 +28,15 @@ Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** 
 
 ## Supported Media Servers
 
-Monitor multiple servers concurrently in one instance (`MIRU_MAX_MEDIA_SERVERS`, default `10`, up to `50`). Every server supports live streams, playback history, user & library-section RBAC, library sync, artwork proxying, stream termination, and guardrails.
+Monitor multiple servers concurrently in one instance (`MIRU_MAX_MEDIA_SERVERS`, default `10`, up to `50`). Video servers support live streams, playback history, user & library-section RBAC, library sync, artwork proxying, stream termination, and guardrails; opt-in music servers (`ENABLE_MUSIC_SERVERS=true`) add music telemetry, library sync, artwork proxying, and MusicBrainz (`mbid://`) matching.
 
 | Media Server | Onboarding & Config | Real-Time Transport | Native History Import | Extras |
 | :--- | :--- | :--- | :--- | :--- |
 | **Plex** | PIN OAuth, token, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Per-play log | Opt-in `/tautulli/<slug>/api/v2` compat |
 | **Jellyfin** | Quick Connect, API key, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Latest play per item (`UserData`) | No Jellyfin plugin required |
 | **Silo** | API key or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket (`/api/v2/events/ws`) + poll fallback | Per-play log (full telemetry) | Uses existing `admin:monitor:read` key |
+| **Navidrome** *(opt-in: `ENABLE_MUSIC_SERVERS=true`)* | Username/password, OpenSubsonic API key, or `MEDIA_SERVER_<KEY>_*` / Helm | Native `/api/events` SSE + poll fallback *(password mode)* | — | Native `/api/*` counts & file sizes, JWT rotation, Web UI deep links, `mbid://` GUIDs |
+| **OpenSubsonic** *(opt-in: `ENABLE_MUSIC_SERVERS=true`)* | API key, username/password (salted MD5), or `MEDIA_SERVER_<KEY>_*` / Helm | Polling (`getNowPlaying` + staleness finalizer) | — | Works with Gonic, Airsonic-Advanced, Ampache, LMS, Funkwhale, etc.; `mbid://` GUIDs |
 
 ## Key Features
 

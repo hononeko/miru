@@ -58,25 +58,28 @@ Open <http://127.0.0.1:8080>, create the first admin account, and connect your P
 
 ### 1. External Secret (External Secrets, Sealed Secrets, SOPS)
 
-Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`MEDIA_SERVER_<KEY>_TOKEN`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`), then reference it via `existingSecret`:
+Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`MEDIA_SERVER_<KEY>_TOKEN`, `MEDIA_SERVER_<KEY>_PASSWORD`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`), then reference it via `existingSecret`:
 
 ```yaml
 existingSecret: miru-secrets
 ```
 
-When `existingSecret` is set, the chart creates no `Secret` of its own, and it refuses to render if one of the secret values above is also set in your values, since it would be ignored. Settings that aren't secret (`database.postgres.url`, `database.postgres.user`, `auth.adminUsername`, `mediaServers.servers[].url`) still come from your values and go into the `ConfigMap`. A key in your Secret overrides the `ConfigMap`, so a `DATABASE_URL` kept in the Secret still works.
+When `existingSecret` is set, the chart creates no `Secret` of its own, and it refuses to render if one of the secret values above is also set in your values, since it would be ignored. Settings that aren't secret (`database.postgres.url`, `database.postgres.user`, `auth.adminUsername`, `mediaServers.servers[].url`, `mediaServers.servers[].username`) still come from your values and go into the `ConfigMap`. A key in your Secret overrides the `ConfigMap`, so a `DATABASE_URL` kept in the Secret still works.
 
 #### Declarative multi-server configuration
 
-To declare one or more Plex or Jellyfin servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens directly in `token` (rendered into the chart-managed `Secret`) or omit `token` and provide `MEDIA_SERVER_<KEY>_TOKEN` in `existingSecret`:
+To declare one or more Plex, Jellyfin, Silo, or opt-in music/Live TV servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens or passwords directly in `token` / `password` (rendered into the chart-managed `Secret`) or omit them and provide `MEDIA_SERVER_<KEY>_TOKEN` / `MEDIA_SERVER_<KEY>_PASSWORD` in `existingSecret`. Enable opt-in provider categories under `mediaServers.features` (`musicServers.enabled` for `navidrome` / `opensubsonic`, `liveTvServers.enabled` for `dispatcharr` / `nodecasttv`):
 
 ```yaml
-existingSecret: miru-secrets # provides AUTH_SESSION_SECRET, MEDIA_SERVER_HOME_TOKEN, MEDIA_SERVER_STUDIO_TOKEN
+existingSecret: miru-secrets # provides AUTH_SESSION_SECRET, MEDIA_SERVER_HOME_TOKEN, MEDIA_SERVER_STUDIO_TOKEN, MEDIA_SERVER_MUSIC_PASSWORD
 
 mediaServers:
   pollIntervalSeconds: 20
   websocketEnabled: true
   maxServers: 10
+  features:
+    musicServers:
+      enabled: true
   servers:
     - key: home
       type: plex
@@ -87,6 +90,11 @@ mediaServers:
       type: jellyfin
       url: http://jellyfin.media.svc.cluster.local:8096
       slug: studio
+    - key: music
+      type: navidrome
+      url: http://navidrome.media.svc.cluster.local:4533
+      username: miru
+      slug: music
 ```
 
 ### 2. PostgreSQL
@@ -464,6 +472,8 @@ Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe o
 - `metrics.grafanaOperator.instanceSelector` must specify non-empty `matchLabels` or `matchExpressions` when `metrics.enabled` and `metrics.grafanaOperator.enabled` are `true`.
 - At most one of `metrics.grafanaOperator.folder`, `metrics.grafanaOperator.folderRef`, or `metrics.grafanaOperator.folderUID` may be set.
 - `metrics.grafanaOperator.resyncPeriod` must be a valid Go duration (e.g. `10m`, `1h30m`), and `metrics.grafanaOperator.uid` must be at most 40 alphanumeric/`-`/`_` characters.
+- Declarative `mediaServers.servers[]` entries with music types (`navidrome`, `opensubsonic`) require `mediaServers.features.musicServers.enabled: true`, and Live TV types (`dispatcharr`, `nodecasttv`) require `mediaServers.features.liveTvServers.enabled: true`.
+- Each `mediaServers.servers[]` entry cannot combine `token` with `username`/`password`, and inline `token`/`password` values cannot be set alongside `existingSecret`.
 
 ## Storage
 

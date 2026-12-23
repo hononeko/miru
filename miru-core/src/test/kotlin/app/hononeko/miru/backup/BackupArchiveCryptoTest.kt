@@ -1,5 +1,6 @@
 package app.hononeko.miru.backup
 
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -14,8 +15,8 @@ import java.security.SecureRandom
 
 class BackupArchiveCryptoTest :
     FunSpec({
-        val masterKey = "super-secret-backup-archive-key-0123456789abcdef"
-        val wrongKey = "completely-different-archive-key-0123456789abcdef"
+        val masterKey = TestCredentials.encryptionKey()
+        val wrongKey = TestCredentials.encryptionKey()
 
         test("round-trips multi-chunk binary payload and verifies exact SHA-256") {
             val dir = Files.createTempDirectory("miru-enc-test-")

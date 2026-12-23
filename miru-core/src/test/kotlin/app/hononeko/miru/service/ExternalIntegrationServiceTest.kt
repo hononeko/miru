@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalIntegrationUpsertInput
@@ -51,7 +52,7 @@ private class InMemoryExternalIntegrationRepository : ExternalIntegrationReposit
 
 class ExternalIntegrationServiceTest :
     FunSpec({
-        val validEncryptionKey = "0123456789abcdef0123456789abcdef"
+        val validEncryptionKey = TestCredentials.encryptionKey()
         val lanDnsResolver =
             DnsResolver { host ->
                 when (host) {
@@ -87,14 +88,16 @@ class ExternalIntegrationServiceTest :
             service.resolve(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
 
             // Create with secret
+            val initialApiKey = TestCredentials.apiKey(prefix = "seerr")
+            val rotatedApiKey = TestCredentials.apiKey(prefix = "seerr")
             val createInput =
                 ExternalIntegrationUpsertInput(
                     baseUrl = "http://seerr.local:5055/",
-                    secret = "  seerr-super-secret-api-key  ",
+                    secret = "  $initialApiKey  ",
                     enabled = true,
                     configJson = """{ "syncIntervalMinutes": 60 }""",
                 )
-            createInput.toString() shouldNotContain "seerr-super-secret-api-key"
+            createInput.toString() shouldNotContain initialApiKey
             createInput.toString() shouldContain "***"
 
             val created = service.upsert(IntegrationType.SEERR, createInput, requireSecret = true).shouldBeRight()
@@ -110,7 +113,7 @@ class ExternalIntegrationServiceTest :
             // Persisted record stores v2 ciphertext bound to recordId and redacts in toString()
             val stored = repo.findByType(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
             val ciphertext = stored.encryptedSecret.shouldNotBeNull()
-            ciphertext shouldNotContain "seerr-super-secret-api-key"
+            ciphertext shouldNotContain initialApiKey
             stored.toString() shouldNotContain ciphertext
             stored.toString() shouldContain "***"
             CredentialCrypto
@@ -119,12 +122,12 @@ class ExternalIntegrationServiceTest :
                     encryptionKey = validEncryptionKey,
                     purpose = CredentialPurpose.EXTERNAL_INTEGRATION_SECRET,
                     recordId = "int-1",
-                ).shouldBeRight() shouldBe "seerr-super-secret-api-key"
+                ).shouldBeRight() shouldBe initialApiKey
 
             // Resolve decrypts cleanly and redacts in toString()
             val resolved = service.resolve(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
-            resolved.secret shouldBe "seerr-super-secret-api-key"
-            resolved.toString() shouldNotContain "seerr-super-secret-api-key"
+            resolved.secret shouldBe initialApiKey
+            resolved.toString() shouldNotContain initialApiKey
             resolved.toString() shouldContain "***"
 
             // Update without secret preserves id, createdAtMs, and existing encrypted secret
@@ -148,7 +151,7 @@ class ExternalIntegrationServiceTest :
             updated.configJson shouldBe "{}"
             updated.createdAtMs shouldBe 1_700_000_000_000L
             updated.updatedAtMs shouldBe 1_700_000_060_000L
-            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe "seerr-super-secret-api-key"
+            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe initialApiKey
             service.list().shouldBeRight() shouldHaveSize 1
             service.get(IntegrationType.SEERR).shouldBeRight() shouldBe updated
 
@@ -159,10 +162,10 @@ class ExternalIntegrationServiceTest :
                     IntegrationType.SEERR,
                     ExternalIntegrationUpsertInput(
                         baseUrl = "https://seerr.local:5055",
-                        secret = "seerr-rotated-key-2",
+                        secret = rotatedApiKey,
                     ),
                 ).shouldBeRight()
-            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe "seerr-rotated-key-2"
+            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe rotatedApiKey
 
             // Clear secret (when requireSecret = false)
             nowMs += 60_000L
@@ -282,7 +285,7 @@ class ExternalIntegrationServiceTest :
             noKeyService
                 .upsert(
                     IntegrationType.SEERR,
-                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "valid-secret"),
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = TestCredentials.apiKey(prefix = "seerr")),
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
                 .fieldErrors shouldContainKey "encryptionKey"

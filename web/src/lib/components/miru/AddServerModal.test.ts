@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
+import { testJellyfinApiKey, testSiloApiKey } from '$testing/testCredentials';
 import AddServerModal from './AddServerModal.svelte';
 
 describe('AddServerModal', () => {
@@ -245,7 +246,7 @@ describe('AddServerModal', () => {
 			target: { value: 'http://silo.local:8080' }
 		});
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
-			target: { value: 'sa_secret_key' }
+			target: { value: testSiloApiKey() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: /Continue to Libraries/i }));
 
@@ -641,7 +642,7 @@ describe('AddServerModal', () => {
 			target: { value: 'http://jf.local:8096' }
 		});
 		await fireEvent.input(screen.getByLabelText(/Jellyfin API Key/i), {
-			target: { value: 'jf-api-key' }
+			target: { value: testJellyfinApiKey() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: /Continue to Libraries/i }));
 
@@ -784,7 +785,7 @@ describe('AddServerModal', () => {
 			target: { value: 'http://192.168.1.40:8080' }
 		});
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
-			target: { value: 'silo-secret-token' }
+			target: { value: testSiloApiKey() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
 		await screen.findByRole('button', { name: 'Save & Connect Server' });
@@ -868,7 +869,7 @@ describe('AddServerModal', () => {
 			target: { value: 'http://192.168.1.40:8080' }
 		});
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
-			target: { value: 'silo-secret-token' }
+			target: { value: testSiloApiKey() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
 		await screen.findByRole('button', { name: 'Save & Connect Server' });
@@ -892,7 +893,7 @@ describe('AddServerModal', () => {
 			}
 		});
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
-			target: { value: 'rotated-token' }
+			target: { value: testSiloApiKey() }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
 		await screen.findByRole('button', { name: 'Reconnect Server' });

@@ -59,3 +59,10 @@ PR branch (Conventional Commits via .githooks/commit-msg)
   type-resolved `detektMain` + `detektTest`.
 - **SQLite native lib in Docker:** `Dockerfile` pre-extracts `libsqlitejdbc.so` into
   `/opt/miru/native` so containers run with `readOnlyRootFilesystem: true` and `noexec` `/tmp`.
+
+## 5. Synthetic Test Credential Helpers
+
+Avoid hardcoding credential-like string literals (passwords, tokens, API keys, JWTs, webhook/session/encryption secrets) in new or updated tests:
+
+- **Backend (Kotlin):** `TestCredentials` in `miru-core/src/testFixtures/kotlin/app/hononeko/miru/auth/TestCredentials.kt` (exposed to all subprojects via `testFixtures(project(":miru-core"))`). Provides `password()`, `weakPassword()`, `username()`, `token()`, `apiKey()`, `plexToken()`, `jellyfinApiKey()`, `siloApiKey()`, `encryptionKey()`, `sessionSecret()`, `webhookSecret()`, `s3AccessKeyId()`, `s3SecretKey()`, and `jwt()`, each with optional `seed` for deterministic round-trip/redaction assertions.
+- **Frontend (TypeScript):** `web/src/testing/testCredentials.ts` (imported via `$testing/testCredentials` in Vitest or relative path in Playwright). Provides matching `testPassword()`, `testWeakPassword()`, `testUsername()`, `testToken()`, `testApiKey()`, `testPlexToken()`, `testJellyfinApiKey()`, `testSiloApiKey()`, `testEncryptionKey()`, `testSessionSecret()`, `testWebhookSecret()`, `testS3AccessKeyId()`, `testS3SecretKey()`, `testJwt()`, `testCredentialsPair()`, and the grouped `testCredentials` object.

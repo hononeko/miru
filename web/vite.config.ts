@@ -68,7 +68,8 @@ export default defineConfig({
 				$lib: 'src/lib',
 				$components: 'src/lib/components',
 				$api: 'src/lib/api',
-				$stores: 'src/lib/stores'
+				$stores: 'src/lib/stores',
+				$testing: 'src/testing'
 			}
 		})
 	],

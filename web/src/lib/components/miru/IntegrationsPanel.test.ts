@@ -4,6 +4,7 @@ import { api, MiruApiError } from '$api/client';
 import type { SeerrConfigResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { testApiKey } from '$testing/testCredentials';
 import IntegrationsPanel from './IntegrationsPanel.svelte';
 
 function makeConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrConfigResponse {
@@ -86,8 +87,9 @@ describe('IntegrationsPanel', () => {
 		expect(putSpy).not.toHaveBeenCalled();
 
 		// Invalid URL scheme caught client-side
+		const seerrApiKey = testApiKey('seerr');
 		await fireEvent.input(urlInput, { target: { value: 'seerr.local:5055' } });
-		await fireEvent.input(keyInput, { target: { value: 'secret-api-key' } });
+		await fireEvent.input(keyInput, { target: { value: seerrApiKey } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		expect(screen.getByText(/must start with http:\/\/ or https:\/\//i)).toBeTruthy();
 
@@ -109,7 +111,7 @@ describe('IntegrationsPanel', () => {
 		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr/test', {
 			body: {
 				baseUrl: 'http://seerr.local:5055',
-				apiKey: 'secret-api-key'
+				apiKey: seerrApiKey
 			}
 		});
 
@@ -129,7 +131,7 @@ describe('IntegrationsPanel', () => {
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
 			body: {
 				baseUrl: 'http://seerr.local:5055',
-				apiKey: 'secret-api-key',
+				apiKey: seerrApiKey,
 				enabled: true,
 				externalUrl: null,
 				showExternalUrlToViewers: false
@@ -254,7 +256,7 @@ describe('IntegrationsPanel', () => {
 		expect(saveBtn.disabled).toBe(true);
 
 		await fireEvent.input(screen.getByLabelText('Base URL'), { target: { value: 'http://seerr.local:5055' } });
-		await fireEvent.input(screen.getByLabelText('API Key'), { target: { value: 'bad-key' } });
+		await fireEvent.input(screen.getByLabelText('API Key'), { target: { value: testApiKey('seerr') } });
 		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
 
 		await waitFor(() => {

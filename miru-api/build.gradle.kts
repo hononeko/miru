@@ -19,6 +19,7 @@ dependencies {
     testFixturesImplementation(libs.kotest.assertions.core)
     testFixturesImplementation(libs.ktor.server.test.host)
 
+    testImplementation(testFixtures(project(":miru-core")))
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.logback.classic)
 }

@@ -13,6 +13,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 - `$components` -> `web/src/lib/components`
 - `$api` -> `web/src/lib/api`
 - `$stores` -> `web/src/lib/stores`
+- `$testing` -> `web/src/testing` (test-only helpers such as `web/src/testing/testCredentials.ts`)
 
 | File | Role |
 |---|---|

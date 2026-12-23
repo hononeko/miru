@@ -1,5 +1,6 @@
 package app.hononeko.miru.config
 
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.persistence.model.GuardrailMode
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.withClue
@@ -15,7 +16,7 @@ import java.nio.file.Path
 
 class AppConfigLoaderTest :
     FunSpec({
-        val validSecret = "0123456789abcdef0123456789abcdef"
+        val validSecret = TestCredentials.sessionSecret()
 
         fun baseSqliteEnv(overrides: Map<String, String> = emptyMap()): Map<String, String> =
             mapOf(
@@ -196,19 +197,22 @@ class AppConfigLoaderTest :
         }
 
         test("loads valid postgres configuration and redacts sensitive fields in toString") {
+            val dbPassword = TestCredentials.password()
+            val plexToken = TestCredentials.plexToken()
+            val adminPassword = TestCredentials.password()
             val env =
                 baseSqliteEnv(
                     mapOf(
                         "DB_ENGINE" to "postgres",
                         "DATABASE_URL" to "jdbc:postgresql://10.10.1.218:5432/miru",
                         "DATABASE_USER" to "miru_app",
-                        "DATABASE_PASSWORD" to "db-super-secret",
+                        "DATABASE_PASSWORD" to dbPassword,
                         "DATABASE_MAX_POOL_SIZE" to "15",
                         "MEDIA_SERVER_HOME_TYPE" to "plex",
                         "MEDIA_SERVER_HOME_URL" to "http://plex.local:32400/",
-                        "MEDIA_SERVER_HOME_TOKEN" to "super-secret-plex-token",
+                        "MEDIA_SERVER_HOME_TOKEN" to plexToken,
                         "MIRU_ADMIN_USERNAME" to "admin",
-                        "MIRU_ADMIN_PASSWORD" to "Very-strong-password-123",
+                        "MIRU_ADMIN_PASSWORD" to adminPassword,
                         "MIRU_CORS_ALLOWED_ORIGINS" to "http://localhost:5173, https://miru.hononeko.app",
                     ),
                 )
@@ -221,10 +225,10 @@ class AppConfigLoaderTest :
             config.mediaServers.servers.single().baseUrl shouldBe "http://plex.local:32400"
 
             val rendered = config.toString()
-            rendered shouldNotContain "super-secret-plex-token"
-            rendered shouldNotContain "db-super-secret"
+            rendered shouldNotContain plexToken
+            rendered shouldNotContain dbPassword
             rendered shouldNotContain validSecret
-            rendered shouldNotContain "Very-strong-password-123"
+            rendered shouldNotContain adminPassword
         }
 
         test("falls back to HOCON values when environment variables are absent") {
@@ -325,6 +329,7 @@ class AppConfigLoaderTest :
         }
 
         test("loads OIDC-only and hybrid configurations and redacts OIDC_CLIENT_SECRET") {
+            val oidcClientSecret = TestCredentials.token(prefix = "oidc")
             val oidcOnlyEnv =
                 baseSqliteEnv(
                     mapOf(
@@ -332,7 +337,7 @@ class AppConfigLoaderTest :
                         "AUTH_ALLOW_LOCAL_LOGIN" to "false",
                         "OIDC_ISSUER_URL" to "https://sso.example.com/application/o/miru/",
                         "OIDC_CLIENT_ID" to "miru-client",
-                        "OIDC_CLIENT_SECRET" to "super-secret-oidc-client-secret",
+                        "OIDC_CLIENT_SECRET" to oidcClientSecret,
                         "OIDC_REDIRECT_URI" to "https://miru.example.com/api/v1/auth/oidc/callback",
                         "OIDC_DISPLAY_NAME" to "Authentik",
                         "OIDC_SCOPES" to "openid,profile,email,groups",
@@ -358,7 +363,7 @@ class AppConfigLoaderTest :
             config.auth.oidc.autoLinkByEmail shouldBe false
             config.auth.oidc.postLogoutRedirectUri shouldBe "https://miru.example.com/login"
 
-            config.toString() shouldNotContain "super-secret-oidc-client-secret"
+            config.toString() shouldNotContain oidcClientSecret
 
             // Hybrid mode: AUTH_MODE=local + OIDC_ENABLED=true
             val hybridEnv =
@@ -464,7 +469,7 @@ class AppConfigLoaderTest :
                     ).shouldBeLeft()
             shortKeyErr.fieldErrors.keys shouldBe setOf("MIRU_ENCRYPTION_KEY")
 
-            val encKey = "encryption-key-at-least-32-characters-long"
+            val encKey = TestCredentials.encryptionKey()
             val config =
                 AppConfigLoader
                     .load(

@@ -1699,7 +1699,7 @@ private object NavidromeContractHarness : MediaServerAdapterContractSpec.Harness
         when (req.url.encodedPath) {
             "/auth/login" -> respondLogin()
 
-            "/api/keepalive" -> respondJson("""{"response":"ok","id":"u1"}""")
+            "/api/keepalive/keepalive" -> respondJson("""{"response":"ok","id":"keepalive"}""")
 
             "/api/user" ->
                 respondJson(

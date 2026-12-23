@@ -66,13 +66,13 @@ class NavidromeAdapterTest :
                             )
                         }
 
-                        "/api/keepalive" -> {
+                        NavidromeMediaServerAdapter.KEEPALIVE_PATH -> {
                             val auth = req.headers[NAVIDROME_AUTH_HEADER]
                             seenAuthHeaders += auth
                             when (auth) {
                                 "Bearer jwt-initial-111" ->
                                     respond(
-                                        """{"response":"ok"}""",
+                                        """{"response":"ok","id":"keepalive"}""",
                                         HttpStatusCode.OK,
                                         ndJsonHeaders(rotatedJwt = "Bearer jwt-rotated-222"),
                                     )
@@ -81,7 +81,7 @@ class NavidromeAdapterTest :
                                     respond("", HttpStatusCode.Unauthorized)
 
                                 "Bearer jwt-reauth-333" ->
-                                    respond("""{"response":"ok"}""", HttpStatusCode.OK, ndJsonHeaders())
+                                    respond("""{"response":"ok","id":"keepalive"}""", HttpStatusCode.OK, ndJsonHeaders())
 
                                 else -> respond("", HttpStatusCode.Unauthorized)
                             }
@@ -98,8 +98,8 @@ class NavidromeAdapterTest :
                     httpClient = createNavidromeHttpClient(engine = engine),
                 )
 
-            session.getNativeJson("/api/keepalive").shouldBeRight()
-            session.getNativeJson("/api/keepalive").shouldBeRight()
+            session.getNativeJson(NavidromeMediaServerAdapter.KEEPALIVE_PATH).shouldBeRight()
+            session.getNativeJson(NavidromeMediaServerAdapter.KEEPALIVE_PATH).shouldBeRight()
 
             loginCalls shouldBe 2
             seenAuthHeaders shouldContainExactly
@@ -332,5 +332,62 @@ class NavidromeAdapterTest :
                         ),
                 )
             emptyJwtSession.currentJwt().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+        }
+
+        test("password-mode checkHealth calls /api/keepalive/<segment> matching Navidrome's chi /keepalive/* route") {
+            val seenPaths = mutableListOf<String>()
+            val engine =
+                MockEngine { req ->
+                    val path = req.url.encodedPath
+                    seenPaths += path
+                    when {
+                        path == "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"jwt-check",""" +
+                                    """"subsonicSalt":"salt1","subsonicToken":"stok1"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        // Navidrome registers r.Get("/keepalive/*", ...), so bare /api/keepalive returns 404.
+                        path.startsWith("/api/keepalive/") ->
+                            respond("""{"response":"ok","id":"keepalive"}""", HttpStatusCode.OK, ndJsonHeaders())
+
+                        path == "/rest/ping" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"type":"navidrome","serverVersion":"0.66.0","openSubsonic":true}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        path == "/rest/getOpenSubsonicExtensions" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[]}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw-secret"),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+
+            val identity = adapter.checkHealth().shouldBeRight()
+            identity.friendlyName shouldBe "Navidrome"
+            identity.version shouldBe "0.66.0"
+            seenPaths shouldContainExactly
+                listOf(
+                    "/auth/login",
+                    "/api/keepalive/keepalive",
+                    "/rest/ping",
+                    "/rest/getOpenSubsonicExtensions",
+                )
         }
     })

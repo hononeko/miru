@@ -116,7 +116,9 @@ class NavidromeMediaServerAdapter(
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
             if (authSession.isNativeEnabled) {
-                val keepAlive = authSession.getNativeJson("/api/keepalive", resourceHint = "keepalive").bind()
+                // Navidrome registers r.Get("/keepalive/*", ...) for React-Admin getOne('keepalive', { id });
+                // bare /api/keepalive returns 404, and an explicit segment avoids reverse-proxy slash stripping.
+                val keepAlive = authSession.getNativeJson(KEEPALIVE_PATH, resourceHint = "keepalive").bind()
                 decodeJson<NavidromeKeepAliveDto>(keepAlive.body, "keepalive").bind()
             }
             subsonicOps.checkHealth().bind()
@@ -462,6 +464,7 @@ class NavidromeMediaServerAdapter(
 
     companion object {
         const val PROVIDER_NAME = MediaServerProviderCatalog.NAVIDROME
+        internal const val KEEPALIVE_PATH = "/api/keepalive/keepalive"
         private const val MAX_CHILDREN_PAGE = 500
         private const val MAX_LEAVES_PAGE = 1_000
     }

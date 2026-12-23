@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { AdminServerStatusDto } from '$api/types';
+import type { AdminServerStatusDto, MediaServerProviderDescriptorDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -41,6 +41,7 @@ function makeServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerS
 
 function setupAdminHarness(options: {
 	servers: AdminServerStatusDto[];
+	availableProviders?: MediaServerProviderDescriptorDto[];
 	maxServers?: number;
 	activeCount?: number;
 	encryptionKeyConfigured?: boolean;
@@ -80,6 +81,7 @@ function setupAdminHarness(options: {
 			return {
 				data: {
 					servers: currentServers,
+					...(options.availableProviders ? { availableProviders: options.availableProviders } : {}),
 					maxServers,
 					activeCount,
 					encryptionKeyConfigured
@@ -265,7 +267,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to Libraries' }));
 		await waitFor(() => expect(within(dialog).getByText('4K Movies')).toBeTruthy());
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Connect Server' }));
-		await waitFor(() => expect(within(dialog).getByText('Cinema 4K Plex Saved')).toBeTruthy());
+		await waitFor(() => expect(within(dialog).getByText('Cinema 4K Plex Connected')).toBeTruthy());
 		expect(serversStore.servers).toHaveLength(2);
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
@@ -753,7 +755,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await fireEvent.click(connectSiloBtn);
 
 		const dialog = await waitFor(() => screen.getByRole('dialog'));
-		expect(within(dialog).getByText('Connect Silo Manually')).toBeTruthy();
+		expect(within(dialog).getByText('Connect Silo')).toBeTruthy();
 
 		const urlInput = within(dialog).getByLabelText(/Silo Server URL/i) as HTMLInputElement;
 		const keyInput = within(dialog).getByLabelText(/Silo API Key/i) as HTMLInputElement;
@@ -1074,5 +1076,65 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => {
 			expect(screen.getByRole('status').textContent).toContain('syncing re-enabled Home Videos in background');
 		});
+	});
+
+	it('renders Reconnect action for enabled music servers and Other Servers CTA in empty state', async () => {
+		const navidromeDescriptor: MediaServerProviderDescriptorDto = {
+			serverType: 'navidrome',
+			displayName: 'Navidrome',
+			category: 'MUSIC',
+			sortOrder: 10,
+			authMethods: ['USERNAME_PASSWORD', 'TOKEN'],
+			capabilities: {
+				supportsLibraries: false,
+				supportsLibraryAccess: false,
+				supportsUserRoster: true,
+				supportsTermination: false,
+				supportsRealtime: true,
+				supportsDeepLinks: true,
+				supportsMediaChildren: true,
+				supportsMediaDetails: true,
+				supportsPlaybackProgress: true,
+				supportsUserIdentity: true,
+				supportedMediaTypes: ['artist', 'album', 'track'],
+				historyExportMode: 'NONE'
+			}
+		};
+
+		// 1. Empty state exposes "Other Servers" when extra providers are enabled
+		setupAdminHarness({
+			servers: [],
+			availableProviders: [navidromeDescriptor]
+		});
+		const firstRender = render(AdminPage);
+		const otherBtn = await waitFor(() => screen.getByRole('button', { name: 'Other Servers' }));
+		await fireEvent.click(otherBtn);
+		const addDialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(addDialog).getByRole('heading', { name: 'Add Media Server' })).toBeTruthy();
+		expect(within(addDialog).getByRole('radio', { name: /^Navidrome/i })).toBeTruthy();
+		firstRender.unmount();
+
+		// 2. Existing Navidrome row renders "Reconnect Navidrome" and opens its reconnect modal
+		const navidromeServer = makeServer({
+			id: 'srv-navi-1',
+			slug: 'navidrome-home',
+			name: 'Home Navidrome',
+			serverType: 'navidrome',
+			baseUrl: 'http://192.168.1.50:4533',
+			authMethod: 'USERNAME_PASSWORD',
+			authUsername: 'alice',
+			tautulliBasePath: null
+		});
+		setupAdminHarness({
+			servers: [navidromeServer],
+			availableProviders: [navidromeDescriptor]
+		});
+
+		render(AdminPage);
+		const reconnectBtn = await waitFor(() => screen.getByRole('button', { name: 'Reconnect Navidrome' }));
+		await fireEvent.click(reconnectBtn);
+		const reconnectDialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(reconnectDialog).getByRole('heading', { name: 'Reconnect Navidrome' })).toBeTruthy();
+		expect((within(reconnectDialog).getByLabelText(/^Username$/i) as HTMLInputElement).value).toBe('alice');
 	});
 });

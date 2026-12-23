@@ -124,7 +124,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await dialog.getByRole('button', { name: 'Continue to Libraries' }).click();
 		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
-		await expect(dialog.getByText('Media Server Saved')).toBeVisible({ timeout: 15_000 });
+		await expect(dialog.getByText('Media Server Connected')).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
 

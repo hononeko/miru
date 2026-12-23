@@ -66,7 +66,7 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await expect(dialog).toContainText('Jellyfin Movies');
 		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Studio Jellyfin Connected')).toBeVisible();
-		await expect(dialog).toContainText('Miru hot-reloaded the live Jellyfin pipeline without restarting.');
+		await expect(dialog).toContainText('Live monitoring is active — no restart needed.');
 
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();

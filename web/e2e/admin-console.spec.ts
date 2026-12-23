@@ -83,8 +83,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await dialog.getByRole('button', { name: 'Continue to Libraries' }).click();
 		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
-		await expect(dialog.getByText('Miru Lab Plex Saved')).toBeVisible();
-		await expect(dialog).toContainText('Miru hot-reloaded the live Plex pipeline without restarting.');
+		await expect(dialog.getByText('Miru Lab Plex Connected')).toBeVisible();
+		await expect(dialog).toContainText('Live monitoring is active — no restart needed.');
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
 

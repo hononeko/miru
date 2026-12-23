@@ -280,7 +280,7 @@ describe('AddServerModal', () => {
 			})
 		);
 		expect(onConnected).toHaveBeenCalledWith("Connected Silo server 'Home Silo' (silo-home).");
-		expect(screen.getByText('Miru hot-reloaded the live Silo pipeline without restarting.')).toBeTruthy();
+		expect(screen.getByText('Live monitoring is active — no restart needed.')).toBeTruthy();
 		expect(screen.getByText(/Monitoring 1 of 2 libraries · 1 excluded/i)).toBeTruthy();
 	});
 
@@ -997,6 +997,24 @@ describe('AddServerModal', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
+		// Title drops "Manually" for providers without an OAuth/Quick Connect flow,
+		// and supportsLibraries=false shows a 2-step stepper and direct "Save & Connect Server" CTA.
+		expect(screen.getByRole('heading', { name: 'Connect Navidrome' })).toBeTruthy();
+		const stepList = screen.getByRole('list', { name: 'Navidrome connection steps' });
+		expect(within(stepList).getByText('Credentials')).toBeTruthy();
+		expect(within(stepList).getByText('Connected')).toBeTruthy();
+		expect(within(stepList).queryByText('Choose Libraries')).toBeNull();
+
+		// SegmentedControl auth toggle supports ArrowRight / ArrowLeft keyboard navigation
+		const authGroup = screen.getByRole('radiogroup', { name: 'Authentication method' });
+		const userPassRadio = within(authGroup).getByRole('radio', { name: /Username & Password/i });
+		const tokenRadio = within(authGroup).getByRole('radio', { name: /API Key \/ Token/i });
+		expect(userPassRadio.getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(userPassRadio, { key: 'ArrowRight' });
+		expect(tokenRadio.getAttribute('aria-checked')).toBe('true');
+		await fireEvent.keyDown(tokenRadio, { key: 'ArrowLeft' });
+		expect(userPassRadio.getAttribute('aria-checked')).toBe('true');
+
 		await fireEvent.input(screen.getByLabelText(/Navidrome Server URL/i), {
 			target: { value: 'http://192.168.1.50:4533' }
 		});
@@ -1008,9 +1026,10 @@ describe('AddServerModal', () => {
 			target: { value: naviPassword }
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
 
 		await screen.findByText('Home Navidrome Connected');
+		expect(screen.getByText('Live monitoring is active — no restart needed.')).toBeTruthy();
 		// historyExportMode is NONE so Import Watch History CTA is hidden
 		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
 

@@ -1080,6 +1080,37 @@
 		addServerOpen = true;
 	}
 
+	const BUILTIN_SERVER_TYPES = new Set(['plex', 'jellyfin', 'silo']);
+	const availableProviders = $derived(adminServersResponse?.availableProviders ?? []);
+	const hasExtraProviders = $derived(
+		availableProviders.some((p) => !BUILTIN_SERVER_TYPES.has(p.serverType.toLowerCase()))
+	);
+
+	function canReconnectServer(srv: AdminServerStatusDto): boolean {
+		const type = srv.serverType.toLowerCase();
+		if (BUILTIN_SERVER_TYPES.has(type)) return true;
+		return availableProviders.some((p) => p.serverType.toLowerCase() === type);
+	}
+
+	function reconnectButtonLabel(srv: AdminServerStatusDto): string {
+		const type = srv.serverType.toLowerCase();
+		if (type === 'plex') return srv.configured ? 'Reconnect Plex' : 'Connect with Plex';
+		if (type === 'jellyfin') return srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin';
+		if (type === 'silo') return srv.configured ? 'Reconnect Silo' : 'Connect Silo';
+		const displayName =
+			availableProviders.find((p) => p.serverType.toLowerCase() === type)?.displayName ??
+			(type === 'navidrome'
+				? 'Navidrome'
+				: type === 'opensubsonic'
+					? 'OpenSubsonic'
+					: type === 'dispatcharr'
+						? 'Dispatcharr'
+						: type === 'nodecasttv'
+							? 'NodeCast TV'
+							: srv.serverType);
+		return srv.configured ? `Reconnect ${displayName}` : `Connect ${displayName}`;
+	}
+
 	function openReconnectServerModal(srv: AdminServerStatusDto) {
 		serverNotice = null;
 		pendingServerNotice = null;
@@ -2029,7 +2060,7 @@
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if envManaged}
 										<Tag tone="accent">Environment</Tag>
-									{:else if srv.serverType === 'plex' || srv.serverType === 'jellyfin' || srv.serverType === 'silo'}
+									{:else if canReconnectServer(srv)}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
@@ -2042,17 +2073,7 @@
 											onclick={() => openReconnectServerModal(srv)}
 										>
 											<Link2 class="h-3.5 w-3.5" />
-											{srv.serverType === 'plex'
-												? srv.configured
-													? 'Reconnect Plex'
-													: 'Connect with Plex'
-												: srv.serverType === 'silo'
-													? srv.configured
-														? 'Reconnect Silo'
-														: 'Connect Silo'
-													: srv.configured
-														? 'Reconnect Jellyfin'
-														: 'Connect Jellyfin'}
+											{reconnectButtonLabel(srv)}
 										</Button>
 									{:else if srv.canRemove && srv.id}
 										<Button
@@ -2080,7 +2101,9 @@
 							compact
 							icon={Server}
 							title="No media servers connected yet"
-							description="Connect a Plex, Jellyfin, or Silo server using OAuth, Quick Connect, or an API key / token."
+							description={hasExtraProviders
+								? 'Connect a Plex, Jellyfin, Silo, music, or live TV server to start monitoring streams and playback history.'
+								: 'Connect a Plex, Jellyfin, or Silo server using OAuth, Quick Connect, or an API key / token.'}
 							class="pb-1"
 						/>
 						<div class="flex flex-wrap items-center justify-center gap-2 pb-2">
@@ -2111,6 +2134,17 @@
 								<Link2 class="h-3.5 w-3.5" />
 								Connect Silo
 							</Button>
+							{#if hasExtraProviders}
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!encryptionKeyConfigured || atServerLimit}
+									onclick={() => openAddServerModal()}
+								>
+									<Plus class="h-3.5 w-3.5" />
+									Other Servers
+								</Button>
+							{/if}
 						</div>
 					</div>
 				{:else if adminServersLoading}

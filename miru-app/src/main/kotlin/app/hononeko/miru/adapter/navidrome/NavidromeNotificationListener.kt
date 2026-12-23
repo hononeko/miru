@@ -1,0 +1,399 @@
+package app.hononeko.miru.adapter.navidrome
+
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.ConnectionState
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerNotificationSource
+import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.ServerOriginGuard
+import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.UrlRedactor
+import app.hononeko.miru.logging.kv
+import arrow.core.Either
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.readLine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.slf4j.LoggerFactory
+import kotlin.random.Random
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+
+private const val SSE_EVENT_BUFFER_CAPACITY = 256
+private const val EVENTS_SSE_PATH = "/api/events"
+
+/** Creates a hardened Ktor [HttpClient] configured for long-lived Navidrome SSE streams. */
+fun createNavidromeSseClient(
+    engine: HttpClientEngine? = null,
+    allowedOrigins: Set<ServerOrigin> = emptySet(),
+): HttpClient =
+    createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS) {
+        followRedirects = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = DEFAULT_SHARED_CONNECT_TIMEOUT_MS
+            requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+            socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+        }
+        if (allowedOrigins.isNotEmpty()) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
+    }
+
+/** Single parsed Server-Sent Event frame (`event:` + `data:`). */
+data class NavidromeSseFrame(
+    val event: String,
+    val data: String,
+)
+
+/** Exception signalling that Navidrome rejected the SSE JWT with HTTP 401/403. */
+internal class NavidromeSseAuthRejectedException(
+    val statusCode: Int,
+    message: String,
+) : RuntimeException(message)
+
+/**
+ * Pure parser converting Navidrome `/api/events` SSE frames (`scan_progress`, `refresh_resource`,
+ * `server_start`) into canonical [MediaServerEvent]s.
+ */
+object NavidromeSseParser {
+    fun parse(frame: NavidromeSseFrame): List<MediaServerEvent> =
+        when (frame.event.trim().lowercase()) {
+            "scan_progress" -> parseScanProgress(frame.data)
+            "refresh_resource" -> parseRefreshResource(frame.data)
+            "server_start" -> parseServerStart(frame.data)
+            else -> emptyList()
+        }
+
+    private fun parseScanProgress(data: String): List<MediaServerEvent> {
+        val dto = Either.catch { MiruJson.decodeFromString<NavidromeScanProgressEventDto>(data) }.getOrNull()
+            ?: return emptyList()
+        val subtitle =
+            buildList {
+                dto.count?.let { add("$it items") }
+                dto.folderCount?.let { add("$it folders") }
+            }.joinToString(", ").ifEmpty { null }
+        val activity =
+            MediaServerEvent.ActivityEvent(
+                uuid = "navidrome-scan",
+                event = if (dto.scanning) "started" else "ended",
+                type = "library.scan",
+                title = "Navidrome library scan",
+                subtitle = subtitle,
+                progress = if (dto.scanning) null else 100.0,
+            )
+        return if (dto.scanning) {
+            listOf(activity)
+        } else {
+            listOf(
+                activity,
+                MediaServerEvent.TimelineEvent(
+                    itemId = "scan",
+                    itemType = null,
+                    title = "scan_complete",
+                    metadataState = "finished",
+                ),
+            )
+        }
+    }
+
+    private fun parseRefreshResource(data: String): List<MediaServerEvent> {
+        val dto = Either.catch { MiruJson.decodeFromString<NavidromeRefreshResourceEventDto>(data) }.getOrNull()
+            ?: return emptyList()
+        val events = mutableListOf<MediaServerEvent>()
+        dto.artist.orEmpty().forEach { id ->
+            events += MediaServerEvent.TimelineEvent(itemId = "artist:$id", itemType = LibraryItemType.ARTIST, metadataState = "updated")
+        }
+        dto.album.orEmpty().forEach { id ->
+            events += MediaServerEvent.TimelineEvent(itemId = "album:$id", itemType = LibraryItemType.ALBUM, metadataState = "updated")
+        }
+        dto.song.orEmpty().forEach { id ->
+            events += MediaServerEvent.TimelineEvent(itemId = "track:$id", itemType = LibraryItemType.TRACK, metadataState = "updated")
+        }
+        if (events.isEmpty() && !dto.all.isNullOrEmpty()) {
+            events += MediaServerEvent.TimelineEvent(itemId = "*", itemType = null, metadataState = "updated")
+        }
+        return events
+    }
+
+    private fun parseServerStart(data: String): List<MediaServerEvent> {
+        val dto = Either.catch { MiruJson.decodeFromString<NavidromeServerStartEventDto>(data) }.getOrNull()
+            ?: return emptyList()
+        return listOf(
+            MediaServerEvent.ActivityEvent(
+                uuid = "navidrome-server-start",
+                event = "started",
+                type = "server.start",
+                title = "Navidrome server started",
+                subtitle = dto.version?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
+    }
+}
+
+/** Opens a single Navidrome `/api/events?jwt=<token>` SSE stream. */
+fun interface NavidromeSseConnector {
+    suspend fun connect(
+        onConnected: suspend () -> Unit,
+        onFrame: suspend (NavidromeSseFrame) -> Unit,
+    )
+}
+
+class KtorNavidromeSseConnector(
+    private val httpClient: HttpClient,
+    private val authSession: NavidromeAuthSession,
+) : NavidromeSseConnector {
+    private val eventsUrl: String = "${authSession.normalizedBaseUrl}$EVENTS_SSE_PATH"
+    private val allowedOrigins: Set<ServerOrigin> = navidromeAllowedRestOrigins(authSession.normalizedBaseUrl)
+
+    override suspend fun connect(
+        onConnected: suspend () -> Unit,
+        onFrame: suspend (NavidromeSseFrame) -> Unit,
+    ) {
+        validateHttpOriginBeforeCredentials(eventsUrl, allowedOrigins)?.let { violation ->
+            throw IllegalStateException(authSession.sanitize(violation.message.orEmpty()))
+        }
+        val jwt =
+            authSession.currentJwt().fold(
+                ifLeft = { err -> throw IllegalStateException(authSession.sanitize(err.message)) },
+                ifRight = { it },
+            )
+        httpClient
+            .prepareGet(eventsUrl) {
+                header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
+                header(HttpHeaders.CacheControl, "no-cache")
+                parameter("jwt", jwt)
+            }.execute { response ->
+                if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
+                    authSession.invalidateJwt(jwt)
+                    throw NavidromeSseAuthRejectedException(
+                        statusCode = response.status.value,
+                        message = "Navidrome rejected SSE connection (HTTP ${response.status.value})",
+                    )
+                }
+                if (!response.status.isSuccess()) {
+                    throw IllegalStateException("Navidrome SSE returned HTTP ${response.status.value}")
+                }
+                onConnected()
+                val channel = response.bodyAsChannel()
+                var currentEvent: String? = null
+                val dataLines = mutableListOf<String>()
+                while (true) {
+                    val line = channel.readLine() ?: break
+                    if (line.isEmpty()) {
+                        dispatchFrame(currentEvent, dataLines, onFrame)
+                        currentEvent = null
+                        dataLines.clear()
+                    } else if (!line.startsWith(":")) {
+                        val colon = line.indexOf(':')
+                        val field = if (colon >= 0) line.substring(0, colon) else line
+                        val rawVal = if (colon >= 0) line.substring(colon + 1) else ""
+                        val value = if (rawVal.startsWith(" ")) rawVal.substring(1) else rawVal
+                        when (field) {
+                            "event" -> currentEvent = value
+                            "data" -> dataLines += value
+                        }
+                    }
+                }
+                dispatchFrame(currentEvent, dataLines, onFrame)
+            }
+    }
+
+    private suspend fun dispatchFrame(
+        eventName: String?,
+        dataLines: List<String>,
+        onFrame: suspend (NavidromeSseFrame) -> Unit,
+    ) {
+        if (dataLines.isEmpty()) return
+        onFrame(
+            NavidromeSseFrame(
+                event = eventName?.ifBlank { "message" } ?: "message",
+                data = dataLines.joinToString("\n"),
+            ),
+        )
+    }
+}
+
+/**
+ * [MediaServerNotificationSource] consuming Navidrome's `/api/events?jwt=<token>` SSE endpoint
+ * with exponential [BackoffPolicy], [ConnectionState] transitions, and strict `jwt` redaction.
+ */
+class NavidromeNotificationListener(
+    private val connector: NavidromeSseConnector,
+    private val scope: CoroutineScope,
+    private val backoff: BackoffPolicy = BackoffPolicy(),
+    private val random: Random = Random.Default,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val sanitizer: (String) -> String = { UrlRedactor.sanitizeErrorText(it) },
+) : MediaServerNotificationSource {
+    private val logger = LoggerFactory.getLogger(NavidromeNotificationListener::class.java)
+    private val lock = Any()
+    private var job: Job? = null
+
+    private val _events =
+        MutableSharedFlow<MediaServerEvent>(
+            extraBufferCapacity = SSE_EVENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
+
+    private val _reconnected =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    override val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
+
+    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+    override val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    private val wakeupChannel = Channel<Unit>(Channel.CONFLATED)
+
+    override fun wakeUp() {
+        if (_state.value is ConnectionState.Backoff) {
+            wakeupChannel.trySend(Unit)
+        }
+    }
+
+    override fun start(): Job =
+        synchronized(lock) {
+            job?.takeIf { it.isActive }
+                ?: scope.launch(CoroutineName("navidrome-sse-listener")) { runLoop() }.also { job = it }
+        }
+
+    override suspend fun stop() {
+        val current = synchronized(lock) { job.also { job = null } }
+        current?.cancelAndJoin()
+        val stillStopped = synchronized(lock) { job == null }
+        if (stillStopped) {
+            transition(ConnectionState.Stopped, reason = "stopped")
+        }
+    }
+
+    private suspend fun runLoop() {
+        var failures = 0
+        var everConnected = false
+        while (currentCoroutineContext().isActive) {
+            transition(ConnectionState.Connecting(failures + 1), reason = "connecting")
+            var connectedAt: TimeMark? = null
+            var receivedFrame = false
+
+            val failure =
+                Either
+                    .catch {
+                        connector.connect(
+                            onConnected = {
+                                connectedAt = timeSource.markNow()
+                                transition(ConnectionState.Connected, reason = "connected")
+                                if (everConnected) {
+                                    _reconnected.tryEmit(Unit)
+                                }
+                                everConnected = true
+                            },
+                            onFrame = { frame ->
+                                receivedFrame = true
+                                NavidromeSseParser.parse(frame).forEach { event ->
+                                    _events.tryEmit(event)
+                                }
+                            },
+                        )
+                    }.fold(
+                        ifLeft = { err ->
+                            if (err is CancellationException) throw err
+                            err
+                        },
+                        ifRight = { null },
+                    )
+
+            currentCoroutineContext().ensureActive()
+
+            val authFailure = failure is NavidromeSseAuthRejectedException
+            val stable = receivedFrame || connectedAt?.let { it.elapsedNow() >= backoff.resetAfter } == true
+            failures = if (stable) 1 else failures + 1
+            val delay = if (authFailure) backoff.max else backoff.delayFor(failures, random)
+            val reason =
+                sanitizer(
+                    failure?.message?.takeIf { it.isNotBlank() }
+                        ?: failure?.let { it::class.simpleName }
+                        ?: "SSE stream closed",
+                )
+
+            if (authFailure) {
+                logger.error(
+                    "Navidrome SSE authentication failed {} {}",
+                    kv("navidrome.sse.state", "auth_error"),
+                    kv("reason", reason),
+                )
+            }
+
+            while (wakeupChannel.tryReceive().isSuccess) {
+                // drain stale wakeups
+            }
+            transition(ConnectionState.Backoff(failures, delay), reason = reason)
+            val woken = withTimeoutOrNull(delay) { wakeupChannel.receive() } != null
+            if (woken) {
+                failures = 0
+            }
+        }
+    }
+
+    private fun transition(
+        state: ConnectionState,
+        reason: String,
+    ) {
+        _state.value = state
+        val name =
+            when (state) {
+                is ConnectionState.Disconnected -> "disconnected"
+                is ConnectionState.Connecting -> "connecting"
+                is ConnectionState.Connected -> "connected"
+                is ConnectionState.Backoff -> "backoff"
+                is ConnectionState.Stopped -> "stopped"
+            }
+        val attempt =
+            when (state) {
+                is ConnectionState.Connecting -> state.attempt
+                is ConnectionState.Backoff -> state.attempt
+                else -> null
+            }
+        val delayMs = (state as? ConnectionState.Backoff)?.delay?.inWholeMilliseconds
+        val event = if (state is ConnectionState.Backoff && attempt != 0) logger.atWarn() else logger.atInfo()
+        event
+            .setMessage("Navidrome SSE state change {} {} {} {}")
+            .addArgument(kv("navidrome.sse.state", name))
+            .addArgument(kv("attempt", attempt))
+            .addArgument(kv("delayMs", delayMs))
+            .addArgument(kv("reason", sanitizer(reason)))
+            .log()
+    }
+}

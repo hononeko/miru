@@ -1,0 +1,336 @@
+package app.hononeko.miru.adapter.navidrome
+
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.MediaServerCategory
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import java.io.IOException
+
+private const val ND_BASE_URL = "http://navidrome.local:4533"
+
+private fun ndJsonHeaders(totalCount: Int? = null, rotatedJwt: String? = null) =
+    headersOf(
+        *buildList {
+            add(HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()))
+            if (totalCount != null) {
+                add(NAVIDROME_TOTAL_COUNT_HEADER to listOf(totalCount.toString()))
+            }
+            if (rotatedJwt != null) {
+                add(NAVIDROME_AUTH_HEADER to listOf(rotatedJwt))
+            }
+        }.toTypedArray(),
+    )
+
+class NavidromeAdapterTest :
+    FunSpec({
+        test("NavidromeAuthSession rotates JWT from X-ND-Authorization header and re-authenticates once on 401") {
+            var loginCalls = 0
+            val seenAuthHeaders = mutableListOf<String?>()
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" -> {
+                            loginCalls++
+                            val token = if (loginCalls == 1) "jwt-initial-111" else "jwt-reauth-333"
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"$token",""" +
+                                    """"subsonicSalt":"salt1","subsonicToken":"stok1"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+                        }
+
+                        "/api/keepalive" -> {
+                            val auth = req.headers[NAVIDROME_AUTH_HEADER]
+                            seenAuthHeaders += auth
+                            when (auth) {
+                                "Bearer jwt-initial-111" ->
+                                    respond(
+                                        """{"response":"ok"}""",
+                                        HttpStatusCode.OK,
+                                        ndJsonHeaders(rotatedJwt = "Bearer jwt-rotated-222"),
+                                    )
+
+                                "Bearer jwt-rotated-222" ->
+                                    respond("", HttpStatusCode.Unauthorized)
+
+                                "Bearer jwt-reauth-333" ->
+                                    respond("""{"response":"ok"}""", HttpStatusCode.OK, ndJsonHeaders())
+
+                                else -> respond("", HttpStatusCode.Unauthorized)
+                            }
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val session =
+                NavidromeAuthSession(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw-secret-99"),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+
+            session.getNativeJson("/api/keepalive").shouldBeRight()
+            session.getNativeJson("/api/keepalive").shouldBeRight()
+
+            loginCalls shouldBe 2
+            seenAuthHeaders shouldContainExactly
+                listOf("Bearer jwt-initial-111", "Bearer jwt-rotated-222", "Bearer jwt-reauth-333")
+
+            val subsonicParams = session.subsonicAuthParams().shouldBeRight().toMap()
+            subsonicParams["u"] shouldBe "alice"
+            subsonicParams["s"] shouldBe "salt1"
+            subsonicParams["t"] shouldBe "stok1"
+
+            val sanitized =
+                session.sanitize(
+                    "Error on /api/events?jwt=jwt-reauth-333 with pw-secret-99 and stok1",
+                )
+            sanitized shouldNotContain "jwt-reauth-333"
+            sanitized shouldNotContain "pw-secret-99"
+            sanitized shouldNotContain "stok1"
+        }
+
+        test("native mode maps X-Total-Count, file sizes, genres, mbid GUIDs, children, and non-admin user fallback") {
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u2","username":"bob","isAdmin":false,"token":"jwt-bob",""" +
+                                    """"subsonicSalt":"bsalt","subsonicToken":"btok"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/user" -> respond("", HttpStatusCode.Forbidden)
+
+                        "/rest/getUsers" ->
+                            respond(
+                                """{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/rest/getUser" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","user":{""" +
+                                    """"username":"bob","email":"bob@example.test","adminRole":false}}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/artist" ->
+                            respond(
+                                """[{"id":"ar-1","name":"Radiohead","albumCount":9,"songCount":110,""" +
+                                    """"size":4500000000,"genres":[{"name":"Alternative"}],""" +
+                                    """"mbzArtistId":"a74b1b7f-71a5-4011-9441-d0b5e4122711"}]""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(totalCount = 42),
+                            )
+
+                        "/api/album" ->
+                            respond(
+                                """[{"id":"al-1","name":"OK Computer","albumArtist":"Radiohead",""" +
+                                    """"albumArtistId":"ar-1","maxYear":1997,"songCount":12,"duration":3201.4,""" +
+                                    """"size":380000000,"genre":"Alternative","genres":[{"name":"Rock"}],""" +
+                                    """"createdAt":"2025-01-01T00:00:00Z",""" +
+                                    """"mbzReleaseId":"b1392450-e666-3926-a536-22c65f834433","libraryId":1}]""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(totalCount = 128),
+                            )
+
+                        "/api/song" ->
+                            respond(
+                                """[{"id":"tr-1","title":"Paranoid Android","album":"OK Computer","albumId":"al-1",""" +
+                                    """"artist":"Radiohead","artistId":"ar-1","trackNumber":2,"discNumber":1,""" +
+                                    """"year":1997,"duration":383.2,"size":42000000,"suffix":"FLAC","bitRate":1024,""" +
+                                    """"channels":2,"genre":"Alternative","genres":[{"name":"Art Rock"}],""" +
+                                    """"createdAt":"2025-01-01T00:00:00Z",""" +
+                                    """"mbzRecordingId":"9f9cf187-d6f9-437f-9d98-d59cdbd52757","libraryId":1}]""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(totalCount = 1520),
+                            )
+
+                        "/api/song/tr-1" ->
+                            respond(
+                                """{"id":"tr-1","title":"Paranoid Android","album":"OK Computer","albumId":"al-1",""" +
+                                    """"artist":"Radiohead","artistId":"ar-1","duration":383.2,"size":42000000,""" +
+                                    """"suffix":"flac","bitRate":1024,"channels":2,"libraryId":1}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("bob", "bob-pw"),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe false
+            roster.users.map { it.username } shouldContainExactly listOf("bob")
+
+            adapter.fetchLibraryCount("1", LibraryItemType.ARTIST).shouldBeRight() shouldBe 42
+            adapter.fetchLibraryCount("1", LibraryItemType.ALBUM).shouldBeRight() shouldBe 128
+            adapter.fetchLibraryCount("1", LibraryItemType.TRACK).shouldBeRight() shouldBe 1520
+            adapter.fetchLibraryCount("1", LibraryItemType.MOVIE).shouldBeRight() shouldBe 0
+
+            val artists = adapter.fetchLibraryItems("1", 0, 10, LibraryItemType.ARTIST).shouldBeRight()
+            artists.totalSize shouldBe 42
+            artists.items.first().fileSizeBytes shouldBe 4_500_000_000L
+            artists.items.first().providerGuid shouldBe "mbid://a74b1b7f-71a5-4011-9441-d0b5e4122711"
+
+            val albums = adapter.fetchLibraryItems("1", 0, 10, LibraryItemType.ALBUM).shouldBeRight()
+            albums.totalSize shouldBe 128
+            albums.items.first().fileSizeBytes shouldBe 380_000_000L
+            albums.items.first().genres shouldContainExactly listOf("Alternative", "Rock")
+            albums.items.first().providerGuid shouldBe "mbid://b1392450-e666-3926-a536-22c65f834433"
+
+            val tracks = adapter.fetchRecentLibraryItems("1", 0, 10, LibraryItemType.TRACK).shouldBeRight()
+            tracks.totalSize shouldBe 1520
+            tracks.items.first().fileSizeBytes shouldBe 42_000_000L
+            tracks.items.first().audioCodec shouldBe "flac"
+            tracks.items.first().providerGuid shouldBe "mbid://9f9cf187-d6f9-437f-9d98-d59cdbd52757"
+
+            adapter.fetchLibraryItems("1", 0, 10, LibraryItemType.EPISODE).shouldBeRight().items.shouldBeEmpty()
+
+            adapter.fetchMediaChildren("artist:ar-1", allLeaves = false).shouldBeRight() shouldHaveSize 1
+            adapter.fetchMediaChildren("artist:ar-1", allLeaves = true).shouldBeRight() shouldHaveSize 1
+            adapter.fetchMediaChildren("album:al-1").shouldBeRight() shouldHaveSize 1
+            adapter.fetchMediaChildren("track:tr-1").shouldBeRight().shouldBeEmpty()
+            adapter.fetchMediaDetails("tr-1").shouldBeRight().mediaType shouldBe MediaType.TRACK
+        }
+
+        test("TOKEN-only mode runs via OpenSubsonic apiKeyAuthentication without /auth/login or SSE listener") {
+            var sawLogin = false
+            val engine =
+                MockEngine { req ->
+                    if (req.url.encodedPath == "/auth/login") sawLogin = true
+                    req.url.parameters["apiKey"] shouldBe "nd-api-key-777"
+                    req.url.parameters["u"].shouldBeNull()
+                    when (req.url.encodedPath) {
+                        "/rest/ping" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"type":"navidrome","serverVersion":"0.55.2"}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/rest/getAlbumList2" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[""" +
+                                    """{"id":"al-1","name":"In Rainbows","artist":"Radiohead","songCount":10}]}}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val provider = NavidromeMediaServerProvider(httpClientEngineFactory = { engine })
+            provider.category shouldBe MediaServerCategory.MUSIC
+            provider.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            provider.supportedAuthMethods shouldBe setOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val opened =
+                provider.openConnection(
+                    config =
+                        ServerInstanceConnectionConfig(
+                            baseUrl = ND_BASE_URL,
+                            credentials = ServerCredentials.Token("nd-api-key-777"),
+                            pollIntervalSeconds = 15,
+                            websocketEnabled = true,
+                        ),
+                    pipelineScope = scope,
+                )
+            opened.notificationSource.shouldBeNull()
+            opened.adapter.capabilities.supportsRealtime shouldBe false
+            opened.adapter.checkHealth().shouldBeRight().friendlyName shouldBe "Navidrome"
+            opened.adapter.fetchLibraryCount("1", LibraryItemType.ALBUM).shouldBeRight() shouldBe 1
+            opened.adapter.fetchRecentLibraryItems("1", 0, 5, LibraryItemType.ALBUM).shouldBeRight().items shouldHaveSize 1
+            sawLogin shouldBe false
+            opened.onClose()
+
+            val revocation =
+                provider.revokeCredentials(
+                    record =
+                        MediaServerRecord(
+                            id = "srv-nd",
+                            name = "Navidrome",
+                            serverType = "navidrome",
+                            machineId = "navidrome:1",
+                            baseUrl = ND_BASE_URL,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    plainSecret = "nd-api-key-777",
+                )
+            revocation.revoked shouldBe false
+            revocation.notice.shouldNotBeNull() shouldContain "Navidrome"
+        }
+
+        test("NavidromeAuthSession reports IOException and invalid login errors cleanly without leaking secrets") {
+            val ioSession =
+                NavidromeAuthSession(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw-top-secret"),
+                    httpClient =
+                        createNavidromeHttpClient(
+                            engine = MockEngine { throw IOException("Refused for pw-top-secret") },
+                        ),
+                )
+            val err = ioSession.currentJwt().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            err.message shouldNotContain "pw-top-secret"
+
+            val emptyJwtSession =
+                NavidromeAuthSession(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw-top-secret"),
+                    httpClient =
+                        createNavidromeHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond("""{"id":"u1","username":"alice","token":""}""", HttpStatusCode.OK, ndJsonHeaders())
+                                },
+                        ),
+                )
+            emptyJwtSession.currentJwt().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+        }
+    })

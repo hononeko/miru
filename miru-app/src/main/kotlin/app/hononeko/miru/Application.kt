@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.navidrome.NavidromeMediaServerProvider
 import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
@@ -1122,6 +1123,10 @@ private fun createMediaServerRegistry(
         SiloMediaServerProvider(
             sharedHttpEngine = mediaServerHttpEngine,
         )
+    val navidromeProvider =
+        NavidromeMediaServerProvider(
+            sharedHttpEngine = mediaServerHttpEngine,
+        )
     val openSubsonicProvider =
         OpenSubsonicMediaServerProvider(
             sharedHttpEngine = mediaServerHttpEngine,
@@ -1132,6 +1137,7 @@ private fun createMediaServerRegistry(
             plexProvider,
             jellyfinProvider,
             siloProvider,
+            navidromeProvider,
             openSubsonicProvider,
         )
     val providers =

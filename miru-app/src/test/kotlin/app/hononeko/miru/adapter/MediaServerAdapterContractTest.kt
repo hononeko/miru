@@ -3,6 +3,11 @@ package app.hononeko.miru.adapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.navidrome.NAVIDROME_AUTH_HEADER
+import app.hononeko.miru.adapter.navidrome.NAVIDROME_TOTAL_COUNT_HEADER
+import app.hononeko.miru.adapter.navidrome.NavidromeMediaServerAdapter
+import app.hononeko.miru.adapter.navidrome.NavidromeMediaServerProvider
+import app.hononeko.miru.adapter.navidrome.createNavidromeHttpClient
 import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerAdapter
 import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
@@ -419,6 +424,7 @@ class MediaServerAdapterContractTest :
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
         include(MediaServerAdapterContractSpec.tests("Silo", SiloContractHarness))
         include(MediaServerAdapterContractSpec.tests("OpenSubsonic", OpenSubsonicContractHarness))
+        include(MediaServerAdapterContractSpec.tests("Navidrome", NavidromeContractHarness))
         include(MediaServerAdapterContractSpec.tests("CapabilityRestrictedLiveTv", CapabilityRestrictedLiveTvHarness))
 
         test("built-in providers expose capabilities, sort order, catalog parity, and deep-link URLs") {
@@ -507,6 +513,29 @@ class MediaServerAdapterContractTest :
             openSubsonic.supportedAuthMethods shouldBe setOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
             openSubsonic.capabilities.supportedMediaTypes shouldBe MediaServerCapabilities.MUSIC_MEDIA_TYPES
             openSubsonic.buildMediaItemUrl("https://music.example.com", "mach-1", "album:1").shouldBeNull()
+
+            val navidrome = NavidromeMediaServerProvider()
+            navidrome.serverType shouldBe MediaServerProviderCatalog.NAVIDROME
+            navidrome.category shouldBe MediaServerCategory.MUSIC
+            navidrome.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            navidrome.supportedAuthMethods shouldBe setOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
+            navidrome.capabilities.supportsRealtime shouldBe true
+            navidrome.capabilities.supportsDeepLinks shouldBe true
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("navidrome", "nd-mach-1", "https://navidrome.example.com/"),
+                "album:al-42",
+                navidrome,
+            ) shouldBe "https://navidrome.example.com/app/#/album/al-42/show"
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("navidrome", "nd-mach-1", "https://media.example.com/music"),
+                "artist:ar 9",
+                navidrome,
+            ) shouldBe "https://media.example.com/music/app/#/artist/ar%209/show"
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("navidrome", "nd-mach-1", "https://navidrome.example.com"),
+                "track:tr-1",
+                navidrome,
+            ).shouldBeNull()
         }
 
         test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
@@ -1549,6 +1578,190 @@ private object OpenSubsonicContractHarness : MediaServerAdapterContractSpec.Harn
                     """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"trk-1",""" +
                         """"title":"Time","album":"Inception OST","albumId":"alb-1","artist":"Hans Zimmer",""" +
                         """"artistId":"art-1","duration":275,"suffix":"flac","bitRate":980,"size":32000000}}}""",
+                )
+
+            "/rest/getCoverArt" ->
+                respond(byteArrayOf(1, 2, 3, 4), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+
+            else -> respond("", status = HttpStatusCode.NotFound)
+        }
+}
+
+private const val NAVIDROME_CONTRACT_URL = "http://navidrome.contract.local:4533"
+private const val NAVIDROME_CONTRACT_USER = "alice"
+private const val NAVIDROME_CONTRACT_PASSWORD = "navidrome-contract-secret-pw-99"
+private const val NAVIDROME_CONTRACT_JWT = "nd-contract-jwt-token-abc"
+
+private object NavidromeContractHarness : MediaServerAdapterContractSpec.Harness {
+    override val expectedServerType = MediaServerProviderCatalog.NAVIDROME
+    override val expectedCapabilities: MediaServerCapabilities = NavidromeMediaServerProvider.CAPABILITIES
+    override val secretToken = NAVIDROME_CONTRACT_PASSWORD
+    override val moviesSectionKey = "1"
+    override val showsSectionKey = "1"
+    override val musicSectionKey = "1"
+    override val movieRatingKey = "track:trk-1"
+    override val episodeRatingKey = "track:trk-1"
+    override val seasonRatingKey = "album:alb-1"
+    override val showRatingKey = "artist:art-1"
+    override val artistRatingKey = "artist:art-1"
+    override val albumRatingKey = "album:alb-1"
+    override val trackRatingKey = "track:trk-1"
+    override val terminateSessionId = "nd-sess-1"
+    override val supportsPlatformIdentity: Boolean = false
+    override val supportsSingleRequestHealthCheck: Boolean = false
+
+    override fun assertAuthHeader(request: HttpRequestData) {
+        when {
+            request.url.encodedPath == "/auth/login" -> Unit
+            request.url.encodedPath.startsWith("/api/") ->
+                request.headers[NAVIDROME_AUTH_HEADER] shouldBe "Bearer $NAVIDROME_CONTRACT_JWT"
+
+            else -> {
+                request.url.parameters["u"] shouldBe NAVIDROME_CONTRACT_USER
+                request.url.parameters["t"].shouldNotBeNull().isNotBlank() shouldBe true
+                request.url.parameters["s"].shouldNotBeNull().isNotBlank() shouldBe true
+                request.url.parameters["p"].shouldBeNull()
+            }
+        }
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) {
+        request.url.parameters["_sort"] shouldBe "createdAt"
+        request.url.parameters["_order"] shouldBe "DESC"
+        request.url.parameters["_start"] shouldBe "0"
+        request.url.parameters["_end"] shouldBe "2"
+    }
+
+    override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> {
+        val recorded = mutableListOf<HttpRequestData>()
+        val engine =
+            MockEngine { req ->
+                recorded += req
+                handleNavidromeRequest(req)
+            }
+        val adapter =
+            NavidromeMediaServerAdapter(
+                baseUrl = NAVIDROME_CONTRACT_URL,
+                credentials = ServerCredentials.UsernamePassword(NAVIDROME_CONTRACT_USER, NAVIDROME_CONTRACT_PASSWORD),
+                httpClient = createNavidromeHttpClient(engine = engine),
+            )
+        return adapter to { recorded.toList() }
+    }
+
+    override fun createEmptySessionsAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { req ->
+            if (req.url.encodedPath == "/auth/login") {
+                respondLogin()
+            } else {
+                respondJson("""{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[]}}}""")
+            }
+        }
+
+    override fun createMissingParentDetailsAdapter(): MediaServerAdapter = createHealthyAdapter().first
+
+    override fun createStatusErrorAdapter(status: HttpStatusCode): MediaServerAdapter =
+        buildSimpleAdapter { req ->
+            if (req.url.encodedPath == "/auth/login" && status != HttpStatusCode.Unauthorized && status != HttpStatusCode.Forbidden) {
+                respondLogin()
+            } else {
+                respond("", status = status)
+            }
+        }
+
+    override fun createMalformedJsonAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { req ->
+            if (req.url.encodedPath == "/auth/login") {
+                respondLogin()
+            } else {
+                respondJson("{not-valid-json")
+            }
+        }
+
+    override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
+        buildSimpleAdapter { throw IOException(messageWithSecret) }
+
+    private fun buildSimpleAdapter(
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ): MediaServerAdapter =
+        NavidromeMediaServerAdapter(
+            baseUrl = NAVIDROME_CONTRACT_URL,
+            credentials = ServerCredentials.UsernamePassword(NAVIDROME_CONTRACT_USER, NAVIDROME_CONTRACT_PASSWORD),
+            httpClient = createNavidromeHttpClient(engine = MockEngine { req -> handler(req) }),
+        )
+
+    private fun MockRequestHandleScope.respondLogin(): HttpResponseData =
+        respondJson(
+            """{"id":"u1","username":"$NAVIDROME_CONTRACT_USER","name":"Alice","isAdmin":true,""" +
+                """"token":"$NAVIDROME_CONTRACT_JWT","subsonicSalt":"ndsalt","subsonicToken":"ndtok"}""",
+        )
+
+    private fun MockRequestHandleScope.handleNavidromeRequest(req: HttpRequestData): HttpResponseData =
+        when (req.url.encodedPath) {
+            "/auth/login" -> respondLogin()
+
+            "/api/keepalive" -> respondJson("""{"response":"ok","id":"u1"}""")
+
+            "/api/user" ->
+                respondJson(
+                    """[{"id":"u1","userName":"alice","name":"Alice","email":"alice@example.test","isAdmin":true},""" +
+                        """{"id":"u2","userName":"bob","name":"Bob","email":"bob@example.test","isAdmin":false}]""",
+                )
+
+            "/api/album" ->
+                respond(
+                    content =
+                        """[{"id":"alb-1","name":"Inception OST","albumArtist":"Hans Zimmer","albumArtistId":"art-1",""" +
+                            """"maxYear":2010,"songCount":12,"duration":2950.0,"size":420000000,"genre":"Soundtrack"},""" +
+                            """{"id":"alb-2","name":"Interstellar OST","albumArtist":"Hans Zimmer","albumArtistId":"art-1",""" +
+                            """"maxYear":2014,"songCount":16,"duration":4300.0,"size":510000000,"genre":"Soundtrack"}]""",
+                    status = HttpStatusCode.OK,
+                    headers =
+                        headersOf(
+                            HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                            NAVIDROME_TOTAL_COUNT_HEADER to listOf("2"),
+                        ),
+                )
+
+            "/api/artist/art-1" ->
+                respondJson("""{"id":"art-1","name":"Hans Zimmer","albumCount":2,"songCount":28,"size":930000000}""")
+
+            "/api/album/alb-1" ->
+                respondJson(
+                    """{"id":"alb-1","name":"Inception OST","albumArtist":"Hans Zimmer","albumArtistId":"art-1",""" +
+                        """"maxYear":2010,"songCount":12,"duration":2950.0,"size":420000000,"genre":"Soundtrack"}""",
+                )
+
+            "/api/song/trk-1" ->
+                respondJson(
+                    """{"id":"trk-1","title":"Time","album":"Inception OST","albumId":"alb-1",""" +
+                        """"artist":"Hans Zimmer","artistId":"art-1","year":2010,"duration":275.0,""" +
+                        """"size":32000000,"suffix":"flac","bitRate":980,"channels":2,"libraryId":1}""",
+                )
+
+            "/rest/ping" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"type":"navidrome","serverVersion":"0.55.2","openSubsonic":true}}""",
+                )
+
+            "/rest/getOpenSubsonicExtensions" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}""",
+                )
+
+            "/rest/getNowPlaying" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[""" +
+                        """{"id":"trk-1","title":"Time","album":"Inception OST","albumId":"alb-1",""" +
+                        """"artist":"Hans Zimmer","artistId":"art-1","duration":275,"suffix":"flac",""" +
+                        """"bitRate":980,"username":"alice","minutesAgo":1,"playerId":1,"playerName":"Feishin"}]}}}""",
+                )
+
+            "/rest/getMusicFolders" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}""",
                 )
 
             "/rest/getCoverArt" ->

@@ -132,6 +132,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("adapter (pure contracts)", files, forbidden)
             assertNoForbiddenFqns("adapter (pure contracts)", files, forbidden)
@@ -154,12 +155,13 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("session.. & library..", files, forbidden)
             assertNoForbiddenFqns("session.. & library..", files, forbidden)
         }
 
-        test("concrete media adapters (plex, jellyfin, silo, opensubsonic) and shared subsonic core stay isolated") {
+        test("concrete media adapters (plex, jellyfin, silo, opensubsonic, navidrome) and shared subsonic core stay isolated") {
             val sharedForbidden =
                 listOf(
                     "$ROOT_PKG.persistence.table",
@@ -176,6 +178,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.jellyfin",
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             concreteProviders.forEach { providerPkg ->
                 val files = filesInPackageOrSubpackages(providerPkg)
@@ -215,6 +218,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
             assertNoForbiddenFqns("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
@@ -275,6 +279,7 @@ class ArchitectureBoundaryTest :
                         "$ROOT_PKG.adapter.silo",
                         "$ROOT_PKG.adapter.subsonic",
                         "$ROOT_PKG.adapter.opensubsonic",
+                        "$ROOT_PKG.adapter.navidrome",
                     ),
             )
 
@@ -320,6 +325,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("persistence.repository..", files, forbidden)
             assertNoForbiddenFqns("persistence.repository..", files, forbidden)
@@ -342,6 +348,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("analytics.rollup..", files, forbidden)
             assertNoForbiddenFqns("analytics.rollup..", files, forbidden)
@@ -362,6 +369,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             assertNoForbiddenImports("analytics.patterns.. & analytics.service..", files, forbidden)
             assertNoForbiddenFqns("analytics.patterns.. & analytics.service..", files, forbidden)
@@ -526,6 +534,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                 )
             val integrationHttpFiles = filesInPackageOrSubpackages("$ROOT_PKG.integration.http")
             assertNoForbiddenImports("integration.http..", integrationHttpFiles, sharedForbidden)
@@ -578,6 +587,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
                 )
@@ -603,6 +613,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
+                    "$ROOT_PKG.adapter.navidrome",
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
                 )

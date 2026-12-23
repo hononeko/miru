@@ -22,17 +22,28 @@ class SubsonicNowPlayingNormalizer(
         entries: List<SubsonicNowPlayingEntryDto>,
         supportsPlaybackReport: Boolean = false,
         defaultSectionKey: String? = null,
-    ): List<ActiveStreamSnapshot> =
-        entries
-            .filter { entry -> entry.id.isNotBlank() && entry.username.isNotBlank() && !isStale(entry) }
-            .map { entry -> toSnapshot(entry, supportsPlaybackReport, defaultSectionKey) }
+    ): List<ActiveStreamSnapshot> {
+        val deduplicated = LinkedHashMap<Pair<String?, String>, Pair<Int, ActiveStreamSnapshot>>()
+        for (entry in entries) {
+            if (entry.id.isBlank() || entry.username.isBlank() || isStale(entry)) continue
+            val snapshot = toSnapshot(entry, supportsPlaybackReport, defaultSectionKey)
+            val key = snapshot.sessionKey to snapshot.media.ratingKey
+            val freshness = entry.minutesAgo?.coerceAtLeast(0) ?: 0
+            val existing = deduplicated[key]
+            if (existing == null || freshness < existing.first) {
+                deduplicated[key] = freshness to snapshot
+            }
+        }
+        return deduplicated.values.map { it.second }
+    }
 
     fun isStale(entry: SubsonicNowPlayingEntryDto): Boolean {
         val minutesAgo = entry.minutesAgo ?: return false
         if (minutesAgo <= 0) return false
         val durationSec = entry.duration
         return if (durationSec != null && durationSec > 0) {
-            minutesAgo.toLong() * SECONDS_PER_MINUTE > durationSec.toLong() + staleGraceSeconds
+            val effectiveGrace = minOf(staleGraceSeconds, maxOf(MIN_SHORT_TRACK_STALE_GRACE_SECONDS, durationSec.toLong() / 2L))
+            minutesAgo.toLong() * SECONDS_PER_MINUTE > durationSec.toLong() + effectiveGrace
         } else {
             minutesAgo > unknownDurationMaxMinutesAgo
         }
@@ -46,8 +57,12 @@ class SubsonicNowPlayingNormalizer(
         val username = entry.username.trim()
         val playerLabel = entry.playerName?.trim()?.takeIf { it.isNotEmpty() } ?: "Subsonic Client"
         val playerIdentifier =
-            entry.playerId?.let { "subsonic-$it" }
-                ?: "subsonic-${playerLabel.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-')}"
+            entry.playerId?.trim()?.takeIf { it.isNotEmpty() }?.let { "subsonic-$it" }
+                ?: run {
+                    val slug = playerLabel.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                    val suffix = slug.ifEmpty { SubsonicMapper.sha256Hex(playerLabel).take(PLAYER_HASH_LENGTH) }
+                    "subsonic-$suffix"
+                }
         val sessionKey = "subsonic:$username:$playerIdentifier"
         val media = SubsonicMapper.toStreamMedia(entry, sectionKey = defaultSectionKey)
         val durationMs = media.durationMs
@@ -56,7 +71,7 @@ class SubsonicNowPlayingNormalizer(
             if (supportsPlaybackReport) {
                 when (entry.state?.trim()?.lowercase(Locale.ROOT)) {
                     "paused" -> PlaybackState.PAUSED
-                    "buffering" -> PlaybackState.BUFFERING
+                    "buffering", "starting" -> PlaybackState.BUFFERING
                     "stopped" -> PlaybackState.STOPPED
                     else -> PlaybackState.PLAYING
                 }
@@ -64,10 +79,10 @@ class SubsonicNowPlayingNormalizer(
                 PlaybackState.PLAYING
             }
 
+        val reportedPositionMs = entry.positionMs ?: entry.position
         val viewOffsetMs =
-            if (supportsPlaybackReport && entry.position != null && entry.position >= 0L) {
-                val rawPos = entry.position
-                if (durationMs != null && durationMs > 0L) rawPos.coerceAtMost(durationMs) else rawPos
+            if (supportsPlaybackReport && reportedPositionMs != null && reportedPositionMs >= 0L) {
+                if (durationMs != null && durationMs > 0L) reportedPositionMs.coerceAtMost(durationMs) else reportedPositionMs
             } else {
                 0L
             }
@@ -112,6 +127,8 @@ class SubsonicNowPlayingNormalizer(
     companion object {
         const val DEFAULT_STALE_GRACE_SECONDS = 90L
         const val DEFAULT_UNKNOWN_DURATION_MAX_MINUTES_AGO = 10
+        private const val MIN_SHORT_TRACK_STALE_GRACE_SECONDS = 30L
+        private const val PLAYER_HASH_LENGTH = 8
         private const val SECONDS_PER_MINUTE = 60L
     }
 }

@@ -42,6 +42,7 @@ internal suspend fun readBoundedArtworkBytes(
     provider: String,
     maxBytes: Int = MAX_UPSTREAM_ARTWORK_BYTES,
     sanitizeMessage: (String?) -> String = { it.orEmpty() },
+    attachCause: Boolean = true,
 ): Either<MiruError, ByteArray> {
     val declaredLength = response.contentLength()
     if (declaredLength != null && declaredLength > maxBytes) {
@@ -83,7 +84,7 @@ internal suspend fun readBoundedArtworkBytes(
             .UpstreamUnavailable(
                 provider = provider,
                 message = "Failed to read artwork bytes from $provider: ${sanitizeMessage(e.message)}",
-                cause = e,
+                cause = if (attachCause) e else null,
             ).left()
     }
 }

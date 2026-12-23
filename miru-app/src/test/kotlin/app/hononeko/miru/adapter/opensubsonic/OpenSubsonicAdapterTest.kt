@@ -328,4 +328,111 @@ class OpenSubsonicAdapterTest :
             revocation.revoked shouldBe false
             revocation.notice.shouldNotBeNull() shouldContain "OpenSubsonic"
         }
+
+        test(
+            "multi-folder OpenSubsonic fails closed on uncached sectionKey, resolves cold-miss coverArt ID, " +
+                "and handles non-admin tokenInfo",
+        ) {
+            val coverArtRequestedIds = mutableListOf<String>()
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getMusicFolders" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"musicFolders":{"musicFolder":[{"id":1,"name":"Public"},{"id":2,"name":"Private"}]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getAlbum" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"album":{"id":"42","name":"Album","coverArt":"al-42","song":[]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getCoverArt" -> {
+                            coverArtRequestedIds += req.url.parameters["id"].orEmpty()
+                            respond(byteArrayOf(1, 2, 3), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+                        }
+
+                        "/rest/getUsers" ->
+                            respond(
+                                """{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Not admin"}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/tokenInfo" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","tokenInfo":{"username":"listener"}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getUser" -> {
+                            req.url.parameters["username"] shouldBe "listener"
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"user":{"username":"listener","adminRole":false,"folder":[1]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+                        }
+
+                        "/rest/getOpenSubsonicExtensions" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getNowPlaying" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[""" +
+                                    """{"id":"t1","title":"Song","username":"listener","duration":200,""" +
+                                    """"positionMs":45000,"state":"paused"}]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                OpenSubsonicMediaServerAdapter(
+                    baseUrl = OS_BASE_URL,
+                    credentials = ServerCredentials.Token("non-admin-api-key"),
+                    httpClient = createSubsonicHttpClient(engine = engine),
+                )
+
+            // Multi-folder server must not stamp folder "1" onto uncached items
+            adapter.fetchLibrarySections().shouldBeRight() shouldHaveSize 2
+            adapter.fetchMediaSectionKey("album:42").shouldBeRight() shouldBe null
+
+            // Cold-miss artwork lookup resolves album:42 -> coverArt "al-42"
+            val freshAdapter =
+                OpenSubsonicMediaServerAdapter(
+                    baseUrl = OS_BASE_URL,
+                    credentials = ServerCredentials.Token("non-admin-api-key"),
+                    httpClient = createSubsonicHttpClient(engine = engine),
+                )
+            val path = freshAdapter.mediaArtworkPath("album:42", isBackdrop = false).shouldNotBeNull()
+            freshAdapter.fetchArtwork(path).shouldBeRight()
+            coverArtRequestedIds shouldContainExactly listOf("al-42")
+
+            // Non-admin Token resolves username via /rest/tokenInfo before calling /rest/getUser
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe false
+            roster.users.map { it.username } shouldContainExactly listOf("listener")
+
+            // Lazy extension probe on fetchActiveSessions without prior checkHealth picks up positionMs
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 1
+            sessions.first().viewOffsetMs shouldBe 45_000L
+        }
     })

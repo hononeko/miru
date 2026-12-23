@@ -748,10 +748,27 @@ class MediaServerRegistry(
                 val factory = runtimeFactory ?: return@either false
                 val existing = activeRuntimes[record.id]
                 if (existing != null) {
-                    val reloaded = existing.reloadFromStoredCredentials().bind()
-                    topologyVersionCounter.incrementAndGet()
-                    _serverStatusChanges.tryEmit(Unit)
-                    return@either reloaded
+                    if (existing.serverType.equals(record.serverType, ignoreCase = true)) {
+                        val hadRealtime = existing.capabilities.supportsRealtime
+                        val reloaded = existing.reloadFromStoredCredentials().bind()
+                        if (hadRealtime && !existing.capabilities.supportsRealtime) {
+                            _websocketStateChanges.tryEmit(
+                                ServerWebsocketStateEvent(
+                                    runtimeKey = existing.runtimeKey,
+                                    serverId = existing.cachedServerIdOrNull() ?: record.id,
+                                    serverName = existing.currentServerName() ?: existing.configuredEnvName() ?: existing.displayName,
+                                    connected = false,
+                                    removed = true,
+                                ),
+                            )
+                        }
+                        topologyVersionCounter.incrementAndGet()
+                        _serverStatusChanges.tryEmit(Unit)
+                        return@either reloaded
+                    }
+                    // Provider type changed for the same machineId (e.g. opensubsonic <-> navidrome):
+                    // tear down the old runtime so the new provider adapter & pipeline take over live.
+                    detachAndStopRuntimeLocked(existing.runtimeKey, serverId = record.id)
                 }
                 val provider =
                     providersByType[record.serverType.lowercase(Locale.ROOT)]
@@ -1252,8 +1269,25 @@ class MediaServerRegistry(
         if (runtime.capabilities.supportsRealtime) {
             jobs +=
                 targetScope.launch(CoroutineName("registry-ws-state-$key")) {
+                    var emittedLiveState = false
                     runtime.websocketConnected.collect { connected ->
+                        if (!runtime.capabilities.supportsRealtime) {
+                            if (emittedLiveState) {
+                                emittedLiveState = false
+                                _websocketStateChanges.emit(
+                                    ServerWebsocketStateEvent(
+                                        runtimeKey = key,
+                                        serverId = runtime.cachedServerIdOrNull(),
+                                        serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                                        connected = false,
+                                        removed = true,
+                                    ),
+                                )
+                            }
+                            return@collect
+                        }
                         if (!runtime.isConfigured() && !connected) return@collect
+                        emittedLiveState = true
                         _websocketStateChanges.emit(
                             ServerWebsocketStateEvent(
                                 runtimeKey = key,
@@ -1267,6 +1301,7 @@ class MediaServerRegistry(
             jobs +=
                 targetScope.launch(CoroutineName("registry-ws-reconnect-$key")) {
                     runtime.websocketReconnected.collect {
+                        if (!runtime.capabilities.supportsRealtime) return@collect
                         _websocketReconnected.emit(
                             ServerWebsocketReconnectEvent(
                                 runtimeKey = key,

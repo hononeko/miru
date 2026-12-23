@@ -5416,9 +5416,11 @@ paths:
         - name: ratingKey
           in: path
           required: true
+          description: Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed)
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]+$'
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_.:-]+$'
         - name: serverId
           in: query
           required: false
@@ -5494,9 +5496,11 @@ paths:
         - name: ratingKey
           in: path
           required: true
+          description: Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed)
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]+$'
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_.:-]+$'
         - name: serverId
           in: query
           required: false
@@ -5555,9 +5559,11 @@ paths:
         - name: ratingKey
           in: path
           required: true
+          description: Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed)
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]+$'
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_.:-]+$'
         - name: serverId
           in: query
           required: false
@@ -5629,9 +5635,11 @@ paths:
         - name: ratingKey
           in: path
           required: true
+          description: Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed)
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]+$'
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_.:-]+$'
         - name: serverId
           in: query
           required: false
@@ -5742,9 +5750,11 @@ paths:
         - name: ratingKey
           in: path
           required: true
+          description: Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed)
           schema:
             type: string
-            pattern: '^[A-Za-z0-9_-]+$'
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_.:-]+$'
         - name: serverId
           in: query
           required: false

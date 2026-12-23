@@ -32,12 +32,12 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class NavidromeNotificationListenerTest :
     FunSpec({
-        test("NavidromeSseParser converts scan_progress, refresh_resource, and server_start frames to MediaServerEvents") {
+        test("NavidromeSseParser converts real Navidrome camelCase and legacy snake_case SSE frames") {
             val scanRunning =
                 NavidromeSseParser.parse(
                     NavidromeSseFrame(
-                        event = "scan_progress",
-                        data = """{"scanning":true,"count":42,"folderCount":3}""",
+                        event = "scanStatus",
+                        data = """{"scanning":true,"count":42,"folderCount":3,"elapsedTime":1200}""",
                     ),
                 )
             scanRunning shouldHaveSize 1
@@ -51,15 +51,18 @@ class NavidromeNotificationListenerTest :
                         event = "scan_progress",
                         data = """{"scanning":false,"count":100,"folderCount":5}""",
                     ),
+                    defaultSectionId = "1",
                 )
             scanDone shouldHaveSize 2
             scanDone[0].shouldBeInstanceOf<MediaServerEvent.ActivityEvent>().event shouldBe "ended"
-            scanDone[1].shouldBeInstanceOf<MediaServerEvent.TimelineEvent>().metadataState shouldBe "finished"
+            val doneTimeline = scanDone[1].shouldBeInstanceOf<MediaServerEvent.TimelineEvent>()
+            doneTimeline.metadataState shouldBe "finished"
+            doneTimeline.sectionId shouldBe "1"
 
             val refresh =
                 NavidromeSseParser.parse(
                     NavidromeSseFrame(
-                        event = "refresh_resource",
+                        event = "refreshResource",
                         data = """{"artist":["ar-1"],"album":["al-2"],"song":["tr-3"]}""",
                     ),
                 )
@@ -67,28 +70,46 @@ class NavidromeNotificationListenerTest :
             refresh.map { (it as MediaServerEvent.TimelineEvent).itemType } shouldBe
                 listOf(LibraryItemType.ARTIST, LibraryItemType.ALBUM, LibraryItemType.TRACK)
 
-            val wildcard =
+            // Real Navidrome wildcard payload: {"*":"*"} (JSON string, not array)
+            val wildcardString =
+                NavidromeSseParser.parse(
+                    NavidromeSseFrame(event = "refreshResource", data = """{"*":"*"}"""),
+                )
+            wildcardString shouldHaveSize 1
+            wildcardString.first().shouldBeInstanceOf<MediaServerEvent.TimelineEvent>().itemId shouldBe "*"
+
+            val wildcardArray =
                 NavidromeSseParser.parse(
                     NavidromeSseFrame(event = "refresh_resource", data = """{"*":["*"]}"""),
                 )
-            wildcard shouldHaveSize 1
-            wildcard.first().shouldBeInstanceOf<MediaServerEvent.TimelineEvent>().itemId shouldBe "*"
+            wildcardArray shouldHaveSize 1
+            wildcardArray.first().shouldBeInstanceOf<MediaServerEvent.TimelineEvent>().itemId shouldBe "*"
 
             val serverStart =
                 NavidromeSseParser.parse(
                     NavidromeSseFrame(
-                        event = "server_start",
+                        event = "serverStart",
                         data = """{"startTime":"2026-01-01T00:00:00Z","version":"0.55.2"}""",
                     ),
                 )
             serverStart shouldHaveSize 1
             serverStart.first().shouldBeInstanceOf<MediaServerEvent.ActivityEvent>().subtitle shouldBe "0.55.2"
 
-            NavidromeSseParser.parse(NavidromeSseFrame(event = "keepalive", data = "{}")).shouldBeEmpty()
-            NavidromeSseParser.parse(NavidromeSseFrame(event = "scan_progress", data = "{bad")).shouldBeEmpty()
+            val nowPlaying =
+                NavidromeSseParser.parse(
+                    NavidromeSseFrame(event = "nowPlayingCount", data = """{"count":2}"""),
+                )
+            nowPlaying shouldHaveSize 1
+            nowPlaying.first().shouldBeInstanceOf<MediaServerEvent.PlayingEvent>()
+
+            NavidromeSseParser.parse(NavidromeSseFrame(event = "keepAlive", data = "{}")).shouldBeEmpty()
+            NavidromeSseParser.parse(NavidromeSseFrame(event = "scanStatus", data = "{bad")).shouldBeEmpty()
         }
 
-        test("KtorNavidromeSseConnector streams SSE frames and invalidates JWT on 401") {
+        test(
+            "KtorNavidromeSseConnector authenticates via header, retries once on 401, captures rotated JWT, " +
+                "and rejects non-SSE responses",
+        ) {
             var loginCalls = 0
             var sseCalls = 0
             val engine =
@@ -106,25 +127,31 @@ class NavidromeNotificationListenerTest :
 
                         "/api/events" -> {
                             sseCalls++
+                            req.url.parameters["jwt"] shouldBe null
                             if (sseCalls == 1) {
-                                req.url.parameters["jwt"] shouldBe "jwt-first-secret"
+                                req.headers[NAVIDROME_AUTH_HEADER] shouldBe "Bearer jwt-first-secret"
                                 respond("", HttpStatusCode.Unauthorized)
                             } else {
-                                req.url.parameters["jwt"] shouldBe "jwt-second-secret"
+                                req.headers[NAVIDROME_AUTH_HEADER] shouldBe "Bearer jwt-second-secret"
                                 val ssePayload =
                                     """
                                     : comment
-                                    event: scan_progress
+                                    event: scanStatus
                                     data: {"scanning":false,"count":12}
 
-                                    event: server_start
+                                    event: serverStart
                                     data: {"version":"0.55.2"}
 
+                                    event: scanStatus
+                                    data: {"scanning":true,"truncated":true}
                                     """.trimIndent()
                                 respond(
                                     ssePayload,
                                     HttpStatusCode.OK,
-                                    headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf(ContentType.Text.EventStream.toString()),
+                                        NAVIDROME_AUTH_HEADER to listOf("Bearer jwt-rotated-sse"),
+                                    ),
                                 )
                             }
                         }
@@ -142,12 +169,6 @@ class NavidromeNotificationListenerTest :
                 )
             val connector = KtorNavidromeSseConnector(httpClient = client, authSession = authSession)
 
-            val firstErr =
-                shouldThrow<NavidromeSseAuthRejectedException> {
-                    connector.connect(onConnected = {}, onFrame = {})
-                }
-            firstErr.message.orEmpty() shouldNotContain "jwt-first-secret"
-
             val frames = mutableListOf<NavidromeSseFrame>()
             var connected = false
             connector.connect(
@@ -156,10 +177,71 @@ class NavidromeNotificationListenerTest :
             )
             connected shouldBe true
             frames shouldHaveSize 2
-            frames[0].event shouldBe "scan_progress"
-            frames[1].event shouldBe "server_start"
+            frames[0].event shouldBe "scanStatus"
+            frames[1].event shouldBe "serverStart"
             loginCalls shouldBe 2
+            sseCalls shouldBe 2
+            authSession.currentJwt().getOrNull() shouldBe "jwt-rotated-sse"
             client.close()
+        }
+
+        test(
+            "KtorNavidromeSseConnector rejects persistent 401 and HTML responses with typed exceptions",
+        ) {
+            val badCredsEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" -> respond("", HttpStatusCode.Unauthorized)
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val badClient = createNavidromeSseClient(engine = badCredsEngine)
+            val badAuthSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", "wrong-pw"),
+                    httpClient = badClient,
+                )
+            val badErr =
+                shouldThrow<NavidromeSseAuthRejectedException> {
+                    KtorNavidromeSseConnector(httpClient = badClient, authSession = badAuthSession)
+                        .connect(onConnected = {}, onFrame = {})
+                }
+            badErr.message.orEmpty() shouldNotContain "wrong-pw"
+            badClient.close()
+
+            val htmlEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"jwt-ok"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+
+                        "/api/events" ->
+                            respond(
+                                "<html><body>Navidrome SPA</body></html>",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString()),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val htmlClient = createNavidromeSseClient(engine = htmlEngine)
+            val htmlSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw"),
+                    httpClient = htmlClient,
+                )
+            shouldThrow<IllegalStateException> {
+                KtorNavidromeSseConnector(httpClient = htmlClient, authSession = htmlSession)
+                    .connect(onConnected = {}, onFrame = {})
+            }
+            htmlClient.close()
         }
 
         test("NavidromeNotificationListener emits events, reconnects after transient failure, and stops cleanly") {

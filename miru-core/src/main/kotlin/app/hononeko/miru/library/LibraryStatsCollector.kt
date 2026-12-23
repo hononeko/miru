@@ -714,10 +714,14 @@ class LibraryStatsCollector(
             val counts = fetchSectionCounts(section).bind()
             val leafItemType = leafLibraryItemType(section.type)
             val showMetadataByKey =
-                if (section.type == LibrarySectionType.SHOW) {
-                    fetchSectionShowMetadata(adapter, section.sectionKey, pageSize, logger)
-                } else {
-                    emptyMap()
+                when (section.type) {
+                    LibrarySectionType.SHOW ->
+                        fetchSectionParentMetadata(adapter, section.sectionKey, LibraryItemType.SHOW, pageSize, logger)
+
+                    LibrarySectionType.ARTIST ->
+                        fetchSectionParentMetadata(adapter, section.sectionKey, LibraryItemType.ARTIST, pageSize, logger)
+
+                    else -> emptyMap()
                 }
             val existingCachedKeys = libraryRepository.findCachedRatingKeys(serverId, section.sectionKey).getOrNull().orEmpty()
             val trackNewlyAdded = existingCachedKeys.isNotEmpty()
@@ -1334,9 +1338,10 @@ private fun LibraryItemInfo.toCacheRecord(
         mediaIndex = index,
     )
 
-private suspend fun fetchSectionShowMetadata(
+private suspend fun fetchSectionParentMetadata(
     adapter: MediaServerAdapter,
     sectionKey: String,
+    parentItemType: LibraryItemType,
     pageSize: Int,
     logger: Logger,
 ): Map<String, ShowEnrichedMetadata> {
@@ -1349,11 +1354,12 @@ private suspend fun fetchSectionShowMetadata(
                     sectionKey = sectionKey,
                     start = start,
                     size = pageSize,
-                    itemType = LibraryItemType.SHOW,
+                    itemType = parentItemType,
                 ).fold(
                     ifLeft = { error ->
                         logger.warn(
-                            "Show metadata fetch failed for section {} ({}); continuing episode sync without inherited show metadata",
+                            "Parent {} metadata fetch failed for section {} ({}); continuing leaf sync without inherited parent metadata",
+                            parentItemType.name.lowercase(),
                             kv("sectionKey", sectionKey),
                             error.message,
                         )

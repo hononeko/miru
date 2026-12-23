@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
+import app.hononeko.miru.domain.MediaRatingKey
 import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.raise.either
@@ -33,7 +34,6 @@ private const val MAX_PAGE_SIZE = 100
 private const val MAX_MULTI_FILTER_VALUES = 50
 private const val MAX_LIVE_PARENT_FILTER_VALUES = 5
 private const val MAX_EXPANDED_RATING_KEYS = 5_000
-private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
 private val VALID_DECISIONS =
     setOf("direct_play", "direct_stream", "audio_transcode", "transcode", "hw_transcode", "sw_transcode")
@@ -679,8 +679,8 @@ class HistoryQueryService(
             fieldErrors[field] = "Must contain at most $maxValues values"
             return emptySet()
         }
-        if (raw.any { !RATING_KEY_REGEX.matches(it) }) {
-            fieldErrors[field] = "Must match ^[A-Za-z0-9_-]+$"
+        if (raw.any { !MediaRatingKey.isValid(it) }) {
+            fieldErrors[field] = MediaRatingKey.VALIDATION_HINT
             return emptySet()
         }
         return raw.toCollection(LinkedHashSet())

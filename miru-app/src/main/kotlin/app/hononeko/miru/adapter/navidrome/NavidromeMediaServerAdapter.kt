@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
@@ -99,6 +100,7 @@ class NavidromeMediaServerAdapter(
                 defaultDisplayName = NavidromeMediaServerProvider.DISPLAY_NAME,
                 authenticatedUsername = authSession.credentials.usernameOrNull(),
                 nowPlayingNormalizer = nowPlayingNormalizer,
+                defaultCoverArtIdResolver = ::defaultNavidromeCoverArtId,
             ),
         eventSource = eventSource,
     )
@@ -134,29 +136,50 @@ class NavidromeMediaServerAdapter(
             if (!authSession.isNativeEnabled) {
                 return@either subsonicOps.fetchUserRoster().bind()
             }
-            authSession
-                .getNativeJson("/api/user", listOf("_start" to "0", "_end" to "500"), resourceHint = "users")
-                .fold(
-                    ifRight = { resp ->
-                        val dtos = decodeJson<List<NavidromeUserDto>>(resp.body, "users").bind()
-                        MediaUserRoster(
-                            users = dtos.filter { it.userName.isNotBlank() || it.id.isNotBlank() }.map(NavidromeMapper::toMediaUser),
-                            complete = true,
-                        )
-                    },
-                    ifLeft = { err ->
-                        if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
-                            subsonicOps.fetchUserRoster().bind()
-                        } else {
-                            raise(err)
-                        }
-                    },
-                )
+            fetchAllNativeUsers().fold(
+                ifRight = { (dtos, complete) ->
+                    MediaUserRoster(
+                        users =
+                            dtos
+                                .filter { it.userName.isNotBlank() || it.id.isNotBlank() }
+                                .map(NavidromeMapper::toMediaUser),
+                        complete = complete,
+                    )
+                },
+                ifLeft = { err ->
+                    if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
+                        subsonicOps.fetchUserRoster().bind()
+                    } else {
+                        raise(err)
+                    }
+                },
+            )
+        }
+
+    override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
+        either {
+            if (!authSession.isNativeEnabled) {
+                return@either subsonicOps.fetchUserLibraryAccess().bind()
+            }
+            fetchAllNativeUsers().fold(
+                ifRight = { (dtos, _) ->
+                    dtos
+                        .filter { it.userName.isNotBlank() || it.id.isNotBlank() }
+                        .map(NavidromeMapper::toUserLibraryAccess)
+                },
+                ifLeft = { err ->
+                    if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
+                        subsonicOps.fetchUserLibraryAccess().bind()
+                    } else {
+                        raise(err)
+                    }
+                },
+            )
         }
 
     override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
         subsonicOps.fetchLibrarySections().onRight { sections ->
-            sections.firstOrNull()?.sectionKey?.let { defaultSectionKeyRef.set(it) }
+            defaultSectionKeyRef.set(sections.singleOrNull()?.sectionKey)
         }
 
     override suspend fun fetchLibraryCount(
@@ -175,9 +198,14 @@ class NavidromeMediaServerAdapter(
                 LibraryItemType.EPISODE,
                 -> 0
 
-                LibraryItemType.ARTIST -> fetchNativeTotalCount("/api/artist").bind()
-                LibraryItemType.ALBUM, null -> fetchNativeTotalCount("/api/album").bind()
-                LibraryItemType.TRACK -> fetchNativeTotalCount("/api/song").bind()
+                LibraryItemType.ARTIST ->
+                    fetchNativeTotalCount("/api/artist", validatedSection, LibraryItemType.ARTIST).bind()
+
+                LibraryItemType.ALBUM, null ->
+                    fetchNativeTotalCount("/api/album", validatedSection, LibraryItemType.ALBUM).bind()
+
+                LibraryItemType.TRACK ->
+                    fetchNativeTotalCount("/api/song", validatedSection, LibraryItemType.TRACK).bind()
             }
         }
 
@@ -243,7 +271,7 @@ class NavidromeMediaServerAdapter(
             val details = fetchMediaDetails(ratingKey).bind()
             details.librarySectionId
                 ?: defaultSectionKeyRef.get()
-                ?: fetchLibrarySections().getOrNull()?.firstOrNull()?.sectionKey
+                ?: fetchLibrarySections().getOrNull()?.singleOrNull()?.sectionKey
         }
 
     override fun mediaArtworkPath(
@@ -265,6 +293,33 @@ class NavidromeMediaServerAdapter(
             .Conflict("Navidrome does not support remote stream termination.")
             .left()
 
+    private suspend fun fetchAllNativeUsers(): Either<MiruError, Pair<List<NavidromeUserDto>, Boolean>> =
+        either {
+            val all = mutableListOf<NavidromeUserDto>()
+            var start = 0L
+            var pages = 0
+            var complete = false
+            while (pages < MAX_USER_PAGES) {
+                pages++
+                val end = start + USER_PAGE_SIZE.toLong()
+                val resp =
+                    authSession
+                        .getNativeJson(
+                            "/api/user",
+                            listOf("_start" to start.toString(), "_end" to end.toString()),
+                            resourceHint = "users",
+                        ).bind()
+                val dtos = decodeJson<List<NavidromeUserDto>>(resp.body, "users").bind()
+                all += dtos
+                if (isLastNativePage(dtos.size, start, resp.totalCount, USER_PAGE_SIZE)) {
+                    complete = true
+                    break
+                }
+                start += dtos.size.toLong()
+            }
+            all to complete
+        }
+
     private suspend fun fetchLibraryItemsInternal(
         sectionKey: String,
         start: Int,
@@ -283,7 +338,7 @@ class NavidromeMediaServerAdapter(
                 }
             }
 
-            val end = start + size
+            val end = start.toLong() + size.toLong()
             when (itemType) {
                 LibraryItemType.MOVIE,
                 LibraryItemType.SHOW,
@@ -294,6 +349,7 @@ class NavidromeMediaServerAdapter(
                 LibraryItemType.ARTIST -> {
                     val params =
                         listOf(
+                            "library_id" to validatedSection,
                             "_start" to start.toString(),
                             "_end" to end.toString(),
                             "_sort" to "name",
@@ -301,13 +357,29 @@ class NavidromeMediaServerAdapter(
                         )
                     val resp = authSession.getNativeJson("/api/artist", params, resourceHint = "artists").bind()
                     val dtos = decodeJson<List<NavidromeArtistDto>>(resp.body, "artists").bind()
-                    val items = dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toArtistLibraryItem(it, validatedSection) }
-                    LibraryItemsPage(totalSize = resp.totalCount ?: (start + items.size), offset = start, items = items)
+                    val items =
+                        dtos.filter { it.id.isNotBlank() }.map { dto ->
+                            subsonicOps.rememberCoverArt(SubsonicMapper.artistKey(dto.id), "ar-${dto.id}")
+                            NavidromeMapper.toArtistLibraryItem(dto, validatedSection)
+                        }
+                    LibraryItemsPage(
+                        totalSize =
+                            inferTotalSize(
+                                headerTotalCount = resp.totalCount,
+                                start = start,
+                                rawCount = dtos.size,
+                                mappedCount = items.size,
+                                requestedSize = size,
+                            ),
+                        offset = start,
+                        items = items,
+                    )
                 }
 
                 LibraryItemType.ALBUM, null -> {
                     val params =
                         listOf(
+                            "library_id" to validatedSection,
                             "_start" to start.toString(),
                             "_end" to end.toString(),
                             "_sort" to if (newestFirst) "createdAt" else "name",
@@ -315,13 +387,30 @@ class NavidromeMediaServerAdapter(
                         )
                     val resp = authSession.getNativeJson("/api/album", params, resourceHint = "albums").bind()
                     val dtos = decodeJson<List<NavidromeAlbumDto>>(resp.body, "albums").bind()
-                    val items = dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toAlbumLibraryItem(it, validatedSection) }
-                    LibraryItemsPage(totalSize = resp.totalCount ?: (start + items.size), offset = start, items = items)
+                    val items =
+                        dtos.filter { it.id.isNotBlank() }.map { dto ->
+                            val coverArt = dto.coverArtId?.takeIf { it.isNotBlank() } ?: "al-${dto.id}"
+                            subsonicOps.rememberCoverArt(SubsonicMapper.albumKey(dto.id), coverArt)
+                            NavidromeMapper.toAlbumLibraryItem(dto, validatedSection)
+                        }
+                    LibraryItemsPage(
+                        totalSize =
+                            inferTotalSize(
+                                headerTotalCount = resp.totalCount,
+                                start = start,
+                                rawCount = dtos.size,
+                                mappedCount = items.size,
+                                requestedSize = size,
+                            ),
+                        offset = start,
+                        items = items,
+                    )
                 }
 
                 LibraryItemType.TRACK -> {
                     val params =
                         listOf(
+                            "library_id" to validatedSection,
                             "_start" to start.toString(),
                             "_end" to end.toString(),
                             "_sort" to if (newestFirst) "createdAt" else "title",
@@ -329,19 +418,55 @@ class NavidromeMediaServerAdapter(
                         )
                     val resp = authSession.getNativeJson("/api/song", params, resourceHint = "songs").bind()
                     val dtos = decodeJson<List<NavidromeSongDto>>(resp.body, "songs").bind()
-                    val items = dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toTrackLibraryItem(it, validatedSection) }
-                    LibraryItemsPage(totalSize = resp.totalCount ?: (start + items.size), offset = start, items = items)
+                    val items =
+                        dtos.filter { it.id.isNotBlank() }.map { dto ->
+                            val coverArt = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
+                            subsonicOps.rememberCoverArt(SubsonicMapper.trackKey(dto.id), coverArt)
+                            NavidromeMapper.toTrackLibraryItem(dto, validatedSection)
+                        }
+                    LibraryItemsPage(
+                        totalSize =
+                            inferTotalSize(
+                                headerTotalCount = resp.totalCount,
+                                start = start,
+                                rawCount = dtos.size,
+                                mappedCount = items.size,
+                                requestedSize = size,
+                            ),
+                        offset = start,
+                        items = items,
+                    )
                 }
             }
         }
 
-    private suspend fun fetchNativeTotalCount(endpoint: String): Either<MiruError, Int> =
+    private fun inferTotalSize(
+        headerTotalCount: Int?,
+        start: Int,
+        rawCount: Int,
+        mappedCount: Int,
+        requestedSize: Int,
+    ): Int =
+        headerTotalCount ?: if (rawCount >= requestedSize && rawCount > 0) {
+            start + mappedCount + 1
+        } else {
+            start + mappedCount
+        }
+
+    private suspend fun fetchNativeTotalCount(
+        endpoint: String,
+        sectionKey: String,
+        itemType: LibraryItemType,
+    ): Either<MiruError, Int> =
         either {
             val resp =
                 authSession
-                    .getNativeJson(endpoint, listOf("_start" to "0", "_end" to "1"), resourceHint = endpoint)
-                    .bind()
-            resp.totalCount ?: decodeJson<List<NavidromeArtistDto>>(resp.body, endpoint).getOrNull()?.size ?: 0
+                    .getNativeJson(
+                        endpoint,
+                        listOf("library_id" to sectionKey, "_start" to "0", "_end" to "1"),
+                        resourceHint = endpoint,
+                    ).bind()
+            resp.totalCount ?: subsonicOps.fetchLibraryCount(sectionKey, itemType).bind()
         }
 
     private suspend fun fetchNativeArtistDetails(
@@ -351,6 +476,7 @@ class NavidromeMediaServerAdapter(
         either {
             val resp = authSession.getNativeJson("/api/artist/${encodeSegment(rawId)}", resourceHint = rawId).bind()
             val dto = decodeJson<NavidromeArtistDto>(resp.body, rawId).bind()
+            subsonicOps.rememberCoverArt(SubsonicMapper.artistKey(dto.id), "ar-${dto.id}")
             NavidromeMapper.toArtistDetails(dto, sectionKey)
         }
 
@@ -361,6 +487,8 @@ class NavidromeMediaServerAdapter(
         either {
             val resp = authSession.getNativeJson("/api/album/${encodeSegment(rawId)}", resourceHint = rawId).bind()
             val dto = decodeJson<NavidromeAlbumDto>(resp.body, rawId).bind()
+            val coverArt = dto.coverArtId?.takeIf { it.isNotBlank() } ?: "al-${dto.id}"
+            subsonicOps.rememberCoverArt(SubsonicMapper.albumKey(dto.id), coverArt)
             NavidromeMapper.toAlbumDetails(dto, sectionKey)
         }
 
@@ -371,6 +499,8 @@ class NavidromeMediaServerAdapter(
         either {
             val resp = authSession.getNativeJson("/api/song/${encodeSegment(rawId)}", resourceHint = rawId).bind()
             val dto = decodeJson<NavidromeSongDto>(resp.body, rawId).bind()
+            val coverArt = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
+            subsonicOps.rememberCoverArt(SubsonicMapper.trackKey(dto.id), coverArt)
             NavidromeMapper.toTrackDetails(dto, sectionKey)
         }
 
@@ -394,55 +524,87 @@ class NavidromeMediaServerAdapter(
         artistId: String,
         sectionKey: String?,
     ): Either<MiruError, List<MediaItemDetails>> =
-        either {
-            val params =
-                listOf(
-                    "artist_id" to artistId,
-                    "_start" to "0",
-                    "_end" to MAX_CHILDREN_PAGE.toString(),
-                    "_sort" to "maxYear",
-                    "_order" to "ASC",
-                )
-            val resp = authSession.getNativeJson("/api/album", params, resourceHint = artistId).bind()
-            val dtos = decodeJson<List<NavidromeAlbumDto>>(resp.body, artistId).bind()
-            dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toAlbumDetails(it, sectionKey) }
+        paginateNativeList<NavidromeAlbumDto>(
+            endpoint = "/api/album",
+            baseParams = listOf("artist_id" to artistId, "_sort" to "maxYear", "_order" to "ASC"),
+            pageSize = MAX_CHILDREN_PAGE,
+            resourceHint = artistId,
+        ).map { dtos ->
+            dtos.filter { it.id.isNotBlank() }.map { dto ->
+                val coverArt = dto.coverArtId?.takeIf { it.isNotBlank() } ?: "al-${dto.id}"
+                subsonicOps.rememberCoverArt(SubsonicMapper.albumKey(dto.id), coverArt)
+                NavidromeMapper.toAlbumDetails(dto, sectionKey)
+            }
         }
 
     private suspend fun fetchNativeArtistSongs(
         artistId: String,
         sectionKey: String?,
     ): Either<MiruError, List<MediaItemDetails>> =
-        either {
-            val params =
-                listOf(
-                    "artist_id" to artistId,
-                    "_start" to "0",
-                    "_end" to MAX_LEAVES_PAGE.toString(),
-                    "_sort" to "album",
-                    "_order" to "ASC",
-                )
-            val resp = authSession.getNativeJson("/api/song", params, resourceHint = artistId).bind()
-            val dtos = decodeJson<List<NavidromeSongDto>>(resp.body, artistId).bind()
-            dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toTrackDetails(it, sectionKey) }
+        paginateNativeList<NavidromeSongDto>(
+            endpoint = "/api/song",
+            baseParams = listOf("artists_id" to artistId, "_sort" to "album", "_order" to "ASC"),
+            pageSize = MAX_LEAVES_PAGE,
+            resourceHint = artistId,
+        ).map { dtos ->
+            dtos.filter { it.id.isNotBlank() }.map { dto ->
+                val coverArt = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
+                subsonicOps.rememberCoverArt(SubsonicMapper.trackKey(dto.id), coverArt)
+                NavidromeMapper.toTrackDetails(dto, sectionKey)
+            }
         }
 
     private suspend fun fetchNativeAlbumSongs(
         albumId: String,
         sectionKey: String?,
     ): Either<MiruError, List<MediaItemDetails>> =
-        either {
-            val params =
-                listOf(
-                    "album_id" to albumId,
-                    "_start" to "0",
-                    "_end" to MAX_CHILDREN_PAGE.toString(),
-                    "_sort" to "trackNumber",
-                    "_order" to "ASC",
-                )
-            val resp = authSession.getNativeJson("/api/song", params, resourceHint = albumId).bind()
-            val dtos = decodeJson<List<NavidromeSongDto>>(resp.body, albumId).bind()
-            dtos.filter { it.id.isNotBlank() }.map { NavidromeMapper.toTrackDetails(it, sectionKey) }
+        paginateNativeList<NavidromeSongDto>(
+            endpoint = "/api/song",
+            baseParams = listOf("album_id" to albumId, "_sort" to "album", "_order" to "ASC"),
+            pageSize = MAX_CHILDREN_PAGE,
+            resourceHint = albumId,
+        ).map { dtos ->
+            dtos.filter { it.id.isNotBlank() }.map { dto ->
+                val coverArt = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
+                subsonicOps.rememberCoverArt(SubsonicMapper.trackKey(dto.id), coverArt)
+                NavidromeMapper.toTrackDetails(dto, sectionKey)
+            }
         }
+
+    private suspend inline fun <reified T> paginateNativeList(
+        endpoint: String,
+        baseParams: List<Pair<String, String>>,
+        pageSize: Int,
+        resourceHint: String,
+    ): Either<MiruError, List<T>> =
+        either {
+            val all = mutableListOf<T>()
+            var start = 0L
+            var pages = 0
+            while (pages < MAX_CHILD_PAGES) {
+                pages++
+                val end = start + pageSize.toLong()
+                val params = baseParams + listOf("_start" to start.toString(), "_end" to end.toString())
+                val resp = authSession.getNativeJson(endpoint, params, resourceHint = resourceHint).bind()
+                val dtos = decodeJson<List<T>>(resp.body, resourceHint).bind()
+                all += dtos
+                if (isLastNativePage(dtos.size, start, resp.totalCount, pageSize)) {
+                    break
+                }
+                start += dtos.size.toLong()
+            }
+            all
+        }
+
+    private fun isLastNativePage(
+        pageCount: Int,
+        start: Long,
+        totalCount: Int?,
+        pageSize: Int,
+    ): Boolean {
+        val reachedTotal = totalCount != null && start + pageCount >= totalCount
+        return pageCount == 0 || pageCount < pageSize || reachedTotal
+    }
 
     private inline fun <reified T> decodeJson(
         body: String,
@@ -455,7 +617,6 @@ class NavidromeMediaServerAdapter(
                 MiruError.UpstreamUnavailable(
                     provider = PROVIDER_NAME,
                     message = "Malformed JSON from Navidrome ($hint): $reason",
-                    cause = e,
                 )
             }
 
@@ -465,7 +626,26 @@ class NavidromeMediaServerAdapter(
     companion object {
         const val PROVIDER_NAME = MediaServerProviderCatalog.NAVIDROME
         internal const val KEEPALIVE_PATH = "/api/keepalive/keepalive"
+        private const val USER_PAGE_SIZE = 500
+        private const val MAX_USER_PAGES = 100
         private const val MAX_CHILDREN_PAGE = 500
         private const val MAX_LEAVES_PAGE = 1_000
+        private const val MAX_CHILD_PAGES = 50
+
+        internal fun defaultNavidromeCoverArtId(ratingKey: String): String? {
+            val parsed = SubsonicMapper.parseKey(ratingKey) ?: return null
+            val rawId = parsed.second
+            return when (parsed.first) {
+                MediaType.ARTIST -> if (rawId.startsWith("ar-")) rawId else "ar-$rawId"
+                MediaType.ALBUM -> if (rawId.startsWith("al-")) rawId else "al-$rawId"
+                MediaType.TRACK ->
+                    if (rawId.startsWith("mf-") || rawId.startsWith("al-") || rawId.startsWith("ar-")) {
+                        rawId
+                    } else {
+                        "mf-$rawId"
+                    }
+                else -> null
+            }
+        }
     }
 }

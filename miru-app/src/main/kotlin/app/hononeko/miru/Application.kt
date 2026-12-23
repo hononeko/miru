@@ -844,6 +844,7 @@ internal fun createCoreServiceWiring(
             statsCache = statsCache,
             libraryBundleRepository = libraryBundleRepository,
             historyReadRepository = historyReadRepository,
+            sectionAccessChecker = sectionAccessChecker,
         )
     val libraryExclusionService =
         LibraryExclusionService(

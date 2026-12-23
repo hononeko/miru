@@ -36,6 +36,9 @@ private const val DEFAULT_NAVIDROME_REQUEST_TIMEOUT_MS = 15_000L
 internal const val NAVIDROME_AUTH_HEADER = "X-ND-Authorization"
 internal const val NAVIDROME_TOTAL_COUNT_HEADER = "X-Total-Count"
 private const val BEARER_PREFIX = "Bearer "
+private val BEARER_TOKEN_REGEX = Regex("""(?i)\bBearer\s+\S+""")
+private val JSON_SECRET_FIELD_REGEX =
+    Regex("""(?i)("(?:token|subsonicToken|subsonicSalt|password)"\s*:\s*")[^"]*(")""")
 
 internal fun navidromeAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
     subsonicAllowedRestOrigins(baseUrl)
@@ -44,7 +47,7 @@ internal fun navidromeAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
 fun createNavidromeHttpClient(
     engine: HttpClientEngine? = null,
     requestTimeoutMs: Long = DEFAULT_NAVIDROME_REQUEST_TIMEOUT_MS,
-    allowedOrigins: Set<ServerOrigin> = emptySet(),
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
     createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS) {
         followRedirects = false
@@ -53,7 +56,7 @@ fun createNavidromeHttpClient(
             connectTimeoutMillis = DEFAULT_SHARED_CONNECT_TIMEOUT_MS
             socketTimeoutMillis = requestTimeoutMs
         }
-        if (allowedOrigins.isNotEmpty()) {
+        if (allowedOrigins != null) {
             install(ServerOriginGuard) {
                 this.allowedOrigins = allowedOrigins
             }
@@ -82,9 +85,11 @@ class NavidromeAuthSession(
     val isNativeEnabled: Boolean = credentials is ServerCredentials.UsernamePassword
     private val allowedOrigins: Set<ServerOrigin> = navidromeAllowedRestOrigins(normalizedBaseUrl)
     private val loginMutex = Mutex()
+    private var nextGeneration: Long = 0L
 
     private data class NativeSessionState(
         val jwt: String,
+        val generation: Long,
         val username: String,
         val subsonicSalt: String?,
         val subsonicToken: String?,
@@ -93,14 +98,30 @@ class NavidromeAuthSession(
     @Volatile
     private var state: NativeSessionState? = null
 
-    suspend fun currentJwt(): Either<MiruError, String> {
+    suspend fun currentJwt(): Either<MiruError, String> = currentSessionState().map { it.jwt }
+
+    private suspend fun currentSessionState(): Either<MiruError, NativeSessionState> {
         val creds =
             credentials as? ServerCredentials.UsernamePassword
                 ?: return MiruError
                     .Conflict("Navidrome native JWT session requires username/password credentials.")
                     .left()
-        state?.jwt?.let { return it.right() }
-        return loginLocked(creds, previousJwt = null).map { it.jwt }
+        state?.let { return it.right() }
+        return loginLocked(creds, failedGeneration = null)
+    }
+
+    internal suspend fun refreshJwtAfterUnauthorized(failedJwt: String): Either<MiruError, String> {
+        val creds =
+            credentials as? ServerCredentials.UsernamePassword
+                ?: return MiruError
+                    .Conflict("Navidrome native JWT session requires username/password credentials.")
+                    .left()
+        val failedGeneration =
+            loginMutex.withLock {
+                val current = state
+                if (current != null && current.jwt == failedJwt) current.generation else null
+            }
+        return loginLocked(creds, failedGeneration = failedGeneration).map { it.jwt }
     }
 
     suspend fun invalidateJwt(failedJwt: String?) {
@@ -145,33 +166,39 @@ class NavidromeAuthSession(
                 .left()
         }
 
-        val token =
-            currentJwt().fold(
+        val initialSession =
+            currentSessionState().fold(
                 ifLeft = { return it.left() },
                 ifRight = { it },
             )
         val firstResponse =
-            executeGet(url, token, params).fold(
+            executeGet(url, initialSession.jwt, params).fold(
                 ifLeft = { return it.left() },
                 ifRight = { it },
             )
 
-        val finalResponse =
+        val (finalResponse, usedSession) =
             if (firstResponse.status == HttpStatusCode.Unauthorized) {
                 val refreshed =
-                    loginLocked(creds, previousJwt = token).fold(
+                    loginLocked(creds, failedGeneration = initialSession.generation).fold(
                         ifLeft = { return it.left() },
                         ifRight = { it },
                     )
-                executeGet(url, refreshed.jwt, params).fold(
-                    ifLeft = { return it.left() },
-                    ifRight = { it },
-                )
+                val retryResponse =
+                    executeGet(url, refreshed.jwt, params).fold(
+                        ifLeft = { return it.left() },
+                        ifRight = { it },
+                    )
+                retryResponse to refreshed
             } else {
-                firstResponse
+                firstResponse to initialSession
             }
 
-        captureRotatedToken(finalResponse)
+        if (finalResponse.status == HttpStatusCode.Unauthorized) {
+            invalidateJwt(usedSession.jwt)
+        } else if (finalResponse.status.isSuccess()) {
+            captureRotatedToken(finalResponse, usedJwt = usedSession.jwt, usedGeneration = usedSession.generation)
+        }
         return parseNativeResponse(finalResponse, resourceHint)
     }
 
@@ -183,16 +210,19 @@ class NavidromeAuthSession(
                 state?.subsonicToken?.takeIf { it.isNotEmpty() }?.let(::add)
                 state?.subsonicSalt?.takeIf { it.isNotEmpty() }?.let(::add)
             }
-        return UrlRedactor.sanitizeErrorText(text, extraSecrets)
+        val redactedHeaders = BEARER_TOKEN_REGEX.replace(text, "Bearer [REDACTED]")
+        val redactedJson = JSON_SECRET_FIELD_REGEX.replace(redactedHeaders, "$1[REDACTED]$2")
+        return UrlRedactor.sanitizeErrorText(redactedJson, extraSecrets)
     }
 
     private suspend fun loginLocked(
         creds: ServerCredentials.UsernamePassword,
-        previousJwt: String?,
+        failedGeneration: Long?,
     ): Either<MiruError, NativeSessionState> =
         loginMutex.withLock {
             val existing = state
-            if (existing != null && existing.jwt != previousJwt) {
+            // Only skip /auth/login when a *newer* login generation succeeded concurrently (not a stale rotation).
+            if (existing != null && (failedGeneration == null || existing.generation > failedGeneration)) {
                 return existing.right()
             }
             val loginUrl = "$normalizedBaseUrl/auth/login"
@@ -217,7 +247,6 @@ class NavidromeAuthSession(
                                 .UpstreamUnavailable(
                                     provider = PROVIDER_NAME,
                                     message = "Failed to authenticate with Navidrome: $reason",
-                                    cause = e,
                                 ).left()
                         },
                         ifRight = { it },
@@ -248,7 +277,6 @@ class NavidromeAuthSession(
                                 .UpstreamUnavailable(
                                     provider = PROVIDER_NAME,
                                     message = "Failed to read Navidrome login response: ${sanitize(e.message.orEmpty())}",
-                                    cause = e,
                                 ).left()
                         },
                         ifRight = { it },
@@ -258,11 +286,11 @@ class NavidromeAuthSession(
                     .catch { MiruJson.decodeFromString<NavidromeLoginResponseDto>(body) }
                     .fold(
                         ifLeft = { e ->
+                            // Omit raw JsonDecodingException cause: it may embed raw token fields from body.
                             return MiruError
                                 .UpstreamUnavailable(
                                     provider = PROVIDER_NAME,
                                     message = "Malformed Navidrome login response: ${sanitize(e.message.orEmpty())}",
-                                    cause = e,
                                 ).left()
                         },
                         ifRight = { it },
@@ -275,9 +303,11 @@ class NavidromeAuthSession(
                         message = "Navidrome login response did not include a JWT token",
                     ).left()
             }
+            nextGeneration += 1L
             val next =
                 NativeSessionState(
                     jwt = jwt,
+                    generation = nextGeneration,
                     username = loginDto.username.ifBlank { creds.username },
                     subsonicSalt = loginDto.subsonicSalt?.trim()?.takeIf { it.isNotEmpty() },
                     subsonicToken = loginDto.subsonicToken?.trim()?.takeIf { it.isNotEmpty() },
@@ -305,11 +335,14 @@ class NavidromeAuthSession(
                 MiruError.UpstreamUnavailable(
                     provider = PROVIDER_NAME,
                     message = "Failed to reach Navidrome server: $reason",
-                    cause = e,
                 )
             }
 
-    private suspend fun captureRotatedToken(response: HttpResponse) {
+    internal suspend fun captureRotatedToken(
+        response: HttpResponse,
+        usedJwt: String,
+        usedGeneration: Long? = null,
+    ) {
         val headerValue = response.headers[NAVIDROME_AUTH_HEADER]?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val rotatedJwt =
             if (headerValue.startsWith(BEARER_PREFIX, ignoreCase = true)) {
@@ -317,10 +350,11 @@ class NavidromeAuthSession(
             } else {
                 headerValue
             }
-        if (rotatedJwt.isEmpty()) return
+        if (rotatedJwt.isEmpty() || rotatedJwt == usedJwt) return
         loginMutex.withLock {
             val current = state ?: return@withLock
-            if (current.jwt != rotatedJwt) {
+            // Guard against out-of-order responses overwriting a newer re-authenticated or rotated JWT.
+            if (current.jwt == usedJwt && (usedGeneration == null || current.generation == usedGeneration)) {
                 state = current.copy(jwt = rotatedJwt)
             }
         }
@@ -357,7 +391,6 @@ class NavidromeAuthSession(
                             .UpstreamUnavailable(
                                 provider = PROVIDER_NAME,
                                 message = "Failed to read Navidrome response: ${sanitize(e.message.orEmpty())}",
-                                cause = e,
                             ).left()
                     },
                     ifRight = { it },

@@ -190,10 +190,18 @@ object ServerHistoryCli {
             val providers: Map<String, MediaServerProvider> =
                 createBuiltInMediaServerProviders(sharedHttpEngine = sharedHttpEngine, plexTvBaseUrl = plexTvBaseUrl)
 
+            val normalizedType = record.serverType.trim().lowercase(Locale.ROOT)
             val provider =
-                providers[record.serverType.trim().lowercase(Locale.ROOT)]
+                providers[normalizedType]
                     ?: run {
                         sharedHttpEngine.close()
+                        if (normalizedType in app.hononeko.miru.adapter.MediaServerProviderCatalog.ALL_SERVER_TYPES) {
+                            raise(
+                                MiruError.Conflict(
+                                    "Media server '${record.name}' (${record.serverType}) does not support native watch-history export.",
+                                ),
+                            )
+                        }
                         raise(MiruError.Conflict("Unsupported media server type '${record.serverType}'"))
                     }
 

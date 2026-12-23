@@ -8,6 +8,7 @@ import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
@@ -270,10 +271,10 @@ class SubsonicProtocolCoreTest :
                     duration = 240,
                     minutesAgo = 2,
                     username = "alice",
-                    playerId = 7,
+                    playerId = "7",
                     playerName = "Symfonium",
                     suffix = "flac",
-                    position = 95_000L,
+                    positionMs = 95_000L,
                     state = "paused",
                 )
             val staleKnownDuration =
@@ -327,5 +328,107 @@ class SubsonicProtocolCoreTest :
             withPlaybackReport shouldHaveSize 1
             withPlaybackReport[0].state shouldBe PlaybackState.PAUSED
             withPlaybackReport[0].viewOffsetMs shouldBe 95_000L
+        }
+
+        test("SubsonicHttpClient.getCoverArt rejects XML, HTML, and sniffed JSON/XML errors and never attaches raw Throwable cause") {
+            val xmlErrClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = "http://music.local:4533",
+                    credentials = ServerCredentials.Token("secret-key-xyz"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        """<?xml version="1.0" encoding="UTF-8"?>""" +
+                                            """<subsonic-response status="failed">""" +
+                                            """<error code="70" message="Cover art not found"/></subsonic-response>""",
+                                        HttpStatusCode.OK,
+                                        headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString()),
+                                    )
+                                },
+                        ),
+                )
+            xmlErrClient.getCoverArt("al-missing").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+            val htmlClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = "http://music.local:4533",
+                    credentials = ServerCredentials.Token("secret-key-xyz"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        "<html><body>Login</body></html>",
+                                        HttpStatusCode.OK,
+                                        headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString()),
+                                    )
+                                },
+                        ),
+                )
+            htmlClient.getCoverArt("al-html").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+            val sniffedJsonClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = "http://music.local:4533",
+                    credentials = ServerCredentials.Token("secret-key-xyz"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}""",
+                                        HttpStatusCode.OK,
+                                        headersOf(HttpHeaders.ContentType, ContentType.Application.OctetStream.toString()),
+                                    )
+                                },
+                        ),
+                )
+            sniffedJsonClient.getCoverArt("al-sniff").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+            val timeoutClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = "http://music.local:4533",
+                    credentials = ServerCredentials.Token("secret-key-xyz"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    throw java.io.IOException(
+                                        "Timeout on http://music.local:4533/rest/ping?apiKey=secret-key-xyz",
+                                    )
+                                },
+                        ),
+                )
+            val ioErr = timeoutClient.getJson("ping").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            ioErr.message shouldNotContain "secret-key-xyz"
+            ioErr.cause shouldBe null
+        }
+
+        test(
+            "SubsonicJson tolerates explicit null collections and string/int IDs; " +
+                "normalizer hashes non-ASCII playerName and deduplicates",
+        ) {
+            val payload =
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":null},""" +
+                    """"users":{"user":[{"username":"alice","adminRole":false,"folder":["1",2]}]},""" +
+                    """"musicFolders":{"musicFolder":[{"id":"1","name":"Music"}]}}}"""
+            val envelope = SubsonicJson.decodeFromString<SubsonicEnvelope>(payload)
+            envelope.response.nowPlaying!!.entry.shouldBeEmpty()
+            envelope.response.users!!.user.first().folder shouldBe listOf("1", "2")
+            envelope.response.musicFolders!!.musicFolder.first().id shouldBe "1"
+
+            val normalizer = SubsonicNowPlayingNormalizer()
+            val nonAscii1 = SubsonicNowPlayingEntryDto(id = "t1", title = "A", username = "alice", playerName = "音楽1", minutesAgo = 0)
+            val nonAscii2 = SubsonicNowPlayingEntryDto(id = "t1", title = "A", username = "alice", playerName = "音楽2", minutesAgo = 0)
+            val dupOlder = SubsonicNowPlayingEntryDto(id = "t1", title = "A", username = "alice", playerName = "音楽1", minutesAgo = 2)
+            val normalized = normalizer.normalize(listOf(dupOlder, nonAscii1, nonAscii2))
+            normalized shouldHaveSize 2
+            normalized[0].sessionKey shouldNotBe normalized[1].sessionKey
         }
     })

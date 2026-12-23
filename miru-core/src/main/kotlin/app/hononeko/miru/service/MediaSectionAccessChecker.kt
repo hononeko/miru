@@ -427,6 +427,26 @@ class MediaSectionAccessChecker(
             }
         }
 
+    /**
+     * Resolves effective per-library access for [mediaUserIds], combining persisted
+     * `user_library_access` rows with unrestricted access for active servers that do not enforce
+     * per-library access control (`supportsLibraryAccess = false`).
+     */
+    suspend fun resolveEffectiveLibraryAccess(
+        mediaUserIds: Set<String>,
+    ): Either<MiruError, ResolvedLibraryAccess> =
+        either {
+            val repo = libraryRepository ?: return@either ResolvedLibraryAccess(emptySet(), emptySet())
+            if (mediaUserIds.isEmpty()) {
+                return@either ResolvedLibraryAccess(emptySet(), emptySet())
+            }
+            val nowMs = clock()
+            getCached(accessCache, mediaUserIds, nowMs)?.value
+                ?: resolveEffectiveAccess(repo, mediaUserIds).bind().also { resolved ->
+                    putCached(accessCache, mediaUserIds, resolved, nowMs)
+                }
+        }
+
     private suspend fun resolveEffectiveAccess(
         repo: LibraryRepository,
         mediaUserIds: Set<String>,
@@ -445,20 +465,13 @@ class MediaSectionAccessChecker(
         mediaUserIds: Set<String>,
     ): Either<MiruError, Set<String>> =
         either {
+            val userRepo = userRepository ?: return@either emptySet()
             val candidateServerIds =
-                if (userRepository != null) {
-                    userRepository
-                        .findByIds(mediaUserIds)
-                        .bind()
-                        .filterNot { it.isDeactivated }
-                        .mapTo(linkedSetOf()) { it.serverId }
-                } else {
-                    adapterResolver
-                        .activeServerAdapters()
-                        .mapNotNullTo(linkedSetOf()) { (sid, adapter) ->
-                            sid?.trim()?.takeIf { it.isNotEmpty() && !adapter.capabilities.supportsLibraryAccess }
-                        }
-                }
+                userRepo
+                    .findByIds(mediaUserIds)
+                    .bind()
+                    .filterNot { it.isDeactivated }
+                    .mapTo(linkedSetOf()) { it.serverId }
             val unrestricted = linkedSetOf<String>()
             for (serverId in candidateServerIds) {
                 if (!adapterResolver.capabilitiesForServer(serverId).supportsLibraryAccess) {

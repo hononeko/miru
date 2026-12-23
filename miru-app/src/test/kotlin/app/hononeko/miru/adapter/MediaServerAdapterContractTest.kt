@@ -1704,7 +1704,8 @@ private object NavidromeContractHarness : MediaServerAdapterContractSpec.Harness
             "/api/user" ->
                 respondJson(
                     """[{"id":"u1","userName":"alice","name":"Alice","email":"alice@example.test","isAdmin":true},""" +
-                        """{"id":"u2","userName":"bob","name":"Bob","email":"bob@example.test","isAdmin":false}]""",
+                        """{"id":"u2","userName":"bob","name":"Bob","email":"bob@example.test",""" +
+                        """"isAdmin":false,"libraries":[{"id":1,"name":"Music"}]}]""",
                 )
 
             "/api/album" ->

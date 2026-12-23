@@ -74,6 +74,7 @@ class SessionStateEngine(
     private val activeSessionPersistThrottleMs: Long = DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS,
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
     private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
+    private val serverType: String? = null,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -876,8 +877,17 @@ class SessionStateEngine(
     ): SessionEvent.SessionStopped? {
         val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND).toInt()
         val pausedSec = (pausedDurationMs / MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
-        val watchedSec = (wallSec - pausedSec).coerceAtLeast(0)
+        val rawWatchedSec = (wallSec - pausedSec).coerceAtLeast(0)
         val isTrack = record.media.mediaType.equals("track", ignoreCase = true)
+        // On progress-less music servers (viewOffsetMs == 0), Subsonic retains nowPlaying through a
+        // staleness grace window after track completion; cap wall-clock listen duration at track length.
+        val watchedSec =
+            if (isTrack && record.viewOffsetMs == 0L && record.media.durationMs > 0L) {
+                val trackDurationSec = (record.media.durationMs / MILLIS_PER_SECOND).toInt().coerceAtLeast(1)
+                rawWatchedSec.coerceAtMost(trackDurationSec)
+            } else {
+                rawWatchedSec
+            }
         val effectiveViewOffsetMs =
             if (isTrack && record.media.durationMs > 0L) {
                 maxOf(record.viewOffsetMs, watchedSec.toLong() * MILLIS_PER_SECOND).coerceAtMost(record.media.durationMs)
@@ -1015,7 +1025,10 @@ class SessionStateEngine(
             return existing.id
         }
 
-        if (user.externalId == LOCAL_OWNER_EXTERNAL_ID) {
+        val isPlexLocalOwner =
+            (serverType == null || serverType.equals("plex", ignoreCase = true)) &&
+                user.externalId == LOCAL_OWNER_EXTERNAL_ID
+        if (isPlexLocalOwner) {
             val matchedOwner = findFallbackLocalOwner(serverId = serverId, username = user.username).bind()
             if (matchedOwner != null) {
                 userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).bind()
@@ -1033,7 +1046,7 @@ class SessionStateEngine(
                         username = user.username,
                         displayName = user.username,
                         thumbUrl = user.thumbUrl,
-                        isAdmin = user.externalId == LOCAL_OWNER_EXTERNAL_ID,
+                        isAdmin = isPlexLocalOwner,
                         lastSeenAtMs = nowMs,
                         createdAtMs = nowMs,
                         updatedAtMs = nowMs,

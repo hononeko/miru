@@ -322,9 +322,16 @@ fun mergeHistoryCandidate(
             candidate.viewOffsetMs
         }
     val mergedMedia = if (record.media.durationMs > 0L) record.media else candidate.media
+    val mergedWatchedDurationSec = candidate.watchedDurationSec + request.watchedDurationSec
+    val effectiveMergedOffsetMs =
+        if (mergedMedia.mediaType.equals("track", ignoreCase = true) && mergedMedia.durationMs > 0L) {
+            maxOf(mergedViewOffsetMs, mergedWatchedDurationSec.toLong() * 1_000L).coerceAtMost(mergedMedia.durationMs)
+        } else {
+            mergedViewOffsetMs
+        }
     val mergedCompletion =
         if (mergedMedia.durationMs > 0L) {
-            calculateCompletionPercent(mergedViewOffsetMs, mergedMedia.durationMs)
+            calculateCompletionPercent(effectiveMergedOffsetMs, mergedMedia.durationMs)
         } else {
             candidate.completionPercent
         }
@@ -335,10 +342,13 @@ fun mergeHistoryCandidate(
             candidate.copy(
                 media = mergedMedia,
                 viewOffsetMs = mergedViewOffsetMs,
-                watchedDurationSec = candidate.watchedDurationSec + request.watchedDurationSec,
+                watchedDurationSec = mergedWatchedDurationSec,
                 pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
                 completionPercent = mergedCompletion,
-                isWatched = wasPreviouslyWatched || mergedCompletion >= request.watchedThresholdPercent.toDouble(),
+                isWatched =
+                    wasPreviouslyWatched ||
+                        request.isWatched ||
+                        mergedCompletion >= request.watchedThresholdPercent.toDouble(),
                 streamTech = mergedStreamTech,
                 player = record.player,
                 startedAtMs = candidate.startedAtMs,

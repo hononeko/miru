@@ -12690,6 +12690,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed) */
                 ratingKey: string;
             };
             cookie?: never;
@@ -12771,6 +12772,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed) */
                 ratingKey: string;
             };
             cookie?: never;
@@ -12834,6 +12836,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed) */
                 ratingKey: string;
             };
             cookie?: never;
@@ -12912,6 +12915,7 @@ export interface operations {
                 "If-None-Match"?: string;
             };
             path: {
+                /** @description Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed) */
                 ratingKey: string;
             };
             cookie?: never;
@@ -13002,6 +13006,7 @@ export interface operations {
                 "If-None-Match"?: string;
             };
             path: {
+                /** @description Media rating key (supports colon-prefixed keys such as `artist:<id>`, `album:<id>`, `track:<id>`; `..` is disallowed) */
                 ratingKey: string;
             };
             cookie?: never;

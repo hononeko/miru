@@ -31,18 +31,49 @@ class SubsonicOperations(
     private val defaultDisplayName: String,
     private val authenticatedUsername: String? = null,
     private val nowPlayingNormalizer: SubsonicNowPlayingNormalizer = SubsonicNowPlayingNormalizer(),
+    private val defaultCoverArtIdResolver: ((String) -> String?)? = null,
 ) {
     private val supportsPlaybackReportFlag = AtomicBoolean(false)
+    private val extensionsProbed = AtomicBoolean(false)
     private val defaultSectionKeyRef = AtomicReference<String?>(null)
+    private val coverArtLock = Any()
+    private val coverArtByRatingKey =
+        object : LinkedHashMap<String, String>(COVER_ART_CACHE_INITIAL_CAPACITY, COVER_ART_CACHE_LOAD_FACTOR, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > MAX_COVER_ART_CACHE_ENTRIES
+        }
 
     val supportsPlaybackReport: Boolean
         get() = supportsPlaybackReportFlag.get()
+
+    val defaultSingleSectionKey: String?
+        get() = defaultSectionKeyRef.get()
+
+    fun rememberCoverArt(
+        ratingKey: String,
+        coverArtId: String?,
+    ) {
+        val trimmedKey = ratingKey.trim()
+        val trimmedArt = coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (trimmedKey.isEmpty()) return
+        synchronized(coverArtLock) {
+            coverArtByRatingKey[trimmedKey] = trimmedArt
+        }
+    }
+
+    private fun lookupRememberedCoverArt(ratingKey: String): String? =
+        synchronized(coverArtLock) {
+            coverArtByRatingKey[ratingKey.trim()]
+        }
 
     suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
             val ping = client.getJson("ping").bind()
             if (ping.openSubsonic == true) {
                 probeOpenSubsonicExtensions()
+            } else {
+                supportsPlaybackReportFlag.set(false)
+                extensionsProbed.set(true)
             }
             SubsonicMapper.toServerIdentity(
                 response = ping,
@@ -52,7 +83,18 @@ class SubsonicOperations(
         }
 
     suspend fun probeOpenSubsonicExtensions(): Set<String> {
-        val response = client.getJson("getOpenSubsonicExtensions").getOrNull() ?: return emptySet()
+        val result = client.getJson("getOpenSubsonicExtensions")
+        val response =
+            result.fold(
+                ifLeft = { err ->
+                    if (err is MiruError.NotFound || err is MiruError.Forbidden) {
+                        supportsPlaybackReportFlag.set(false)
+                        extensionsProbed.set(true)
+                    }
+                    return emptySet()
+                },
+                ifRight = { it },
+            )
         val names =
             response.openSubsonicExtensions
                 .orEmpty()
@@ -60,13 +102,25 @@ class SubsonicOperations(
                 .toSet()
         val hasPlaybackReport = names.any { it.equals("playbackReport", ignoreCase = true) }
         supportsPlaybackReportFlag.set(hasPlaybackReport)
+        extensionsProbed.set(true)
         return names
     }
 
     suspend fun fetchActiveSessions(sectionKeyOverride: String? = null): Either<MiruError, List<ActiveStreamSnapshot>> =
         either {
+            if (!extensionsProbed.get()) {
+                probeOpenSubsonicExtensions()
+            }
             val response = client.getJson("getNowPlaying").bind()
             val entries = response.nowPlaying?.entry.orEmpty()
+            entries.forEach { entry ->
+                if (entry.id.isNotBlank()) {
+                    rememberCoverArt(SubsonicMapper.trackKey(entry.id), entry.coverArt ?: entry.albumId)
+                    entry.albumId?.takeIf { it.isNotBlank() }?.let { albumId ->
+                        rememberCoverArt(SubsonicMapper.albumKey(albumId), entry.coverArt ?: albumId)
+                    }
+                }
+            }
             nowPlayingNormalizer.normalize(
                 entries = entries,
                 supportsPlaybackReport = supportsPlaybackReportFlag.get(),
@@ -94,8 +148,14 @@ class SubsonicOperations(
     suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
         either {
             val response = client.getJson("getMusicFolders").bind()
-            val sections = response.musicFolders?.musicFolder.orEmpty().map(SubsonicMapper::toLibrarySection)
-            sections.firstOrNull()?.sectionKey?.let { defaultSectionKeyRef.set(it) }
+            val sections =
+                response.musicFolders
+                    ?.musicFolder
+                    .orEmpty()
+                    .filter { it.id.isNotBlank() }
+                    .map(SubsonicMapper::toLibrarySection)
+            // Only cache an unambiguous default section key when the server has a single music folder.
+            defaultSectionKeyRef.set(sections.singleOrNull()?.sectionKey)
             sections
         }
 
@@ -185,13 +245,30 @@ class SubsonicOperations(
             val details = fetchMediaDetails(ratingKey).bind()
             details.librarySectionId
                 ?: defaultSectionKeyRef.get()
-                ?: fetchLibrarySections().getOrNull()?.firstOrNull()?.sectionKey
+                ?: fetchLibrarySections().getOrNull()?.singleOrNull()?.sectionKey
         }
 
     fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
-    ): String? = SubsonicMapper.artworkPathForRatingKey(ratingKey, isBackdrop = isBackdrop)
+    ): String? {
+        val trimmedKey = ratingKey.trim().takeIf { it.isNotEmpty() } ?: return null
+        val cachedCoverArt = lookupRememberedCoverArt(trimmedKey)
+        if (cachedCoverArt != null) {
+            return SubsonicMapper.artworkPathForCoverArtId(cachedCoverArt, isBackdrop = isBackdrop)
+        }
+        val providerDefault = defaultCoverArtIdResolver?.invoke(trimmedKey)
+        if (providerDefault != null) {
+            return SubsonicMapper.artworkPathForCoverArtId(providerDefault, isBackdrop = isBackdrop)
+        }
+        // Preserve typed keys (artist:/album:/track:) on cold cache misses so fetchArtwork can resolve the
+        // server's actual coverArt ID via metadata lookup before requesting /rest/getCoverArt.
+        return if (SubsonicMapper.parseKey(trimmedKey) != null) {
+            SubsonicMapper.artworkPathForCoverArtId(trimmedKey, isBackdrop = isBackdrop)
+        } else {
+            SubsonicMapper.artworkPathForRatingKey(trimmedKey, isBackdrop = isBackdrop)
+        }
+    }
 
     suspend fun fetchArtwork(
         path: String,
@@ -200,7 +277,7 @@ class SubsonicOperations(
     ): Either<MiruError, ArtworkData> =
         either {
             val validatedPath = validateArtworkParams(path = path, width = width, height = height).bind()
-            val coverArtId =
+            val extractedId =
                 SubsonicMapper.extractCoverArtIdFromPath(validatedPath)
                     ?: raise(
                         MiruError.ValidationError(
@@ -208,9 +285,25 @@ class SubsonicOperations(
                             fieldErrors = mapOf("path" to "must start with /rest/getCoverArt/<id>"),
                         ),
                     )
+            val coverArtId = resolveCoverArtId(extractedId)
             val requestedSize = listOfNotNull(width, height).maxOrNull()
             client.getCoverArt(coverArtId = coverArtId, size = requestedSize).bind()
         }
+
+    private suspend fun resolveCoverArtId(extractedId: String): String {
+        val parsed = SubsonicMapper.parseKey(extractedId) ?: return extractedId
+        lookupRememberedCoverArt(extractedId)?.let { return it }
+        defaultCoverArtIdResolver?.invoke(extractedId)?.let { return it }
+        val details = fetchMediaDetails(extractedId).getOrNull()
+        val fromDetails =
+            details?.thumbPath?.let(SubsonicMapper::extractCoverArtIdFromPath)
+                ?: lookupRememberedCoverArt(extractedId)
+        if (fromDetails != null) {
+            rememberCoverArt(extractedId, fromDetails)
+            return fromDetails
+        }
+        return parsed.second
+    }
 
     private suspend fun fetchSubsonicUsers(): Either<MiruError, Pair<List<SubsonicUserDto>, Boolean>> =
         either {
@@ -221,15 +314,34 @@ class SubsonicOperations(
                 },
                 ifLeft = { err ->
                     if (err is MiruError.Forbidden) {
-                        val params =
-                            authenticatedUsername
-                                ?.trim()
-                                ?.takeIf { it.isNotEmpty() }
-                                ?.let { listOf("username" to it) }
-                                .orEmpty()
-                        val single = client.getJson("getUser", params).bind()
-                        val user = single.user?.takeIf { it.username.isNotBlank() }
-                        listOfNotNull(user) to false
+                        val resolvedUsername =
+                            authenticatedUsername?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: client
+                                    .getJson("tokenInfo")
+                                    .getOrNull()
+                                    ?.tokenInfo
+                                    ?.username
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() }
+                        if (resolvedUsername == null) {
+                            // Non-admin API key on a server without tokenInfo: return an incomplete empty roster
+                            // instead of sending getUser without the mandatory username parameter (Subsonic error 10).
+                            emptyList<SubsonicUserDto>() to false
+                        } else {
+                            client.getJson("getUser", listOf("username" to resolvedUsername)).fold(
+                                ifRight = { single ->
+                                    val user = single.user?.takeIf { it.username.isNotBlank() }
+                                    listOfNotNull(user) to false
+                                },
+                                ifLeft = { singleErr ->
+                                    if (singleErr is MiruError.Forbidden || singleErr is MiruError.NotFound) {
+                                        emptyList<SubsonicUserDto>() to false
+                                    } else {
+                                        raise(singleErr)
+                                    }
+                                },
+                            )
+                        }
                     } else {
                         raise(err)
                     }
@@ -261,22 +373,29 @@ class SubsonicOperations(
                         allArtists
                             .drop(start)
                             .take(size)
-                            .map { SubsonicMapper.toArtistLibraryItem(it, validatedSection) }
+                            .map { dto ->
+                                rememberCoverArt(SubsonicMapper.artistKey(dto.id), dto.coverArt)
+                                SubsonicMapper.toArtistLibraryItem(dto, validatedSection)
+                            }
                     LibraryItemsPage(totalSize = allArtists.size, offset = start, items = slice)
                 }
 
                 LibraryItemType.ALBUM, null -> {
                     val effectiveSize = size.coerceAtMost(MAX_SUBSONIC_PAGE_SIZE)
-                    val albums =
+                    val page =
                         fetchAlbumListPage(
                             sectionKey = validatedSection,
                             listType = albumListType,
                             offset = start,
                             size = effectiveSize,
                         ).bind()
-                    val mapped = albums.map { SubsonicMapper.toAlbumLibraryItem(it, validatedSection) }
+                    val mapped =
+                        page.items.map { dto ->
+                            rememberCoverArt(SubsonicMapper.albumKey(dto.id), dto.coverArt)
+                            SubsonicMapper.toAlbumLibraryItem(dto, validatedSection)
+                        }
                     val reportedTotal =
-                        if (mapped.size >= effectiveSize && mapped.isNotEmpty()) {
+                        if (page.rawCount >= effectiveSize && page.rawCount > 0) {
                             start + mapped.size + 1
                         } else {
                             start + mapped.size
@@ -305,12 +424,17 @@ class SubsonicOperations(
                     .filter { it.id.isNotBlank() }
             }
 
+    private data class AlbumListPage(
+        val items: List<SubsonicAlbumDto>,
+        val rawCount: Int,
+    )
+
     private suspend fun fetchAlbumListPage(
         sectionKey: String,
         listType: String,
         offset: Int,
         size: Int,
-    ): Either<MiruError, List<SubsonicAlbumDto>> =
+    ): Either<MiruError, AlbumListPage> =
         client
             .getJson(
                 "getAlbumList2",
@@ -321,7 +445,8 @@ class SubsonicOperations(
                     "musicFolderId" to sectionKey,
                 ),
             ).map { response ->
-                response.albumList2?.album.orEmpty().filter { it.id.isNotBlank() }
+                val raw = response.albumList2?.album.orEmpty()
+                AlbumListPage(items = raw.filter { it.id.isNotBlank() }, rawCount = raw.size)
             }
 
     private suspend fun countAlbums(sectionKey: String): Either<MiruError, Int> =
@@ -338,9 +463,9 @@ class SubsonicOperations(
                         offset = offset,
                         size = MAX_SUBSONIC_PAGE_SIZE,
                     ).bind()
-                total += page.size
-                if (page.size < MAX_SUBSONIC_PAGE_SIZE) break
-                offset += page.size
+                total += page.items.size
+                if (page.rawCount < MAX_SUBSONIC_PAGE_SIZE) break
+                offset += page.rawCount
             }
             total
         }
@@ -352,24 +477,30 @@ class SubsonicOperations(
             var pages = 0
             while (pages < MAX_COUNT_PAGES) {
                 pages++
-                val albums =
+                val page =
                     fetchAlbumListPage(
                         sectionKey = sectionKey,
                         listType = ALBUM_LIST_ALPHABETICAL,
                         offset = offset,
                         size = MAX_SUBSONIC_PAGE_SIZE,
                     ).bind()
-                for (album in albums) {
+                for (album in page.items) {
                     val directCount = album.songCount
                     if (directCount != null && directCount >= 0) {
                         total += directCount
                     } else {
-                        val detail = client.getJson("getAlbum", listOf("id" to album.id)).bind()
-                        total += detail.album?.song?.size ?: 0
+                        val detail =
+                            client.getJson("getAlbum", listOf("id" to album.id)).fold(
+                                ifRight = { it },
+                                ifLeft = { err ->
+                                    if (err is MiruError.NotFound) null else raise(err)
+                                },
+                            )
+                        total += detail?.album?.song?.count { it.id.isNotBlank() } ?: 0
                     }
                 }
-                if (albums.size < MAX_SUBSONIC_PAGE_SIZE) break
-                offset += albums.size
+                if (page.rawCount < MAX_SUBSONIC_PAGE_SIZE) break
+                offset += page.rawCount
             }
             total
         }
@@ -388,47 +519,99 @@ class SubsonicOperations(
             var pages = 0
             while (pages < MAX_COUNT_PAGES) {
                 pages++
-                val albums =
+                val page =
                     fetchAlbumListPage(
                         sectionKey = sectionKey,
                         listType = albumListType,
                         offset = albumOffset,
                         size = TRACK_ALBUM_BATCH_SIZE,
                     ).bind()
-                if (albums.isEmpty()) break
-                for (album in albums) {
-                    val knownCount = album.songCount
-                    if (knownCount != null && knownCount >= 0 && seen + knownCount <= start) {
-                        seen += knownCount
-                        continue
-                    }
-                    val detail = client.getJson("getAlbum", listOf("id" to album.id)).bind()
-                    val songs = detail.album?.song.orEmpty().filter { it.id.isNotBlank() }
-                    for (song in songs) {
-                        if (seen >= start && collected.size < size) {
-                            collected += SubsonicMapper.toTrackLibraryItem(song, sectionKey)
-                        } else if (collected.size >= size) {
-                            hasMore = true
-                        }
-                        seen++
-                    }
-                    if (collected.size >= size && hasMore) break
-                }
+                if (page.rawCount == 0) break
+                val batchResult =
+                    collectTracksFromAlbumBatch(
+                        albums = page.items,
+                        window = TrackPageWindow(sectionKey = sectionKey, start = start, size = size),
+                        initialSeen = seen,
+                        collected = collected,
+                    ).bind()
+                seen = batchResult.seen
+                hasMore = hasMore || batchResult.hasMore
                 if (collected.size >= size) {
-                    if (albums.size >= TRACK_ALBUM_BATCH_SIZE) hasMore = true
+                    if (page.rawCount >= TRACK_ALBUM_BATCH_SIZE) hasMore = true
                     break
                 }
-                if (albums.size < TRACK_ALBUM_BATCH_SIZE) break
-                albumOffset += albums.size
+                if (page.rawCount < TRACK_ALBUM_BATCH_SIZE) break
+                albumOffset += page.rawCount
             }
             val reportedTotal = if (hasMore) start + collected.size + 1 else seen
             LibraryItemsPage(totalSize = reportedTotal, offset = start, items = collected)
         }
 
+    private data class TrackPageWindow(
+        val sectionKey: String,
+        val start: Int,
+        val size: Int,
+    )
+
+    private data class TrackBatchProgress(
+        val seen: Int,
+        val hasMore: Boolean,
+    )
+
+    private suspend fun collectTracksFromAlbumBatch(
+        albums: List<SubsonicAlbumDto>,
+        window: TrackPageWindow,
+        initialSeen: Int,
+        collected: MutableList<LibraryItemInfo>,
+    ): Either<MiruError, TrackBatchProgress> =
+        either {
+            var seen = initialSeen
+            var hasMore = false
+            for (albumIdx in albums.indices) {
+                val album = albums[albumIdx]
+                val knownCount = album.songCount
+                if (knownCount != null && knownCount >= 0 && seen + knownCount <= window.start) {
+                    seen += knownCount
+                    continue
+                }
+                val songs = fetchAlbumSongsIfPresent(album.id).bind()
+                for (song in songs) {
+                    if (seen >= window.start && collected.size < window.size) {
+                        rememberCoverArt(SubsonicMapper.trackKey(song.id), song.coverArt ?: song.albumId)
+                        collected += SubsonicMapper.toTrackLibraryItem(song, window.sectionKey)
+                    } else if (collected.size >= window.size) {
+                        hasMore = true
+                    }
+                    seen++
+                }
+                if (collected.size >= window.size) {
+                    if (!hasMore && hasMoreTracksAfter(albums, albumIdx)) {
+                        hasMore = true
+                    }
+                    if (hasMore) break
+                }
+            }
+            TrackBatchProgress(seen = seen, hasMore = hasMore)
+        }
+
+    private suspend fun fetchAlbumSongsIfPresent(albumId: String): Either<MiruError, List<SubsonicChildDto>> =
+        client.getJson("getAlbum", listOf("id" to albumId)).fold(
+            ifRight = { detail -> Either.Right(detail.album?.song.orEmpty().filter { it.id.isNotBlank() }) },
+            ifLeft = { err -> if (err is MiruError.NotFound) Either.Right(emptyList()) else Either.Left(err) },
+        )
+
+    private fun hasMoreTracksAfter(
+        albums: List<SubsonicAlbumDto>,
+        currentIndex: Int,
+    ): Boolean =
+        currentIndex < albums.lastIndex &&
+            albums.subList(currentIndex + 1, albums.size).any { (it.songCount ?: 1) > 0 }
+
     private suspend fun fetchArtistDetails(rawId: String): Either<MiruError, MediaItemDetails> =
         either {
             val response = client.getJson("getArtist", listOf("id" to rawId)).bind()
             val dto = response.artist ?: raise(MiruError.NotFound(resource = "Artist", id = rawId))
+            rememberCoverArt(SubsonicMapper.artistKey(dto.id), dto.coverArt)
             SubsonicMapper.toArtistDetails(dto)
         }
 
@@ -436,6 +619,7 @@ class SubsonicOperations(
         either {
             val response = client.getJson("getAlbum", listOf("id" to rawId)).bind()
             val dto = response.album ?: raise(MiruError.NotFound(resource = "Album", id = rawId))
+            rememberCoverArt(SubsonicMapper.albumKey(dto.id), dto.coverArt)
             SubsonicMapper.toAlbumDetails(dto)
         }
 
@@ -443,6 +627,7 @@ class SubsonicOperations(
         either {
             val response = client.getJson("getSong", listOf("id" to rawId)).bind()
             val dto = response.song ?: raise(MiruError.NotFound(resource = "Track", id = rawId))
+            rememberCoverArt(SubsonicMapper.trackKey(dto.id), dto.coverArt ?: dto.albumId)
             SubsonicMapper.toTrackDetails(dto)
         }
 
@@ -498,8 +683,11 @@ class SubsonicOperations(
         const val ALBUM_LIST_ALPHABETICAL = "alphabeticalByName"
         const val ALBUM_LIST_NEWEST = "newest"
         private const val MAX_SUBSONIC_PAGE_SIZE = 500
-        private const val TRACK_ALBUM_BATCH_SIZE = 50
+        private const val TRACK_ALBUM_BATCH_SIZE = MAX_SUBSONIC_PAGE_SIZE
         private const val MAX_COUNT_PAGES = 200
+        private const val COVER_ART_CACHE_INITIAL_CAPACITY = 64
+        private const val COVER_ART_CACHE_LOAD_FACTOR = 0.75f
+        private const val MAX_COVER_ART_CACHE_ENTRIES = 8_192
         private const val ASCII_SPACE = 0x20
         private const val ASCII_DEL = 0x7F
 

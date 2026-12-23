@@ -9,7 +9,6 @@ import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
-import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -28,8 +27,12 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import java.nio.charset.StandardCharsets
 
 private const val DEFAULT_SUBSONIC_REQUEST_TIMEOUT_MS = 15_000L
+private val XML_ERROR_TAG_REGEX = Regex("""<error\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+private val XML_CODE_ATTR_REGEX = Regex("""\bcode\s*=\s*["'](\d+)["']""", RegexOption.IGNORE_CASE)
+private val XML_MESSAGE_ATTR_REGEX = Regex("""\bmessage\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
 
 internal fun subsonicAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
     setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
@@ -41,7 +44,7 @@ internal fun subsonicAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
 fun createSubsonicHttpClient(
     engine: HttpClientEngine? = null,
     requestTimeoutMs: Long = DEFAULT_SUBSONIC_REQUEST_TIMEOUT_MS,
-    allowedOrigins: Set<ServerOrigin> = emptySet(),
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
     createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS) {
         followRedirects = false
@@ -50,7 +53,7 @@ fun createSubsonicHttpClient(
             connectTimeoutMillis = DEFAULT_SHARED_CONNECT_TIMEOUT_MS
             socketTimeoutMillis = requestTimeoutMs
         }
-        if (allowedOrigins.isNotEmpty()) {
+        if (allowedOrigins != null) {
             install(ServerOriginGuard) {
                 this.allowedOrigins = allowedOrigins
             }
@@ -125,7 +128,7 @@ class SubsonicHttpClient(
         mapHttpStatusError(response.status, resourceHint = coverArtId)?.let { return it.left() }
 
         val contentType = response.contentType()
-        if (contentType != null && contentType.match(ContentType.Application.Json)) {
+        if (isJsonContentType(contentType)) {
             val parsed = parseSubsonicResponse(response, resourceHint = coverArtId)
             return when (parsed) {
                 is Either.Left -> parsed
@@ -135,15 +138,44 @@ class SubsonicHttpClient(
                         .left()
             }
         }
-
-        val resolvedContentType = contentType?.withoutParameters()?.toString() ?: "image/jpeg"
-        return readBoundedArtworkBytes(
-            response = response,
-            provider = providerName,
-            sanitizeMessage = { sanitize(it.orEmpty()) },
-        ).map { bytes ->
-            ArtworkData(bytes = bytes, contentType = resolvedContentType)
+        if (isXmlContentType(contentType)) {
+            val xmlBody = readResponseTextSafely(response).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+            return mapXmlArtworkError(xmlBody, coverArtId).left()
         }
+        if (contentType != null && !isImageContentType(contentType) && !contentType.match(ContentType.Application.OctetStream)) {
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = providerName,
+                    message = "$providerName returned non-image artwork response (${contentType.withoutParameters()})",
+                ).left()
+        }
+
+        val bytes =
+            readBoundedArtworkBytes(
+                response = response,
+                provider = providerName,
+                sanitizeMessage = { sanitize(it.orEmpty()) },
+                attachCause = false,
+            ).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+        if (bytes.isEmpty()) {
+            return MiruError.NotFound(resource = "Artwork", id = coverArtId).left()
+        }
+        if (contentType == null || contentType.match(ContentType.Application.OctetStream)) {
+            sniffNonImageArtworkPayload(bytes, coverArtId)?.let { return it.left() }
+        }
+        val resolvedContentType =
+            contentType
+                ?.takeIf(::isImageContentType)
+                ?.withoutParameters()
+                ?.toString()
+                ?: "image/jpeg"
+        return ArtworkData(bytes = bytes, contentType = resolvedContentType).right()
     }
 
     fun sanitize(text: String): String = UrlRedactor.sanitizeErrorText(text, secretsToRedact)
@@ -171,10 +203,21 @@ class SubsonicHttpClient(
                     }
                 }
             }.mapLeft { e ->
+                // Omit raw Throwable cause: Ktor transport exceptions embed query-string credentials.
                 MiruError.UpstreamUnavailable(
                     provider = providerName,
                     message = "Failed to reach $providerName server: ${sanitize(e.message ?: e::class.simpleName.orEmpty())}",
-                    cause = e,
+                )
+            }
+
+    private suspend fun readResponseTextSafely(response: HttpResponse): Either<MiruError, String> =
+        Either
+            .catch { response.bodyAsText() }
+            .mapLeft { e ->
+                val reason = sanitize(e.message ?: e::class.simpleName.orEmpty())
+                MiruError.UpstreamUnavailable(
+                    provider = providerName,
+                    message = "Failed to read $providerName response: $reason",
                 )
             }
 
@@ -184,24 +227,20 @@ class SubsonicHttpClient(
     ): Either<MiruError, SubsonicResponse> {
         mapHttpStatusError(response.status, resourceHint)?.let { return it.left() }
         val body =
-            Either
-                .catch { response.bodyAsText() }
-                .fold(
-                    ifLeft = { e ->
-                        val reason = sanitize(e.message ?: e::class.simpleName.orEmpty())
-                        return MiruError
-                            .UpstreamUnavailable(
-                                provider = providerName,
-                                message = "Failed to read $providerName response: $reason",
-                                cause = e,
-                            ).left()
-                    },
-                    ifRight = { it },
-                )
+            readResponseTextSafely(response).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+        return parseSubsonicJsonBody(body, resourceHint)
+    }
 
+    private fun parseSubsonicJsonBody(
+        body: String,
+        resourceHint: String,
+    ): Either<MiruError, SubsonicResponse> {
         val envelope =
             Either
-                .catch { MiruJson.decodeFromString<SubsonicEnvelope>(body) }
+                .catch { SubsonicJson.decodeFromString<SubsonicEnvelope>(body) }
                 .fold(
                     ifLeft = { e ->
                         val reason = sanitize(e.message ?: e::class.simpleName.orEmpty())
@@ -209,7 +248,6 @@ class SubsonicHttpClient(
                             .UpstreamUnavailable(
                                 provider = providerName,
                                 message = "Malformed JSON response from $providerName: $reason",
-                                cause = e,
                             ).left()
                     },
                     ifRight = { it },
@@ -228,6 +266,84 @@ class SubsonicHttpClient(
             resourceHint = resourceHint,
         ).left()
     }
+
+    private fun mapXmlArtworkError(
+        xmlBody: String,
+        coverArtId: String,
+    ): MiruError {
+        val errorTag = XML_ERROR_TAG_REGEX.find(xmlBody)?.groupValues?.getOrNull(1)
+        if (errorTag != null) {
+            val code = XML_CODE_ATTR_REGEX.find(errorTag)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val message = XML_MESSAGE_ATTR_REGEX.find(errorTag)?.groupValues?.getOrNull(1).orEmpty()
+            return mapSubsonicError(
+                providerName = providerName,
+                code = code,
+                rawMessage = sanitize(message),
+                resourceHint = coverArtId,
+            )
+        }
+        if (xmlBody.contains("<subsonic-response", ignoreCase = true)) {
+            return MiruError.NotFound(resource = "Artwork", id = coverArtId)
+        }
+        return MiruError.UpstreamUnavailable(
+            provider = providerName,
+            message = "$providerName returned unexpected XML payload for artwork '$coverArtId'",
+        )
+    }
+
+    private fun sniffNonImageArtworkPayload(
+        bytes: ByteArray,
+        coverArtId: String,
+    ): MiruError? {
+        var idx = if (hasUtf8Bom(bytes)) UTF8_BOM_LENGTH else 0
+        while (idx < bytes.size && bytes[idx].toInt().toChar().isWhitespace()) {
+            idx++
+        }
+        if (idx >= bytes.size) {
+            return MiruError.NotFound(resource = "Artwork", id = coverArtId)
+        }
+        val lead = bytes[idx].toInt().toChar()
+        return when (lead) {
+            '{' -> {
+                val text = String(bytes, idx, bytes.size - idx, StandardCharsets.UTF_8)
+                when (val parsed = parseSubsonicJsonBody(text, resourceHint = coverArtId)) {
+                    is Either.Left -> parsed.value
+                    is Either.Right -> MiruError.NotFound(resource = "Artwork", id = coverArtId)
+                }
+            }
+
+            '<' -> {
+                val text = String(bytes, idx, bytes.size - idx, StandardCharsets.UTF_8)
+                mapXmlArtworkError(text, coverArtId)
+            }
+
+            else -> null
+        }
+    }
+
+    private fun hasUtf8Bom(bytes: ByteArray): Boolean {
+        if (bytes.size < UTF8_BOM_LENGTH) return false
+        return bytes[0] == UTF8_BOM_0 && bytes[1] == UTF8_BOM_1 && bytes[2] == UTF8_BOM_2
+    }
+
+    private fun isJsonContentType(contentType: ContentType?): Boolean {
+        if (contentType == null) return false
+        val subtype = contentType.contentSubtype.lowercase()
+        return contentType.match(ContentType.Application.Json) ||
+            (contentType.contentType.equals("text", ignoreCase = true) && subtype == "json") ||
+            subtype.endsWith("+json")
+    }
+
+    private fun isXmlContentType(contentType: ContentType?): Boolean {
+        if (contentType == null) return false
+        val subtype = contentType.contentSubtype.lowercase()
+        return contentType.match(ContentType.Application.Xml) ||
+            contentType.match(ContentType.Text.Xml) ||
+            subtype.endsWith("+xml")
+    }
+
+    private fun isImageContentType(contentType: ContentType?): Boolean =
+        contentType != null && contentType.contentType.equals("image", ignoreCase = true)
 
     private fun mapHttpStatusError(
         status: HttpStatusCode,
@@ -256,6 +372,10 @@ class SubsonicHttpClient(
         private val AUTH_ERROR_CODES = setOf(40, 41, 42, 43, 44)
         private const val FORBIDDEN_ERROR_CODE = 50
         private const val NOT_FOUND_ERROR_CODE = 70
+        private const val UTF8_BOM_LENGTH = 3
+        private const val UTF8_BOM_0: Byte = 0xEF.toByte()
+        private const val UTF8_BOM_1: Byte = 0xBB.toByte()
+        private const val UTF8_BOM_2: Byte = 0xBF.toByte()
 
         fun mapSubsonicError(
             providerName: String,

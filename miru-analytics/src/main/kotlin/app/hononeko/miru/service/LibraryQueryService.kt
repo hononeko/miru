@@ -23,6 +23,7 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
@@ -88,6 +89,7 @@ class LibraryQueryService(
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val libraryBundleRepository: LibraryBundleRepository? = null,
     private val historyReadRepository: HistoryReadRepository? = null,
+    private val sectionAccessChecker: MediaSectionAccessChecker? = null,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
 
@@ -116,10 +118,7 @@ class LibraryQueryService(
             if (principal.isAdmin()) {
                 sections
             } else {
-                val access =
-                    libraryRepository
-                        .findAccessibleLibrariesForMediaUsers(principal.linkedMediaUserIds)
-                        .bind()
+                val access = resolveEffectiveAccess(principal.linkedMediaUserIds).bind()
                 sections.filter { access.canAccess(it.serverId, it.sectionKey) }
             }
         }
@@ -1017,10 +1016,7 @@ class LibraryQueryService(
                 if (principal.isAdmin()) {
                     null
                 } else {
-                    val resolved =
-                        libraryRepository
-                            .findAccessibleLibrariesForMediaUsers(principal.linkedMediaUserIds)
-                            .bind()
+                    val resolved = resolveEffectiveAccess(principal.linkedMediaUserIds).bind()
                     val allowedOnTarget =
                         if (normalizedServerId != null) {
                             resolved.canAccess(normalizedServerId, trimmedId)
@@ -1066,6 +1062,12 @@ class LibraryQueryService(
                     )
             }
         }
+
+    private suspend fun resolveEffectiveAccess(
+        mediaUserIds: Set<String>,
+    ): Either<MiruError, ResolvedLibraryAccess> =
+        sectionAccessChecker?.resolveEffectiveLibraryAccess(mediaUserIds)
+            ?: libraryRepository.findAccessibleLibrariesForMediaUsers(mediaUserIds)
 
     private fun validateStatsParams(
         fromMs: Long?,

@@ -384,7 +384,7 @@ class MediaDetailsService(
                 if (principal.isAdmin()) {
                     null
                 } else {
-                    libraryRepository.findAccessibleLibrariesForMediaUsers(principal.linkedMediaUserIds).bind()
+                    sectionAccessChecker.resolveEffectiveLibraryAccess(principal.linkedMediaUserIds).bind()
                 }
             val serversById =
                 mediaServerRepository
@@ -1069,6 +1069,18 @@ class MediaDetailsService(
                     preloadedAccess = preloadedAccess,
                 ).bind()
             }
+            if (error is MiruError.Conflict) {
+                val archived =
+                    buildArchivedFallback(
+                        principal = principal,
+                        ratingKey = ratingKey,
+                        requestedServerId = requestedServerId,
+                        preloadedAccess = preloadedAccess,
+                    )
+                if (archived is Either.Right) {
+                    return@either archived.value
+                }
+            }
             if (error is MiruError.Forbidden) {
                 val archived =
                     tryArchivedFallbackWithoutLiveAccess(
@@ -1088,9 +1100,15 @@ class MediaDetailsService(
         requestedServerId: String,
     ): Either<MiruError, Pair<String?, MediaItemDetails>> =
         either {
-            val adapter =
-                adapterResolver.adapterForServer(requestedServerId)
-                    ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
+            val adapter = adapterResolver.adapterForServer(requestedServerId)
+            if (adapter == null) {
+                val preservedServer = mediaServerRepository?.findById(requestedServerId)?.getOrNull()
+                if (preservedServer != null) {
+                    // Server exists in DB (e.g. disconnected or feature-disabled): allow archived history fallback.
+                    raise(MiruError.NotFound(resource = MEDIA_ITEM_RESOURCE, id = ratingKey))
+                }
+                raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
+            }
             if (!adapter.capabilities.supportsMediaDetails) {
                 raise(MiruError.Conflict("Media server does not support media item details"))
             }

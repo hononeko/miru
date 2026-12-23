@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.navidrome
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class NavidromeLoginRequestDto(
@@ -38,12 +39,19 @@ data class NavidromeGenreDto(
 )
 
 @Serializable
+data class NavidromeUserLibraryDto(
+    val id: Int = 0,
+    val name: String? = null,
+)
+
+@Serializable
 data class NavidromeUserDto(
     val id: String = "",
     val userName: String = "",
     val name: String? = null,
     val email: String? = null,
     val isAdmin: Boolean = false,
+    val libraries: List<NavidromeUserLibraryDto>? = null,
 )
 
 @Serializable
@@ -104,7 +112,9 @@ data class NavidromeSongDto(
     val genre: String? = null,
     val genres: List<NavidromeGenreDto>? = null,
     val createdAt: String? = null,
+    val mbzRecordingID: String? = null,
     val mbzRecordingId: String? = null,
+    val mbzReleaseTrackId: String? = null,
     val mbzTrackId: String? = null,
     val mbzReleaseId: String? = null,
     val mbzAlbumId: String? = null,
@@ -117,6 +127,7 @@ data class NavidromeScanProgressEventDto(
     val scanning: Boolean = false,
     val count: Int? = null,
     val folderCount: Int? = null,
+    val elapsedTime: Long? = null,
     val elapsed: Long? = null,
     val error: String? = null,
 )
@@ -134,5 +145,10 @@ data class NavidromeRefreshResourceEventDto(
     val song: List<String>? = null,
     val playlist: List<String>? = null,
     @SerialName("*")
-    val all: List<String>? = null,
+    val all: JsonElement? = null,
+)
+
+@Serializable
+data class NavidromeNowPlayingCountEventDto(
+    val count: Int? = null,
 )

@@ -92,14 +92,6 @@ class NavidromeMediaServerProvider(
             } else {
                 null
             }
-        val listener =
-            sseClient?.let {
-                NavidromeNotificationListener(
-                    connector = KtorNavidromeSseConnector(httpClient = it, authSession = authSession),
-                    scope = pipelineScope,
-                    sanitizer = authSession::sanitize,
-                )
-            }
         val subsonicClient =
             SubsonicHttpClient(
                 providerName = MediaServerProviderCatalog.NAVIDROME,
@@ -109,15 +101,26 @@ class NavidromeMediaServerProvider(
                 clientName = clientName,
                 authParamsOverride = { authSession.subsonicAuthParams() },
             )
+        val subsonicOps =
+            SubsonicOperations(
+                client = subsonicClient,
+                defaultDisplayName = DISPLAY_NAME,
+                authenticatedUsername = config.credentials.usernameOrNull(),
+                defaultCoverArtIdResolver = NavidromeMediaServerAdapter::defaultNavidromeCoverArtId,
+            )
+        val listener =
+            sseClient?.let {
+                NavidromeNotificationListener(
+                    connector = KtorNavidromeSseConnector(httpClient = it, authSession = authSession),
+                    scope = pipelineScope,
+                    sanitizer = authSession::sanitize,
+                    defaultSectionIdProvider = { subsonicOps.defaultSingleSectionKey },
+                )
+            }
         val adapter =
             NavidromeMediaServerAdapter(
                 authSession = authSession,
-                subsonicOps =
-                    SubsonicOperations(
-                        client = subsonicClient,
-                        defaultDisplayName = DISPLAY_NAME,
-                        authenticatedUsername = config.credentials.usernameOrNull(),
-                    ),
+                subsonicOps = subsonicOps,
                 eventSource = listener?.events ?: emptyFlow(),
             )
         return OpenedServerConnection(
@@ -151,7 +154,7 @@ class NavidromeMediaServerProvider(
         val CAPABILITIES: MediaServerCapabilities =
             MediaServerCapabilities(
                 supportsLibraries = true,
-                supportsLibraryAccess = false,
+                supportsLibraryAccess = true,
                 supportsUserRoster = true,
                 supportsTermination = false,
                 supportsRealtime = true,

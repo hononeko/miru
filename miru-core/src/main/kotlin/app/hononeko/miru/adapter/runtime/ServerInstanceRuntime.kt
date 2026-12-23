@@ -388,6 +388,7 @@ class ServerInstanceRuntime(
             idGenerator = idGenerator,
             transactionRunner = transactionRunner,
             onReconcileCompleted = onReconcileCompleted,
+            serverType = provider.serverType,
         )
 
     /**
@@ -399,7 +400,8 @@ class ServerInstanceRuntime(
         userSyncService: MediaUserSyncService?,
     ) {
         val effectiveCollector = if (capabilities.supportsLibraries) libraryStatsCollector else null
-        val effectiveUserSync = if (capabilities.supportsUserRoster) userSyncService else null
+        val effectiveUserSync =
+            if (capabilities.supportsUserRoster && capabilities.supportsUserIdentity) userSyncService else null
         val shouldStart =
             synchronized(lifecycleLock) {
                 _libraryStatsCollector = effectiveCollector

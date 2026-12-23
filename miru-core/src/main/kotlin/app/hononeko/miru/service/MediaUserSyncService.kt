@@ -56,8 +56,8 @@ class MediaUserSyncService(
     private var job: Job? = null
 
     override fun start() {
-        if (!adapter.capabilities.supportsUserRoster) {
-            logger.debug("Skipping MediaUserSyncService start for {}: user roster not supported", adapter.serverType)
+        if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) {
+            logger.debug("Skipping MediaUserSyncService start for {}: user roster/identity not supported", adapter.serverType)
             return
         }
         synchronized(lifecycleLock) {
@@ -77,7 +77,7 @@ class MediaUserSyncService(
     /** Syncs now when this service syncs [serverId]'s users; Right(false) when it serves another server. */
     suspend fun syncIfServes(serverId: String): Either<MiruError, Boolean> =
         either {
-            if (!adapter.capabilities.supportsUserRoster) return@either false
+            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) return@either false
             if (serverIdProvider().getOrNull() != serverId) return@either false
             syncOnce().bind()
             true
@@ -85,7 +85,9 @@ class MediaUserSyncService(
 
     suspend fun syncOnce(): Either<MiruError, Int> =
         syncMutex.withLock {
-            if (!adapter.capabilities.supportsUserRoster) return@withLock Either.Right(0)
+            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) {
+                return@withLock Either.Right(0)
+            }
             withBackgroundWritePriority {
                 syncOnceLocked().onRight { onUsersSynced() }
             }

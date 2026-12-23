@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerNotificationSource
+import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
@@ -12,6 +13,7 @@ import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.UrlRedactor
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.logging.kv
 import arrow.core.Either
 import io.ktor.client.HttpClient
@@ -19,14 +21,15 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.request.header
-import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.utils.io.readLine
+import io.ktor.utils.io.readLineStrict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -45,19 +48,29 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.LoggerFactory
+import java.io.EOFException
+import java.io.IOException
 import kotlin.random.Random
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 private const val SSE_EVENT_BUFFER_CAPACITY = 256
 private const val EVENTS_SSE_PATH = "/api/events"
+private const val MAX_SSE_LINE_CHARS = 65_536L
+private const val MAX_SSE_FRAME_CHARS = 262_144
+private val DEFAULT_SSE_READ_TIMEOUT: Duration = 60.seconds
 
 /** Creates a hardened Ktor [HttpClient] configured for long-lived Navidrome SSE streams. */
 fun createNavidromeSseClient(
     engine: HttpClientEngine? = null,
-    allowedOrigins: Set<ServerOrigin> = emptySet(),
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
     createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS) {
         followRedirects = false
@@ -66,7 +79,7 @@ fun createNavidromeSseClient(
             requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
             socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
         }
-        if (allowedOrigins.isNotEmpty()) {
+        if (allowedOrigins != null) {
             install(ServerOriginGuard) {
                 this.allowedOrigins = allowedOrigins
             }
@@ -86,19 +99,26 @@ internal class NavidromeSseAuthRejectedException(
 ) : RuntimeException(message)
 
 /**
- * Pure parser converting Navidrome `/api/events` SSE frames (`scan_progress`, `refresh_resource`,
- * `server_start`) into canonical [MediaServerEvent]s.
+ * Pure parser converting Navidrome `/api/events` SSE frames (`scanStatus`, `refreshResource`,
+ * `serverStart`, `nowPlayingCount` — plus snake_case aliases) into canonical [MediaServerEvent]s.
  */
 object NavidromeSseParser {
-    fun parse(frame: NavidromeSseFrame): List<MediaServerEvent> =
+    fun parse(
+        frame: NavidromeSseFrame,
+        defaultSectionId: String? = null,
+    ): List<MediaServerEvent> =
         when (frame.event.trim().lowercase()) {
-            "scan_progress" -> parseScanProgress(frame.data)
-            "refresh_resource" -> parseRefreshResource(frame.data)
-            "server_start" -> parseServerStart(frame.data)
+            "scanstatus", "scan_progress" -> parseScanProgress(frame.data, defaultSectionId)
+            "refreshresource", "refresh_resource" -> parseRefreshResource(frame.data, defaultSectionId)
+            "serverstart", "server_start" -> parseServerStart(frame.data)
+            "nowplayingcount", "now_playing_count" -> parseNowPlayingCount(frame.data)
             else -> emptyList()
         }
 
-    private fun parseScanProgress(data: String): List<MediaServerEvent> {
+    private fun parseScanProgress(
+        data: String,
+        defaultSectionId: String?,
+    ): List<MediaServerEvent> {
         val dto = Either.catch { MiruJson.decodeFromString<NavidromeScanProgressEventDto>(data) }.getOrNull()
             ?: return emptyList()
         val subtitle =
@@ -122,6 +142,7 @@ object NavidromeSseParser {
                 activity,
                 MediaServerEvent.TimelineEvent(
                     itemId = "scan",
+                    sectionId = defaultSectionId,
                     itemType = null,
                     title = "scan_complete",
                     metadataState = "finished",
@@ -130,21 +151,54 @@ object NavidromeSseParser {
         }
     }
 
-    private fun parseRefreshResource(data: String): List<MediaServerEvent> {
+    private fun parseRefreshResource(
+        data: String,
+        defaultSectionId: String?,
+    ): List<MediaServerEvent> {
         val dto = Either.catch { MiruJson.decodeFromString<NavidromeRefreshResourceEventDto>(data) }.getOrNull()
             ?: return emptyList()
         val events = mutableListOf<MediaServerEvent>()
         dto.artist.orEmpty().forEach { id ->
-            events += MediaServerEvent.TimelineEvent(itemId = "artist:$id", itemType = LibraryItemType.ARTIST, metadataState = "updated")
+            events +=
+                MediaServerEvent.TimelineEvent(
+                    itemId = "artist:$id",
+                    sectionId = defaultSectionId,
+                    itemType = LibraryItemType.ARTIST,
+                    metadataState = "updated",
+                )
         }
         dto.album.orEmpty().forEach { id ->
-            events += MediaServerEvent.TimelineEvent(itemId = "album:$id", itemType = LibraryItemType.ALBUM, metadataState = "updated")
+            events +=
+                MediaServerEvent.TimelineEvent(
+                    itemId = "album:$id",
+                    sectionId = defaultSectionId,
+                    itemType = LibraryItemType.ALBUM,
+                    metadataState = "updated",
+                )
         }
         dto.song.orEmpty().forEach { id ->
-            events += MediaServerEvent.TimelineEvent(itemId = "track:$id", itemType = LibraryItemType.TRACK, metadataState = "updated")
+            events +=
+                MediaServerEvent.TimelineEvent(
+                    itemId = "track:$id",
+                    sectionId = defaultSectionId,
+                    itemType = LibraryItemType.TRACK,
+                    metadataState = "updated",
+                )
         }
-        if (events.isEmpty() && !dto.all.isNullOrEmpty()) {
-            events += MediaServerEvent.TimelineEvent(itemId = "*", itemType = null, metadataState = "updated")
+        val hasWildcardAll =
+            when (val allElem = dto.all) {
+                is JsonPrimitive -> allElem.isString && allElem.content.isNotBlank()
+                is JsonArray -> allElem.isNotEmpty()
+                else -> false
+            }
+        if (events.isEmpty() && hasWildcardAll) {
+            events +=
+                MediaServerEvent.TimelineEvent(
+                    itemId = "*",
+                    sectionId = defaultSectionId,
+                    itemType = null,
+                    metadataState = "updated",
+                )
         }
         return events
     }
@@ -162,9 +216,20 @@ object NavidromeSseParser {
             ),
         )
     }
+
+    private fun parseNowPlayingCount(data: String): List<MediaServerEvent> {
+        Either.catch { MiruJson.decodeFromString<NavidromeNowPlayingCountEventDto>(data) }.getOrNull()
+            ?: return emptyList()
+        return listOf(
+            MediaServerEvent.PlayingEvent(
+                sessionKey = "navidrome-now-playing-count",
+                state = PlaybackState.PLAYING,
+            ),
+        )
+    }
 }
 
-/** Opens a single Navidrome `/api/events?jwt=<token>` SSE stream. */
+/** Opens a single Navidrome `/api/events` SSE stream. */
 fun interface NavidromeSseConnector {
     suspend fun connect(
         onConnected: suspend () -> Unit,
@@ -175,6 +240,7 @@ fun interface NavidromeSseConnector {
 class KtorNavidromeSseConnector(
     private val httpClient: HttpClient,
     private val authSession: NavidromeAuthSession,
+    private val readTimeout: Duration = DEFAULT_SSE_READ_TIMEOUT,
 ) : NavidromeSseConnector {
     private val eventsUrl: String = "${authSession.normalizedBaseUrl}$EVENTS_SSE_PATH"
     private val allowedOrigins: Set<ServerOrigin> = navidromeAllowedRestOrigins(authSession.normalizedBaseUrl)
@@ -186,17 +252,50 @@ class KtorNavidromeSseConnector(
         validateHttpOriginBeforeCredentials(eventsUrl, allowedOrigins)?.let { violation ->
             throw IllegalStateException(authSession.sanitize(violation.message.orEmpty()))
         }
-        val jwt =
+        val initialJwt =
             authSession.currentJwt().fold(
-                ifLeft = { err -> throw IllegalStateException(authSession.sanitize(err.message)) },
+                ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
+        val needsRetry =
+            openAndStream(
+                jwt = initialJwt,
+                allowUnauthorizedRetry = true,
+                onConnected = onConnected,
+                onFrame = onFrame,
+            )
+        if (needsRetry) {
+            val refreshedJwt =
+                authSession.refreshJwtAfterUnauthorized(initialJwt).fold(
+                    ifLeft = { err -> throw mapJwtError(err) },
+                    ifRight = { it },
+                )
+            openAndStream(
+                jwt = refreshedJwt,
+                allowUnauthorizedRetry = false,
+                onConnected = onConnected,
+                onFrame = onFrame,
+            )
+        }
+    }
+
+    private suspend fun openAndStream(
+        jwt: String,
+        allowUnauthorizedRetry: Boolean,
+        onConnected: suspend () -> Unit,
+        onFrame: suspend (NavidromeSseFrame) -> Unit,
+    ): Boolean {
+        var retryWithFreshJwt = false
         httpClient
             .prepareGet(eventsUrl) {
                 header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
                 header(HttpHeaders.CacheControl, "no-cache")
-                parameter("jwt", jwt)
+                header(NAVIDROME_AUTH_HEADER, "Bearer $jwt")
             }.execute { response ->
+                if (response.status == HttpStatusCode.Unauthorized && allowUnauthorizedRetry) {
+                    retryWithFreshJwt = true
+                    return@execute
+                }
                 if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
                     authSession.invalidateJwt(jwt)
                     throw NavidromeSseAuthRejectedException(
@@ -207,30 +306,80 @@ class KtorNavidromeSseConnector(
                 if (!response.status.isSuccess()) {
                     throw IllegalStateException("Navidrome SSE returned HTTP ${response.status.value}")
                 }
+                validateEventStreamResponse(response)
+                authSession.captureRotatedToken(response, usedJwt = jwt)
                 onConnected()
-                val channel = response.bodyAsChannel()
-                var currentEvent: String? = null
-                val dataLines = mutableListOf<String>()
-                while (true) {
-                    val line = channel.readLine() ?: break
-                    if (line.isEmpty()) {
-                        dispatchFrame(currentEvent, dataLines, onFrame)
-                        currentEvent = null
-                        dataLines.clear()
-                    } else if (!line.startsWith(":")) {
-                        val colon = line.indexOf(':')
-                        val field = if (colon >= 0) line.substring(0, colon) else line
-                        val rawVal = if (colon >= 0) line.substring(colon + 1) else ""
-                        val value = if (rawVal.startsWith(" ")) rawVal.substring(1) else rawVal
-                        when (field) {
-                            "event" -> currentEvent = value
-                            "data" -> dataLines += value
+                streamFrames(response, onFrame)
+            }
+        return retryWithFreshJwt
+    }
+
+    private fun validateEventStreamResponse(response: HttpResponse) {
+        val contentType = response.contentType()
+        if (contentType == null || !contentType.match(ContentType.Text.EventStream)) {
+            val actual = contentType?.withoutParameters()?.toString() ?: "missing"
+            throw IllegalStateException("Navidrome SSE returned unexpected Content-Type '$actual'")
+        }
+    }
+
+    private suspend fun streamFrames(
+        response: HttpResponse,
+        onFrame: suspend (NavidromeSseFrame) -> Unit,
+    ) {
+        val channel = response.bodyAsChannel()
+        var currentEvent: String? = null
+        val dataLines = mutableListOf<String>()
+        var frameChars = 0
+        var frameOverflowed = false
+        while (true) {
+            val line =
+                try {
+                    withTimeout(readTimeout) {
+                        channel.readLineStrict(MAX_SSE_LINE_CHARS)
+                    }
+                } catch (_: EOFException) {
+                    // Stream closed mid-line: discard incomplete trailing frame per WHATWG SSE spec.
+                    break
+                } ?: break
+            if (line.isEmpty()) {
+                if (!frameOverflowed) {
+                    dispatchFrame(currentEvent, dataLines, onFrame)
+                }
+                currentEvent = null
+                dataLines.clear()
+                frameChars = 0
+                frameOverflowed = false
+            } else if (!line.startsWith(":")) {
+                val colon = line.indexOf(':')
+                val field = if (colon >= 0) line.substring(0, colon) else line
+                val rawVal = if (colon >= 0) line.substring(colon + 1) else ""
+                val value = if (rawVal.startsWith(" ")) rawVal.substring(1) else rawVal
+                when (field) {
+                    "event" -> currentEvent = value
+                    "data" -> {
+                        frameChars += value.length
+                        if (frameChars <= MAX_SSE_FRAME_CHARS) {
+                            dataLines += value
+                        } else {
+                            frameOverflowed = true
+                            dataLines.clear()
                         }
                     }
                 }
-                dispatchFrame(currentEvent, dataLines, onFrame)
             }
+        }
+        // Per WHATWG SSE spec, do not dispatch an incomplete trailing frame on EOF without a blank-line terminator.
     }
+
+    private fun mapJwtError(err: MiruError): Exception =
+        if (err is MiruError.UpstreamAuthError) {
+            NavidromeSseAuthRejectedException(
+                statusCode = HttpStatusCode.Unauthorized.value,
+                message = authSession.sanitize(err.message),
+            )
+        } else {
+            IOException(authSession.sanitize(err.message))
+        }
 
     private suspend fun dispatchFrame(
         eventName: String?,
@@ -248,8 +397,8 @@ class KtorNavidromeSseConnector(
 }
 
 /**
- * [MediaServerNotificationSource] consuming Navidrome's `/api/events?jwt=<token>` SSE endpoint
- * with exponential [BackoffPolicy], [ConnectionState] transitions, and strict `jwt` redaction.
+ * [MediaServerNotificationSource] consuming Navidrome's `/api/events` SSE endpoint
+ * with exponential [BackoffPolicy], [ConnectionState] transitions, and strict token redaction.
  */
 class NavidromeNotificationListener(
     private val connector: NavidromeSseConnector,
@@ -258,6 +407,7 @@ class NavidromeNotificationListener(
     private val random: Random = Random.Default,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val sanitizer: (String) -> String = { UrlRedactor.sanitizeErrorText(it) },
+    private val defaultSectionIdProvider: () -> String? = { null },
 ) : MediaServerNotificationSource {
     private val logger = LoggerFactory.getLogger(NavidromeNotificationListener::class.java)
     private val lock = Any()
@@ -306,7 +456,6 @@ class NavidromeNotificationListener(
         while (currentCoroutineContext().isActive) {
             transition(ConnectionState.Connecting(failures + 1), reason = "connecting")
             var connectedAt: TimeMark? = null
-            var receivedFrame = false
 
             val failure =
                 Either
@@ -321,8 +470,7 @@ class NavidromeNotificationListener(
                                 everConnected = true
                             },
                             onFrame = { frame ->
-                                receivedFrame = true
-                                NavidromeSseParser.parse(frame).forEach { event ->
+                                NavidromeSseParser.parse(frame, defaultSectionIdProvider()).forEach { event ->
                                     _events.tryEmit(event)
                                 }
                             },
@@ -338,7 +486,9 @@ class NavidromeNotificationListener(
             currentCoroutineContext().ensureActive()
 
             val authFailure = failure is NavidromeSseAuthRejectedException
-            val stable = receivedFrame || connectedAt?.let { it.elapsedNow() >= backoff.resetAfter } == true
+            // Base stability solely on connection duration (not receivedFrame) so an immediate
+            // serverStart hello followed by instant disconnect still backs off exponentially.
+            val stable = connectedAt?.let { it.elapsedNow() >= backoff.resetAfter } == true
             failures = if (stable) 1 else failures + 1
             val delay = if (authFailure) backoff.max else backoff.delayFor(failures, random)
             val reason =

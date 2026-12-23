@@ -390,4 +390,68 @@ class NavidromeAdapterTest :
                     "/rest/getOpenSubsonicExtensions",
                 )
         }
+
+        test("Navidrome adapter passes library_id, maps mbzRecordingID/mbzArtistId, prefixes coverArt IDs, and handles Go zero values") {
+            val seenLibraryIds = mutableListOf<String?>()
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"jwt-nd-1"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/song" -> {
+                            seenLibraryIds += req.url.parameters["library_id"]
+                            respond(
+                                """[{"id":"abc123","title":"Time","album":"Inception","albumId":"","artist":"Hans Zimmer",""" +
+                                    """"artistId":"art1","duration":275.0,"mbzRecordingID":"e6de1f3b-6484-491c-88dd-6d619f142abc",""" +
+                                    """"mbzArtistId":"f1111111-1111-1111-1111-111111111111","libraryId":0}]""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(), // No X-Total-Count header -> tests fallback
+                            )
+                        }
+
+                        "/api/user" ->
+                            respond(
+                                """[{"id":"u1","userName":"alice","isAdmin":true},""" +
+                                    """{"id":"u2","userName":"bob","isAdmin":false,"libraries":[{"id":2,"name":"Classical"}]}]""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", "pw-secret"),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+
+            // Prefixes bare opaque Navidrome IDs for /rest/getCoverArt
+            adapter.mediaArtworkPath("artist:019378a7", isBackdrop = false) shouldBe "/rest/getCoverArt/ar-019378a7"
+            adapter.mediaArtworkPath("album:019378a7", isBackdrop = false) shouldBe "/rest/getCoverArt/al-019378a7"
+            adapter.mediaArtworkPath("track:019378a7", isBackdrop = false) shouldBe "/rest/getCoverArt/mf-019378a7"
+
+            val page = adapter.fetchLibraryItems("2", start = 0, size = 1, itemType = LibraryItemType.TRACK).shouldBeRight()
+            seenLibraryIds shouldContainExactly listOf("2")
+            // Missing X-Total-Count with full page (1 >= 1) reports totalSize = start + items + 1 so sync doesn't truncate
+            page.totalSize shouldBe 2
+            val track = page.items.single()
+            track.sectionKey shouldBe "2" // Go zero libraryId=0 falls back to sectionKey
+            track.thumbPath shouldBe "/rest/getCoverArt/mf-abc123" // empty albumId="" falls back to mf-<id>
+            track.providerGuid shouldBe "mbid://e6de1f3b-6484-491c-88dd-6d619f142abc"
+            track.grandparentProviderGuid shouldBe "mbid://f1111111-1111-1111-1111-111111111111"
+
+            val access = adapter.fetchUserLibraryAccess().shouldBeRight()
+            access.first { it.externalUserId == "alice" }.allLibraries shouldBe true
+            val bobAccess = access.first { it.externalUserId == "bob" }
+            bobAccess.allLibraries shouldBe false
+            bobAccess.sectionKeys shouldBe setOf("2")
+        }
     })

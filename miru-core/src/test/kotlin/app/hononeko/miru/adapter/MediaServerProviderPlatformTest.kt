@@ -540,6 +540,7 @@ class MediaServerProviderPlatformTest :
             val disabledCaps = statusService.listAdminServers().servers.single().capabilities
             disabledCaps.supportsTermination shouldBe false
             disabledCaps.supportsLibraries shouldBe false
+            disabledCaps.supportsLibraryAccess shouldBe true
             disabledCaps.supportsRealtime shouldBe false
             disabledCaps.supportedMediaTypes shouldBe MediaServerCapabilities.MUSIC_MEDIA_TYPES
             statusService.close()

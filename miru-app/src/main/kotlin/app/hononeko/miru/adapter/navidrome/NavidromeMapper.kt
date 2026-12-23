@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.subsonic.SubsonicMapper
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -25,6 +26,22 @@ object NavidromeMapper {
             displayName = display,
             email = dto.email?.trim()?.takeIf { it.isNotEmpty() },
             isAdmin = dto.isAdmin,
+        )
+    }
+
+    fun toUserLibraryAccess(dto: NavidromeUserDto): MediaUserLibraryAccess {
+        val username = dto.userName.trim().ifEmpty { dto.id.trim() }
+        val libs = dto.libraries
+        val sectionKeys =
+            libs
+                .orEmpty()
+                .mapNotNull { it.id.takeIf { id -> id > 0 }?.toString() }
+                .toSet()
+        return MediaUserLibraryAccess(
+            externalUserId = username,
+            // Older Navidrome (< 0.58) omits `libraries` completely -> treat as unrestricted.
+            allLibraries = dto.isAdmin || libs == null,
+            sectionKeys = if (dto.isAdmin) emptySet() else sectionKeys,
         )
     }
 
@@ -55,16 +72,17 @@ object NavidromeMapper {
         val artistName = dto.albumArtist?.takeIf { it.isNotBlank() } ?: dto.artist?.takeIf { it.isNotBlank() }
         val artistId = dto.albumArtistId?.takeIf { it.isNotBlank() } ?: dto.artistId?.takeIf { it.isNotBlank() }
         val year = dto.maxYear?.takeIf { it > 0 } ?: dto.minYear?.takeIf { it > 0 }
+        val coverArtId = dto.coverArtId?.takeIf { it.isNotBlank() } ?: "al-${dto.id}"
         return LibraryItemInfo(
             ratingKey = SubsonicMapper.albumKey(dto.id),
-            sectionKey = dto.libraryId?.toString() ?: sectionKey,
+            sectionKey = dto.libraryId?.takeIf { it > 0 }?.toString() ?: sectionKey,
             mediaType = MediaType.ALBUM,
             title = dto.name.ifBlank { dto.id },
             parentTitle = artistName,
             grandparentTitle = artistName,
             grandparentRatingKey = artistId?.let(SubsonicMapper::artistKey),
             year = year,
-            thumbPath = SubsonicMapper.artworkPathForCoverArtId(dto.coverArtId ?: "al-${dto.id}"),
+            thumbPath = SubsonicMapper.artworkPathForCoverArtId(coverArtId),
             durationMs = durationToMs(dto.duration),
             fileSizeBytes = dto.size?.takeIf { it > 0 },
             addedAtEpochSeconds = SubsonicMapper.parseIsoEpochSeconds(dto.createdAt),
@@ -78,19 +96,24 @@ object NavidromeMapper {
         dto: NavidromeSongDto,
         sectionKey: String,
     ): LibraryItemInfo {
-        val guid = SubsonicMapper.musicBrainzGuid(dto.mbzRecordingId ?: dto.mbzTrackId)
+        val guid =
+            SubsonicMapper.musicBrainzGuid(
+                dto.mbzRecordingID ?: dto.mbzRecordingId ?: dto.mbzReleaseTrackId ?: dto.mbzTrackId,
+            )
+        val artistGuid = SubsonicMapper.musicBrainzGuid(dto.mbzArtistId)
         val artistName = dto.artist?.takeIf { it.isNotBlank() } ?: dto.albumArtist?.takeIf { it.isNotBlank() }
         val artistId = dto.artistId?.takeIf { it.isNotBlank() } ?: dto.albumArtistId?.takeIf { it.isNotBlank() }
+        val coverArtId = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
         return LibraryItemInfo(
             ratingKey = SubsonicMapper.trackKey(dto.id),
-            sectionKey = dto.libraryId?.toString() ?: sectionKey,
+            sectionKey = dto.libraryId?.takeIf { it > 0 }?.toString() ?: sectionKey,
             mediaType = MediaType.TRACK,
             title = dto.title.ifBlank { dto.id },
             parentTitle = dto.album?.takeIf { it.isNotBlank() },
             grandparentTitle = artistName,
             grandparentRatingKey = artistId?.let(SubsonicMapper::artistKey),
             year = dto.year?.takeIf { it > 0 },
-            thumbPath = SubsonicMapper.artworkPathForCoverArtId(dto.albumId?.let { "al-$it" } ?: dto.id),
+            thumbPath = SubsonicMapper.artworkPathForCoverArtId(coverArtId),
             durationMs = durationToMs(dto.duration),
             fileSizeBytes = dto.size?.takeIf { it > 0 },
             audioCodec = dto.suffix?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
@@ -98,6 +121,8 @@ object NavidromeMapper {
             genres = extractGenres(dto.genre, dto.genres),
             providerGuid = guid,
             externalGuids = listOfNotNull(guid),
+            grandparentProviderGuid = artistGuid,
+            grandparentExternalGuids = listOfNotNull(artistGuid),
             parentIndex = dto.discNumber?.takeIf { it > 0 },
             index = dto.trackNumber?.takeIf { it > 0 },
         )
@@ -130,6 +155,7 @@ object NavidromeMapper {
         val artistName = dto.albumArtist?.takeIf { it.isNotBlank() } ?: dto.artist?.takeIf { it.isNotBlank() }
         val artistId = dto.albumArtistId?.takeIf { it.isNotBlank() } ?: dto.artistId?.takeIf { it.isNotBlank() }
         val year = dto.maxYear?.takeIf { it > 0 } ?: dto.minYear?.takeIf { it > 0 }
+        val coverArtId = dto.coverArtId?.takeIf { it.isNotBlank() } ?: "al-${dto.id}"
         return MediaItemDetails(
             ratingKey = SubsonicMapper.albumKey(dto.id),
             mediaType = MediaType.ALBUM,
@@ -138,14 +164,14 @@ object NavidromeMapper {
             durationMs = durationToMs(dto.duration),
             genres = extractGenres(dto.genre, dto.genres),
             addedAtEpochSeconds = SubsonicMapper.parseIsoEpochSeconds(dto.createdAt),
-            librarySectionId = dto.libraryId?.toString() ?: sectionKey,
+            librarySectionId = dto.libraryId?.takeIf { it > 0 }?.toString() ?: sectionKey,
             parentRatingKey = artistId?.let(SubsonicMapper::artistKey),
             grandparentRatingKey = artistId?.let(SubsonicMapper::artistKey),
             parentTitle = artistName,
             grandparentTitle = artistName,
             childCount = dto.songCount,
             leafCount = dto.songCount,
-            thumbPath = SubsonicMapper.artworkPathForCoverArtId(dto.coverArtId ?: "al-${dto.id}"),
+            thumbPath = SubsonicMapper.artworkPathForCoverArtId(coverArtId),
             technical = dto.size?.takeIf { it > 0 }?.let { MediaTechnicalSpecs(fileSizeBytes = it) },
             externalGuids = listOfNotNull(guid),
         )
@@ -155,7 +181,10 @@ object NavidromeMapper {
         dto: NavidromeSongDto,
         sectionKey: String? = null,
     ): MediaItemDetails {
-        val guid = SubsonicMapper.musicBrainzGuid(dto.mbzRecordingId ?: dto.mbzTrackId)
+        val guid =
+            SubsonicMapper.musicBrainzGuid(
+                dto.mbzRecordingID ?: dto.mbzRecordingId ?: dto.mbzReleaseTrackId ?: dto.mbzTrackId,
+            )
         val codec = dto.suffix?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         val hasTech = listOfNotNull(codec, dto.bitRate, dto.size, dto.channels).isNotEmpty()
         val technical =
@@ -172,6 +201,7 @@ object NavidromeMapper {
             }
         val artistName = dto.artist?.takeIf { it.isNotBlank() } ?: dto.albumArtist?.takeIf { it.isNotBlank() }
         val artistId = dto.artistId?.takeIf { it.isNotBlank() } ?: dto.albumArtistId?.takeIf { it.isNotBlank() }
+        val coverArtId = dto.albumId?.takeIf { it.isNotBlank() }?.let { "al-$it" } ?: "mf-${dto.id}"
         return MediaItemDetails(
             ratingKey = SubsonicMapper.trackKey(dto.id),
             mediaType = MediaType.TRACK,
@@ -180,14 +210,14 @@ object NavidromeMapper {
             durationMs = durationToMs(dto.duration),
             genres = extractGenres(dto.genre, dto.genres),
             addedAtEpochSeconds = SubsonicMapper.parseIsoEpochSeconds(dto.createdAt),
-            librarySectionId = dto.libraryId?.toString() ?: sectionKey,
+            librarySectionId = dto.libraryId?.takeIf { it > 0 }?.toString() ?: sectionKey,
             parentRatingKey = dto.albumId?.takeIf { it.isNotBlank() }?.let(SubsonicMapper::albumKey),
             grandparentRatingKey = artistId?.let(SubsonicMapper::artistKey),
             parentTitle = dto.album?.takeIf { it.isNotBlank() },
             grandparentTitle = artistName,
             parentIndex = dto.discNumber?.takeIf { it > 0 },
             index = dto.trackNumber?.takeIf { it > 0 },
-            thumbPath = SubsonicMapper.artworkPathForCoverArtId(dto.albumId?.let { "al-$it" } ?: dto.id),
+            thumbPath = SubsonicMapper.artworkPathForCoverArtId(coverArtId),
             technical = technical,
             externalGuids = listOfNotNull(guid),
         )

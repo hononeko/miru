@@ -187,7 +187,16 @@ class SessionWebhookSource(
         val pausedSec = history?.pausedDurationSec ?: session.pausedDurationSec
         val completionPct =
             history?.completionPercent
-                ?: computeCompletionPercent(session.viewOffsetMs, session.media.durationMs)
+                ?: run {
+                    val effectiveOffsetMs =
+                        if (session.media.mediaType.equals("track", ignoreCase = true) && session.media.durationMs > 0L) {
+                            maxOf(session.viewOffsetMs, watchedSec.toLong() * MILLIS_PER_SECOND)
+                                .coerceAtMost(session.media.durationMs)
+                        } else {
+                            session.viewOffsetMs
+                        }
+                    computeCompletionPercent(effectiveOffsetMs, session.media.durationMs)
+                }
         emitter.emit(
             WebhookEvent.PlaybackStopped(
                 serverId = event.serverId,

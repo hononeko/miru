@@ -842,8 +842,15 @@ class MediaServerOnboardingService(
                     }
             }
 
+        val hasToken = !request.token.isNullOrBlank()
+        val hasUsernameOrPassword = !request.username.isNullOrBlank() || !request.password.isNullOrBlank()
+        if (hasToken && hasUsernameOrPassword) {
+            errors["authMethod"] = "provide either token or username/password, not both"
+            return null
+        }
+
         val resolvedMethod =
-            explicitMethod ?: if (!request.username.isNullOrBlank() || !request.password.isNullOrBlank()) {
+            explicitMethod ?: if (hasUsernameOrPassword) {
                 ServerAuthMethod.USERNAME_PASSWORD
             } else {
                 ServerAuthMethod.TOKEN

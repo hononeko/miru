@@ -136,7 +136,7 @@ object SubsonicMapper {
         )
 
     fun toUserLibraryAccess(dto: SubsonicUserDto): MediaUserLibraryAccess {
-        val folders = dto.folder.map { it.toString() }.toSet()
+        val folders = dto.folder.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
         return MediaUserLibraryAccess(
             externalUserId = dto.username.trim(),
             allLibraries = dto.adminRole || folders.isEmpty(),
@@ -146,7 +146,7 @@ object SubsonicMapper {
 
     fun toLibrarySection(dto: SubsonicMusicFolderDto): LibrarySectionInfo =
         LibrarySectionInfo(
-            sectionKey = dto.id.toString(),
+            sectionKey = dto.id.trim(),
             title = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Music",
             type = LibrarySectionType.ARTIST,
         )

@@ -387,7 +387,9 @@ object MediaServerProviderCatalog {
             }
         return MediaServerCapabilities(
             supportsLibraries = false,
-            supportsLibraryAccess = false,
+            // Fail closed on library-section RBAC when a server's provider is disabled/unregistered so
+            // persisted user_library_access rows remain enforced for archived/historical lookups.
+            supportsLibraryAccess = true,
             supportsUserRoster = false,
             supportsTermination = false,
             supportsRealtime = false,

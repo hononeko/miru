@@ -1145,12 +1145,20 @@ private fun buildMediaDimAlbumPredicate(criteria: MediaPlayMatchCriteria.Album):
             null
         }
 
+    val isCompilationArtist =
+        artistName != null &&
+            (
+                artistName.equals("various artists", ignoreCase = true) ||
+                    artistName.equals("various", ignoreCase = true) ||
+                    artistName.equals("va", ignoreCase = true)
+            )
+
     val titleTrackMatch =
         albumTitle?.let { album ->
             val albumCond =
                 HistoryMediaDimTable.parentTitle.isNotNull() and
                     (HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase())
-            if (artistName != null) {
+            if (artistName != null && !isCompilationArtist) {
                 albumCond and
                     HistoryMediaDimTable.grandparentTitle.isNotNull() and
                     (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())

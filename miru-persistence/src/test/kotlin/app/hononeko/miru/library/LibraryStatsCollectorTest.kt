@@ -539,8 +539,17 @@ class LibraryStatsCollectorTest :
                                         }
                                     }
                                     "3" -> {
-                                        itemType shouldBe LibraryItemType.TRACK
-                                        LibraryItemsPage(totalSize = trackItems.size, offset = start, items = trackItems).right()
+                                        when (itemType) {
+                                            LibraryItemType.ARTIST ->
+                                                LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
+                                            LibraryItemType.TRACK ->
+                                                LibraryItemsPage(
+                                                    totalSize = trackItems.size,
+                                                    offset = start,
+                                                    items = trackItems,
+                                                ).right()
+                                            else -> error("Unexpected itemType $itemType for Music section")
+                                        }
                                     }
                                     else -> error("Unexpected section $key")
                                 }
@@ -566,7 +575,7 @@ class LibraryStatsCollectorTest :
                     summary.snapshotsCreated shouldBe 3
                     summary.prunedItems shouldBe 0
 
-                    // Movies paginated 0, 2, 4; TV fetched SHOW metadata then EPISODE leaves; Music used TRACK
+                    // Movies paginated 0, 2, 4; TV fetched SHOW + EPISODE; Music fetched ARTIST + TRACK
                     adapter.itemsCalls shouldContainExactly
                         listOf(
                             Triple("1", 0, null),
@@ -574,6 +583,7 @@ class LibraryStatsCollectorTest :
                             Triple("1", 4, null),
                             Triple("2", 0, LibraryItemType.SHOW),
                             Triple("2", 0, LibraryItemType.EPISODE),
+                            Triple("3", 0, LibraryItemType.ARTIST),
                             Triple("3", 0, LibraryItemType.TRACK),
                         )
 

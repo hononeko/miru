@@ -31,6 +31,10 @@ object MediaServerAdapterContractSpec {
         val seasonRatingKey: String
         val showRatingKey: String
         val terminateSessionId: String
+        val musicSectionKey: String get() = moviesSectionKey
+        val artistRatingKey: String get() = showRatingKey
+        val albumRatingKey: String get() = seasonRatingKey
+        val trackRatingKey: String get() = movieRatingKey
         val expectedCapabilities: MediaServerCapabilities get() = MediaServerCapabilities.FULL
         val supportsPlatformIdentity: Boolean get() = true
         val supportsSingleRequestHealthCheck: Boolean get() = true
@@ -200,57 +204,82 @@ object MediaServerAdapterContractSpec {
         }
 
         if (caps.supportsLibraries) {
+            val isMusicOnly = MediaType.MOVIE !in caps.supportedMediaTypes && MediaType.ARTIST in caps.supportedMediaTypes
             test("[$label] fetchLibrarySections, fetchLibraryCount, and fetchLibraryItems validate inputs and paginate") {
                 val (adapter, recorded) = harness.createHealthyAdapter()
 
                 val sections = adapter.fetchLibrarySections().shouldBeRight()
-                sections.map { it.type } shouldContainAll
-                    listOf(LibrarySectionType.MOVIE, LibrarySectionType.SHOW, LibrarySectionType.ARTIST, LibrarySectionType.PHOTO)
-
-                adapter.fetchLibraryCount(harness.showsSectionKey, itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 25
-                val page =
-                    adapter
-                        .fetchLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
-                        .shouldBeRight()
-                if (harness.supportsExactTotalCount) {
-                    page.totalSize shouldBe 25
-                    page.items shouldHaveSize 1
-                } else {
-                    (page.totalSize >= 6) shouldBe true
+                if (isMusicOnly) {
+                    sections.map { it.type } shouldContain LibrarySectionType.ARTIST
+                    adapter.fetchLibraryCount(harness.musicSectionKey, itemType = LibraryItemType.ALBUM).shouldBeRight() shouldBe 2
+                    val page =
+                        adapter
+                            .fetchLibraryItems(harness.musicSectionKey, start = 0, size = 2, itemType = LibraryItemType.ALBUM)
+                            .shouldBeRight()
+                    page.offset shouldBe 0
                     page.items shouldHaveSize 2
-                }
-                page.offset shouldBe 5
-                val firstItem = page.items.first()
-                firstItem.mediaType shouldBe MediaType.EPISODE
-                firstItem.grandparentTitle shouldBe "Severance"
-                firstItem.fileSizeBytes shouldBe 500_000_000L
+                    page.items.first().mediaType shouldBe MediaType.ALBUM
+                    page.items.first().grandparentTitle shouldBe "Hans Zimmer"
+                } else {
+                    sections.map { it.type } shouldContainAll
+                        listOf(LibrarySectionType.MOVIE, LibrarySectionType.SHOW, LibrarySectionType.ARTIST, LibrarySectionType.PHOTO)
 
+                    adapter.fetchLibraryCount(harness.showsSectionKey, itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 25
+                    val page =
+                        adapter
+                            .fetchLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
+                            .shouldBeRight()
+                    if (harness.supportsExactTotalCount) {
+                        page.totalSize shouldBe 25
+                        page.items shouldHaveSize 1
+                    } else {
+                        (page.totalSize >= 6) shouldBe true
+                        page.items shouldHaveSize 2
+                    }
+                    page.offset shouldBe 5
+                    val firstItem = page.items.first()
+                    firstItem.mediaType shouldBe MediaType.EPISODE
+                    firstItem.grandparentTitle shouldBe "Severance"
+                    firstItem.fileSizeBytes shouldBe 500_000_000L
+                }
+
+                val targetSection = if (isMusicOnly) harness.musicSectionKey else harness.showsSectionKey
                 val callsBeforeValidation = recorded().size
                 adapter.fetchLibraryCount("", itemType = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 adapter.fetchLibraryCount("../bad", itemType = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-                adapter.fetchLibraryItems(harness.showsSectionKey, start = -1, size = 10)
+                adapter.fetchLibraryItems(targetSection, start = -1, size = 10)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-                adapter.fetchLibraryItems(harness.showsSectionKey, start = 0, size = 0)
+                adapter.fetchLibraryItems(targetSection, start = 0, size = 0)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 recorded().size shouldBe callsBeforeValidation
             }
 
             test("[$label] fetchRecentLibraryItems sends newest-first sort query parameters and validates pagination inputs") {
                 val (adapter, recorded) = harness.createHealthyAdapter()
+                val targetSection = if (isMusicOnly) harness.musicSectionKey else harness.showsSectionKey
 
-                val recentPage =
-                    adapter
-                        .fetchRecentLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
-                        .shouldBeRight()
-                if (harness.supportsExactTotalCount) {
-                    recentPage.totalSize shouldBe 25
-                    recentPage.items shouldHaveSize 1
+                if (isMusicOnly) {
+                    val recentPage =
+                        adapter
+                            .fetchRecentLibraryItems(targetSection, start = 0, size = 2, itemType = LibraryItemType.ALBUM)
+                            .shouldBeRight()
+                    recentPage.offset shouldBe 0
+                    recentPage.items.first().mediaType shouldBe MediaType.ALBUM
                 } else {
-                    (recentPage.totalSize >= 6) shouldBe true
-                    recentPage.items shouldHaveSize 2
+                    val recentPage =
+                        adapter
+                            .fetchRecentLibraryItems(targetSection, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
+                            .shouldBeRight()
+                    if (harness.supportsExactTotalCount) {
+                        recentPage.totalSize shouldBe 25
+                        recentPage.items shouldHaveSize 1
+                    } else {
+                        (recentPage.totalSize >= 6) shouldBe true
+                        recentPage.items shouldHaveSize 2
+                    }
+                    recentPage.offset shouldBe 5
+                    recentPage.items.first().mediaType shouldBe MediaType.EPISODE
                 }
-                recentPage.offset shouldBe 5
-                recentPage.items.first().mediaType shouldBe MediaType.EPISODE
 
                 val request = recorded().last()
                 harness.assertAuthHeader(request)
@@ -259,9 +288,9 @@ object MediaServerAdapterContractSpec {
                 val callsBeforeBad = recorded().size
                 adapter.fetchRecentLibraryItems("", start = 0, size = 10)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-                adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = -1, size = 10)
+                adapter.fetchRecentLibraryItems(targetSection, start = -1, size = 10)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-                adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = 0, size = 0)
+                adapter.fetchRecentLibraryItems(targetSection, start = 0, size = 0)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 recorded().size shouldBe callsBeforeBad
             }
@@ -274,56 +303,77 @@ object MediaServerAdapterContractSpec {
     ) = funSpec {
         val caps = harness.expectedCapabilities
         if (caps.supportsLibraries) {
-            test("[$label] fetchMediaDetails and fetchMediaSectionKey resolve movie, episode, season, show, and missing parents") {
+            val isMusicOnly = MediaType.MOVIE !in caps.supportedMediaTypes && MediaType.ARTIST in caps.supportedMediaTypes
+            test("[$label] fetchMediaDetails and fetchMediaSectionKey resolve supported item types and reject bad keys") {
                 val (adapter, _) = harness.createHealthyAdapter()
 
-                val movie = adapter.fetchMediaDetails(harness.movieRatingKey).shouldBeRight()
-                movie.mediaType shouldBe MediaType.MOVIE
-                movie.title shouldBe "Dune"
-                movie.librarySectionId shouldBe harness.moviesSectionKey
-                movie.genres shouldContain "Sci-Fi"
-                movie.directors shouldContain "Denis Villeneuve"
-                movie.technical.shouldNotBeNull().videoCodec shouldBe "hevc"
+                if (isMusicOnly) {
+                    val artist = adapter.fetchMediaDetails(harness.artistRatingKey).shouldBeRight()
+                    artist.mediaType shouldBe MediaType.ARTIST
+                    artist.title shouldBe "Hans Zimmer"
 
-                val episode = adapter.fetchMediaDetails(harness.episodeRatingKey).shouldBeRight()
-                episode.mediaType shouldBe MediaType.EPISODE
-                episode.librarySectionId shouldBe harness.showsSectionKey
-                episode.series.shouldNotBeNull().title shouldBe "Severance"
-                val episodeSeason = episode.season.shouldNotBeNull()
-                episodeSeason.seasonIndex shouldBe 1
-                episodeSeason.currentEpisodeIndex shouldBe 1
+                    val album = adapter.fetchMediaDetails(harness.albumRatingKey).shouldBeRight()
+                    album.mediaType shouldBe MediaType.ALBUM
+                    album.title shouldBe "Inception OST"
+                    album.genres shouldContain "Soundtrack"
 
-                if (harness.supportsStandaloneSeasons) {
-                    val season = adapter.fetchMediaDetails(harness.seasonRatingKey).shouldBeRight()
-                    season.mediaType shouldBe MediaType.SEASON
-                    season.series.shouldNotBeNull().title shouldBe "Severance"
-                    season.season.shouldNotBeNull().currentEpisodeIndex.shouldBeNull()
+                    val track = adapter.fetchMediaDetails(harness.trackRatingKey).shouldBeRight()
+                    track.mediaType shouldBe MediaType.TRACK
+                    track.title shouldBe "Time"
+                    track.technical.shouldNotBeNull().audioCodec shouldBe "flac"
+
+                    adapter.fetchMediaSectionKey(harness.trackRatingKey).shouldBeRight() shouldBe harness.musicSectionKey
+                } else {
+                    val movie = adapter.fetchMediaDetails(harness.movieRatingKey).shouldBeRight()
+                    movie.mediaType shouldBe MediaType.MOVIE
+                    movie.title shouldBe "Dune"
+                    movie.librarySectionId shouldBe harness.moviesSectionKey
+                    movie.genres shouldContain "Sci-Fi"
+                    movie.directors shouldContain "Denis Villeneuve"
+                    movie.technical.shouldNotBeNull().videoCodec shouldBe "hevc"
+
+                    val episode = adapter.fetchMediaDetails(harness.episodeRatingKey).shouldBeRight()
+                    episode.mediaType shouldBe MediaType.EPISODE
+                    episode.librarySectionId shouldBe harness.showsSectionKey
+                    episode.series.shouldNotBeNull().title shouldBe "Severance"
+                    val episodeSeason = episode.season.shouldNotBeNull()
+                    episodeSeason.seasonIndex shouldBe 1
+                    episodeSeason.currentEpisodeIndex shouldBe 1
+
+                    if (harness.supportsStandaloneSeasons) {
+                        val season = adapter.fetchMediaDetails(harness.seasonRatingKey).shouldBeRight()
+                        season.mediaType shouldBe MediaType.SEASON
+                        season.series.shouldNotBeNull().title shouldBe "Severance"
+                        season.season.shouldNotBeNull().currentEpisodeIndex.shouldBeNull()
+                    }
+
+                    val show = adapter.fetchMediaDetails(harness.showRatingKey).shouldBeRight()
+                    show.mediaType shouldBe MediaType.SHOW
+                    val showSeries = show.series.shouldNotBeNull()
+                    if (harness.supportsShowCounts) {
+                        showSeries.seasonCount shouldBe 2
+                        show.viewedLeafCount shouldBe 15
+                    }
+
+                    adapter.fetchMediaSectionKey(harness.episodeRatingKey).shouldBeRight() shouldBe harness.showsSectionKey
+
+                    val fallbackAdapter = harness.createMissingParentDetailsAdapter()
+                    val degraded = fallbackAdapter.fetchMediaDetails(harness.episodeRatingKey).shouldBeRight()
+                    degraded.mediaType shouldBe MediaType.EPISODE
+                    degraded.series.shouldNotBeNull().title shouldBe "Severance"
+                    degraded.season.shouldNotBeNull().title shouldBe "Season 1"
                 }
 
-                val show = adapter.fetchMediaDetails(harness.showRatingKey).shouldBeRight()
-                show.mediaType shouldBe MediaType.SHOW
-                val showSeries = show.series.shouldNotBeNull()
-                if (harness.supportsShowCounts) {
-                    showSeries.seasonCount shouldBe 2
-                    show.viewedLeafCount shouldBe 15
-                }
-
-                adapter.fetchMediaSectionKey(harness.episodeRatingKey).shouldBeRight() shouldBe harness.showsSectionKey
                 adapter.fetchMediaDetails("../escape").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 adapter.fetchMediaSectionKey("bad/key").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-
-                val fallbackAdapter = harness.createMissingParentDetailsAdapter()
-                val degraded = fallbackAdapter.fetchMediaDetails(harness.episodeRatingKey).shouldBeRight()
-                degraded.mediaType shouldBe MediaType.EPISODE
-                degraded.series.shouldNotBeNull().title shouldBe "Severance"
-                degraded.season.shouldNotBeNull().title shouldBe "Season 1"
             }
 
             test("[$label] mediaArtworkPath and fetchArtwork enforce SSRF/traversal validation and return image bytes") {
                 val (adapter, recorded) = harness.createHealthyAdapter()
+                val artworkTargetKey = if (isMusicOnly) harness.trackRatingKey else harness.movieRatingKey
 
-                val thumbPath = adapter.mediaArtworkPath(harness.movieRatingKey, isBackdrop = false).shouldNotBeNull()
-                val artPath = adapter.mediaArtworkPath(harness.movieRatingKey, isBackdrop = true).shouldNotBeNull()
+                val thumbPath = adapter.mediaArtworkPath(artworkTargetKey, isBackdrop = false).shouldNotBeNull()
+                val artPath = adapter.mediaArtworkPath(artworkTargetKey, isBackdrop = true).shouldNotBeNull()
                 thumbPath.startsWith("/") shouldBe true
                 artPath.startsWith("/") shouldBe true
                 (thumbPath != artPath) shouldBe true
@@ -430,8 +480,14 @@ object MediaServerAdapterContractSpec {
             err403.provider shouldBe harness.expectedServerType
 
             if (caps.supportsLibraries) {
+                val notFoundKey =
+                    if (MediaType.MOVIE !in caps.supportedMediaTypes && MediaType.ARTIST in caps.supportedMediaTypes) {
+                        harness.trackRatingKey
+                    } else {
+                        harness.movieRatingKey
+                    }
                 val notFound = harness.createStatusErrorAdapter(HttpStatusCode.NotFound)
-                notFound.fetchMediaDetails(harness.movieRatingKey).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                notFound.fetchMediaDetails(notFoundKey).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
             }
 
             val serverError = harness.createStatusErrorAdapter(HttpStatusCode.ServiceUnavailable)

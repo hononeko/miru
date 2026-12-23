@@ -3,6 +3,8 @@ package app.hononeko.miru.adapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerAdapter
+import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
@@ -10,8 +12,10 @@ import app.hononeko.miru.adapter.silo.SiloConfig
 import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
+import app.hononeko.miru.adapter.subsonic.createSubsonicHttpClient
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -414,6 +418,7 @@ class MediaServerAdapterContractTest :
         include(MediaServerAdapterContractSpec.tests("Plex", PlexContractHarness))
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
         include(MediaServerAdapterContractSpec.tests("Silo", SiloContractHarness))
+        include(MediaServerAdapterContractSpec.tests("OpenSubsonic", OpenSubsonicContractHarness))
         include(MediaServerAdapterContractSpec.tests("CapabilityRestrictedLiveTv", CapabilityRestrictedLiveTvHarness))
 
         test("built-in providers expose capabilities, sort order, catalog parity, and deep-link URLs") {
@@ -494,6 +499,14 @@ class MediaServerAdapterContractTest :
                 "movie:heat 1995",
                 silo,
             ) shouldBe "https://media.example.com/silo/item/movie%3Aheat%201995"
+
+            val openSubsonic = OpenSubsonicMediaServerProvider()
+            openSubsonic.serverType shouldBe MediaServerProviderCatalog.OPENSUBSONIC
+            openSubsonic.category shouldBe MediaServerCategory.MUSIC
+            openSubsonic.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            openSubsonic.supportedAuthMethods shouldBe setOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
+            openSubsonic.capabilities.supportedMediaTypes shouldBe MediaServerCapabilities.MUSIC_MEDIA_TYPES
+            openSubsonic.buildMediaItemUrl("https://music.example.com", "mach-1", "album:1").shouldBeNull()
         }
 
         test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
@@ -1391,4 +1404,156 @@ private object CapabilityRestrictedLiveTvHarness : MediaServerAdapterContractSpe
 
     override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
         SyntheticLiveTvAdapter(HttpClient(MockEngine { throw IOException(messageWithSecret) }))
+}
+
+private const val OPENSUBSONIC_CONTRACT_URL = "http://opensubsonic.contract.local:4533"
+private const val OPENSUBSONIC_CONTRACT_USER = "alice"
+private const val OPENSUBSONIC_CONTRACT_PASSWORD = "subsonic-contract-secret-pw-4533"
+
+private object OpenSubsonicContractHarness : MediaServerAdapterContractSpec.Harness {
+    override val expectedServerType = MediaServerProviderCatalog.OPENSUBSONIC
+    override val expectedCapabilities: MediaServerCapabilities = OpenSubsonicMediaServerProvider.CAPABILITIES
+    override val secretToken = OPENSUBSONIC_CONTRACT_PASSWORD
+    override val moviesSectionKey = "1"
+    override val showsSectionKey = "1"
+    override val musicSectionKey = "1"
+    override val movieRatingKey = "track:trk-1"
+    override val episodeRatingKey = "track:trk-1"
+    override val seasonRatingKey = "album:alb-1"
+    override val showRatingKey = "artist:art-1"
+    override val artistRatingKey = "artist:art-1"
+    override val albumRatingKey = "album:alb-1"
+    override val trackRatingKey = "track:trk-1"
+    override val terminateSessionId = "subsonic-sess-1"
+    override val supportsPlatformIdentity: Boolean = false
+    override val supportsSingleRequestHealthCheck: Boolean = false
+
+    override fun assertAuthHeader(request: HttpRequestData) {
+        request.url.parameters["u"] shouldBe OPENSUBSONIC_CONTRACT_USER
+        request.url.parameters["t"].shouldNotBeNull().isNotBlank() shouldBe true
+        request.url.parameters["s"].shouldNotBeNull().isNotBlank() shouldBe true
+        request.url.parameters["p"].shouldBeNull()
+        request.url.parameters["f"] shouldBe "json"
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) {
+        request.url.parameters["type"] shouldBe "newest"
+        request.url.parameters["offset"] shouldBe "0"
+        request.url.parameters["size"] shouldBe "2"
+        request.url.parameters["musicFolderId"] shouldBe "1"
+    }
+
+    override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> {
+        val recorded = mutableListOf<HttpRequestData>()
+        val engine =
+            MockEngine { req ->
+                recorded += req
+                handleOpenSubsonicRequest(req)
+            }
+        val adapter =
+            OpenSubsonicMediaServerAdapter(
+                baseUrl = OPENSUBSONIC_CONTRACT_URL,
+                credentials = ServerCredentials.UsernamePassword(OPENSUBSONIC_CONTRACT_USER, OPENSUBSONIC_CONTRACT_PASSWORD),
+                httpClient = createSubsonicHttpClient(engine = engine),
+            )
+        return adapter to { recorded.toList() }
+    }
+
+    override fun createEmptySessionsAdapter(): MediaServerAdapter =
+        buildSimpleAdapter {
+            respondJson("""{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[]}}}""")
+        }
+
+    override fun createMissingParentDetailsAdapter(): MediaServerAdapter = createHealthyAdapter().first
+
+    override fun createStatusErrorAdapter(status: HttpStatusCode): MediaServerAdapter =
+        buildSimpleAdapter { respond("", status = status) }
+
+    override fun createMalformedJsonAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { respondJson("{not-valid-json") }
+
+    override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
+        buildSimpleAdapter { throw IOException(messageWithSecret) }
+
+    private fun buildSimpleAdapter(
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ): MediaServerAdapter =
+        OpenSubsonicMediaServerAdapter(
+            baseUrl = OPENSUBSONIC_CONTRACT_URL,
+            credentials = ServerCredentials.UsernamePassword(OPENSUBSONIC_CONTRACT_USER, OPENSUBSONIC_CONTRACT_PASSWORD),
+            httpClient = createSubsonicHttpClient(engine = MockEngine { req -> handler(req) }),
+        )
+
+    private fun MockRequestHandleScope.handleOpenSubsonicRequest(req: HttpRequestData): HttpResponseData =
+        when (req.url.encodedPath) {
+            "/rest/ping" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"type":"gonic","serverVersion":"0.16.4","openSubsonic":true}}""",
+                )
+
+            "/rest/getOpenSubsonicExtensions" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}""",
+                )
+
+            "/rest/getNowPlaying" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[""" +
+                        """{"id":"trk-1","title":"Time","album":"Inception OST","albumId":"alb-1",""" +
+                        """"artist":"Hans Zimmer","artistId":"art-1","duration":275,"suffix":"flac",""" +
+                        """"bitRate":980,"username":"alice","minutesAgo":1,"playerId":1,"playerName":"Symfonium"}]}}}""",
+                )
+
+            "/rest/getUsers" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","users":{"user":[""" +
+                        """{"username":"alice","email":"alice@example.test","adminRole":true,"folder":[1]},""" +
+                        """{"username":"bob","email":"bob@example.test","adminRole":false,"folder":[1]}]}}}""",
+                )
+
+            "/rest/getMusicFolders" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                        """"musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}""",
+                )
+
+            "/rest/getAlbumList2" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[""" +
+                        """{"id":"alb-1","name":"Inception OST","artist":"Hans Zimmer","artistId":"art-1",""" +
+                        """"year":2010,"songCount":12,"duration":2950,"genre":"Soundtrack"},""" +
+                        """{"id":"alb-2","name":"Interstellar OST","artist":"Hans Zimmer","artistId":"art-1",""" +
+                        """"year":2014,"songCount":16,"duration":4300,"genre":"Soundtrack"}]}}}""",
+                )
+
+            "/rest/getArtist" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","artist":{"id":"art-1",""" +
+                        """"name":"Hans Zimmer","albumCount":2,"album":[{"id":"alb-1","name":"Inception OST",""" +
+                        """"artist":"Hans Zimmer","artistId":"art-1"}]}}}""",
+                )
+
+            "/rest/getAlbum" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"alb-1",""" +
+                        """"name":"Inception OST","artist":"Hans Zimmer","artistId":"art-1","year":2010,""" +
+                        """"genre":"Soundtrack","songCount":1,"song":[{"id":"trk-1","title":"Time",""" +
+                        """"album":"Inception OST","albumId":"alb-1","artist":"Hans Zimmer","artistId":"art-1",""" +
+                        """"duration":275,"suffix":"flac","bitRate":980,"size":32000000}]}}}""",
+                )
+
+            "/rest/getSong" ->
+                respondJson(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"trk-1",""" +
+                        """"title":"Time","album":"Inception OST","albumId":"alb-1","artist":"Hans Zimmer",""" +
+                        """"artistId":"art-1","duration":275,"suffix":"flac","bitRate":980,"size":32000000}}}""",
+                )
+
+            "/rest/getCoverArt" ->
+                respond(byteArrayOf(1, 2, 3, 4), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+
+            else -> respond("", status = HttpStatusCode.NotFound)
+        }
 }

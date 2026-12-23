@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
@@ -1121,12 +1122,17 @@ private fun createMediaServerRegistry(
         SiloMediaServerProvider(
             sharedHttpEngine = mediaServerHttpEngine,
         )
+    val openSubsonicProvider =
+        OpenSubsonicMediaServerProvider(
+            sharedHttpEngine = mediaServerHttpEngine,
+        )
     val enabledFeatures = appConfig.enabledFeatures()
     val allProviders =
         listOf(
             plexProvider,
             jellyfinProvider,
             siloProvider,
+            openSubsonicProvider,
         )
     val providers =
         allProviders

@@ -575,6 +575,22 @@ jobs:
         id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
+      - name: Fetch previous published report summary
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          prev_file="$RUNNER_TEMP/reports/previous-summary.json"
+          if [ -n "$PAGES_URL" ] && curl -fsSL --max-time 15 -H "Cache-Control: no-cache" "${PAGES_URL%/}/summary.json?_=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" -o "$prev_file"; then
+            if ! jq -e '.schemaVersion and .totals' "$prev_file" >/dev/null 2>&1; then
+              rm -f "$prev_file"
+              echo "::warning::Fetched previous summary.json failed validation; skipping deltas."
+            fi
+          else
+            rm -f "$prev_file"
+            echo "No previous published summary.json found; skipping deltas."
+          fi
+
       - name: Build static quality report
         env:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
@@ -593,6 +609,7 @@ jobs:
             --detekt-dir "$RUNNER_TEMP/reports/detekt" \
             --codeql-json "$RUNNER_TEMP/reports/codeql.json" \
             --lint-checks-json "$RUNNER_TEMP/reports/lint-checks/lint-checks.json" \
+            --previous-summary "$RUNNER_TEMP/reports/previous-summary.json" \
             --web-dir web \
             --out-dir "$RUNNER_TEMP/site" \
             --summary-md "$GITHUB_STEP_SUMMARY" \

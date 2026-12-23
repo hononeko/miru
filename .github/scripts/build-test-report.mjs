@@ -36,7 +36,8 @@ const FONT_ASSETS = [
 ];
 
 function round1(value) {
-	return Math.round(value * 10) / 10;
+	const rounded = Math.round(Math.abs(value) * 10) / 10;
+	return rounded === 0 ? 0 : Math.sign(value) * rounded;
 }
 
 function escapeHtml(value) {
@@ -50,6 +51,191 @@ function escapeHtml(value) {
 
 function formatNumber(n) {
 	return new Intl.NumberFormat('en-US').format(n);
+}
+
+export function formatDeltaInt(delta) {
+	if (!Number.isFinite(delta) || delta === 0) return '';
+	return delta > 0 ? `(+${formatNumber(delta)})` : `(-${formatNumber(Math.abs(delta))})`;
+}
+
+export function formatDeltaPercent(delta) {
+	if (!Number.isFinite(delta)) return '';
+	const rounded = round1(delta);
+	if (rounded === 0) return '';
+	return rounded > 0 ? `(+${rounded.toFixed(1)}%)` : `(-${Math.abs(rounded).toFixed(1)}%)`;
+}
+
+function withDeltaInt(value, delta) {
+	const d = formatDeltaInt(delta);
+	return d ? `${value} ${d}` : value;
+}
+
+function boldWithDeltaInt(value, delta) {
+	const d = formatDeltaInt(delta);
+	return d ? `**${value}** ${d}` : `**${value}**`;
+}
+
+function boldWithDeltaPct(value, delta) {
+	const d = formatDeltaPercent(delta);
+	return d ? `**${value}** ${d}` : `**${value}**`;
+}
+
+function extractCoverageCounter(counter) {
+	if (!counter || typeof counter !== 'object') return null;
+	return {
+		covered: Number(counter.covered ?? 0),
+		total: Number(counter.total ?? 0),
+		percent: Number(counter.percent ?? 0)
+	};
+}
+
+function extractBaseline(raw) {
+	if (!raw || typeof raw !== 'object' || !raw.totals || typeof raw.totals !== 'object') {
+		return null;
+	}
+	const commit = typeof raw.commit === 'string' ? raw.commit : '';
+	const shortCommit =
+		typeof raw.shortCommit === 'string' && raw.shortCommit ? raw.shortCommit : commit ? commit.slice(0, 7) : '';
+
+	const suites = Array.isArray(raw.suites)
+		? raw.suites
+				.filter((s) => s && typeof s === 'object' && typeof s.id === 'string')
+				.map((s) => ({
+					id: s.id,
+					tests: Number(s.tests ?? 0),
+					passed: Number(s.passed ?? 0),
+					failed: Number(s.failed ?? 0),
+					skipped: Number(s.skipped ?? 0),
+					suitesCount: Number(s.suitesCount ?? 0)
+				}))
+		: [];
+
+	let coverage = null;
+	if (raw.coverage && typeof raw.coverage === 'object') {
+		coverage = {
+			line: extractCoverageCounter(raw.coverage.line),
+			branch: extractCoverageCounter(raw.coverage.branch),
+			instruction: extractCoverageCounter(raw.coverage.instruction),
+			method: extractCoverageCounter(raw.coverage.method),
+			class: extractCoverageCounter(raw.coverage.class)
+		};
+	}
+
+	const scanTotals =
+		raw.scanTotals && typeof raw.scanTotals === 'object'
+			? {
+					checks: Number(raw.scanTotals.checks ?? 0),
+					passed: Number(raw.scanTotals.passed ?? 0),
+					failed: Number(raw.scanTotals.failed ?? 0),
+					findings: Number(raw.scanTotals.findings ?? 0)
+				}
+			: null;
+
+	const scans = Array.isArray(raw.scans)
+		? raw.scans
+				.filter((s) => s && typeof s === 'object' && typeof s.id === 'string')
+				.map((s) => ({
+					id: s.id,
+					findings: Number(s.findings ?? 0)
+				}))
+		: [];
+
+	return {
+		commit,
+		shortCommit,
+		generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : '',
+		totals: {
+			tests: Number(raw.totals.tests ?? 0),
+			passed: Number(raw.totals.passed ?? 0),
+			failed: Number(raw.totals.failed ?? 0),
+			skipped: Number(raw.totals.skipped ?? 0),
+			suites: Number(raw.totals.suites ?? 0)
+		},
+		suites,
+		coverage,
+		scanTotals,
+		scans
+	};
+}
+
+export function resolveBaseline(previousData, currentCommit = '') {
+	if (!previousData || typeof previousData !== 'object') return null;
+	if (currentCommit && previousData.commit && previousData.commit === currentCommit) {
+		if (previousData.previous && typeof previousData.previous === 'object') {
+			if (!previousData.previous.commit || previousData.previous.commit !== currentCommit) {
+				return extractBaseline(previousData.previous);
+			}
+		}
+		return null;
+	}
+	return extractBaseline(previousData);
+}
+
+export function computeDeltas(current, baseline) {
+	if (!baseline) return null;
+
+	const totals = {
+		tests: current.totals.tests - baseline.totals.tests,
+		passed: current.totals.passed - baseline.totals.passed,
+		failed: current.totals.failed - baseline.totals.failed,
+		skipped: current.totals.skipped - baseline.totals.skipped,
+		suites: current.totals.suites - baseline.totals.suites
+	};
+
+	const prevSuitesById = new Map(baseline.suites.map((s) => [s.id, s]));
+	const suites = {};
+	for (const suite of current.suites) {
+		const prev = prevSuitesById.get(suite.id);
+		if (!prev) continue;
+		suites[suite.id] = {
+			tests: suite.tests - prev.tests,
+			passed: suite.passed - prev.passed,
+			failed: suite.failed - prev.failed,
+			skipped: suite.skipped - prev.skipped,
+			suitesCount: suite.suitesCount - prev.suitesCount
+		};
+	}
+
+	let coverage = null;
+	if (current.coverage && baseline.coverage) {
+		coverage = {};
+		for (const key of ['line', 'branch', 'instruction', 'method', 'class']) {
+			const currM = current.coverage[key];
+			const prevM = baseline.coverage[key];
+			if (currM && prevM) {
+				coverage[key] = {
+					percent: round1(currM.percent - prevM.percent),
+					covered: currM.covered - prevM.covered,
+					total: currM.total - prevM.total
+				};
+			}
+		}
+	}
+
+	let scanTotals = null;
+	if (
+		current.scanTotals &&
+		baseline.scanTotals &&
+		current.scans.length > 0 &&
+		baseline.scanTotals.checks > 0
+	) {
+		scanTotals = {
+			findings: current.scanTotals.findings - baseline.scanTotals.findings,
+			failed: current.scanTotals.failed - baseline.scanTotals.failed
+		};
+	}
+
+	const prevScansById = new Map((baseline.scans ?? []).map((s) => [s.id, s]));
+	const scans = {};
+	for (const scan of current.scans ?? []) {
+		const prevScan = prevScansById.get(scan.id);
+		if (!prevScan) continue;
+		scans[scan.id] = {
+			findings: scan.findings - prevScan.findings
+		};
+	}
+
+	return { totals, suites, coverage, scanTotals, scans };
 }
 
 export function formatDuration(ms) {
@@ -382,10 +568,10 @@ export function buildBadges(summary) {
 	if (tests > 0) {
 		if (failed > 0) {
 			testsColor = 'red';
-			testsMessage = `${formatNumber(failed)} failed / ${formatNumber(tests)}`;
+			testsMessage = `${formatNumber(failed)} failed / ${formatNumber(tests)} ↗`;
 		} else {
 			testsColor = 'brightgreen';
-			testsMessage = `${formatNumber(passed)} passing`;
+			testsMessage = `${formatNumber(passed)} passing ↗`;
 		}
 	}
 
@@ -436,7 +622,7 @@ export function buildBadges(summary) {
 	return {
 		tests: {
 			schemaVersion: 1,
-			label: 'tests',
+			label: 'test report',
 			message: testsMessage,
 			color: testsColor
 		},
@@ -447,38 +633,46 @@ export function buildBadges(summary) {
 
 export function renderMarkdownSummary(summary, pagesUrl) {
 	const lines = [];
+	const deltas = summary.deltas;
+	const prevShort = summary.previous?.shortCommit;
 	lines.push('### Published Quality & Test Report');
 	lines.push('');
 	if (pagesUrl) {
 		lines.push(`- **Report:** ${pagesUrl}`);
 	}
 	if (summary.shortCommit) {
-		lines.push(`- **Commit:** \`${summary.shortCommit}\``);
+		const vsLabel = prevShort ? ` (vs \`${prevShort}\`)` : '';
+		lines.push(`- **Commit:** \`${summary.shortCommit}\`${vsLabel}`);
 	}
 	lines.push('');
 	lines.push('| Suite | Specs | Passed | Skipped | Failed | Duration |');
 	lines.push('| :--- | ---: | ---: | ---: | ---: | ---: |');
 	for (const suite of summary.suites) {
+		const sd = deltas?.suites?.[suite.id];
+		const specsLabel = withDeltaInt(formatNumber(suite.suitesCount), sd?.suitesCount);
+		const passedBase = withDeltaInt(formatNumber(suite.passed), sd?.passed);
 		const passedLabel =
-			suite.flaky && suite.flaky > 0
-				? `${formatNumber(suite.passed)} (${suite.flaky} retried)`
-				: formatNumber(suite.passed);
+			suite.flaky && suite.flaky > 0 ? `${passedBase} (${suite.flaky} retried)` : passedBase;
+		const skippedLabel = withDeltaInt(formatNumber(suite.skipped), sd?.skipped);
+		const failedLabel = withDeltaInt(formatNumber(suite.failed), sd?.failed);
 		lines.push(
-			`| ${suite.label} | ${formatNumber(suite.suitesCount)} | ${passedLabel} | ${formatNumber(suite.skipped)} | ${formatNumber(suite.failed)} | ${formatDuration(suite.durationMs)} |`
+			`| ${suite.label} | ${specsLabel} | ${passedLabel} | ${skippedLabel} | ${failedLabel} | ${formatDuration(suite.durationMs)} |`
 		);
 	}
+	const td = deltas?.totals;
 	lines.push(
-		`| **Total** | **${formatNumber(summary.totals.suites)}** | **${formatNumber(summary.totals.passed)}** | **${formatNumber(summary.totals.skipped)}** | **${formatNumber(summary.totals.failed)}** | — |`
+		`| **Total** | ${boldWithDeltaInt(formatNumber(summary.totals.suites), td?.suites)} | ${boldWithDeltaInt(formatNumber(summary.totals.passed), td?.passed)} | ${boldWithDeltaInt(formatNumber(summary.totals.skipped), td?.skipped)} | ${boldWithDeltaInt(formatNumber(summary.totals.failed), td?.failed)} | — |`
 	);
 
 	if (summary.coverage) {
 		const c = summary.coverage;
+		const cd = deltas?.coverage;
 		lines.push('');
 		lines.push(
-			`**Backend Coverage (Kover):** Line **${c.line.percent.toFixed(1)}%** (${formatNumber(c.line.covered)}/${formatNumber(c.line.total)}) · ` +
-				`Branch **${c.branch.percent.toFixed(1)}%** · ` +
-				`Instruction **${c.instruction.percent.toFixed(1)}%** · ` +
-				`Method **${c.method.percent.toFixed(1)}%**`
+			`**Backend Coverage (Kover):** Line ${boldWithDeltaPct(`${c.line.percent.toFixed(1)}%`, cd?.line?.percent)} (${formatNumber(c.line.covered)}/${formatNumber(c.line.total)}) · ` +
+				`Branch ${boldWithDeltaPct(`${c.branch.percent.toFixed(1)}%`, cd?.branch?.percent)} · ` +
+				`Instruction ${boldWithDeltaPct(`${c.instruction.percent.toFixed(1)}%`, cd?.instruction?.percent)} · ` +
+				`Method ${boldWithDeltaPct(`${c.method.percent.toFixed(1)}%`, cd?.method?.percent)}`
 		);
 	}
 
@@ -489,8 +683,9 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 		lines.push('| Scanner | Scope | Findings | Status |');
 		lines.push('| :--- | :--- | ---: | :--- |');
 		for (const scan of summary.scans) {
+			const findingsCell = withDeltaInt(scan.findingsLabel, deltas?.scans?.[scan.id]?.findings);
 			lines.push(
-				`| ${scan.label} | ${scan.scope || '—'} | ${scan.findingsLabel} | ${scan.status === 'passed' ? 'Clean' : 'Failed'} |`
+				`| ${scan.label} | ${scan.scope || '—'} | ${findingsCell} | ${scan.status === 'passed' ? 'Clean' : 'Failed'} |`
 			);
 		}
 	}
@@ -530,10 +725,36 @@ function renderFontFaceCss(bundledFonts) {
 		.join('\n\t\t');
 }
 
+function renderDeltaHtml(delta, { kind = 'int', polarity = 'positive-good', baselineLabel = '' } = {}) {
+	const text = kind === 'percent' ? formatDeltaPercent(delta) : formatDeltaInt(delta);
+	if (!text) return '';
+	let tone = 'delta-neutral';
+	if (polarity === 'positive-good') {
+		tone = delta > 0 ? 'delta-pos' : 'delta-warn';
+	} else if (polarity === 'positive-good-strict') {
+		tone = delta > 0 ? 'delta-pos' : 'delta-neg';
+	} else if (polarity === 'negative-good') {
+		tone = delta < 0 ? 'delta-pos' : 'delta-neg';
+	}
+	const rawDelta = text.slice(1, -1);
+	const titleText = baselineLabel ? `${rawDelta} vs ${baselineLabel}` : `${rawDelta} vs previous build`;
+	return ` <span class="delta ${tone}" title="${escapeHtml(titleText)}">${escapeHtml(text)}</span>`;
+}
+
 export function renderHtml(summary, assets = {}) {
 	const repo = summary.repository || 'hononeko/miru';
 	const repoUrl = `https://github.com/${repo}`;
 	const commitUrl = summary.commit ? `${repoUrl}/commit/${summary.commit}` : repoUrl;
+	const deltas = summary.deltas;
+	const prevCommit = summary.previous?.commit;
+	const prevShortCommit = summary.previous?.shortCommit || '';
+	const prevCommitUrl = prevCommit ? `${repoUrl}/commit/${prevCommit}` : null;
+	const prevCommitHtml = prevShortCommit
+		? prevCommitUrl
+			? ` <span class="meta-vs">(vs <a href="${escapeHtml(prevCommitUrl)}">${escapeHtml(prevShortCommit)}</a>)</span>`
+			: ` <span class="meta-vs">(vs ${escapeHtml(prevShortCommit)})</span>`
+		: '';
+	const deltaHtml = (delta, opts) => renderDeltaHtml(delta, { baselineLabel: prevShortCommit, ...opts });
 	const koverLink = summary.coverage?.reportPath ? `./${summary.coverage.reportPath}` : null;
 	const e2eSuite = summary.suites.find((s) => s.id === 'e2e');
 	const playwrightLink = e2eSuite?.reportPath ? `./${e2eSuite.reportPath}` : null;
@@ -556,6 +777,7 @@ export function renderHtml(summary, assets = {}) {
 
 	const suiteRows = summary.suites
 		.map((s) => {
+			const sd = deltas?.suites?.[s.id];
 			let reportHref = s.reportPath ? `./${s.reportPath}` : null;
 			let reportLabel = 'Playwright';
 			if (s.id === 'backend-unit' && koverLink) {
@@ -567,17 +789,17 @@ export function renderHtml(summary, assets = {}) {
 				: '<span class="muted">Summary</span>';
 			const passedExtra =
 				s.flaky && s.flaky > 0
-					? ` <span class="sub-inline">(${formatNumber(s.flaky)} retried)</span>`
+					? `<div class="sub-note">${formatNumber(s.flaky)} retried</div>`
 					: '';
 			return `<tr>
 				<td class="suite-cell" data-label="Suite">
 					<div class="suite-name">${escapeHtml(s.label)}</div>
 					<div class="sub">${escapeHtml(s.description)}</div>
 				</td>
-				<td class="num muted col-files" data-label="Files">${formatNumber(s.suitesCount)}</td>
-				<td class="num ok" data-label="Passed">${formatNumber(s.passed)}${passedExtra}</td>
-				<td class="num muted col-skipped" data-label="Skipped">${formatNumber(s.skipped)}</td>
-				<td class="num ${s.failed > 0 ? 'fail' : 'muted'} col-failed" data-label="Failed">${formatNumber(s.failed)}</td>
+				<td class="num muted col-files" data-label="Files">${formatNumber(s.suitesCount)}${deltaHtml(sd?.suitesCount, { polarity: 'neutral' })}</td>
+				<td class="num ok" data-label="Passed"><span class="num-line">${formatNumber(s.passed)}${deltaHtml(sd?.passed, { polarity: 'positive-good' })}</span>${passedExtra}</td>
+				<td class="num muted col-skipped" data-label="Skipped">${formatNumber(s.skipped)}${deltaHtml(sd?.skipped, { polarity: 'negative-good' })}</td>
+				<td class="num ${s.failed > 0 ? 'fail' : 'muted'} col-failed" data-label="Failed">${formatNumber(s.failed)}${deltaHtml(sd?.failed, { polarity: 'negative-good' })}</td>
 				<td class="num muted" data-label="Duration">${escapeHtml(formatDuration(s.durationMs))}</td>
 				<td class="col-report" data-label="Report">${linkCell}</td>
 			</tr>`;
@@ -587,20 +809,19 @@ export function renderHtml(summary, assets = {}) {
 	const coverageSection = summary.coverage
 		? (() => {
 				const c = summary.coverage;
+				const cd = deltas?.coverage;
 				const metrics = [
-					{ name: 'Lines', data: c.line },
-					{ name: 'Branches', data: c.branch },
-					{ name: 'Instructions', data: c.instruction },
-					{ name: 'Methods', data: c.method },
-					{ name: 'Classes', data: c.class }
+					{ name: 'Lines', data: c.line, delta: cd?.line?.percent },
+					{ name: 'Branches', data: c.branch, delta: cd?.branch?.percent },
+					{ name: 'Instructions', data: c.instruction, delta: cd?.instruction?.percent },
+					{ name: 'Methods', data: c.method, delta: cd?.method?.percent },
+					{ name: 'Classes', data: c.class, delta: cd?.class?.percent }
 				];
 				const metricCells = metrics
 					.map(
 						(m) => `<div class="cov-item">
-						<div class="cov-head">
-							<span class="cov-label">${escapeHtml(m.name)}</span>
-							<strong class="cov-pct">${m.data.percent.toFixed(1)}%</strong>
-						</div>
+						<div class="cov-label">${escapeHtml(m.name)}</div>
+						<div class="cov-metric"><strong class="cov-pct">${m.data.percent.toFixed(1)}%</strong>${deltaHtml(m.delta, { kind: 'percent', polarity: 'positive-good-strict' })}</div>
 						<div class="bar" aria-hidden="true"><span style="width:${Math.min(100, Math.max(0, m.data.percent))}%"></span></div>
 						<div class="cov-ratio">${formatNumber(m.data.covered)} / ${formatNumber(m.data.total)}</div>
 					</div>`
@@ -681,7 +902,7 @@ export function renderHtml(summary, assets = {}) {
 									<div class="sub">${escapeHtml(scan.description)}</div>
 								</td>
 								<td class="col-scope muted" data-label="Scope">${escapeHtml(scan.scope || '—')}</td>
-								<td class="num ${clean ? 'ok' : 'fail'}" data-label="Findings">${formatNumber(scan.findings)}</td>
+								<td class="num ${clean ? 'ok' : 'fail'}" data-label="Findings">${formatNumber(scan.findings)}${deltaHtml(deltas?.scans?.[scan.id]?.findings, { polarity: 'negative-good' })}</td>
 								<td class="col-status" data-label="Status">${statusHtml}</td>
 							</tr>`;
 						})
@@ -722,13 +943,13 @@ export function renderHtml(summary, assets = {}) {
 						: `${summary.scans.length} security & static gates`;
 					return `<div class="proof-box">
 						<div class="proof-label">Static &amp; CVE Scans</div>
-						<div class="proof-value ${clean ? 'ok' : 'fail'}">${formatNumber(findings)}</div>
+						<div class="proof-value ${clean ? 'ok' : 'fail'}">${formatNumber(findings)}${deltaHtml(deltas?.scanTotals?.findings, { polarity: 'negative-good' })}</div>
 						<div class="proof-sub">${escapeHtml(clean ? subText : `${formatNumber(findings)} findings across ${summary.scans.length} gates`)}</div>
 					</div>`;
 				})()
 			: `<div class="proof-box">
 				<div class="proof-label">Backend Branch Coverage</div>
-				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%` : '—'}</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%${deltaHtml(deltas?.coverage?.branch?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
 				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
 			</div>`;
 
@@ -990,11 +1211,14 @@ export function renderHtml(summary, assets = {}) {
 		}
 
 		.mast-nav a {
+			display: inline-flex;
+			align-items: center;
+			min-height: 32px;
 			font-family: var(--font-heading);
 			font-size: 0.75rem;
 			font-weight: 600;
 			color: var(--mast-muted);
-			padding: 6px 2px;
+			padding: 4px 2px;
 		}
 
 		.mast-nav a:hover {
@@ -1041,7 +1265,12 @@ export function renderHtml(summary, assets = {}) {
 			flex-wrap: wrap;
 			justify-content: space-between;
 			align-items: flex-end;
-			gap: 18px 24px;
+			gap: 16px 24px;
+		}
+
+		.mast-title {
+			flex: 1 1 420px;
+			min-width: 0;
 		}
 
 		.mast-title h1 {
@@ -1099,6 +1328,7 @@ export function renderHtml(summary, assets = {}) {
 		.mast-actions {
 			display: flex;
 			flex-wrap: wrap;
+			flex-shrink: 0;
 			gap: 10px;
 		}
 
@@ -1185,6 +1415,10 @@ export function renderHtml(summary, assets = {}) {
 		}
 
 		.proof-value {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			gap: 0 6px;
 			font-family: var(--font-mono);
 			font-size: 1.5rem;
 			font-weight: 700;
@@ -1197,6 +1431,12 @@ export function renderHtml(summary, assets = {}) {
 
 		.proof-value.ok { color: var(--ok); }
 		.proof-value.fail { color: var(--fail); }
+
+		.proof-value .delta {
+			font-size: 0.8125rem;
+			font-weight: 600;
+			letter-spacing: 0;
+		}
 
 		.proof-sub {
 			font-size: 0.75rem;
@@ -1334,11 +1574,20 @@ export function renderHtml(summary, assets = {}) {
 			margin-top: 2px;
 		}
 
-		.sub-inline {
+		.sub-note {
 			font-family: var(--font-body);
 			font-size: 0.75rem;
 			font-weight: 400;
 			color: var(--muted);
+			margin-top: 2px;
+		}
+
+		.num-line {
+			display: inline-flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			justify-content: flex-end;
+			gap: 0 5px;
 		}
 
 		.num {
@@ -1353,6 +1602,23 @@ export function renderHtml(summary, assets = {}) {
 		.ok { color: var(--ok); font-weight: 600; }
 		.fail { color: var(--fail); font-weight: 600; }
 		.muted { color: var(--muted); }
+
+		.delta {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-weight: 500;
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+		}
+
+		.delta-pos { color: var(--ok); }
+		.delta-neg { color: var(--fail); }
+		.delta-warn { color: var(--tabby-ink); }
+		.delta-neutral { color: var(--muted); }
+
+		.meta-vs {
+			color: var(--mast-muted);
+		}
 
 		.inline-link {
 			display: inline-flex;
@@ -1384,13 +1650,6 @@ export function renderHtml(summary, assets = {}) {
 
 		.cov-item:last-child { border-right: none; }
 
-		.cov-head {
-			display: flex;
-			justify-content: space-between;
-			align-items: baseline;
-			gap: 8px;
-		}
-
 		.cov-label {
 			font-family: var(--font-heading);
 			font-size: 0.75rem;
@@ -1398,10 +1657,19 @@ export function renderHtml(summary, assets = {}) {
 			color: var(--muted);
 		}
 
+		.cov-metric {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			gap: 0 5px;
+			margin-top: 5px;
+		}
+
 		.cov-pct {
 			font-family: var(--font-mono);
-			font-size: 1rem;
+			font-size: 1.0625rem;
 			font-weight: 700;
+			line-height: 1.3;
 			font-variant-numeric: tabular-nums;
 			color: var(--text);
 		}
@@ -1411,7 +1679,7 @@ export function renderHtml(summary, assets = {}) {
 			background: var(--raised);
 			border-radius: var(--radius-pill);
 			overflow: hidden;
-			margin: 10px 0 7px;
+			margin: 9px 0 7px;
 		}
 
 		.bar span {
@@ -1577,9 +1845,15 @@ export function renderHtml(summary, assets = {}) {
 		.footer-links {
 			display: flex;
 			flex-wrap: wrap;
-			gap: 14px;
+			gap: 6px 14px;
 			font-family: var(--font-mono);
 			font-size: 0.75rem;
+		}
+
+		.footer-links a {
+			display: inline-flex;
+			align-items: center;
+			min-height: 24px;
 		}
 
 		/* Responsive */
@@ -1694,6 +1968,11 @@ export function renderHtml(summary, assets = {}) {
 				border: 0;
 				background: transparent;
 				text-align: left;
+				white-space: normal;
+			}
+
+			.suites-table .num-line {
+				justify-content: flex-start;
 			}
 
 			.ledger-table.suites-table tfoot td.col-report {
@@ -1776,7 +2055,7 @@ export function renderHtml(summary, assets = {}) {
 					<h1>Main Branch Quality &amp; Test Report</h1>
 					<div class="meta-row">
 						<span class="status-pill ${statusClass}">${statusIcon}<span>${escapeHtml(statusBadge)}</span></span>
-						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a></span>` : ''}
+						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a>${prevCommitHtml}</span>` : ''}
 						${summary.runUrl ? `<span>workflow <a href="${escapeHtml(summary.runUrl)}">Main Validation</a></span>` : ''}
 						<time datetime="${escapeHtml(summary.generatedAt)}">${escapeHtml(formattedTime)}</time>
 					</div>
@@ -1793,18 +2072,18 @@ export function renderHtml(summary, assets = {}) {
 		<section class="proof-bar" aria-label="Verification summary">
 			<div class="proof-box">
 				<div class="proof-label">Automated Tests</div>
-				<div class="proof-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}</div>
+				<div class="proof-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}${deltaHtml(deltas?.totals?.passed, { polarity: 'positive-good' })}</div>
 				<div class="proof-sub">${formatNumber(summary.totals.failed)} failed across ${summary.suites.length} suites</div>
 			</div>
 			<div class="proof-box">
 				<div class="proof-label">Backend Line Coverage</div>
-				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%` : '—'}</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%${deltaHtml(deltas?.coverage?.line?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
 				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.line.covered)} / ${formatNumber(summary.coverage.line.total)} lines (Kover)` : 'Unavailable'}</div>
 			</div>
 			${thirdProofBox}
 			<div class="proof-box">
 				<div class="proof-label">E2E &amp; Accessibility</div>
-				<div class="proof-value">${e2eSuite ? formatNumber(e2eSuite.passed) : '—'}</div>
+				<div class="proof-value">${e2eSuite ? `${formatNumber(e2eSuite.passed)}${deltaHtml(deltas?.suites?.e2e?.passed, { polarity: 'positive-good' })}` : '—'}</div>
 				<div class="proof-sub">${e2eSuite ? `${formatNumber(e2eSuite.suitesCount)} Playwright + Axe specs` : 'Unavailable'}</div>
 			</div>
 		</section>
@@ -1833,10 +2112,10 @@ export function renderHtml(summary, assets = {}) {
 					<tfoot>
 						<tr>
 							<td>Total</td>
-							<td class="num" data-label="Files">${formatNumber(summary.totals.suites)}</td>
-							<td class="num ${allPassed ? 'ok' : ''}" data-label="Passed">${formatNumber(summary.totals.passed)}</td>
-							<td class="num muted" data-label="Skipped">${formatNumber(summary.totals.skipped)}</td>
-							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}" data-label="Failed">${formatNumber(summary.totals.failed)}</td>
+							<td class="num" data-label="Files">${formatNumber(summary.totals.suites)}${deltaHtml(deltas?.totals?.suites, { polarity: 'neutral' })}</td>
+							<td class="num ${allPassed ? 'ok' : ''}" data-label="Passed">${formatNumber(summary.totals.passed)}${deltaHtml(deltas?.totals?.passed, { polarity: 'positive-good' })}</td>
+							<td class="num muted" data-label="Skipped">${formatNumber(summary.totals.skipped)}${deltaHtml(deltas?.totals?.skipped, { polarity: 'negative-good' })}</td>
+							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}" data-label="Failed">${formatNumber(summary.totals.failed)}${deltaHtml(deltas?.totals?.failed, { polarity: 'negative-good' })}</td>
 							<td class="num muted" data-label="Duration">—</td>
 							<td class="col-report"></td>
 						</tr>
@@ -2066,6 +2345,16 @@ export function buildReport(options) {
 	const runId = options.runId ?? process.env.GITHUB_RUN_ID ?? '';
 	const runUrl = options.runUrl ?? (runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : '');
 
+	let previous = null;
+	if (options.previousSummary && fs.existsSync(options.previousSummary)) {
+		try {
+			const rawPrevious = JSON.parse(fs.readFileSync(options.previousSummary, 'utf8'));
+			previous = resolveBaseline(rawPrevious, commit);
+		} catch {
+			previous = null;
+		}
+	}
+
 	const summary = {
 		schemaVersion: 1,
 		generatedAt: options.generatedAt ?? new Date().toISOString(),
@@ -2077,8 +2366,11 @@ export function buildReport(options) {
 		suites,
 		coverage,
 		scans,
-		scanTotals
+		scanTotals,
+		previous,
+		deltas: null
 	};
+	summary.deltas = computeDeltas(summary, previous);
 
 	const badges = buildBadges(summary);
 
@@ -2158,6 +2450,10 @@ function parseArgs(argv) {
 				opts.webDir = next;
 				i += 1;
 				break;
+			case '--previous-summary':
+				opts.previousSummary = next;
+				i += 1;
+				break;
 			case '--out-dir':
 				opts.outDir = next;
 				i += 1;
@@ -2195,8 +2491,13 @@ function parseArgs(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const options = parseArgs(process.argv.slice(2));
 	const { summary } = buildReport(options);
+	const testDelta = formatDeltaInt(summary.deltas?.totals?.passed);
+	const covDelta = formatDeltaPercent(summary.deltas?.coverage?.line?.percent);
 	console.log(
-		`Generated quality report: ${summary.totals.passed}/${summary.totals.tests} tests across ${summary.suites.length} suites` +
-			(summary.coverage ? `, ${summary.coverage.line.percent.toFixed(1)}% line coverage` : '')
+		`Generated quality report: ${summary.totals.passed}/${summary.totals.tests} tests${testDelta ? ` ${testDelta}` : ''} across ${summary.suites.length} suites` +
+			(summary.coverage
+				? `, ${summary.coverage.line.percent.toFixed(1)}%${covDelta ? ` ${covDelta}` : ''} line coverage`
+				: '') +
+			(summary.previous?.shortCommit ? ` (vs ${summary.previous.shortCommit})` : '')
 	);
 }

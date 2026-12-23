@@ -2,15 +2,15 @@
 
 [![ghcr.io](https://img.shields.io/github/v/release/hononeko/miru?logo=docker&label=ghcr.io)](https://github.com/hononeko/miru/pkgs/container/miru)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/miru)](https://artifacthub.io/packages/search?repo=miru)
-[![Tests](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json)](https://hononeko.github.io/miru/)
-[![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/)
-[![Security](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/security.json)](https://hononeko.github.io/miru/#scans-heading)
+[![Test Report](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json&label=test%20report)](https://hononeko.github.io/miru/ "Open full Quality & Test Report")
+[![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/ "Browse Kover HTML coverage report")
+[![Security](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/security.json)](https://hononeko.github.io/miru/#scans-heading "View static analysis & CVE scan report")
 
 Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo** — with opt-in music server support for **Navidrome** and **OpenSubsonic**.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and **SQLite / PostgreSQL** persistence — bundling a **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into an **83.9 MiB** Distroless container.
 
-[Website](https://hononeko.app/miru/) · [Setup Guide](https://hononeko.app/miru/guide/) · [Migrate from Tautulli](https://hononeko.app/miru/migrate/) · [API Reference](https://hononeko.app/miru/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md)
+[Website](https://hononeko.app/miru/) · [Setup Guide](https://hononeko.app/miru/guide/) · [Migrate from Tautulli](https://hononeko.app/miru/migrate/) · [API Reference](https://hononeko.app/miru/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md) · [Quality Report](https://hononeko.github.io/miru/)
 
 ## Screenshots
 

@@ -8,6 +8,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
+	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
@@ -469,6 +470,44 @@
 				: { value: 'TOKEN', label: 'API Key / Token', icon: KeyRound }
 		)
 	);
+
+	const manualAuthTip = $derived.by<{ recommended: boolean; text: string } | null>(() => {
+		if (selectedProviderDescriptor.authMethods.length <= 1) return null;
+		if (selectedProvider === 'navidrome') {
+			return manualAuthMethod === 'USERNAME_PASSWORD'
+				? {
+						recommended: true,
+						text: 'Native Navidrome API with real-time SSE updates and full metadata.'
+					}
+				: {
+						recommended: false,
+						text: 'Uses a Navidrome Subsonic API key with periodic polling (no real-time SSE).'
+					};
+		}
+		if (selectedProvider === 'opensubsonic') {
+			return manualAuthMethod === 'TOKEN'
+				? {
+						recommended: true,
+						text: 'Uses OpenSubsonic API key auth without storing an account password.'
+					}
+				: {
+						recommended: false,
+						text: 'Fallback for Subsonic servers without API key support (salted MD5).'
+					};
+		}
+		if (selectedProvider === 'dispatcharr') {
+			return manualAuthMethod === 'USERNAME_PASSWORD'
+				? {
+						recommended: true,
+						text: 'Signs in with a Dispatcharr account to monitor active live TV streams.'
+					}
+				: {
+						recommended: false,
+						text: 'Authenticates directly using a Dispatcharr API token instead of a password.'
+					};
+		}
+		return null;
+	});
 
 	const manualPlaceholders = $derived(
 		PROVIDER_PLACEHOLDERS[selectedProvider] ?? DEFAULT_PROVIDER_PLACEHOLDERS
@@ -2470,7 +2509,7 @@
 				</label>
 
 				{#if selectedProviderDescriptor.authMethods.length > 1}
-					<div class="flex flex-col gap-1">
+					<div class="flex flex-col gap-1.5">
 						<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Method</span>
 						<SegmentedControl
 							options={manualAuthOptions}
@@ -2487,6 +2526,31 @@
 							surface="canvas"
 							mobileTouchTarget
 						/>
+						{#if manualAuthTip}
+							<div
+								data-testid="auth-method-tip"
+								class={cn(
+									'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed text-fg-secondary transition-colors duration-150',
+									manualAuthTip.recommended
+										? 'border-accent/30 bg-accent-soft/35'
+										: 'border-border/70 bg-elevated/60'
+								)}
+							>
+								<Info
+									aria-hidden="true"
+									class={cn(
+										'mt-0.5 h-3.5 w-3.5 shrink-0',
+										manualAuthTip.recommended ? 'text-accent-hi' : 'text-fg-muted'
+									)}
+								/>
+								<p class="min-w-0 text-pretty">
+									{#if manualAuthTip.recommended}
+										<span class="font-semibold text-fg-primary">Recommended.</span>{' '}
+									{/if}
+									{manualAuthTip.text}
+								</p>
+							</div>
+						{/if}
 					</div>
 				{/if}
 
@@ -2556,13 +2620,7 @@
 							</div>
 						</div>
 						<span class="text-xs text-fg-muted text-pretty">
-							{#if selectedProvider === 'navidrome'}
-								Native Navidrome API with real-time SSE updates. Encrypted with AES-256-GCM at rest.
-							{:else if selectedProvider === 'opensubsonic'}
-								Salted MD5 Subsonic authentication. Encrypted with AES-256-GCM at rest.
-							{:else}
-								Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
-							{/if}
+							Encrypted with AES-256-GCM at rest and never logged.
 						</span>
 					</div>
 				{:else}
@@ -2574,7 +2632,11 @@
 									? 'Silo API Key'
 									: selectedProvider === 'jellyfin'
 										? 'Jellyfin API Key'
-										: `${providerLabel(selectedProvider)} API Key / Token`}
+										: selectedProvider === 'navidrome'
+											? 'Navidrome API Key'
+											: selectedProvider === 'opensubsonic'
+												? 'OpenSubsonic API Key'
+												: `${providerLabel(selectedProvider)} API Key / Token`}
 						</label>
 						<div class="relative">
 							<input
@@ -2593,7 +2655,11 @@
 										? 'Paste Silo API key (sa_…)'
 										: selectedProvider === 'jellyfin'
 											? 'Paste Jellyfin administrator API key'
-											: `Paste ${providerLabel(selectedProvider)} API key or token`}
+											: selectedProvider === 'navidrome'
+												? 'Paste Navidrome API key'
+												: selectedProvider === 'opensubsonic'
+													? 'Paste OpenSubsonic API key'
+													: `Paste ${providerLabel(selectedProvider)} API key or token`}
 								bind:value={manualTokenInput}
 								aria-invalid={manualAttemptedSubmit && !manualTokenInput.trim() ? 'true' : undefined}
 								class={cn(
@@ -2629,12 +2695,8 @@
 								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
 								for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
 								Encrypted with AES-256-GCM at rest.
-							{:else if selectedProvider === 'navidrome'}
-								OpenSubsonic polling mode. Encrypted with AES-256-GCM at rest.
-							{:else if selectedProvider === 'opensubsonic'}
-								OpenSubsonic API key authentication. Encrypted with AES-256-GCM at rest.
 							{:else}
-								Encrypted with AES-256-GCM at rest and never logged or returned in API responses.
+								Encrypted with AES-256-GCM at rest and never logged.
 							{/if}
 						</span>
 					</div>

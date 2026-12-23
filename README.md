@@ -2,7 +2,7 @@
 
 [![ghcr.io](https://img.shields.io/github/v/release/hononeko/miru?logo=docker&label=ghcr.io)](https://github.com/hononeko/miru/pkgs/container/miru)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/miru)](https://artifacthub.io/packages/search?repo=miru)
-[![Test Report](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json&label=test%20report)](https://hononeko.github.io/miru/ "Open full Quality & Test Report")
+[![Tests](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json)](https://hononeko.github.io/miru/ "Open full Quality & Test Report")
 [![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/ "Browse Kover HTML coverage report")
 [![Security](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/security.json)](https://hononeko.github.io/miru/#scans-heading "View static analysis & CVE scan report")
 

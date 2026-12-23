@@ -622,7 +622,7 @@ export function buildBadges(summary) {
 	return {
 		tests: {
 			schemaVersion: 1,
-			label: 'test report',
+			label: 'tests',
 			message: testsMessage,
 			color: testsColor
 		},

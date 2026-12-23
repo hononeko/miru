@@ -154,7 +154,7 @@ test('buildBadges and coverageBadgeColor produce Shields.io v1 endpoint schemas'
 	});
 	assert.deepEqual(badges.tests, {
 		schemaVersion: 1,
-		label: 'test report',
+		label: 'tests',
 		message: '1,234 passing ↗',
 		color: 'brightgreen'
 	});

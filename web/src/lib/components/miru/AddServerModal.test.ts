@@ -1039,4 +1039,91 @@ describe('AddServerModal', () => {
 		);
 		expect(onConnected).toHaveBeenCalled();
 	});
+
+	it('uses provider-specific placeholders and non-credential URL autocomplete for OpenSubsonic and Navidrome', async () => {
+		const baseCaps = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: false,
+			supportsRealtime: false,
+			supportsDeepLinks: false,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: false,
+			supportsUserIdentity: true,
+			supportedMediaTypes: ['artist' as const, 'album' as const, 'track' as const],
+			historyExportMode: 'NONE' as const
+		};
+
+		const providers = [
+			{
+				serverType: 'navidrome' as const,
+				displayName: 'Navidrome',
+				category: 'MUSIC' as const,
+				sortOrder: 10,
+				authMethods: ['USERNAME_PASSWORD' as const, 'TOKEN' as const],
+				capabilities: { ...baseCaps, supportsRealtime: true, supportsDeepLinks: true }
+			},
+			{
+				serverType: 'opensubsonic' as const,
+				displayName: 'OpenSubsonic',
+				category: 'MUSIC' as const,
+				sortOrder: 11,
+				authMethods: ['TOKEN' as const, 'USERNAME_PASSWORD' as const],
+				capabilities: baseCaps
+			}
+		];
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add' },
+				existingServers: [],
+				availableProviders: providers,
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		// OpenSubsonic defaults to TOKEN auth; its Server URL must declare autocomplete="url" and password-manager ignores
+		// so browsers do not offer email/username autofill when followed by the password-masked API key input.
+		const providerGroup = screen.getByRole('radiogroup', { name: 'Media server type' });
+		await fireEvent.click(within(providerGroup).getByRole('radio', { name: /^OpenSubsonic/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		const osUrlInput = screen.getByLabelText(/OpenSubsonic Server URL/i) as HTMLInputElement;
+		const osSlugInput = screen.getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		const osExternalUrlInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+		const osTokenInput = screen.getByLabelText(/OpenSubsonic API Key/i) as HTMLInputElement;
+
+		expect(osUrlInput.placeholder).toBe('http://192.168.1.50:4747');
+		expect(osUrlInput.getAttribute('autocomplete')).toBe('url');
+		expect(osUrlInput.getAttribute('name')).toBe('server-base-url');
+		expect(osUrlInput.hasAttribute('data-1p-ignore')).toBe(true);
+		expect(osUrlInput.getAttribute('data-lpignore')).toBe('true');
+		expect(osUrlInput.getAttribute('data-bwignore')).toBe('true');
+		expect(osTokenInput.getAttribute('autocomplete')).toBe('off');
+		expect(osTokenInput.hasAttribute('data-1p-ignore')).toBe(true);
+		expect(osSlugInput.placeholder).toBe('e.g. opensubsonic-home');
+		expect(osExternalUrlInput.placeholder).toBe('https://opensubsonic.example.com');
+		expect(osExternalUrlInput.getAttribute('autocomplete')).toBe('url');
+
+		// Switch back and check Navidrome placeholders
+		await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+		const providerGroupAfterBack = screen.getByRole('radiogroup', { name: 'Media server type' });
+		await fireEvent.click(within(providerGroupAfterBack).getByRole('radio', { name: /^Navidrome/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		const naviUrlInput = screen.getByLabelText(/Navidrome Server URL/i) as HTMLInputElement;
+		const naviSlugInput = screen.getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		const naviExternalUrlInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+
+		expect(naviUrlInput.placeholder).toBe('http://192.168.1.50:4533');
+		expect(naviUrlInput.getAttribute('autocomplete')).toBe('url');
+		expect(naviSlugInput.placeholder).toBe('e.g. navidrome-home');
+		expect(naviExternalUrlInput.placeholder).toBe('https://navidrome.example.com');
+	});
 });

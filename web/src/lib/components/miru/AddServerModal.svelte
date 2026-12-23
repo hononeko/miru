@@ -89,6 +89,56 @@
 		{ category: 'LIVE_TV', label: 'Live TV' }
 	];
 
+	type ProviderPlaceholders = {
+		url: string;
+		slug: string;
+		externalUrl: string;
+	};
+
+	const PROVIDER_PLACEHOLDERS: Record<string, ProviderPlaceholders> = {
+		plex: {
+			url: 'http://192.168.1.50:32400',
+			slug: 'e.g. plex-4k',
+			externalUrl: 'https://plex.example.com'
+		},
+		jellyfin: {
+			url: 'http://192.168.1.50:8096',
+			slug: 'e.g. jellyfin-studio',
+			externalUrl: 'https://jellyfin.example.com'
+		},
+		silo: {
+			url: 'http://192.168.1.50:8080',
+			slug: 'e.g. silo-home',
+			externalUrl: 'https://silo.example.com'
+		},
+		navidrome: {
+			url: 'http://192.168.1.50:4533',
+			slug: 'e.g. navidrome-home',
+			externalUrl: 'https://navidrome.example.com'
+		},
+		opensubsonic: {
+			url: 'http://192.168.1.50:4747',
+			slug: 'e.g. opensubsonic-home',
+			externalUrl: 'https://opensubsonic.example.com'
+		},
+		dispatcharr: {
+			url: 'http://192.168.1.50:9191',
+			slug: 'e.g. dispatcharr-tv',
+			externalUrl: 'https://dispatcharr.example.com'
+		},
+		nodecasttv: {
+			url: 'http://192.168.1.50:3000',
+			slug: 'e.g. nodecasttv-home',
+			externalUrl: 'https://nodecasttv.example.com'
+		}
+	};
+
+	const DEFAULT_PROVIDER_PLACEHOLDERS: ProviderPlaceholders = {
+		url: 'http://192.168.1.50:8080',
+		slug: 'e.g. my-server',
+		externalUrl: 'https://server.example.com'
+	};
+
 	export type AddServerMode =
 		| {
 				kind: 'add';
@@ -380,6 +430,10 @@
 
 	const selectedProviderDescriptor = $derived(
 		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0] ?? DEFAULT_AVAILABLE_PROVIDERS[0]
+	);
+
+	const manualPlaceholders = $derived(
+		PROVIDER_PLACEHOLDERS[selectedProvider] ?? DEFAULT_PROVIDER_PLACEHOLDERS
 	);
 
 	const modalDescription = $derived.by(() => {
@@ -2102,6 +2156,8 @@
 									<input
 										id="plex-oauth-external-url-input"
 										type="url"
+										autocomplete="url"
+										spellcheck="false"
 										bind:value={plexExternalUrlInput}
 										placeholder="https://plex.example.com"
 										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2150,6 +2206,9 @@
 					<input
 						id="jellyfin-server-url-input"
 						type="url"
+						name="jellyfin-server-url"
+						autocomplete="url"
+						spellcheck="false"
 						required
 						placeholder="http://192.168.1.50:8096"
 						bind:value={jellyfinUrlInput}
@@ -2197,6 +2256,9 @@
 						<input
 							id="jellyfin-qc-external-url-input"
 							type="url"
+							name="jellyfin-external-url"
+							autocomplete="url"
+							spellcheck="false"
 							placeholder="https://jellyfin.example.com"
 							bind:value={jellyfinExternalUrlInput}
 							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2397,20 +2459,14 @@
 					<input
 						id="manual-server-url-input"
 						type="url"
+						name="server-base-url"
+						autocomplete="url"
+						spellcheck="false"
+						data-1p-ignore
+						data-lpignore="true"
+						data-bwignore="true"
 						required
-						placeholder={selectedProvider === 'plex'
-							? 'http://192.168.1.50:32400'
-							: selectedProvider === 'silo'
-								? 'http://192.168.1.50:8080'
-								: selectedProvider === 'navidrome'
-									? 'http://192.168.1.50:4533'
-									: selectedProvider === 'opensubsonic'
-										? 'http://192.168.1.50:4747'
-										: selectedProvider === 'dispatcharr'
-											? 'http://192.168.1.50:9191'
-											: selectedProvider === 'nodecasttv'
-												? 'http://192.168.1.50:3000'
-												: 'http://192.168.1.50:8096'}
+						placeholder={manualPlaceholders.url}
 						bind:value={manualUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
@@ -2525,8 +2581,13 @@
 							<input
 								id="manual-server-token-input"
 								type={manualShowToken ? 'text' : 'password'}
+								name="server-api-token"
 								required
 								autocomplete="off"
+								spellcheck="false"
+								data-1p-ignore
+								data-lpignore="true"
+								data-bwignore="true"
 								placeholder={selectedProvider === 'plex'
 									? 'Paste X-Plex-Token'
 									: selectedProvider === 'silo'
@@ -2580,11 +2641,10 @@
 							<input
 								id="manual-server-slug-input"
 								type="text"
-								placeholder={selectedProvider === 'plex'
-									? 'e.g. plex-4k'
-									: selectedProvider === 'silo'
-										? 'e.g. silo-home'
-										: 'e.g. jellyfin-studio'}
+								name="server-slug"
+								autocomplete="off"
+								spellcheck="false"
+								placeholder={manualPlaceholders.slug}
 								bind:value={manualSlugInput}
 								aria-invalid={manualSlugError ? 'true' : undefined}
 								aria-describedby="manual-server-slug-hint"
@@ -2609,6 +2669,8 @@
 							<input
 								id="manual-server-name-input"
 								type="text"
+								name="server-display-name"
+								autocomplete="off"
 								placeholder="Defaults to server name"
 								bind:value={manualNameInput}
 								class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2624,11 +2686,13 @@
 						<input
 							id="manual-server-external-url-input"
 							type="url"
-							placeholder={selectedProvider === 'plex'
-								? 'https://plex.example.com'
-								: selectedProvider === 'silo'
-									? 'https://silo.example.com'
-									: 'https://jellyfin.example.com'}
+							name="server-external-url"
+							autocomplete="url"
+							spellcheck="false"
+							data-1p-ignore
+							data-lpignore="true"
+							data-bwignore="true"
+							placeholder={manualPlaceholders.externalUrl}
 							bind:value={manualExternalUrlInput}
 							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>

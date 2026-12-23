@@ -1,0 +1,331 @@
+package app.hononeko.miru.adapter.subsonic
+
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.domain.error.MiruError
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import java.io.IOException
+
+private const val SUBSONIC_BASE_URL = "http://music.local:4533"
+
+private fun subsonicJsonHeaders() = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+class SubsonicProtocolCoreTest :
+    FunSpec({
+        test("SubsonicAuthSigner uses apiKey without username for Token and per-request salted MD5 for UsernamePassword") {
+            var counter = 0
+            val signer = SubsonicAuthSigner(saltGenerator = { "salt-${++counter}" })
+
+            val tokenParams = signer.buildAuthParams(ServerCredentials.Token("api-secret-key-999"), "miru-test").toMap()
+            tokenParams["apiKey"] shouldBe "api-secret-key-999"
+            tokenParams["v"] shouldBe SubsonicAuthSigner.SUBSONIC_API_VERSION
+            tokenParams["c"] shouldBe "miru-test"
+            tokenParams["f"] shouldBe "json"
+            tokenParams.containsKey("u") shouldBe false
+            tokenParams.containsKey("t") shouldBe false
+            tokenParams.containsKey("s") shouldBe false
+            tokenParams.containsKey("p") shouldBe false
+
+            val pwCreds = ServerCredentials.UsernamePassword("alice", "super-secret-pw")
+            val first = signer.buildAuthParams(pwCreds).toMap()
+            val second = signer.buildAuthParams(pwCreds).toMap()
+
+            first["u"] shouldBe "alice"
+            first["s"] shouldBe "salt-1"
+            first["t"] shouldBe SubsonicAuthSigner.md5Hex("super-secret-pw" + "salt-1")
+            first.containsKey("p") shouldBe false
+            first.containsKey("apiKey") shouldBe false
+
+            second["s"] shouldBe "salt-2"
+            second["t"] shouldNotBe first["t"]
+
+            val preSigned = signer.buildPreSignedAuthParams("alice", "pre-token", "pre-salt").toMap()
+            preSigned["u"] shouldBe "alice"
+            preSigned["t"] shouldBe "pre-token"
+            preSigned["s"] shouldBe "pre-salt"
+            preSigned["c"] shouldBe SubsonicAuthSigner.DEFAULT_CLIENT_NAME
+
+            SubsonicAuthSigner.generateRandomSalt().length shouldBe 24
+            SubsonicAuthSigner.secretsForRedaction(pwCreds) shouldContainExactly listOf("super-secret-pw")
+        }
+
+        test("SubsonicHttpClient maps Subsonic error codes 40..44, 50, 70, and others cleanly without leaking secrets") {
+            val secret = "ultra-secret-api-key-42"
+
+            fun clientReturning(body: String): SubsonicHttpClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token(secret),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine = MockEngine { respond(body, HttpStatusCode.OK, subsonicJsonHeaders()) },
+                        ),
+                )
+
+            listOf(40, 41, 42, 43, 44).forEach { code ->
+                val err =
+                    clientReturning(
+                        """{"subsonic-response":{"status":"failed","error":{"code":$code,"message":"Auth failed for apiKey=$secret"}}}""",
+                    ).getJson("ping").shouldBeLeft()
+                err.shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                err.message shouldNotContain secret
+            }
+
+            val forbidden =
+                clientReturning(
+                    """{"subsonic-response":{"status":"failed","error":{"code":50,"message":"User is not authorized"}}}""",
+                ).getJson("getUsers").shouldBeLeft()
+            forbidden.shouldBeInstanceOf<MiruError.Forbidden>()
+
+            val notFound =
+                clientReturning(
+                    """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Song not found"}}}""",
+                ).getJson("getSong").shouldBeLeft()
+            notFound.shouldBeInstanceOf<MiruError.NotFound>()
+
+            val generic =
+                clientReturning(
+                    """{"subsonic-response":{"status":"failed","error":{"code":10,""" +
+                        """"message":"Failed for /rest/getSong?t=abc123&s=xyz&jwt=eyJ123"}}}""",
+                ).getJson("getSong").shouldBeLeft()
+            generic.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            generic.message shouldNotContain "abc123"
+            generic.message shouldNotContain "xyz"
+            generic.message shouldNotContain "eyJ123"
+
+            val ioClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token(secret),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine = MockEngine { throw IOException("Timeout calling $SUBSONIC_BASE_URL/rest/ping?apiKey=$secret") },
+                        ),
+                )
+            val ioErr = ioClient.getJson("ping").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            ioErr.message shouldNotContain secret
+        }
+
+        test("SubsonicHttpClient.getCoverArt maps HTTP 200 JSON error 70 to NotFound and returns binary image bytes on success") {
+            val error70Client =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token("k1"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Cover art not found"}}}""",
+                                        HttpStatusCode.OK,
+                                        subsonicJsonHeaders(),
+                                    )
+                                },
+                        ),
+                )
+            error70Client.getCoverArt("al-missing", size = 300).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+            val okJsonNoBinaryClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token("k1"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        """{"subsonic-response":{"status":"ok","version":"1.16.1"}}""",
+                                        HttpStatusCode.OK,
+                                        subsonicJsonHeaders(),
+                                    )
+                                },
+                        ),
+                )
+            okJsonNoBinaryClient.getCoverArt("al-empty").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+            var capturedSize: String? = null
+            val imageClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token("k1"),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine { req ->
+                                    capturedSize = req.url.parameters["size"]
+                                    respond(
+                                        byteArrayOf(9, 8, 7),
+                                        HttpStatusCode.OK,
+                                        headersOf(HttpHeaders.ContentType, "image/webp"),
+                                    )
+                                },
+                        ),
+                )
+            val data = imageClient.getCoverArt("al-1", size = 512).shouldBeRight()
+            capturedSize shouldBe "512"
+            data.bytes shouldBe byteArrayOf(9, 8, 7)
+            data.contentType shouldBe "image/webp"
+        }
+
+        test("SubsonicMapper normalizes prefixed keys, mbid GUIDs, server identity, users, library items, and details") {
+            SubsonicMapper.parseKey("artist:ar-1") shouldBe (MediaType.ARTIST to "ar-1")
+            SubsonicMapper.parseKey("album:al-2") shouldBe (MediaType.ALBUM to "al-2")
+            SubsonicMapper.parseKey("track:tr-3") shouldBe (MediaType.TRACK to "tr-3")
+            SubsonicMapper.parseKey("unprefixed").shouldBeNull()
+            SubsonicMapper.parseKey("artist:").shouldBeNull()
+
+            val thumb = SubsonicMapper.artworkPathForRatingKey("album:al-1", isBackdrop = false)
+            val art = SubsonicMapper.artworkPathForRatingKey("album:al-1", isBackdrop = true)
+            thumb shouldBe "/rest/getCoverArt/al-1"
+            art shouldBe "/rest/getCoverArt/al-1/art"
+            SubsonicMapper.extractCoverArtIdFromPath(thumb!!) shouldBe "al-1"
+            SubsonicMapper.extractCoverArtIdFromPath(art!!) shouldBe "al-1"
+            SubsonicMapper.extractCoverArtIdFromPath("/other/path").shouldBeNull()
+
+            SubsonicMapper.musicBrainzGuid("a74b1b7f-71a5-4011-9441-d0b5e4122711") shouldBe
+                "mbid://a74b1b7f-71a5-4011-9441-d0b5e4122711"
+            SubsonicMapper.musicBrainzGuid("   ").shouldBeNull()
+
+            val identity1 =
+                SubsonicMapper.toServerIdentity(
+                    SubsonicResponse(status = "ok", type = "gonic", serverVersion = "0.16.4", version = "1.16.1"),
+                    baseUrl = "http://music.local:4533/",
+                )
+            val identity2 =
+                SubsonicMapper.toServerIdentity(
+                    SubsonicResponse(status = "ok", type = "gonic", serverVersion = "0.16.4", version = "1.16.1"),
+                    baseUrl = "http://MUSIC.LOCAL:4533",
+                )
+            identity1.machineIdentifier shouldBe identity2.machineIdentifier
+            identity1.friendlyName shouldBe "Gonic"
+            identity1.version shouldBe "0.16.4"
+
+            val trackDto =
+                SubsonicChildDto(
+                    id = "tr-1",
+                    title = "Paranoid Android",
+                    album = "OK Computer",
+                    albumId = "al-1",
+                    artist = "Radiohead",
+                    artistId = "ar-1",
+                    track = 2,
+                    discNumber = 1,
+                    year = 1997,
+                    genre = "Alternative",
+                    genres = listOf(SubsonicGenreRefDto("Rock"), SubsonicGenreRefDto("Alternative")),
+                    size = 42_000_000L,
+                    suffix = "FLAC",
+                    duration = 383,
+                    bitRate = 1024,
+                    channelCount = 2,
+                    created = "2024-03-10T12:00:00Z",
+                    musicBrainzId = "9f9cf187-d6f9-437f-9d98-d59cdbd52757",
+                )
+            val trackItem = SubsonicMapper.toTrackLibraryItem(trackDto, sectionKey = "1")
+            trackItem.ratingKey shouldBe "track:tr-1"
+            trackItem.fileSizeBytes shouldBe 42_000_000L
+            trackItem.audioCodec shouldBe "flac"
+            trackItem.genres shouldContainExactly listOf("Alternative", "Rock")
+            trackItem.providerGuid shouldBe "mbid://9f9cf187-d6f9-437f-9d98-d59cdbd52757"
+            trackItem.addedAtEpochSeconds.shouldNotBeNull()
+
+            val trackDetails = SubsonicMapper.toTrackDetails(trackDto)
+            trackDetails.parentRatingKey shouldBe "album:al-1"
+            trackDetails.grandparentRatingKey shouldBe "artist:ar-1"
+            trackDetails.technical.shouldNotBeNull().fileSizeBytes shouldBe 42_000_000L
+            trackDetails.technical!!.bitrateKbps shouldBe 1024
+        }
+
+        test("SubsonicNowPlayingNormalizer filters stale entries and uses OpenSubsonic playbackReport when supported") {
+            val normalizer = SubsonicNowPlayingNormalizer()
+            val freshDirect =
+                SubsonicNowPlayingEntryDto(
+                    id = "t1",
+                    title = "Time",
+                    album = "Inception OST",
+                    artist = "Hans Zimmer",
+                    duration = 240,
+                    minutesAgo = 2,
+                    username = "alice",
+                    playerId = 7,
+                    playerName = "Symfonium",
+                    suffix = "flac",
+                    position = 95_000L,
+                    state = "paused",
+                )
+            val staleKnownDuration =
+                SubsonicNowPlayingEntryDto(
+                    id = "t2",
+                    title = "Stale Track",
+                    duration = 180,
+                    minutesAgo = 6, // 360s > 180s + 90s grace
+                    username = "alice",
+                )
+            val staleUnknownDuration =
+                SubsonicNowPlayingEntryDto(
+                    id = "t3",
+                    title = "Stale Unknown Duration",
+                    duration = null,
+                    minutesAgo = 12, // > 10 min
+                    username = "bob",
+                )
+            val freshTranscode =
+                SubsonicNowPlayingEntryDto(
+                    id = "t4",
+                    title = "Transcoded",
+                    duration = 300,
+                    minutesAgo = 1,
+                    username = "bob",
+                    playerName = "Feishin",
+                    suffix = "flac",
+                    transcodedSuffix = "opus",
+                    bitRate = 192,
+                )
+
+            val standard =
+                normalizer.normalize(
+                    listOf(freshDirect, staleKnownDuration, staleUnknownDuration, freshTranscode),
+                    supportsPlaybackReport = false,
+                    defaultSectionKey = "1",
+                )
+            standard shouldHaveSize 2
+            standard[0].state shouldBe PlaybackState.PLAYING
+            standard[0].viewOffsetMs shouldBe 0L
+            standard[0].technical.decision shouldBe StreamDecision.DIRECT_PLAY
+            standard[0].media.librarySectionId shouldBe "1"
+            standard[1].technical.decision shouldBe StreamDecision.TRANSCODE
+            standard[1].technical.transcodeAudioCodec shouldBe "opus"
+
+            val withPlaybackReport =
+                normalizer.normalize(
+                    listOf(freshDirect),
+                    supportsPlaybackReport = true,
+                )
+            withPlaybackReport shouldHaveSize 1
+            withPlaybackReport[0].state shouldBe PlaybackState.PAUSED
+            withPlaybackReport[0].viewOffsetMs shouldBe 95_000L
+        }
+    })

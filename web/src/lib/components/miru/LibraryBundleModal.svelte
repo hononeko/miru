@@ -173,7 +173,9 @@
 		saveError = null;
 		confirmDiscard = false;
 
-		const targetServers = servers.filter((srv) => srv.id);
+		const targetServers = servers.filter(
+			(srv) => srv.id && srv.capabilities?.supportsLibraries !== false
+		);
 		if (editingBundle) {
 			name = editingBundle.name;
 			initialName = editingBundle.name;

@@ -129,10 +129,17 @@
 		};
 	}
 
+	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId, stream.serverType));
+	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
+	const hasPlaybackProgress = $derived(
+		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
+	);
+
 	const smoothProgressActive = $derived.by(() => {
 		// Read motionPreference reactively so switching Reduced <-> Full toggles interpolation immediately.
 		void preferencesStore.prefs.motionPreference;
 		return (
+			hasPlaybackProgress &&
 			preferencesStore.prefs.smoothLiveProgress &&
 			!isPaused &&
 			!isBuffering &&
@@ -360,9 +367,6 @@
 		return parts.join(', ');
 	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
-	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
-	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
-	const hasPlaybackProgress = $derived(serversStore.supportsPlaybackProgress(stream.serverId));
 	const hasUserIdentity = $derived(serversStore.supportsUserIdentity(stream.serverId));
 
 	function openMedia() {

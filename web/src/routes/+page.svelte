@@ -201,13 +201,23 @@
 		terminations.start(streamKey(stream), `${userLabel} — ${stream.media.title}`, result.reason);
 	}
 
-	const selectedServerIsMusicOnly = $derived.by(() => {
-		const srv = selectedServerId ? serversStore.byId(selectedServerId) : null;
+	function isMusicOnlyServer(srv: { capabilities?: { supportedMediaTypes?: string[] } } | null | undefined): boolean {
 		const types = srv?.capabilities?.supportedMediaTypes;
 		return Boolean(
 			types &&
 				types.length > 0 &&
 				types.every((t) => t === 'artist' || t === 'album' || t === 'track')
+		);
+	}
+
+	const scopeIsMusicOnly = $derived.by(() => {
+		if (selectedServerId) {
+			return isMusicOnlyServer(serversStore.byId(selectedServerId));
+		}
+		return (
+			serversStore.loaded &&
+			serversStore.servers.length > 0 &&
+			serversStore.servers.every((srv) => isMusicOnlyServer(srv))
 		);
 	});
 
@@ -215,7 +225,7 @@
 		const sid = selectedServerId;
 		return {
 			key: queryKeys.liveRecent(sid),
-			enabled: !authStore.isUnlinkedUser && !selectedServerIsMusicOnly,
+			enabled: !authStore.isUnlinkedUser && !scopeIsMusicOnly,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load recent plays',
 			fetcher: (signal) =>
@@ -366,7 +376,7 @@
 		prevVideoStreamKeys = videoKeys;
 		if (stoppedAnyVideo) {
 			untrack(() => {
-				if (authStore.isUnlinkedUser || selectedServerIsMusicOnly) return;
+				if (authStore.isUnlinkedUser || scopeIsMusicOnly) return;
 				const scopeKey = selectedServerId ?? '__all__';
 				if (hasLoadedRecent && recentBaselineScope === scopeKey) {
 					pendingStreamStop = {
@@ -679,7 +689,7 @@
 			} else if (connection.live) {
 				tasks.push(streamsStore.refresh());
 			}
-			if (!authStore.isUnlinkedUser && !selectedServerIsMusicOnly) {
+			if (!authStore.isUnlinkedUser && !scopeIsMusicOnly) {
 				tasks.push(recentPlaysQuery.refetch());
 			}
 			flashRefreshNotice();
@@ -788,7 +798,7 @@
 			<EmptyState
 				icon={Server}
 				title="Connect your Media Server"
-				description="Add Plex, Jellyfin, or Silo in Admin to monitor live streams, bandwidth, and playback history."
+				description="Add a media server in Admin to monitor live streams, bandwidth, and playback history."
 				action={{ label: 'Connect in Admin', href: '/admin', variant: 'primary' }}
 				class="py-12"
 			/>
@@ -798,7 +808,7 @@
 					<Server class="h-4 w-4 shrink-0 text-accent-hi" aria-hidden="true" />
 					<div>
 						<p class="font-heading font-semibold text-fg-primary">Connect your Media Server</p>
-						<p class="text-fg-secondary">Connect Plex, Jellyfin, or Silo in Admin to start tracking live streams.</p>
+						<p class="text-fg-secondary">Connect a media server in Admin to start tracking live streams.</p>
 					</div>
 				</div>
 				<a
@@ -1070,10 +1080,12 @@
 									{stream}
 									stale={!connection.live}
 									offline={streamsStore.status === 'offline'}
-									onTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+									onTerminate={authStore.isAdmin &&
+									serversStore.supportsTermination(stream.serverId, stream.serverType)
 										? openTerminateSheet
 										: undefined}
-									onResendTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+									onResendTerminate={authStore.isAdmin &&
+									serversStore.supportsTermination(stream.serverId, stream.serverType)
 										? openTerminateSheet
 										: undefined}
 									terminating={terminations.isTerminating(streamKey(stream))}
@@ -1088,7 +1100,7 @@
 		</div>
 		{/if}
 
-		{#if !selectedServerIsMusicOnly}
+		{#if !scopeIsMusicOnly}
 			<RecentlyWatchedPanel
 				items={recentPlays}
 				loading={hasLoadedRecent ? refreshingRecent : loadingRecent}

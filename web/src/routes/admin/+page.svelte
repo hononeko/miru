@@ -1915,7 +1915,7 @@
 							<div>
 								<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
 								<p class="mt-0.5 text-xs text-pretty">
-									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex, Jellyfin, and Silo credentials encrypted at rest.
+									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save media server credentials encrypted at rest.
 								</p>
 							</div>
 						</div>
@@ -1929,7 +1929,8 @@
 							{@const connBadge = serverConnectionBadge(srv)}
 							{@const connectingState = serverConnectingState(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
-							{@const overflowItems = serverOverflowItems(srv, envManaged)}
+							{@const showInlineRemove = !envManaged && !srv.configured && !canReconnectServer(srv) && Boolean(srv.canRemove && srv.id)}
+							{@const overflowItems = serverOverflowItems(srv, envManaged, showInlineRemove)}
 							{@const reconnectBlockedByLimit = !srv.configured && atServerLimit}
 							{@const tautulliCopyKey = srv.id ?? srv.slug ?? srv.name}
 							<div
@@ -3502,7 +3503,7 @@
 					id="edit-server-slug-input"
 					type="text"
 					required={Boolean(editServerTarget.slug)}
-					placeholder="e.g. plex-main"
+					placeholder={`e.g. ${editServerTarget.serverType.toLowerCase()}-main`}
 					bind:value={editServerSlugInput}
 					aria-invalid={editServerSlugValidationError ? 'true' : undefined}
 					class={cn(

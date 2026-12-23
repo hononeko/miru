@@ -335,6 +335,10 @@ export function serverTypeLabel(serverType: string): string {
 	if (lower === 'plex') return 'Plex';
 	if (lower === 'jellyfin') return 'Jellyfin';
 	if (lower === 'silo') return 'Silo';
+	if (lower === 'navidrome') return 'Navidrome';
+	if (lower === 'opensubsonic') return 'OpenSubsonic';
+	if (lower === 'dispatcharr') return 'Dispatcharr';
+	if (lower === 'nodecasttv') return 'NodeCast TV';
 	return serverType;
 }
 

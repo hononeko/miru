@@ -485,6 +485,10 @@
 		if (type === 'plex') return 'Open in Plex';
 		if (type === 'jellyfin') return 'Open in Jellyfin';
 		if (type === 'silo') return 'Open in Silo';
+		if (type === 'navidrome') return 'Open in Navidrome';
+		if (type === 'opensubsonic') return 'Open in OpenSubsonic';
+		if (type === 'dispatcharr') return 'Open in Dispatcharr';
+		if (type === 'nodecasttv') return 'Open in NodeCast TV';
 		return 'Open on server';
 	});
 

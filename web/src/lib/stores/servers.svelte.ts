@@ -120,9 +120,14 @@ export class ServersStore {
 		return srv !== null && !srv.configured;
 	}
 
-	supportsTermination(serverId: string | null | undefined): boolean {
+	supportsTermination(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsTermination ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsTermination;
+		const type = serverType?.trim().toLowerCase();
+		if (type === 'navidrome' || type === 'opensubsonic' || type === 'dispatcharr' || type === 'nodecasttv') {
+			return false;
+		}
+		return true;
 	}
 
 	supportsLibraries(serverId: string | null | undefined): boolean {
@@ -140,9 +145,14 @@ export class ServersStore {
 		return srv?.capabilities?.supportsMediaDetails ?? true;
 	}
 
-	supportsPlaybackProgress(serverId: string | null | undefined): boolean {
+	supportsPlaybackProgress(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsPlaybackProgress ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsPlaybackProgress;
+		const type = serverType?.trim().toLowerCase();
+		if (type === 'navidrome' || type === 'opensubsonic' || type === 'dispatcharr' || type === 'nodecasttv') {
+			return false;
+		}
+		return true;
 	}
 
 	supportsUserIdentity(serverId: string | null | undefined): boolean {

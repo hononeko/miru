@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
@@ -8,10 +9,62 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
+
+/** High-level media server category used for onboarding grouping and feature-flag gating. */
+enum class MediaServerCategory {
+    VIDEO,
+    MUSIC,
+    LIVE_TV,
+}
+
+/** Authentication mechanism supported by a [MediaServerProvider]. */
+enum class ServerAuthMethod {
+    TOKEN,
+    USERNAME_PASSWORD,
+}
 
 /**
- * Provider-neutral contract for a real-time notification listener (e.g. WebSocket) attached to a
- * media server connection.
+ * Typed credentials passed to a [MediaServerProvider] connection. Secret values are always
+ * redacted in [toString].
+ */
+sealed interface ServerCredentials {
+    val authMethod: ServerAuthMethod
+
+    data class Token(
+        val token: String,
+    ) : ServerCredentials {
+        override val authMethod: ServerAuthMethod = ServerAuthMethod.TOKEN
+
+        override fun toString(): String = "ServerCredentials.Token(token=***)"
+    }
+
+    data class UsernamePassword(
+        val username: String,
+        val password: String,
+    ) : ServerCredentials {
+        override val authMethod: ServerAuthMethod = ServerAuthMethod.USERNAME_PASSWORD
+
+        override fun toString(): String = "ServerCredentials.UsernamePassword(username=$username, password=***)"
+    }
+
+    /** Raw secret component (token or password); persisted via [ServerCredentialsCodec] inside `media_servers.encrypted_token`. */
+    fun secretValue(): String =
+        when (this) {
+            is Token -> token
+            is UsernamePassword -> password
+        }
+
+    fun usernameOrNull(): String? =
+        when (this) {
+            is Token -> null
+            is UsernamePassword -> username
+        }
+}
+
+/**
+ * Provider-neutral contract for a real-time notification listener (e.g. WebSocket or SSE) attached
+ * to a media server connection.
  */
 interface MediaServerNotificationSource {
     val events: SharedFlow<MediaServerEvent>
@@ -34,14 +87,34 @@ interface MediaServerNotificationSource {
  */
 data class ServerInstanceConnectionConfig(
     val baseUrl: String,
-    val secret: String,
+    val credentials: ServerCredentials,
     val pollIntervalSeconds: Int,
     val websocketEnabled: Boolean,
     val clientIdentifier: String? = null,
     val requestTimeoutSeconds: Int = ServerRuntimeOptions.DEFAULT_REQUEST_TIMEOUT_SECONDS,
 ) {
+    /** Raw secret value derived from [credentials] for legacy token-only adapters. */
+    val secret: String
+        get() = credentials.secretValue()
+
+    constructor(
+        baseUrl: String,
+        secret: String,
+        pollIntervalSeconds: Int,
+        websocketEnabled: Boolean,
+        clientIdentifier: String? = null,
+        requestTimeoutSeconds: Int = ServerRuntimeOptions.DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    ) : this(
+        baseUrl = baseUrl,
+        credentials = ServerCredentials.Token(secret),
+        pollIntervalSeconds = pollIntervalSeconds,
+        websocketEnabled = websocketEnabled,
+        clientIdentifier = clientIdentifier,
+        requestTimeoutSeconds = requestTimeoutSeconds,
+    )
+
     override fun toString(): String =
-        "ServerInstanceConnectionConfig(baseUrl=$baseUrl, secret=***, " +
+        "ServerInstanceConnectionConfig(baseUrl=$baseUrl, secret=***, credentials=$credentials, " +
             "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
             "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
 }
@@ -51,7 +124,7 @@ data class ServerInstanceConnectionConfig(
  */
 data class StaticServerConfig(
     val baseUrl: String,
-    val secret: String,
+    val credentials: ServerCredentials,
     val clientIdentifier: String? = null,
     val envKey: String? = null,
     val name: String? = null,
@@ -61,8 +134,36 @@ data class StaticServerConfig(
     val requestTimeoutOverrideSeconds: Int? = null,
     val websocketEnabledOverride: Boolean? = null,
 ) {
+    /** Raw secret value derived from [credentials] for legacy token-only callers. */
+    val secret: String
+        get() = credentials.secretValue()
+
+    constructor(
+        baseUrl: String,
+        secret: String,
+        clientIdentifier: String? = null,
+        envKey: String? = null,
+        name: String? = null,
+        slug: String? = null,
+        externalUrl: String? = null,
+        pollIntervalOverrideSeconds: Int? = null,
+        requestTimeoutOverrideSeconds: Int? = null,
+        websocketEnabledOverride: Boolean? = null,
+    ) : this(
+        baseUrl = baseUrl,
+        credentials = ServerCredentials.Token(secret),
+        clientIdentifier = clientIdentifier,
+        envKey = envKey,
+        name = name,
+        slug = slug,
+        externalUrl = externalUrl,
+        pollIntervalOverrideSeconds = pollIntervalOverrideSeconds,
+        requestTimeoutOverrideSeconds = requestTimeoutOverrideSeconds,
+        websocketEnabledOverride = websocketEnabledOverride,
+    )
+
     override fun toString(): String =
-        "StaticServerConfig(envKey=$envKey, baseUrl=$baseUrl, secret=***, " +
+        "StaticServerConfig(envKey=$envKey, baseUrl=$baseUrl, secret=***, credentials=$credentials, " +
             "name=$name, slug=$slug, externalUrl=$externalUrl, clientIdentifier=$clientIdentifier, " +
             "pollIntervalOverrideSeconds=$pollIntervalOverrideSeconds, " +
             "requestTimeoutOverrideSeconds=$requestTimeoutOverrideSeconds, " +
@@ -140,6 +241,9 @@ data class MediaServerCapabilities(
     val supportsRealtime: Boolean = true,
     val supportsDeepLinks: Boolean = true,
     val supportsMediaChildren: Boolean = true,
+    val supportsMediaDetails: Boolean = true,
+    val supportsPlaybackProgress: Boolean = true,
+    val supportsUserIdentity: Boolean = true,
     val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
 ) {
@@ -166,30 +270,142 @@ data class MediaServerCapabilities(
                 MediaType.CLIP,
             )
 
+        val MUSIC_MEDIA_TYPES: Set<MediaType> =
+            setOf(
+                MediaType.ARTIST,
+                MediaType.ALBUM,
+                MediaType.TRACK,
+            )
+
+        val LIVE_TV_MEDIA_TYPES: Set<MediaType> =
+            setOf(
+                MediaType.LIVE_TV,
+            )
+
         /** Default full-featured capability set for VOD servers and test stubs. */
         val FULL: MediaServerCapabilities = MediaServerCapabilities()
     }
 }
 
 /**
- * Canonical catalog of built-in media server provider types.
+ * Canonical catalog of built-in and feature-gated media server provider types.
  *
- * Used as the single shared default for configuration parsing before provider instances are wired;
- * at runtime [app.hononeko.miru.adapter.runtime.MediaServerRegistry] derives supported types and
- * ordering directly from its registered [MediaServerProvider] instances.
+ * Used as the single shared reference for configuration parsing and feature-flag gating before
+ * provider instances are wired; at runtime [app.hononeko.miru.adapter.runtime.MediaServerRegistry]
+ * derives active types and ordering directly from its registered [MediaServerProvider] instances.
  */
 object MediaServerProviderCatalog {
     const val PLEX = "plex"
     const val JELLYFIN = "jellyfin"
     const val SILO = "silo"
+    const val NAVIDROME = "navidrome"
+    const val OPENSUBSONIC = "opensubsonic"
+    const val DISPATCHARR = "dispatcharr"
+    const val NODECASTTV = "nodecasttv"
 
+    /** Always-enabled built-in video server types. */
     val BUILT_IN_SERVER_TYPES: Set<String> = linkedSetOf(PLEX, JELLYFIN, SILO)
+
+    /** Complete catalog including feature-gated music and Live TV server types. */
+    val ALL_SERVER_TYPES: Set<String> =
+        linkedSetOf(PLEX, JELLYFIN, SILO, NAVIDROME, OPENSUBSONIC, DISPATCHARR, NODECASTTV)
+
+    private val REQUIRED_FEATURES: Map<String, MiruFeature> =
+        mapOf(
+            NAVIDROME to MiruFeature.MUSIC_SERVERS,
+            OPENSUBSONIC to MiruFeature.MUSIC_SERVERS,
+            DISPATCHARR to MiruFeature.LIVE_TV_SERVERS,
+            NODECASTTV to MiruFeature.LIVE_TV_SERVERS,
+        )
+
+    private val CATEGORIES: Map<String, MediaServerCategory> =
+        mapOf(
+            PLEX to MediaServerCategory.VIDEO,
+            JELLYFIN to MediaServerCategory.VIDEO,
+            SILO to MediaServerCategory.VIDEO,
+            NAVIDROME to MediaServerCategory.MUSIC,
+            OPENSUBSONIC to MediaServerCategory.MUSIC,
+            DISPATCHARR to MediaServerCategory.LIVE_TV,
+            NODECASTTV to MediaServerCategory.LIVE_TV,
+        )
+
+    private val SUPPORTED_AUTH_METHODS: Map<String, Set<ServerAuthMethod>> =
+        mapOf(
+            PLEX to linkedSetOf(ServerAuthMethod.TOKEN),
+            JELLYFIN to linkedSetOf(ServerAuthMethod.TOKEN),
+            SILO to linkedSetOf(ServerAuthMethod.TOKEN),
+            NAVIDROME to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
+            OPENSUBSONIC to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
+            DISPATCHARR to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
+            NODECASTTV to linkedSetOf(ServerAuthMethod.TOKEN),
+        )
+
+    private val DISPLAY_NAMES: Map<String, String> =
+        mapOf(
+            PLEX to "Plex",
+            JELLYFIN to "Jellyfin",
+            SILO to "Silo",
+            NAVIDROME to "Navidrome",
+            OPENSUBSONIC to "OpenSubsonic",
+            DISPATCHARR to "Dispatcharr",
+            NODECASTTV to "NodeCast TV",
+        )
+
+    fun isKnownServerType(serverType: String): Boolean =
+        serverType.trim().lowercase(Locale.ROOT) in ALL_SERVER_TYPES
+
+    fun requiredFeatureFor(serverType: String): MiruFeature? =
+        REQUIRED_FEATURES[serverType.trim().lowercase(Locale.ROOT)]
+
+    fun categoryFor(serverType: String): MediaServerCategory =
+        CATEGORIES[serverType.trim().lowercase(Locale.ROOT)] ?: MediaServerCategory.VIDEO
+
+    fun supportedAuthMethodsFor(serverType: String): Set<ServerAuthMethod> =
+        SUPPORTED_AUTH_METHODS[serverType.trim().lowercase(Locale.ROOT)] ?: setOf(ServerAuthMethod.TOKEN)
+
+    fun displayNameFor(serverType: String): String =
+        DISPLAY_NAMES[serverType.trim().lowercase(Locale.ROOT)]
+            ?: serverType.trim().replaceFirstChar { it.uppercase(Locale.ROOT) }
+
+    fun enabledServerTypes(enabledFeatures: Set<MiruFeature>): Set<String> =
+        ALL_SERVER_TYPES.filterTo(linkedSetOf()) { type ->
+            val required = REQUIRED_FEATURES[type]
+            required == null || required in enabledFeatures
+        }
+
+    /**
+     * Conservative fallback capabilities used for historical/preserved DB records whose provider
+     * is currently disabled or unregistered, preventing disabled non-video servers from claiming
+     * [MediaServerCapabilities.FULL].
+     */
+    fun fallbackCapabilitiesFor(serverType: String): MediaServerCapabilities {
+        val mediaTypes =
+            when (categoryFor(serverType)) {
+                MediaServerCategory.MUSIC -> MediaServerCapabilities.MUSIC_MEDIA_TYPES
+                MediaServerCategory.LIVE_TV -> MediaServerCapabilities.LIVE_TV_MEDIA_TYPES
+                MediaServerCategory.VIDEO -> MediaServerCapabilities.FULL_MEDIA_TYPES
+            }
+        return MediaServerCapabilities(
+            supportsLibraries = false,
+            supportsLibraryAccess = false,
+            supportsUserRoster = false,
+            supportsTermination = false,
+            supportsRealtime = false,
+            supportsDeepLinks = false,
+            supportsMediaChildren = false,
+            supportsMediaDetails = false,
+            supportsPlaybackProgress = false,
+            supportsUserIdentity = false,
+            historyExportMode = HistoryExportMode.NONE,
+            supportedMediaTypes = mediaTypes,
+        )
+    }
 }
 
 /**
- * Plugin contract implemented by each media server backend (e.g. Plex, Jellyfin, Silo) so
- * [ServerInstanceRuntime], [MediaServerRegistry], and management/status services remain
- * provider-agnostic.
+ * Plugin contract implemented by each media server backend (e.g. Plex, Jellyfin, Silo, Navidrome,
+ * OpenSubsonic) so [ServerInstanceRuntime], [MediaServerRegistry], and management/status services
+ * remain provider-agnostic.
  */
 interface MediaServerProvider {
     /** Stable lowercase provider identifier (e.g. `"plex"`, `"jellyfin"`, `"silo"`). */
@@ -197,6 +413,18 @@ interface MediaServerProvider {
 
     /** Human-readable provider display name (e.g. `"Plex"`, `"Jellyfin"`, `"Silo"`). */
     val displayName: String
+
+    /** Provider category used to group providers in onboarding UI. */
+    val category: MediaServerCategory
+        get() = MediaServerCategory.VIDEO
+
+    /** Optional feature flag required to enable this provider, or `null` for always-on providers. */
+    val requiredFeature: MiruFeature?
+        get() = null
+
+    /** Authentication modes accepted by this provider (ordered by preference). */
+    val supportedAuthMethods: Set<ServerAuthMethod>
+        get() = setOf(ServerAuthMethod.TOKEN)
 
     /**
      * Declared capabilities for this media server backend. Specialized providers (e.g. Live TV or

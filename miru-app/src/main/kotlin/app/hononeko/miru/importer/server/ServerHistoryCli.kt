@@ -3,6 +3,8 @@ package app.hononeko.miru.importer.server
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
@@ -195,8 +197,8 @@ object ServerHistoryCli {
                         raise(MiruError.Conflict("Unsupported media server type '${record.serverType}'"))
                     }
 
-            val secret =
-                resolveSecretForRecord(env = env, hocon = hocon, record = record).fold(
+            val credentials =
+                resolveCredentialsForRecord(env = env, hocon = hocon, record = record).fold(
                     ifLeft = { err ->
                         sharedHttpEngine.close()
                         raise(err)
@@ -211,7 +213,7 @@ object ServerHistoryCli {
                         config =
                             ServerInstanceConnectionConfig(
                                 baseUrl = record.baseUrl,
-                                secret = secret,
+                                credentials = credentials,
                                 pollIntervalSeconds = record.pollIntervalSeconds ?: DEFAULT_CLI_POLL_INTERVAL_SECONDS,
                                 websocketEnabled = false,
                                 clientIdentifier = record.clientIdentifier,
@@ -234,11 +236,11 @@ object ServerHistoryCli {
             )
         }
 
-    private fun resolveSecretForRecord(
+    private fun resolveCredentialsForRecord(
         env: Map<String, String>,
         hocon: ConfigSource?,
         record: MediaServerRecord,
-    ): Either<MiruError, String> =
+    ): Either<MiruError, ServerCredentials> =
         either {
             val loadedFull = AppConfigLoader.load(env = env, hocon = hocon).getOrNull()
             val envMatch =
@@ -249,8 +251,8 @@ object ServerHistoryCli {
                                 (record.slug.isNotBlank() && declared.slug.equals(record.slug, ignoreCase = true))
                         )
                 }
-            if (envMatch != null && envMatch.token.isNotBlank()) {
-                return@either envMatch.token
+            if (envMatch != null && envMatch.credentials.secretValue().isNotBlank()) {
+                return@either envMatch.credentials
             }
             val encrypted =
                 record.encryptedToken?.takeIf { it.isNotBlank() }
@@ -263,13 +265,27 @@ object ServerHistoryCli {
                 env["MIRU_ENCRYPTION_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: loadedFull?.security?.encryptionKey
                     ?: hocon?.stringOrNull("miru.security.encryptionKey")?.trim()?.takeIf { it.isNotEmpty() }
-            CredentialCrypto
-                .decrypt(
-                    encrypted = encrypted,
-                    encryptionKey = encryptionKey,
-                    purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
-                    recordId = record.id,
-                ).bind()
+            val decrypted =
+                CredentialCrypto
+                    .decrypt(
+                        encrypted = encrypted,
+                        encryptionKey = encryptionKey,
+                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                        recordId = record.machineId,
+                    ).fold(
+                        ifLeft = {
+                            // Fall back to legacy record.id AAD if any historical row was encrypted under id
+                            CredentialCrypto
+                                .decrypt(
+                                    encrypted = encrypted,
+                                    encryptionKey = encryptionKey,
+                                    purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                                    recordId = record.id,
+                                ).bind()
+                        },
+                        ifRight = { it },
+                    )
+            ServerCredentialsCodec.decode(decrypted).bind()
         }
 
     @Suppress("CyclomaticComplexMethod")

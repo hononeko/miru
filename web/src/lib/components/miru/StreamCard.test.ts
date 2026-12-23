@@ -404,6 +404,9 @@ describe('StreamCard layout with a long server name', () => {
 					supportsRealtime: false,
 					supportsDeepLinks: false,
 					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}
@@ -413,6 +416,9 @@ describe('StreamCard layout with a long server name', () => {
 
 		render(StreamCard, { props: { stream: makeStream('playing'), onTerminate: vi.fn() } });
 		expect(screen.queryByRole('button', { name: /terminate/i })).toBeNull();
+		// supportsPlaybackProgress=false hides the progress bar; supportsUserIdentity=false hides user profile links
+		expect(screen.queryByRole('progressbar')).toBeNull();
+		expect(screen.queryByRole('link', { name: /Alice/i })).toBeNull();
 
 		cleanup();
 		serversStore.servers = [
@@ -420,12 +426,16 @@ describe('StreamCard layout with a long server name', () => {
 				...serversStore.servers[0],
 				capabilities: {
 					...serversStore.servers[0].capabilities!,
-					supportsTermination: true
+					supportsTermination: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true
 				}
 			}
 		];
 		render(StreamCard, { props: { stream: makeStream('playing'), onTerminate: vi.fn() } });
 		expect(screen.getByRole('button', { name: /terminate/i })).toBeTruthy();
+		expect(screen.getByRole('progressbar')).toBeTruthy();
+		expect(screen.getByRole('link', { name: /Alice/i })).toBeTruthy();
 
 		serversStore.reset();
 		authStore.principal = null;

@@ -7,6 +7,7 @@ import app.hononeko.miru.adapter.JellyfinQuickConnectClientPort
 import app.hononeko.miru.adapter.JellyfinQuickConnectPollOutcome
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
@@ -560,6 +561,9 @@ class JellyfinQuickConnectService(
                                 purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
                                 recordId = existingSameServer.machineId,
                             ).getOrNull()
+                            ?.let { decrypted ->
+                                ServerCredentialsCodec.decode(decrypted).getOrNull()?.secretValue() ?: decrypted
+                            }
                     }
                     ?.takeIf { it.isNotBlank() && it != newApiKey }
 

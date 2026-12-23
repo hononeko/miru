@@ -690,7 +690,12 @@ describe('Profile Personal Hub (/profile)', () => {
 	});
 
 	it('renders Your Requests card below Highlights when Seerr is enabled, keeps mounted on empty 90d range, and opens MediaDetailsModal', async () => {
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 		serversStore.servers = [
 			{
@@ -710,6 +715,9 @@ describe('Profile Personal Hub (/profile)', () => {
 					supportsRealtime: true,
 					supportsDeepLinks: true,
 					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true,
 					supportedMediaTypes: ['movie', 'show'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}
@@ -795,7 +803,12 @@ describe('Profile Personal Hub (/profile)', () => {
 		}) as never);
 
 		// 1) Feature flag disabled -> never calls /api/v1/stats/request-funnel/me
-		capabilitiesStore.features = { seerrIntegration: false, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		render(ProfilePage);
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', expect.anything());
@@ -807,7 +820,12 @@ describe('Profile Personal Hub (/profile)', () => {
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		render(ProfilePage);
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/request-funnel/me', expect.anything());
@@ -825,7 +843,12 @@ describe('Profile Personal Hub (/profile)', () => {
 	});
 
 	it('isolates Highlights and Your Requests errors per section and reserves the combined hub alert for dual failure', async () => {
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 
 		// 1. Partial failure: Highlights succeeds, Requests fails -> Highlights stays visible + independent Requests alert & retry
@@ -1155,7 +1178,12 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(screen.queryByRole('region', { name: 'Your personal hub is ready' })).toBeNull();
 
 		// When capabilities resolves with Seerr enabled, independent Requests skeleton renders while waiting
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 		capabilitiesStore.loading = false;
 
@@ -1169,7 +1197,12 @@ describe('Profile Personal Hub (/profile)', () => {
 	});
 
 	it('expands Waiting to watch via limit=100 when clicking Show all and collapses back with Show fewer (F10)', async () => {
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 
 		const sixItems = Array.from({ length: 6 }, (_, i) => ({

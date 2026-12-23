@@ -6,10 +6,12 @@ import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerRuntimeOptions
 import app.hononeko.miru.adapter.ServerSummary
@@ -18,6 +20,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 
 import app.hononeko.miru.config.DeclaredMediaServerConfig
 import app.hononeko.miru.config.MediaServersConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
@@ -153,6 +156,10 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun currentCredentialSource(): CredentialSource = CredentialSource.NOT_CONFIGURED
 
+    fun currentAuthMethod(): ServerAuthMethod? = null
+
+    fun currentAuthUsername(): String? = null
+
     fun connectionState(): ConnectionState
 
     fun lastReconcileHealth(): ReconcileHealthSignal?
@@ -203,6 +210,7 @@ class MediaServerRegistry(
     private val mediaServersConfig: MediaServersConfig = MediaServersConfig(),
     private val runtimeFactory: ServerRuntimeFactory? = null,
     private val staticRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
+    private val enabledFeatures: Set<MiruFeature> = emptySet(),
 ) : RealtimeLifecycle,
     ServerAdapterResolver,
     LibrarySyncTrigger {
@@ -654,7 +662,7 @@ class MediaServerRegistry(
                         staticConfig =
                             StaticServerConfig(
                                 baseUrl = declared.baseUrl,
-                                secret = declared.token,
+                                credentials = declared.credentials,
                                 clientIdentifier = declared.clientIdentifier,
                                 envKey = declared.key,
                                 name = declared.name,
@@ -695,7 +703,21 @@ class MediaServerRegistry(
                     continue
                 }
                 if (activeRuntimes.containsKey(record.id)) continue
-                val provider = providersByType[record.serverType.lowercase(Locale.ROOT)] ?: continue
+                val provider = providersByType[record.serverType.lowercase(Locale.ROOT)]
+                if (provider == null) {
+                    val disabledFeature = disabledFeatureForType(record.serverType)
+                    if (disabledFeature != null) {
+                        registryLogger.info(
+                            "Skipping stored {} server '{}' ({}): {} disabled ({}=false); database record and history preserved",
+                            record.serverType,
+                            record.name,
+                            record.id,
+                            disabledFeature.displayName,
+                            disabledFeature.envVar ?: disabledFeature.name,
+                        )
+                    }
+                    continue
+                }
                 val options =
                     ServerRuntimeOptions(
                         pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
@@ -919,6 +941,32 @@ class MediaServerRegistry(
         return types.toList()
     }
 
+    /**
+     * Returns all currently registered [MediaServerProvider] instances in deterministic display order.
+     */
+    fun registeredProviders(): List<MediaServerProvider> {
+        val byType = linkedMapOf<String, MediaServerProvider>()
+        byType.putAll(providersByType)
+        for (runtime in runtimes) {
+            val p = runtime.provider ?: continue
+            byType.putIfAbsent(p.serverType.lowercase(Locale.ROOT), p)
+        }
+        return byType.values.sortedWith(
+            compareBy<MediaServerProvider>({ it.sortOrder }, { it.serverType.lowercase(Locale.ROOT) }),
+        )
+    }
+
+    /**
+     * Returns the required [MiruFeature] when [serverType] is a known catalog provider whose feature
+     * flag is disabled (and no provider instance is registered for it), or `null` otherwise.
+     */
+    fun disabledFeatureForType(serverType: String): MiruFeature? {
+        val normalized = serverType.trim().lowercase(Locale.ROOT)
+        if (providerForType(normalized) != null) return null
+        val required = MediaServerProviderCatalog.requiredFeatureFor(normalized) ?: return null
+        return required.takeUnless { it in enabledFeatures }
+    }
+
     fun runtimeForServerType(serverType: String): ManagedMediaServerRuntime? =
         runtimes.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
 
@@ -937,6 +985,9 @@ class MediaServerRegistry(
         if (record != null) {
             runtimeForRecord(record)?.let { return it.capabilities }
             providerForType(record.serverType)?.let { return it.capabilities }
+            if (MediaServerProviderCatalog.isKnownServerType(record.serverType)) {
+                return MediaServerProviderCatalog.fallbackCapabilitiesFor(record.serverType)
+            }
         }
         return super.capabilitiesForServer(normalizedId)
     }
@@ -1015,7 +1066,13 @@ class MediaServerRegistry(
     ): Int {
         val envRuntimesCount =
             if (mediaServersConfig.servers.isNotEmpty()) {
-                mediaServersConfig.servers.size
+                if (isDynamic) {
+                    mediaServersConfig.servers.count { declared ->
+                        providersByType.containsKey(declared.serverType.lowercase(Locale.ROOT))
+                    }
+                } else {
+                    mediaServersConfig.servers.size
+                }
             } else {
                 runtimes.count { it.isEnvConfigured() }
             }
@@ -1023,7 +1080,8 @@ class MediaServerRegistry(
             dbServers.count { record ->
                 !record.encryptedToken.isNullOrBlank() &&
                     record.machineId != excludingMachineId &&
-                    !isEnvManaged(record)
+                    !isEnvManaged(record) &&
+                    disabledFeatureForType(record.serverType) == null
             }
         return envRuntimesCount + storedNotEnv
     }

@@ -196,7 +196,12 @@ describe('Root layout auth redirect preservation', () => {
 	});
 
 	it('resets capabilitiesStore, mediaDetailsModal, preferencesStore, and dismissed highlights on unauthenticated transitions', async () => {
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: true };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: true,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.ratingKey = 'rk-leaked';
@@ -227,7 +232,12 @@ describe('Root layout auth redirect preservation', () => {
 	it('resets capabilitiesStore, mediaDetailsModal, preferencesStore, and dismissed highlights on setupRequired transition', async () => {
 		authStore.setupRequired = true;
 		authStore.localEnabled = true;
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: true };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: true,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.ratingKey = 'rk-setup';

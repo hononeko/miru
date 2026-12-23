@@ -2497,6 +2497,10 @@ export interface components {
             seerrIntegration: boolean;
             /** @description True when `ENABLE_TAUTULLI_COMPAT_API=true`. */
             tautulliCompatApi: boolean;
+            /** @description True when `ENABLE_MUSIC_SERVERS=true`. */
+            musicServers: boolean;
+            /** @description True when `ENABLE_LIVE_TV_SERVERS=true`. */
+            liveTvServers: boolean;
         };
         SystemCapabilitiesResponse: {
             features: components["schemas"]["SystemFeatureFlagsDto"];
@@ -4858,6 +4862,21 @@ export interface components {
              * @default true
              */
             supportsMediaChildren: boolean;
+            /**
+             * @description True when the server supports live upstream media details lookups.
+             * @default true
+             */
+            supportsMediaDetails: boolean;
+            /**
+             * @description True when active stream snapshots report live playback progress offsets.
+             * @default true
+             */
+            supportsPlaybackProgress: boolean;
+            /**
+             * @description True when streams and history report individual viewer identities rather than an anonymous stream.
+             * @default true
+             */
+            supportsUserIdentity: boolean;
             /** @description Media types reported by this server provider. */
             supportedMediaTypes: ("movie" | "episode" | "season" | "show" | "artist" | "album" | "track" | "clip" | "live_tv")[];
             /**
@@ -4899,6 +4918,13 @@ export interface components {
             serverType: string;
             configured: boolean;
             credentialSource: components["schemas"]["PlexCredentialSource"];
+            /**
+             * @description Non-secret authentication mode used by this server connection.
+             * @enum {string|null}
+             */
+            authMethod?: "TOKEN" | "USERNAME_PASSWORD" | null;
+            /** @description Non-secret username when `authMethod` is `USERNAME_PASSWORD`; null otherwise. */
+            authUsername?: string | null;
             /** @description True when the server is declared via MEDIA_SERVER_<KEY>_* environment variables (read-only in Admin UI). */
             envManaged: boolean;
             /** @description Normalized environment variable key (<KEY> in MEDIA_SERVER_<KEY>_*) when envManaged is true. */
@@ -5216,6 +5242,17 @@ export interface components {
             discardedStreamCount: number;
             reEnabledSectionKeys: string[];
         };
+        MediaServerProviderDescriptorDto: {
+            /** @enum {string} */
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            displayName: string;
+            /** @enum {string} */
+            category: "VIDEO" | "MUSIC" | "LIVE_TV";
+            /** Format: int32 */
+            sortOrder: number;
+            authMethods: ("TOKEN" | "USERNAME_PASSWORD")[];
+            capabilities: components["schemas"]["MediaServerCapabilitiesDto"];
+        };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
             /** @description Maximum number of simultaneously monitored media servers (MIRU_MAX_MEDIA_SERVERS). */
@@ -5224,6 +5261,8 @@ export interface components {
             activeCount: number;
             /** @description True when MIRU_ENCRYPTION_KEY is configured and valid (>= 32 chars) for storing UI-added credentials. */
             encryptionKeyConfigured: boolean;
+            /** @description Enabled media server providers available for onboarding, sorted by display order. */
+            availableProviders?: components["schemas"]["MediaServerProviderDescriptorDto"][];
         };
         UpdateMediaServerRequest: {
             /** @description Custom display name for the media server (1–128 characters, trimmed, no control characters). */
@@ -5241,10 +5280,18 @@ export interface components {
         };
         ProbeMediaServerRequest: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
             baseUrl: string;
+            /**
+             * @description Optional authentication method override (inferred from credentials when omitted).
+             * @enum {string|null}
+             */
+            authMethod?: "TOKEN" | "USERNAME_PASSWORD" | null;
             /** Format: password */
-            token: string;
+            token?: string | null;
+            username?: string | null;
+            /** Format: password */
+            password?: string | null;
             externalUrl?: string | null;
             slug?: string | null;
             name?: string | null;
@@ -5252,7 +5299,7 @@ export interface components {
         ProbeMediaServerResponse: {
             serverName: string;
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
             machineId: string;
             baseUrl: string;
             supportsLibraries: boolean;
@@ -5262,14 +5309,26 @@ export interface components {
         };
         ConnectMediaServerRequest: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
             /** @description Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets). */
             baseUrl: string;
             /**
-             * Format: password
-             * @description Plex access token, Jellyfin API key, or Silo API key (encrypted at rest; never logged or returned).
+             * @description Optional authentication method override (inferred from credentials when omitted).
+             * @enum {string|null}
              */
-            token: string;
+            authMethod?: "TOKEN" | "USERNAME_PASSWORD" | null;
+            /**
+             * Format: password
+             * @description Access token or API key for TOKEN authentication (encrypted at rest; never logged or returned).
+             */
+            token?: string | null;
+            /** @description Username for USERNAME_PASSWORD authentication. */
+            username?: string | null;
+            /**
+             * Format: password
+             * @description Password for USERNAME_PASSWORD authentication (encrypted at rest; never logged or returned).
+             */
+            password?: string | null;
             /** @description Optional public/external web URL used for viewer links. */
             externalUrl?: string | null;
             /** @description Optional custom persistent URL-safe slug (auto-generated when omitted on new servers; preserved on reconnect unless changed). */
@@ -5284,7 +5343,7 @@ export interface components {
             slug: string;
             serverName: string;
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
             machineId: string;
             baseUrl: string;
             externalUrl?: string | null;

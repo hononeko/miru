@@ -1369,6 +1369,8 @@ class AppConfigLoaderTest :
                     "MEDIA_SERVER_<KEY>_TYPE",
                     "MEDIA_SERVER_<KEY>_URL",
                     "MEDIA_SERVER_<KEY>_TOKEN",
+                    "MEDIA_SERVER_<KEY>_USERNAME",
+                    "MEDIA_SERVER_<KEY>_PASSWORD",
                     "MEDIA_SERVER_<KEY>_NAME",
                     "MEDIA_SERVER_<KEY>_SLUG",
                     "MEDIA_SERVER_<KEY>_EXTERNAL_URL",
@@ -1675,5 +1677,138 @@ class AppConfigLoaderTest :
                     .load(env = baseSqliteEnv(mapOf("ENABLE_SEERR_INTEGRATION" to "yes")))
                     .shouldBeLeft()
             invalid.fieldErrors shouldContainKey "ENABLE_SEERR_INTEGRATION"
+        }
+
+        test("parses ENABLE_MUSIC_SERVERS and ENABLE_LIVE_TV_SERVERS flags and gates declared server types") {
+            val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaults.mediaServers.features.musicServers shouldBe false
+            defaults.mediaServers.features.liveTvServers shouldBe false
+            defaults.enabledFeatures() shouldBe emptySet()
+
+            val hocon =
+                ConfigSource.fromHoconString(
+                    """
+                    miru {
+                      mediaServers {
+                        features {
+                          musicServers { enabled = true }
+                          liveTvServers { enabled = true }
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                )
+            val fromHocon = AppConfigLoader.load(env = baseSqliteEnv(), hocon = hocon).shouldBeRight()
+            fromHocon.mediaServers.features.musicServers shouldBe true
+            fromHocon.mediaServers.features.liveTvServers shouldBe true
+            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.MUSIC_SERVERS, MiruFeature.LIVE_TV_SERVERS)
+
+            // Rejects disabled music/live TV server types with actionable env flag error
+            val naviUsername = TestCredentials.username(prefix = "navi")
+            val naviCred = TestCredentials.password()
+            val subsonicApiKey = TestCredentials.apiKey(prefix = "sub")
+            val disabledMusic =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
+                                    "MEDIA_SERVER_NAVI_URL" to "http://navidrome:4533",
+                                    "MEDIA_SERVER_NAVI_USERNAME" to naviUsername,
+                                    "MEDIA_SERVER_NAVI_PASSWORD" to naviCred,
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            disabledMusic.fieldErrors["MEDIA_SERVER_NAVI_TYPE"].orEmpty() shouldContain "ENABLE_MUSIC_SERVERS=true"
+
+            val disabledLiveTv =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "MEDIA_SERVER_TV_TYPE" to "dispatcharr",
+                                    "MEDIA_SERVER_TV_URL" to "http://dispatcharr:9191",
+                                    "MEDIA_SERVER_TV_TOKEN" to TestCredentials.token(),
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            disabledLiveTv.fieldErrors["MEDIA_SERVER_TV_TYPE"].orEmpty() shouldContain "ENABLE_LIVE_TV_SERVERS=true"
+
+            // Accepts username/password and token auth when ENABLE_MUSIC_SERVERS=true
+            val enabledMusic =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_MUSIC_SERVERS" to "true",
+                                    "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
+                                    "MEDIA_SERVER_NAVI_URL" to "http://navidrome:4533",
+                                    "MEDIA_SERVER_NAVI_USERNAME" to naviUsername,
+                                    "MEDIA_SERVER_NAVI_PASSWORD" to naviCred,
+                                    "MEDIA_SERVER_SUB_TYPE" to "opensubsonic",
+                                    "MEDIA_SERVER_SUB_URL" to "http://gonic:4747",
+                                    "MEDIA_SERVER_SUB_TOKEN" to subsonicApiKey,
+                                ),
+                            ),
+                    ).shouldBeRight()
+            enabledMusic.mediaServers.servers.size shouldBe 2
+            val navi = enabledMusic.mediaServers.servers.first { it.key == "NAVI" }
+            navi.credentials shouldBe
+                app.hononeko.miru.adapter.ServerCredentials
+                    .UsernamePassword(naviUsername, naviCred)
+            enabledMusic.toString() shouldNotContain naviCred
+            enabledMusic.toString() shouldNotContain subsonicApiKey
+
+            // Rejects mixing TOKEN with USERNAME/PASSWORD
+            val mixedCreds =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_MUSIC_SERVERS" to "true",
+                                    "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
+                                    "MEDIA_SERVER_NAVI_URL" to "http://navidrome:4533",
+                                    "MEDIA_SERVER_NAVI_TOKEN" to TestCredentials.token(),
+                                    "MEDIA_SERVER_NAVI_USERNAME" to naviUsername,
+                                    "MEDIA_SERVER_NAVI_PASSWORD" to TestCredentials.password(),
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            mixedCreds.fieldErrors shouldContainKey "MEDIA_SERVER_NAVI_TOKEN"
+
+            // Rejects USERNAME/PASSWORD on token-only providers (e.g. plex)
+            val unsupportedUserPass =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "MEDIA_SERVER_HOME_TYPE" to "plex",
+                                    "MEDIA_SERVER_HOME_URL" to "http://plex:32400",
+                                    "MEDIA_SERVER_HOME_USERNAME" to naviUsername,
+                                    "MEDIA_SERVER_HOME_PASSWORD" to TestCredentials.password(),
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            unsupportedUserPass.fieldErrors shouldContainKey "MEDIA_SERVER_HOME_USERNAME"
+
+            // Rejects invalid boolean values
+            val badFlags =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_MUSIC_SERVERS" to "yep",
+                                    "ENABLE_LIVE_TV_SERVERS" to "nope",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            badFlags.fieldErrors shouldContainKey "ENABLE_MUSIC_SERVERS"
+            badFlags.fieldErrors shouldContainKey "ENABLE_LIVE_TV_SERVERS"
         }
     })

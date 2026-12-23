@@ -2,6 +2,8 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerCategory
+import app.hononeko.miru.adapter.ServerAuthMethod
 
 data class MediaServerSummary(
     val id: String,
@@ -26,6 +28,15 @@ data class ServerDataSummary(
     val libraries: Long,
 )
 
+data class MediaServerProviderDescriptor(
+    val serverType: String,
+    val displayName: String,
+    val category: MediaServerCategory,
+    val sortOrder: Int,
+    val authMethods: List<ServerAuthMethod>,
+    val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
+)
+
 data class AdminServerStatus(
     val id: String? = null,
     val slug: String? = null,
@@ -33,6 +44,8 @@ data class AdminServerStatus(
     val serverType: String,
     val configured: Boolean,
     val credentialSource: CredentialSource,
+    val authMethod: String? = null,
+    val authUsername: String? = null,
     val envManaged: Boolean = false,
     val envKey: String? = null,
     val machineId: String? = null,
@@ -59,6 +72,7 @@ data class AdminServersListResult(
     val maxServers: Int = 10,
     val activeCount: Int = 0,
     val encryptionKeyConfigured: Boolean = false,
+    val availableProviders: List<MediaServerProviderDescriptor> = emptyList(),
 )
 
 data class DiscoveredServerLibrary(
@@ -71,13 +85,18 @@ data class DiscoveredServerLibrary(
 data class ProbeMediaServerCommand(
     val serverType: String,
     val baseUrl: String,
-    val token: String,
+    val token: String? = null,
+    val authMethod: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val externalUrl: String? = null,
     val slug: String? = null,
     val name: String? = null,
 ) {
     override fun toString(): String =
-        "ProbeMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ProbeMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, authMethod=$authMethod, " +
+            "token=${if (token != null) "***" else "null"}, username=$username, " +
+            "password=${if (password != null) "***" else "null"}, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name)"
 }
 
@@ -95,14 +114,19 @@ data class ProbeMediaServerResult(
 data class ConnectMediaServerCommand(
     val serverType: String,
     val baseUrl: String,
-    val token: String,
+    val token: String? = null,
+    val authMethod: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val externalUrl: String? = null,
     val slug: String? = null,
     val name: String? = null,
     val excludedSectionKeys: List<String>? = null,
 ) {
     override fun toString(): String =
-        "ConnectMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ConnectMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, authMethod=$authMethod, " +
+            "token=${if (token != null) "***" else "null"}, username=$username, " +
+            "password=${if (password != null) "***" else "null"}, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name, excludedCount=${excludedSectionKeys?.size})"
 }
 

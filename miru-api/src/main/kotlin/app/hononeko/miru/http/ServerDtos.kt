@@ -11,6 +11,7 @@ import app.hononeko.miru.service.ConnectMediaServerCommand
 import app.hononeko.miru.service.ConnectMediaServerResult
 import app.hononeko.miru.service.DisconnectServerResult
 import app.hononeko.miru.service.DiscoveredServerLibrary
+import app.hononeko.miru.service.MediaServerProviderDescriptor
 import app.hononeko.miru.service.MediaServerSummary
 import app.hononeko.miru.service.MediaServersListResult
 import app.hononeko.miru.service.ProbeMediaServerCommand
@@ -29,8 +30,21 @@ data class MediaServerCapabilitiesDto(
     val supportsRealtime: Boolean = true,
     val supportsDeepLinks: Boolean = true,
     val supportsMediaChildren: Boolean = true,
+    val supportsMediaDetails: Boolean = true,
+    val supportsPlaybackProgress: Boolean = true,
+    val supportsUserIdentity: Boolean = true,
     val supportedMediaTypes: List<String> = emptyList(),
     val historyExportMode: String = HistoryExportMode.NONE.name,
+)
+
+@Serializable
+data class MediaServerProviderDescriptorDto(
+    val serverType: String,
+    val displayName: String,
+    val category: String,
+    val sortOrder: Int,
+    val authMethods: List<String>,
+    val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
 )
 
 @Serializable
@@ -67,6 +81,8 @@ data class AdminServerStatusDto(
     val serverType: String,
     val configured: Boolean,
     val credentialSource: CredentialSource,
+    val authMethod: String? = null,
+    val authUsername: String? = null,
     val envManaged: Boolean = false,
     val envKey: String? = null,
     val machineId: String? = null,
@@ -94,6 +110,7 @@ data class AdminServersResponse(
     val maxServers: Int = 10,
     val activeCount: Int = 0,
     val encryptionKeyConfigured: Boolean = false,
+    val availableProviders: List<MediaServerProviderDescriptorDto> = emptyList(),
 )
 
 @Serializable
@@ -115,13 +132,18 @@ data class DiscoveredServerLibraryDto(
 data class ProbeMediaServerRequest(
     val serverType: String,
     val baseUrl: String,
-    val token: String,
+    val token: String? = null,
+    val authMethod: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val externalUrl: String? = null,
     val slug: String? = null,
     val name: String? = null,
 ) {
     override fun toString(): String =
-        "ProbeMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ProbeMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, authMethod=$authMethod, " +
+            "token=${if (token != null) "***" else "null"}, username=$username, " +
+            "password=${if (password != null) "***" else "null"}, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name)"
 }
 
@@ -141,14 +163,19 @@ data class ProbeMediaServerResponse(
 data class ConnectMediaServerRequest(
     val serverType: String,
     val baseUrl: String,
-    val token: String,
+    val token: String? = null,
+    val authMethod: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val externalUrl: String? = null,
     val slug: String? = null,
     val name: String? = null,
     val excludedSectionKeys: List<String>? = null,
 ) {
     override fun toString(): String =
-        "ConnectMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ConnectMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, authMethod=$authMethod, " +
+            "token=${if (token != null) "***" else "null"}, username=$username, " +
+            "password=${if (password != null) "***" else "null"}, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name, excludedCount=${excludedSectionKeys?.size})"
 }
 
@@ -240,8 +267,21 @@ fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
         supportsRealtime = supportsRealtime,
         supportsDeepLinks = supportsDeepLinks,
         supportsMediaChildren = supportsMediaChildren,
+        supportsMediaDetails = supportsMediaDetails,
+        supportsPlaybackProgress = supportsPlaybackProgress,
+        supportsUserIdentity = supportsUserIdentity,
         supportedMediaTypes = supportedMediaTypes.sortedBy { it.ordinal }.map { it.name.lowercase() },
         historyExportMode = historyExportMode.name,
+    )
+
+fun MediaServerProviderDescriptor.toDto(): MediaServerProviderDescriptorDto =
+    MediaServerProviderDescriptorDto(
+        serverType = serverType,
+        displayName = displayName,
+        category = category.name,
+        sortOrder = sortOrder,
+        authMethods = authMethods.map { it.name },
+        capabilities = capabilities.toDto(),
     )
 
 fun MediaServerSummary.toDto(): MediaServerSummaryDto =
@@ -276,6 +316,8 @@ fun AdminServerStatus.toDto(): AdminServerStatusDto =
         serverType = serverType,
         configured = configured,
         credentialSource = credentialSource,
+        authMethod = authMethod,
+        authUsername = authUsername,
         envManaged = envManaged,
         envKey = envKey,
         machineId = machineId,
@@ -303,6 +345,7 @@ fun AdminServersListResult.toResponse(): AdminServersResponse =
         maxServers = maxServers,
         activeCount = activeCount,
         encryptionKeyConfigured = encryptionKeyConfigured,
+        availableProviders = availableProviders.map { it.toDto() },
     )
 
 fun DiscoveredServerLibrary.toDto(): DiscoveredServerLibraryDto =
@@ -318,6 +361,9 @@ fun ProbeMediaServerRequest.toCommand(): ProbeMediaServerCommand =
         serverType = serverType,
         baseUrl = baseUrl,
         token = token,
+        authMethod = authMethod,
+        username = username,
+        password = password,
         externalUrl = externalUrl,
         slug = slug,
         name = name,
@@ -340,6 +386,9 @@ fun ConnectMediaServerRequest.toCommand(): ConnectMediaServerCommand =
         serverType = serverType,
         baseUrl = baseUrl,
         token = token,
+        authMethod = authMethod,
+        username = username,
+        password = password,
         externalUrl = externalUrl,
         slug = slug,
         name = name,

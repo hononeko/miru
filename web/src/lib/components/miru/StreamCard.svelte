@@ -361,8 +361,12 @@
 	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
+	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
+	const hasPlaybackProgress = $derived(serversStore.supportsPlaybackProgress(stream.serverId));
+	const hasUserIdentity = $derived(serversStore.supportsUserIdentity(stream.serverId));
 
 	function openMedia() {
+		if (!canOpenMediaDetails) return;
 		const sid = stream.serverId?.trim();
 		void mediaDetailsModal.open(stream.media.ratingKey, sid ? { serverId: sid } : undefined);
 	}
@@ -383,60 +387,99 @@
 	)}
 >
 	<div class="flex items-start gap-3.5">
-		<button
-			type="button"
-			tabindex={-1}
-			aria-hidden="true"
-			onclick={openMedia}
-			class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
-		>
-			<ProxiedImage
-				src={stream.media.thumbUrl}
-				serverId={stream.serverId}
-				alt=""
-				fallbackLabel={titles.primary}
-				variant="poster"
-				width={isTrack ? 88 : 70}
-				height={isTrack ? 88 : 104}
-				aspect={isTrack ? 'square' : 'poster'}
-				sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
-				eager
-				fetchpriority="high"
-				class={cn(
-					'rounded-md',
-					isTrack
-						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
-						: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
-					stale && 'opacity-70 saturate-50'
-				)}
-			/>
-		</button>
+		{#if canOpenMediaDetails}
+			<button
+				type="button"
+				tabindex={-1}
+				aria-hidden="true"
+				onclick={openMedia}
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
+			>
+				<ProxiedImage
+					src={stream.media.thumbUrl}
+					serverId={stream.serverId}
+					alt=""
+					fallbackLabel={titles.primary}
+					variant="poster"
+					width={isTrack ? 88 : 70}
+					height={isTrack ? 88 : 104}
+					aspect={isTrack ? 'square' : 'poster'}
+					sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
+					eager
+					fetchpriority="high"
+					class={cn(
+						'rounded-md',
+						isTrack
+							? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
+							: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
+						stale && 'opacity-70 saturate-50'
+					)}
+				/>
+			</button>
+		{:else}
+			<div class="shrink-0 overflow-hidden rounded-md">
+				<ProxiedImage
+					src={stream.media.thumbUrl}
+					serverId={stream.serverId}
+					alt=""
+					fallbackLabel={titles.primary}
+					variant="poster"
+					width={isTrack ? 88 : 70}
+					height={isTrack ? 88 : 104}
+					aspect={isTrack ? 'square' : 'poster'}
+					sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
+					eager
+					fetchpriority="high"
+					class={cn(
+						'rounded-md',
+						isTrack ? 'h-20 w-20 sm:h-[88px] sm:w-[88px]' : 'h-24 w-16 sm:h-[104px] sm:w-[70px]',
+						stale && 'opacity-70 saturate-50'
+					)}
+				/>
+			</div>
+		{/if}
 
 		<!-- Container query: the badges sit beside the title once the text column reaches @sm (384px),
 		     so 2-column desktop cards stay compact while phones keep badges on one clean horizontal strip -->
 		<div class="@container flex min-w-0 flex-1 flex-col gap-2">
 			<div class="flex flex-col gap-1.5 @sm:flex-row @sm:items-start @sm:justify-between @sm:gap-2">
 				<div class="min-w-0 @sm:flex-1">
-					<button
-						type="button"
-						onclick={openMedia}
-						class="group -my-1.5 flex min-h-11 max-w-full cursor-pointer flex-col justify-center rounded-sm py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
-					>
-						<h3
-							id={titleId}
-							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-accent-hi group-hover:underline sm:text-base"
+					{#if canOpenMediaDetails}
+						<button
+							type="button"
+							onclick={openMedia}
+							class="group -my-1.5 flex min-h-11 max-w-full cursor-pointer flex-col justify-center rounded-sm py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 						>
-							{titles.primary}
-						</h3>
-						{#if titles.secondary}
-							<p
-								title={titles.secondary}
-								class="line-clamp-2 text-xs text-fg-secondary transition-colors group-hover:text-fg-primary"
+							<h3
+								id={titleId}
+								class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-accent-hi group-hover:underline sm:text-base"
 							>
-								{titles.secondary}
-							</p>
-						{/if}
-					</button>
+								{titles.primary}
+							</h3>
+							{#if titles.secondary}
+								<p
+									title={titles.secondary}
+									class="line-clamp-2 text-xs text-fg-secondary transition-colors group-hover:text-fg-primary"
+								>
+									{titles.secondary}
+								</p>
+							{/if}
+						</button>
+					{:else}
+						<div class="flex max-w-full flex-col justify-center">
+							<h3
+								id={titleId}
+								class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-base"
+							>
+								{titles.primary}
+							</h3>
+							{#if titles.secondary}
+								<p title={titles.secondary} class="line-clamp-2 text-xs text-fg-secondary">
+									{titles.secondary}
+								</p>
+							{/if}
+						</div>
+					{/if}
 				</div>
 				<div
 					class="flex min-w-0 flex-wrap items-center gap-1.5 @sm:max-w-[64%] @sm:shrink-0 @sm:justify-end"
@@ -509,14 +552,14 @@
 						{/if}
 					</span>
 				{/snippet}
-				{#if authStore.isAdmin}
+				{#if hasUserIdentity && authStore.isAdmin}
 					<a
 						href={`/users/${encodeURIComponent(stream.user.id)}`}
 						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 					>
 						{@render viewerIdentity()}
 					</a>
-				{:else if authStore.principal}
+				{:else if hasUserIdentity && authStore.principal}
 					<a
 						href="/profile"
 						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
@@ -724,55 +767,63 @@
 
 	<!-- Progress + Transcode Buffer Bar -->
 	<div class="mt-auto flex flex-col gap-1.5 pt-3">
-		<div
-			role="progressbar"
-			aria-label={`Playback progress for ${titles.primary}`}
-			aria-valuemin={0}
-			aria-valuemax={100}
-			aria-valuenow={Math.round(displayedProgressPct)}
-			aria-valuetext={progressValueText}
-			title={bufferPct !== null
-				? `Playback ${Math.round(displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
-				: undefined}
-			class="relative h-1.5 w-full overflow-hidden rounded-full bg-elevated dark:bg-subtle"
-		>
-			{#if bufferPct !== null}
-				<div
-					data-buffer-bar
-					title={`Transcode buffer: ${Math.round(bufferPct)}%`}
-					class="absolute inset-0 origin-left rounded-full bg-buffer-bar transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-					style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
-				></div>
-			{/if}
+		{#if hasPlaybackProgress}
 			<div
-				bind:this={progressFillEl}
-				data-progress-bar
-				class={cn(
-					'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
-					smoothProgressActive
-						? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-						: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
-					isPaused || stale
-						? 'bg-fg-muted'
-						: isBuffering || isSlowTranscode
-							? isCriticalSlowTranscode
-								? 'bg-danger'
-								: 'bg-warning'
-							: 'bg-chart-1 dark:bg-primary'
-				)}
-				style:transform={smoothProgressActive
-					? undefined
-					: `scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
-			></div>
-		</div>
+				role="progressbar"
+				aria-label={`Playback progress for ${titles.primary}`}
+				aria-valuemin={0}
+				aria-valuemax={100}
+				aria-valuenow={Math.round(displayedProgressPct)}
+				aria-valuetext={progressValueText}
+				title={bufferPct !== null
+					? `Playback ${Math.round(displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
+					: undefined}
+				class="relative h-1.5 w-full overflow-hidden rounded-full bg-elevated dark:bg-subtle"
+			>
+				{#if bufferPct !== null}
+					<div
+						data-buffer-bar
+						title={`Transcode buffer: ${Math.round(bufferPct)}%`}
+						class="absolute inset-0 origin-left rounded-full bg-buffer-bar transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+						style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
+					></div>
+				{/if}
+				<div
+					bind:this={progressFillEl}
+					data-progress-bar
+					class={cn(
+						'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
+						smoothProgressActive
+							? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+							: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
+						isPaused || stale
+							? 'bg-fg-muted'
+							: isBuffering || isSlowTranscode
+								? isCriticalSlowTranscode
+									? 'bg-danger'
+									: 'bg-warning'
+								: 'bg-chart-1 dark:bg-primary'
+					)}
+					style:transform={smoothProgressActive
+						? undefined
+						: `scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
+				></div>
+			</div>
+		{/if}
 		<div class="flex items-center justify-between gap-2">
 			<div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
-				<span class="text-fg-secondary">
-					{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
-				</span>
-				{#if remainingLabel}
-					<span aria-hidden="true" class="text-fg-muted/70">·</span>
-					<span class="text-fg-muted">{remainingLabel}</span>
+				{#if hasPlaybackProgress}
+					<span class="text-fg-secondary">
+						{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
+					</span>
+					{#if remainingLabel}
+						<span aria-hidden="true" class="text-fg-muted/70">·</span>
+						<span class="text-fg-muted">{remainingLabel}</span>
+					{/if}
+				{:else if stream.media.durationMs && stream.media.durationMs > 0}
+					<span class="text-fg-muted">{formatClockMs(stream.media.durationMs)}</span>
+				{:else}
+					<span class="text-fg-muted">Live</span>
 				{/if}
 			</div>
 			{#if authStore.isAdmin && onTerminate && canTerminate}

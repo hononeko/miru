@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import { testJellyfinApiKey, testSiloApiKey } from '$testing/testCredentials';
+import { testJellyfinApiKey, testPassword, testSiloApiKey } from '$testing/testCredentials';
 import AddServerModal from './AddServerModal.svelte';
 
 describe('AddServerModal', () => {
@@ -901,5 +901,142 @@ describe('AddServerModal', () => {
 
 		await screen.findByText('Home Silo Connected');
 		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
+	});
+
+	it('renders dynamic availableProviders grouped by category and supports USERNAME_PASSWORD onboarding', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((path) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'Home Navidrome',
+						serverType: 'navidrome',
+						machineId: 'navi-mach-1',
+						baseUrl: 'http://192.168.1.50:4533',
+						supportsLibraries: false,
+						librariesFetchUnavailable: false,
+						libraries: [],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-navi-1',
+					slug: 'home-navidrome',
+					serverName: 'Home Navidrome',
+					serverType: 'navidrome',
+					machineId: 'navi-mach-1',
+					baseUrl: 'http://192.168.1.50:4533',
+					externalUrl: null,
+					hotReloaded: true,
+					reachable: true,
+					excludedLibraryCount: 0
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+
+		const baseCaps = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: true,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
+			supportedMediaTypes: ['movie' as const],
+			historyExportMode: 'NONE' as const
+		};
+
+		const onConnected = vi.fn();
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add' },
+				existingServers: [],
+				availableProviders: [
+					{
+						serverType: 'plex',
+						displayName: 'Plex',
+						category: 'VIDEO',
+						sortOrder: 0,
+						authMethods: ['TOKEN'],
+						capabilities: baseCaps
+					},
+					{
+						serverType: 'navidrome',
+						displayName: 'Navidrome',
+						category: 'MUSIC',
+						sortOrder: 10,
+						authMethods: ['USERNAME_PASSWORD', 'TOKEN'],
+						capabilities: { ...baseCaps, supportsLibraries: false, supportedMediaTypes: ['artist', 'album', 'track'] }
+					}
+				],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected
+			}
+		});
+
+		// Video and Music categories shown; Live TV hidden since no Live TV providers enabled
+		expect(screen.getByText('Video')).toBeTruthy();
+		expect(screen.getByText('Music')).toBeTruthy();
+		expect(screen.queryByText('Live TV')).toBeNull();
+
+		// Select Navidrome -> Username & Password is default method
+		await fireEvent.click(screen.getByRole('radio', { name: /Navidrome/i }));
+		expect(screen.getByRole('radio', { name: /Username & Password/i }).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByRole('radio', { name: /API Key \/ Token/i })).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		await fireEvent.input(screen.getByLabelText(/Navidrome Server URL/i), {
+			target: { value: 'http://192.168.1.50:4533' }
+		});
+		await fireEvent.input(screen.getByLabelText(/^Username$/i), {
+			target: { value: 'alice' }
+		});
+		const naviPassword = ` ${testPassword()} `;
+		await fireEvent.input(screen.getByLabelText(/^Password$/i), {
+			target: { value: naviPassword }
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+
+		await screen.findByText('Home Navidrome Connected');
+		// historyExportMode is NONE so Import Watch History CTA is hidden
+		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/servers/probe',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					serverType: 'navidrome',
+					baseUrl: 'http://192.168.1.50:4533',
+					authMethod: 'USERNAME_PASSWORD',
+					username: 'alice',
+					password: naviPassword
+				})
+			})
+		);
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/servers/connect',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					serverType: 'navidrome',
+					authMethod: 'USERNAME_PASSWORD',
+					username: 'alice',
+					password: naviPassword
+				})
+			})
+		);
+		expect(onConnected).toHaveBeenCalled();
 	});
 });

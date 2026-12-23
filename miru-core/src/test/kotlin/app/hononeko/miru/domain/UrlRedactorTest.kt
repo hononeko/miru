@@ -1,0 +1,111 @@
+package app.hononeko.miru.domain
+
+import app.hononeko.miru.auth.TestCredentials
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import java.net.URLEncoder
+
+class UrlRedactorTest :
+    FunSpec({
+        test("redactUrl strips query strings, fragments, and userinfo") {
+            val user = TestCredentials.username()
+            val password = TestCredentials.password()
+            val apiKey = TestCredentials.apiKey()
+            UrlRedactor.redactUrl("https://$user:$password@music.local:4533/rest/ping?apiKey=$apiKey&v=1.16.1#frag") shouldBe
+                "https://***@music.local:4533/rest/ping?***"
+            val trickyPassword = "${TestCredentials.password()}@1#2%3"
+            UrlRedactor.redactUrl("https://$user:$trickyPassword@music.local:4533/rest/ping?apiKey=$apiKey#frag") shouldBe
+                "https://***@music.local:4533/rest/ping?***"
+            UrlRedactor.redactUrl("http://music.local:4533/rest/ping") shouldBe
+                "http://music.local:4533/rest/ping"
+            UrlRedactor.redactUrl("   ") shouldBe ""
+        }
+
+        test("redactQuerySecrets scrubs apiKey, t, s, p, and jwt while preserving non-secret params") {
+            val subsonicToken = TestCredentials.token(prefix = "md5")
+            val subsonicSalt = TestCredentials.token(prefix = "salt", byteLength = 8)
+            val subsonicUrl =
+                "http://navidrome.local:4533/rest/getNowPlaying?u=alice&t=$subsonicToken&s=$subsonicSalt&v=1.16.1&c=miru&f=json"
+            val redactedSubsonic = UrlRedactor.redactQuerySecrets(subsonicUrl)
+            redactedSubsonic shouldBe
+                "http://navidrome.local:4533/rest/getNowPlaying?u=alice&t=***&s=***&v=1.16.1&c=miru&f=json"
+            redactedSubsonic shouldNotContain subsonicToken
+            redactedSubsonic shouldNotContain subsonicSalt
+
+            val apiKey = TestCredentials.apiKey()
+            val apiKeyUrl = "https://music.local/rest/ping?apiKey=$apiKey&v=1.16.1&f=json"
+            val redactedApiKey = UrlRedactor.redactQuerySecrets(apiKeyUrl)
+            redactedApiKey shouldBe "https://music.local/rest/ping?apiKey=***&v=1.16.1&f=json"
+            redactedApiKey shouldNotContain apiKey
+
+            val hexPassword = TestCredentials.jellyfinApiKey()
+            val plaintextPasswordUrl = "http://subsonic.local/rest/ping?u=bob&p=enc:$hexPassword&v=1.16.1"
+            val redactedPassword = UrlRedactor.redactQuerySecrets(plaintextPasswordUrl)
+            redactedPassword shouldBe "http://subsonic.local/rest/ping?u=bob&p=***&v=1.16.1"
+            redactedPassword shouldNotContain hexPassword
+
+            val user = TestCredentials.username()
+            val password = TestCredentials.password()
+            val jwt = TestCredentials.jwt()
+            val sseJwtUrl = "http://$user:$password@navidrome.local:4533/api/events?jwt=$jwt&stream=1"
+            val redactedJwt = UrlRedactor.redactQuerySecrets(sseJwtUrl)
+            redactedJwt shouldBe "http://***@navidrome.local:4533/api/events?jwt=***&stream=1"
+            redactedJwt shouldNotContain jwt.substringBefore('.')
+            redactedJwt shouldNotContain "$user:$password"
+
+            val trickyPassword = "${TestCredentials.password()}@1#2%3"
+            val trickyUrl = "http://$user:$trickyPassword@navidrome.local:4533/api/events?jwt=$jwt&stream=1"
+            UrlRedactor.redactQuerySecrets(trickyUrl) shouldBe
+                "http://***@navidrome.local:4533/api/events?jwt=***&stream=1"
+        }
+
+        test("redactQuerySecrets does not corrupt unrelated parameter names, emails, or prose") {
+            val message = "Request failed for status=ok&timeout=5&port=4533&sort=asc&page=2"
+            UrlRedactor.redactQuerySecrets(message) shouldBe message
+
+            val withEmail = "Failed GET http://music.local/path for admin@example.com"
+            UrlRedactor.redactQuerySecrets(withEmail) shouldBe withEmail
+
+            val queryEmail = "http://music.local?email=alice@example.com"
+            UrlRedactor.redactQuerySecrets(queryEmail) shouldBe queryEmail
+
+            val fragmentEmail = "https://music.local#email@example.com"
+            UrlRedactor.redactQuerySecrets(fragmentEmail) shouldBe fragmentEmail
+        }
+
+        test("sanitizeErrorText scrubs query secrets, URL-encoded secrets, and explicit secret literals") {
+            val secretWithSpecials = "${TestCredentials.token(byteLength = 6)}@+=/ 1"
+            val formEncoded = URLEncoder.encode(secretWithSpecials, Charsets.UTF_8)
+            val pctEncoded = formEncoded.replace("+", "%20")
+            val jwt = TestCredentials.jwt()
+            val apiKey = TestCredentials.apiKey()
+            val token = TestCredentials.token()
+            val raw =
+                "Failed GET http://music.local/api/events?jwt=$jwt&apiKey=$apiKey&token=$token" +
+                    " with Bearer $secretWithSpecials and encoded=$formEncoded and pct=$pctEncoded"
+            val sanitized = UrlRedactor.sanitizeErrorText(raw, listOf(secretWithSpecials))
+            sanitized shouldNotContain jwt
+            sanitized shouldNotContain apiKey
+            sanitized shouldNotContain token
+            sanitized shouldNotContain secretWithSpecials
+            sanitized shouldNotContain formEncoded
+            sanitized shouldNotContain pctEncoded
+            sanitized shouldContain "jwt=***"
+            sanitized shouldContain "apiKey=***"
+            sanitized shouldContain "token=***"
+        }
+
+        test("MediaRatingKey allows prefixed provider keys with colons and rejects traversal or separators") {
+            MediaRatingKey.isValid("12345") shouldBe true
+            MediaRatingKey.isValid("album:al-42") shouldBe true
+            MediaRatingKey.isValid("artist:ar_1.2") shouldBe true
+            MediaRatingKey.isValid("track:tr-9") shouldBe true
+            MediaRatingKey.isValid("") shouldBe false
+            MediaRatingKey.isValid("../secret") shouldBe false
+            MediaRatingKey.isValid("album:a..b") shouldBe false
+            MediaRatingKey.isValid("bad/key") shouldBe false
+            MediaRatingKey.isValid("bad key") shouldBe false
+        }
+    })

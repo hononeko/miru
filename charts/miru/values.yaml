@@ -309,13 +309,24 @@ mediaServers:
   maxServers: 10
   # -- Optional override for plex.tv OAuth / discovery base URL.
   plexTvBaseUrl: ""
+  # -- Opt-in feature flags for non-video media server provider categories.
+  features:
+    # -- Enable music media server providers (navidrome, opensubsonic).
+    musicServers:
+      enabled: false
+    # -- Enable Live TV media server providers (dispatcharr, nodecasttv).
+    liveTvServers:
+      enabled: false
   # -- Optional declarative media servers rendered as MEDIA_SERVER_<KEY>_* env vars (read-only in Admin UI).
-  # Non-secret fields go into the ConfigMap; `token` goes into the chart Secret (or put MEDIA_SERVER_<KEY>_TOKEN in existingSecret).
+  # Non-secret fields (including `username`) go into the ConfigMap; `token` and `password` go into the chart Secret
+  # (or put MEDIA_SERVER_<KEY>_TOKEN / MEDIA_SERVER_<KEY>_PASSWORD in existingSecret).
   servers: []
   #   - key: home
   #     type: plex
   #     url: "http://plex:32400"
   #     token: ""
+  #     # username: ""
+  #     # password: ""
   #     name: "Home Plex"
   #     slug: "home"
   #     externalUrl: ""

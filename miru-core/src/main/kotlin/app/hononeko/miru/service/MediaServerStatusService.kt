@@ -3,11 +3,16 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ReconcileHealthSignal
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -186,11 +191,23 @@ class MediaServerStatusService(
         }
 
         val activeCount = mediaServerRegistry.activeServerCount(dbServers)
+        val availableProviders =
+            mediaServerRegistry.registeredProviders().map { provider ->
+                MediaServerProviderDescriptor(
+                    serverType = provider.serverType,
+                    displayName = provider.displayName,
+                    category = provider.category,
+                    sortOrder = provider.sortOrder,
+                    authMethods = provider.supportedAuthMethods.toList(),
+                    capabilities = provider.capabilities,
+                )
+            }
         return AdminServersListResult(
             servers = items,
             maxServers = mediaServerRegistry.maxServers,
             activeCount = activeCount,
             encryptionKeyConfigured = CredentialCrypto.isValidKey(encryptionKey),
+            availableProviders = availableProviders,
         )
     }
 
@@ -366,6 +383,7 @@ class MediaServerStatusService(
         val resolvedSlug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug()
         val (resolvedVersion, resolvedPlatform) =
             resolveIdentityVersionAndPlatform(healthResult?.getOrNull() ?: runtime.lastServerIdentity())
+        val (authMethod, authUsername) = resolveRuntimeAuthFields(runtime, matchedRecord, configured, hasStoredToken)
         return AdminServerStatus(
             id = resolvedId,
             slug = resolvedSlug,
@@ -373,6 +391,8 @@ class MediaServerStatusService(
             serverType = runtime.serverType,
             configured = configured,
             credentialSource = credentialSource,
+            authMethod = authMethod,
+            authUsername = authUsername,
             envManaged = envManaged,
             envKey = envKey,
             machineId = machineId,
@@ -433,6 +453,16 @@ class MediaServerStatusService(
         val envKey = rawEnvKey?.takeUnless { it == "ENV" }
         val hasStoredToken = !record.encryptedToken.isNullOrBlank()
         val resolvedSlug = record.slug.takeIf { it.isNotBlank() }
+        val disabledFeature = mediaServerRegistry.disabledFeatureForType(record.serverType)
+        val statusMessage =
+            if (disabledFeature != null) {
+                val envFlag = disabledFeature.envVar ?: disabledFeature.name
+                "${disabledFeature.displayName} are disabled ($envFlag=false). Server record and history are preserved."
+            } else {
+                "Historical or unconfigured server record"
+            }
+        val storedCredentials = decodeStoredCredentials(record)
+        val authMethod = storedCredentials?.authMethod?.name ?: if (hasStoredToken) ServerAuthMethod.TOKEN.name else null
         return AdminServerStatus(
             id = record.id,
             slug = resolvedSlug,
@@ -445,6 +475,8 @@ class MediaServerStatusService(
                     hasStoredToken -> CredentialSource.STORED_ENCRYPTED
                     else -> CredentialSource.NOT_CONFIGURED
                 },
+            authMethod = authMethod,
+            authUsername = storedCredentials?.usernameOrNull(),
             envManaged = envManaged,
             envKey = envKey,
             machineId = record.machineId,
@@ -454,7 +486,7 @@ class MediaServerStatusService(
             reachable = false,
             websocketEnabled = false,
             websocketState = "DISCONNECTED",
-            statusMessage = "Historical or unconfigured server record",
+            statusMessage = statusMessage,
             canDisconnect = !envManaged && hasStoredToken,
             canRemove = !envManaged && !hasStoredToken,
             dataSummary = (dataCounts[record.id] ?: ServerDataCounts()).toSummaryDto(),
@@ -465,7 +497,12 @@ class MediaServerStatusService(
     }
 
     private fun resolveCapabilitiesForType(serverType: String): MediaServerCapabilities =
-        mediaServerRegistry.providerForType(serverType)?.capabilities ?: MediaServerCapabilities.FULL
+        mediaServerRegistry.providerForType(serverType)?.capabilities
+            ?: if (MediaServerProviderCatalog.isKnownServerType(serverType)) {
+                MediaServerProviderCatalog.fallbackCapabilitiesFor(serverType)
+            } else {
+                MediaServerCapabilities.FULL
+            }
 
     private fun resolveTautulliBasePath(
         serverType: String,
@@ -501,6 +538,41 @@ class MediaServerStatusService(
             matchedRecord != null -> "Disconnected — playback history, users, and libraries are kept"
             else -> "No $displayName server configured"
         }
+
+    private fun resolveRuntimeAuthFields(
+        runtime: ManagedMediaServerRuntime,
+        matchedRecord: MediaServerRecord?,
+        configured: Boolean,
+        hasStoredToken: Boolean,
+    ): Pair<String?, String?> {
+        val runtimeMethod = runtime.currentAuthMethod()
+        if (runtimeMethod != null) {
+            return runtimeMethod.name to runtime.currentAuthUsername()
+        }
+        val storedCredentials = decodeStoredCredentials(matchedRecord)
+        if (storedCredentials != null) {
+            return storedCredentials.authMethod.name to storedCredentials.usernameOrNull()
+        }
+        val authMethod = if (configured || hasStoredToken) ServerAuthMethod.TOKEN.name else null
+        return authMethod to null
+    }
+
+    private fun decodeStoredCredentials(record: MediaServerRecord?): ServerCredentials? {
+        val encrypted = record?.encryptedToken?.takeIf { it.isNotBlank() } ?: return null
+        if (!CredentialCrypto.isValidKey(encryptionKey)) {
+            return null
+        }
+        val decrypted =
+            CredentialCrypto
+                .decrypt(
+                    encrypted = encrypted,
+                    encryptionKey = encryptionKey,
+                    purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                    recordId = record.machineId,
+                ).getOrNull()
+                ?: return null
+        return ServerCredentialsCodec.decode(decrypted).getOrNull()
+    }
 
     private fun resolveIdentityVersionAndPlatform(identity: ServerIdentity?): Pair<String?, String?> {
         val version =

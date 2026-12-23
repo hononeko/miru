@@ -392,3 +392,112 @@ tests:
       - template: templates/deployment.yaml
         isKind:
           of: Deployment
+
+  - it: renders ENABLE_MUSIC_SERVERS, ENABLE_LIVE_TV_SERVERS, and username/password server credentials
+    set:
+      mediaServers:
+        features:
+          musicServers:
+            enabled: true
+          liveTvServers:
+            enabled: true
+        servers:
+          - key: music
+            type: navidrome
+            url: http://navidrome:4533
+            username: test-user
+            password: "${TEST_VALUE}"
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_MUSIC_SERVERS
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_LIVE_TV_SERVERS
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_MUSIC_USERNAME
+          value: test-user
+      - template: templates/secret.yaml
+        exists:
+          path: data.MEDIA_SERVER_MUSIC_PASSWORD
+
+  - it: rejects music server types when mediaServers.features.musicServers.enabled is false
+    set:
+      mediaServers:
+        servers:
+          - key: music
+            type: navidrome
+            url: http://navidrome:4533
+            username: test-user
+            password: "${TEST_VALUE}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'mediaServers.servers["music"] uses music server type "navidrome", which requires mediaServers.features.musicServers.enabled=true.'
+
+  - it: rejects Live TV server types when mediaServers.features.liveTvServers.enabled is false
+    set:
+      mediaServers:
+        servers:
+          - key: tv
+            type: dispatcharr
+            url: http://dispatcharr:9191
+            token: "${TEST_TOKEN}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'mediaServers.servers["tv"] uses Live TV server type "dispatcharr", which requires mediaServers.features.liveTvServers.enabled=true.'
+
+  - it: rejects username/password on token-only server types
+    set:
+      mediaServers:
+        servers:
+          - key: home
+            type: plex
+            url: http://plex:32400
+            username: test-user
+            password: "${TEST_VALUE}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'mediaServers.servers["home"] uses username/password authentication, which is not supported for server type "plex"; use token instead.'
+
+  - it: rejects combining token and username/password on a declared server
+    set:
+      mediaServers:
+        features:
+          musicServers:
+            enabled: true
+        servers:
+          - key: music
+            type: navidrome
+            url: http://navidrome:4533
+            token: "${TEST_TOKEN}"
+            username: test-user
+            password: "${TEST_VALUE}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'mediaServers.servers["music"] cannot set both token and username/password.'
+
+  - it: rejects mediaServers.servers[].password when existingSecret is set
+    set:
+      existingSecret: miru-ext-secret
+      auth.sessionSecret: ""
+      mediaServers:
+        features:
+          musicServers:
+            enabled: true
+        servers:
+          - key: music
+            type: navidrome
+            url: http://navidrome:4533
+            username: test-user
+            password: "${TEST_VALUE}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore mediaServers.servers[music].password. Put these in the "miru-ext-secret" Secret instead.'

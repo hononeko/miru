@@ -18,6 +18,10 @@ function sameCapabilities(
 		a.supportsTermination !== b.supportsTermination ||
 		a.supportsRealtime !== b.supportsRealtime ||
 		a.supportsDeepLinks !== b.supportsDeepLinks ||
+		a.supportsMediaChildren !== b.supportsMediaChildren ||
+		a.supportsMediaDetails !== b.supportsMediaDetails ||
+		a.supportsPlaybackProgress !== b.supportsPlaybackProgress ||
+		a.supportsUserIdentity !== b.supportsUserIdentity ||
 		a.historyExportMode !== b.historyExportMode ||
 		a.supportedMediaTypes.length !== b.supportedMediaTypes.length
 	) {
@@ -129,6 +133,21 @@ export class ServersStore {
 	supportsRealtime(serverId: string | null | undefined): boolean {
 		const srv = this.byId(serverId);
 		return srv?.capabilities?.supportsRealtime ?? true;
+	}
+
+	supportsMediaDetails(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsMediaDetails ?? true;
+	}
+
+	supportsPlaybackProgress(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsPlaybackProgress ?? true;
+	}
+
+	supportsUserIdentity(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsUserIdentity ?? true;
 	}
 
 	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */

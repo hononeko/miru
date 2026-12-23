@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
@@ -75,6 +76,9 @@ class MediaServerManagementService(
                             purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
                             recordId = record.machineId,
                         ).getOrNull()
+                        ?.let { decrypted ->
+                            ServerCredentialsCodec.decode(decrypted).getOrNull()?.secretValue() ?: decrypted
+                        }
                 } else {
                     null
                 }

@@ -77,14 +77,14 @@ Before calling feature-gated endpoints (such as Seerr request analytics), probe 
 
 ```sh
 curl -sS -H "X-Api-Key: $MIRU_API_KEY" "$MIRU_URL/api/v1/system/capabilities"
-# { "features": { "seerrIntegration": true, "tautulliCompatApi": false } }
+# { "features": { "seerrIntegration": true, "tautulliCompatApi": false, "musicServers": false, "liveTvServers": false } }
 ```
 
-When a feature flag is disabled (`false`), gated endpoints fail closed with RFC 7807 `409 Conflict` (`https://miru.hononeko.app/errors/conflict`) after auth/RBAC checks.
+When a feature flag is disabled (`false`), gated endpoints (including probing or connecting feature-gated music/Live TV providers) fail closed with RFC 7807 `409 Conflict` (`https://miru.hononeko.app/errors/conflict`) after auth/RBAC checks.
 
 ### 2. Discover Servers & Server Capabilities
 
-Call `GET /api/v1/servers` (or `GET /api/v1/admin/servers` for admin-only `version`, `platform`, `pollIntervalSeconds`, and `dataSummary`):
+Call `GET /api/v1/servers` (or `GET /api/v1/admin/servers` for admin-only `availableProviders`, `authMethod`, `authUsername`, `version`, `platform`, `pollIntervalSeconds`, and `dataSummary`):
 
 ```sh
 curl -sS -H "X-Api-Key: $MIRU_API_KEY" "$MIRU_URL/api/v1/servers"

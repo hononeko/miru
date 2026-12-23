@@ -156,6 +156,8 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if gt (len $declaredServers) $maxServers -}}
 {{- fail (printf "mediaServers.servers declares %d server(s), which exceeds mediaServers.maxServers (%d)." (len $declaredServers) $maxServers) -}}
 {{- end -}}
+{{- $musicEnabled := (((.Values.mediaServers).features).musicServers).enabled | default false -}}
+{{- $liveTvEnabled := (((.Values.mediaServers).features).liveTvServers).enabled | default false -}}
 {{- $seenServerKeys := dict -}}
 {{- range $srv := $declaredServers -}}
 {{- $k := upper (trim ($srv.key | default "")) -}}
@@ -166,8 +168,24 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- fail (printf "Duplicate mediaServers.servers[].key %q (normalized to %q)." $srv.key $k) -}}
 {{- end -}}
 {{- $_ := set $seenServerKeys $k true -}}
-{{- if and (not $.Values.existingSecret) (not ($srv.token | default "")) -}}
-{{- fail (printf "mediaServers.servers[%q].token is required unless existingSecret provides MEDIA_SERVER_%s_TOKEN." $srv.key $k) -}}
+{{- $hasToken := not (empty ($srv.token | default "")) -}}
+{{- $hasUsername := not (empty ($srv.username | default "")) -}}
+{{- $hasPassword := not (empty ($srv.password | default "")) -}}
+{{- $srvType := lower (trim ($srv.type | default "")) -}}
+{{- if and (or (eq $srvType "navidrome") (eq $srvType "opensubsonic")) (not $musicEnabled) -}}
+{{- fail (printf "mediaServers.servers[%q] uses music server type %q, which requires mediaServers.features.musicServers.enabled=true." $srv.key $srvType) -}}
+{{- end -}}
+{{- if and (or (eq $srvType "dispatcharr") (eq $srvType "nodecasttv")) (not $liveTvEnabled) -}}
+{{- fail (printf "mediaServers.servers[%q] uses Live TV server type %q, which requires mediaServers.features.liveTvServers.enabled=true." $srv.key $srvType) -}}
+{{- end -}}
+{{- if and (or $hasUsername $hasPassword) (or (eq $srvType "plex") (eq $srvType "jellyfin") (eq $srvType "silo") (eq $srvType "nodecasttv")) -}}
+{{- fail (printf "mediaServers.servers[%q] uses username/password authentication, which is not supported for server type %q; use token instead." $srv.key $srvType) -}}
+{{- end -}}
+{{- if and $hasToken (or $hasUsername $hasPassword) -}}
+{{- fail (printf "mediaServers.servers[%q] cannot set both token and username/password." $srv.key) -}}
+{{- end -}}
+{{- if and (not $.Values.existingSecret) (not $hasToken) (not (and $hasUsername $hasPassword)) -}}
+{{- fail (printf "mediaServers.servers[%q] requires either token or both username and password unless existingSecret provides MEDIA_SERVER_%s_TOKEN / MEDIA_SERVER_%s_PASSWORD." $srv.key $k $k) -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.existingSecret -}}
@@ -177,6 +195,7 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if .Values.auth.adminPassword }}{{ $ignored = append $ignored "auth.adminPassword" }}{{ end -}}
 {{- range $srv := $declaredServers -}}
 {{- if $srv.token }}{{ $ignored = append $ignored (printf "mediaServers.servers[%s].token" $srv.key) }}{{ end -}}
+{{- if $srv.password }}{{ $ignored = append $ignored (printf "mediaServers.servers[%s].password" $srv.key) }}{{ end -}}
 {{- end -}}
 {{- if .Values.database.postgres.password }}{{ $ignored = append $ignored "database.postgres.password" }}{{ end -}}
 {{- if .Values.auth.oidc.clientSecret }}{{ $ignored = append $ignored "auth.oidc.clientSecret" }}{{ end -}}

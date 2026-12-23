@@ -7,7 +7,11 @@ import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
@@ -18,6 +22,7 @@ import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -47,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap
 private const val MANUAL_CONNECT_SCOPE = "server-manual-connect"
 private const val MANUAL_PROBE_SCOPE = "server-manual-probe"
 private const val MAX_TOKEN_LENGTH = 4096
+private const val MAX_USERNAME_LENGTH = 256
 private const val MAX_SERVER_NAME_LENGTH = 128
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
@@ -61,14 +67,42 @@ internal data class PersistServerCommand(
     val baseUrl: String,
     val externalUrl: String? = null,
     val explicitSlug: String? = null,
-    val plaintextToken: String,
+    val credentials: ServerCredentials,
     val clientIdentifier: String? = null,
     val excludedSectionKeys: Set<String>? = null,
 ) {
+    /** Raw secret value derived from [credentials]. */
+    val plaintextToken: String
+        get() = credentials.secretValue()
+
+    constructor(
+        serverType: String,
+        machineId: String,
+        serverName: String,
+        explicitName: String? = null,
+        baseUrl: String,
+        externalUrl: String? = null,
+        explicitSlug: String? = null,
+        plaintextToken: String,
+        clientIdentifier: String? = null,
+        excludedSectionKeys: Set<String>? = null,
+    ) : this(
+        serverType = serverType,
+        machineId = machineId,
+        serverName = serverName,
+        explicitName = explicitName,
+        baseUrl = baseUrl,
+        externalUrl = externalUrl,
+        explicitSlug = explicitSlug,
+        credentials = ServerCredentials.Token(plaintextToken),
+        clientIdentifier = clientIdentifier,
+        excludedSectionKeys = excludedSectionKeys,
+    )
+
     override fun toString(): String =
         "PersistServerCommand(serverType=$serverType, machineId=$machineId, serverName=$serverName, " +
             "explicitName=$explicitName, baseUrl=$baseUrl, externalUrl=$externalUrl, explicitSlug=$explicitSlug, " +
-            "plaintextToken=***, clientIdentifier=$clientIdentifier, excludedCount=${excludedSectionKeys?.size})"
+            "plaintextToken=***, credentials=$credentials, clientIdentifier=$clientIdentifier, excludedCount=${excludedSectionKeys?.size})"
 }
 
 internal data class ActivatedMediaServer(
@@ -114,14 +148,14 @@ class MediaServerOnboardingService(
     private data class ValidatedConnectInput(
         val serverType: String,
         val baseUrl: String,
-        val token: String,
+        val credentials: ServerCredentials,
         val externalUrl: String?,
         val slug: String?,
         val nameOverride: String?,
         val excludedSectionKeys: Set<String>?,
     ) {
         override fun toString(): String =
-            "ValidatedConnectInput(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "ValidatedConnectInput(serverType=$serverType, baseUrl=$baseUrl, credentials=$credentials, " +
                 "externalUrl=$externalUrl, slug=$slug, nameOverride=$nameOverride, " +
                 "excludedCount=${excludedSectionKeys?.size})"
     }
@@ -238,8 +272,8 @@ class MediaServerOnboardingService(
                 )
             }
             val (libraries, fetchUnavailable) =
-                withTemporaryConnection(provider, baseUrl, token, clientIdentifier) { adapter ->
-                    probeLibrariesWithAdapter(adapter, token)
+                withTemporaryConnection(provider, baseUrl, ServerCredentials.Token(token), clientIdentifier) { adapter ->
+                    probeLibrariesWithAdapter(adapter, ServerCredentials.Token(token))
                 }
             ProbedServerLibraries(
                 supportsLibraries = true,
@@ -266,7 +300,7 @@ class MediaServerOnboardingService(
                 val encryptedToken =
                     CredentialCrypto
                         .encrypt(
-                            plaintext = command.plaintextToken,
+                            plaintext = ServerCredentialsCodec.encode(command.credentials),
                             encryptionKey = validEncryptionKey,
                             purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
                             recordId = command.machineId,
@@ -359,12 +393,16 @@ class MediaServerOnboardingService(
     ): Either<MiruError, ProbeMediaServerResult> =
         either {
             probeRateLimiter.checkAndRecord(MANUAL_PROBE_SCOPE, principal.accountId).bind()
+            ensureProviderEnabled(request.serverType).bind()
             val validated =
                 validateConnectRequest(
                     ConnectMediaServerCommand(
                         serverType = request.serverType,
                         baseUrl = request.baseUrl,
                         token = request.token,
+                        authMethod = request.authMethod,
+                        username = request.username,
+                        password = request.password,
                         externalUrl = request.externalUrl,
                         slug = request.slug,
                         name = request.name,
@@ -394,9 +432,9 @@ class MediaServerOnboardingService(
             val clientIdentifier = resolveClientIdentifier(validated.serverType, defaultClientId).bind()
 
             val probeOutcome =
-                withTemporaryConnection(provider, validatedBaseUrl, validated.token, clientIdentifier) { adapter ->
+                withTemporaryConnection(provider, validatedBaseUrl, validated.credentials, clientIdentifier) { adapter ->
                     val identity =
-                        adapter.checkHealth().mapLeft { err -> redactTokenFromError(err, validated.token) }.fold(
+                        adapter.checkHealth().mapLeft { err -> redactSecretsFromError(err, validated.credentials) }.fold(
                             ifLeft = { return@withTemporaryConnection Either.Left(it) },
                             ifRight = { it },
                         )
@@ -438,7 +476,7 @@ class MediaServerOnboardingService(
                     val supportsLibraries = provider.capabilities.supportsLibraries
                     val (libraries, fetchUnavailable) =
                         if (supportsLibraries) {
-                            probeLibrariesWithAdapter(adapter, validated.token)
+                            probeLibrariesWithAdapter(adapter, validated.credentials)
                         } else {
                             emptyList<DiscoveredServerLibrary>() to false
                         }
@@ -466,6 +504,7 @@ class MediaServerOnboardingService(
     ): Either<MiruError, ConnectMediaServerResult> =
         either {
             probeRateLimiter.checkAndRecord(MANUAL_CONNECT_SCOPE, principal.accountId).bind()
+            ensureProviderEnabled(request.serverType).bind()
             val validated = validateConnectRequest(request).bind()
             validateEncryptionKey().bind()
 
@@ -493,7 +532,7 @@ class MediaServerOnboardingService(
                 probeServerIdentity(
                     provider = provider,
                     baseUrl = validatedBaseUrl,
-                    token = validated.token,
+                    credentials = validated.credentials,
                     clientIdentifier = clientIdentifier,
                 ).bind()
 
@@ -519,7 +558,7 @@ class MediaServerOnboardingService(
                         baseUrl = validatedBaseUrl,
                         externalUrl = validated.externalUrl,
                         explicitSlug = validated.slug,
-                        plaintextToken = validated.token,
+                        credentials = validated.credentials,
                         clientIdentifier = clientIdentifier,
                         excludedSectionKeys = validated.excludedSectionKeys,
                     ),
@@ -605,12 +644,12 @@ class MediaServerOnboardingService(
 
     private suspend fun probeLibrariesWithAdapter(
         adapter: MediaServerAdapter,
-        token: String,
+        credentials: ServerCredentials,
     ): Pair<List<DiscoveredServerLibrary>, Boolean> {
         val sections =
             adapter.fetchLibrarySections().fold(
                 ifLeft = { err ->
-                    val redacted = redactTokenFromError(err, token)
+                    val redacted = redactSecretsFromError(err, credentials)
                     logger.debug(
                         "Pre-save library section probe unavailable for {}: {}",
                         adapter.serverType,
@@ -681,6 +720,32 @@ class MediaServerOnboardingService(
             -> null
         }
 
+    private fun ensureProviderEnabled(serverType: String): Either<MiruError.Conflict, Unit> =
+        either {
+            val normalized = serverType.trim().lowercase(Locale.ROOT)
+            if (mediaServerRegistry.providerForType(normalized) != null) {
+                return@either
+            }
+            val disabledFeature = mediaServerRegistry.disabledFeatureForType(normalized)
+            if (disabledFeature != null) {
+                val envFlag = disabledFeature.envVar ?: disabledFeature.name
+                raise(
+                    MiruError.Conflict(
+                        "${disabledFeature.displayName} are disabled on this instance. " +
+                            "Set $envFlag=true to connect '$normalized' servers.",
+                    ),
+                )
+            }
+            if (MediaServerProviderCatalog.requiredFeatureFor(normalized) != null) {
+                raise(
+                    MiruError.Conflict(
+                        "Media server provider '$normalized' is not installed in this build.",
+                    ),
+                )
+            }
+        }
+
+    @Suppress("CyclomaticComplexMethod")
     private fun validateConnectRequest(request: ConnectMediaServerCommand): Either<MiruError.ValidationError, ValidatedConnectInput> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -704,10 +769,10 @@ class MediaServerOnboardingService(
                     ifRight = { it },
                 )
 
-            val trimmedToken = request.token.trim()
-            if (trimmedToken.isEmpty() || trimmedToken.length > MAX_TOKEN_LENGTH || hasControlChars(request.token)) {
-                errors["token"] = "must be 1..$MAX_TOKEN_LENGTH characters without control characters"
-            }
+            val supportedAuthMethods =
+                mediaServerRegistry.providerForType(normalizedType)?.supportedAuthMethods?.takeIf { it.isNotEmpty() }
+                    ?: setOf(ServerAuthMethod.TOKEN)
+            val credentials = validateConnectCredentials(request, normalizedType, supportedAuthMethods, errors)
 
             val normalizedExternalUrl =
                 MediaServerExternalUrl.validate(request.externalUrl).fold(
@@ -742,7 +807,7 @@ class MediaServerOnboardingService(
                     )
                 }
 
-            ensure(errors.isEmpty()) {
+            ensure(errors.isEmpty() && credentials != null) {
                 MiruError.ValidationError(
                     message = "Invalid media server connection parameters",
                     fieldErrors = errors,
@@ -752,13 +817,74 @@ class MediaServerOnboardingService(
             ValidatedConnectInput(
                 serverType = normalizedType,
                 baseUrl = normalizedBaseUrl,
-                token = trimmedToken,
+                credentials = credentials,
                 externalUrl = normalizedExternalUrl,
                 slug = normalizedSlug,
                 nameOverride = normalizedName,
                 excludedSectionKeys = normalizedExcluded,
             )
         }
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod")
+    private fun validateConnectCredentials(
+        request: ConnectMediaServerCommand,
+        serverType: String,
+        supportedAuthMethods: Set<ServerAuthMethod>,
+        errors: MutableMap<String, String>,
+    ): ServerCredentials? {
+        val explicitMethod =
+            request.authMethod?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                ServerAuthMethod.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                    ?: run {
+                        errors["authMethod"] =
+                            "must be one of: ${ServerAuthMethod.entries.joinToString(", ") { it.name }}"
+                        return null
+                    }
+            }
+
+        val resolvedMethod =
+            explicitMethod ?: if (!request.username.isNullOrBlank() || !request.password.isNullOrBlank()) {
+                ServerAuthMethod.USERNAME_PASSWORD
+            } else {
+                ServerAuthMethod.TOKEN
+            }
+
+        if (resolvedMethod !in supportedAuthMethods) {
+            errors["authMethod"] =
+                "authentication method '${resolvedMethod.name}' is not supported for '$serverType'; " +
+                "supported: ${supportedAuthMethods.joinToString(", ") { it.name }}"
+            return null
+        }
+
+        return when (resolvedMethod) {
+            ServerAuthMethod.TOKEN -> {
+                val rawToken = request.token.orEmpty()
+                val trimmedToken = rawToken.trim()
+                if (trimmedToken.isEmpty() || trimmedToken.length > MAX_TOKEN_LENGTH || hasControlChars(rawToken)) {
+                    errors["token"] = "must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+                    null
+                } else {
+                    ServerCredentials.Token(trimmedToken)
+                }
+            }
+
+            ServerAuthMethod.USERNAME_PASSWORD -> {
+                var ok = true
+                val rawUsername = request.username.orEmpty()
+                val trimmedUsername = rawUsername.trim()
+                if (trimmedUsername.isEmpty() || trimmedUsername.length > MAX_USERNAME_LENGTH || hasControlChars(rawUsername)) {
+                    errors["username"] = "must be 1..$MAX_USERNAME_LENGTH characters without control characters"
+                    ok = false
+                }
+                val rawPassword = request.password.orEmpty()
+                if (rawPassword.isEmpty() || rawPassword.length > MAX_TOKEN_LENGTH || hasControlChars(rawPassword)) {
+                    errors["password"] = "must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+                    ok = false
+                }
+                if (ok) ServerCredentials.UsernamePassword(username = trimmedUsername, password = rawPassword) else null
+            }
+        }
+    }
 
     private fun validateOptionalName(
         rawName: String?,
@@ -777,17 +903,17 @@ class MediaServerOnboardingService(
     private suspend fun probeServerIdentity(
         provider: MediaServerProvider,
         baseUrl: String,
-        token: String,
+        credentials: ServerCredentials,
         clientIdentifier: String,
     ): Either<MiruError, ServerIdentity> =
-        withTemporaryConnection(provider, baseUrl, token, clientIdentifier) { adapter ->
-            adapter.checkHealth().mapLeft { err -> redactTokenFromError(err, token) }
+        withTemporaryConnection(provider, baseUrl, credentials, clientIdentifier) { adapter ->
+            adapter.checkHealth().mapLeft { err -> redactSecretsFromError(err, credentials) }
         }
 
     private suspend fun <T> withTemporaryConnection(
         provider: MediaServerProvider,
         baseUrl: String,
-        token: String,
+        credentials: ServerCredentials,
         clientIdentifier: String,
         block: suspend (MediaServerAdapter) -> T,
     ): T {
@@ -797,7 +923,7 @@ class MediaServerOnboardingService(
                 config =
                     ServerInstanceConnectionConfig(
                         baseUrl = baseUrl,
-                        secret = token,
+                        credentials = credentials,
                         pollIntervalSeconds = ServerRuntimeOptions.DEFAULT_POLL_INTERVAL_SECONDS,
                         websocketEnabled = false,
                         clientIdentifier = clientIdentifier,
@@ -814,12 +940,12 @@ class MediaServerOnboardingService(
         }
     }
 
-    private fun redactTokenFromError(
+    private fun redactSecretsFromError(
         error: MiruError,
-        token: String,
+        credentials: ServerCredentials,
     ): MiruError {
-        if (token.isEmpty()) return error
-        val redact: (String) -> String = { text -> text.replace(token, "***") }
+        val secrets = listOf(credentials.secretValue()).filter { it.isNotEmpty() }
+        val redact: (String) -> String = { text -> UrlRedactor.sanitizeErrorText(text, secrets) }
         return when (error) {
             is MiruError.UpstreamAuthError ->
                 error.copy(message = redact(error.message), detail = error.detail?.let(redact))
@@ -827,6 +953,14 @@ class MediaServerOnboardingService(
                 error.copy(message = redact(error.message), cause = null)
             is MiruError.ValidationError ->
                 error.copy(message = redact(error.message), fieldErrors = error.fieldErrors.mapValues { (_, v) -> redact(v) })
+            is MiruError.Conflict ->
+                error.copy(message = redact(error.message))
+            is MiruError.Forbidden ->
+                error.copy(message = redact(error.message))
+            is MiruError.NotFound ->
+                error.copy(resource = redact(error.resource), id = error.id?.let(redact))
+            is MiruError.InternalError ->
+                error.copy(message = redact(error.message), cause = null)
             else -> error
         }
     }

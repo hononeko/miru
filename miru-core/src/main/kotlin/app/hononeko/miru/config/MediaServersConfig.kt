@@ -2,12 +2,15 @@ package app.hononeko.miru.config
 
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import java.util.Locale
 
 private const val MEDIA_SERVER_ENV_PREFIX = "MEDIA_SERVER_"
 private const val MIN_POLL_INTERVAL_SECONDS = 5
 private const val MAX_TOKEN_LENGTH = 4096
+private const val MAX_USERNAME_LENGTH = 256
 private const val MAX_NAME_LENGTH = 128
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
@@ -23,6 +26,8 @@ private enum class DeclaredServerField(
     WEBSOCKET_ENABLED("_WEBSOCKET_ENABLED"),
     CLIENT_IDENTIFIER("_CLIENT_IDENTIFIER"),
     EXTERNAL_URL("_EXTERNAL_URL"),
+    USERNAME("_USERNAME"),
+    PASSWORD("_PASSWORD"),
     TOKEN("_TOKEN"),
     TYPE("_TYPE"),
     SLUG("_SLUG"),
@@ -65,13 +70,21 @@ private val REMOVED_V1_SERVER_ENV_VARS: Map<String, String> =
     )
 
 /**
+ * Category-level opt-in feature flags for non-video media server providers.
+ */
+data class MediaServerFeaturesConfig(
+    val musicServers: Boolean = false,
+    val liveTvServers: Boolean = false,
+)
+
+/**
  * A declaratively configured media server declared via keyed `MEDIA_SERVER_<KEY>_*` environment variables.
  */
 data class DeclaredMediaServerConfig(
     val key: String,
     val serverType: String,
     val baseUrl: String,
-    val token: String,
+    val credentials: ServerCredentials,
     val name: String? = null,
     val slug: String? = null,
     val externalUrl: String? = null,
@@ -80,16 +93,46 @@ data class DeclaredMediaServerConfig(
     val websocketEnabled: Boolean? = null,
     val clientIdentifier: String? = null,
 ) {
+    /** Raw secret value derived from [credentials] for legacy token-only callers. */
+    val token: String
+        get() = credentials.secretValue()
+
+    constructor(
+        key: String,
+        serverType: String,
+        baseUrl: String,
+        token: String,
+        name: String? = null,
+        slug: String? = null,
+        externalUrl: String? = null,
+        pollIntervalSeconds: Int? = null,
+        requestTimeoutSeconds: Int? = null,
+        websocketEnabled: Boolean? = null,
+        clientIdentifier: String? = null,
+    ) : this(
+        key = key,
+        serverType = serverType,
+        baseUrl = baseUrl,
+        credentials = ServerCredentials.Token(token),
+        name = name,
+        slug = slug,
+        externalUrl = externalUrl,
+        pollIntervalSeconds = pollIntervalSeconds,
+        requestTimeoutSeconds = requestTimeoutSeconds,
+        websocketEnabled = websocketEnabled,
+        clientIdentifier = clientIdentifier,
+    )
+
     override fun toString(): String =
-        "DeclaredMediaServerConfig(key=$key, serverType=$serverType, baseUrl=$baseUrl, token=***, " +
-            "name=$name, slug=$slug, externalUrl=$externalUrl, " +
+        "DeclaredMediaServerConfig(key=$key, serverType=$serverType, baseUrl=$baseUrl, " +
+            "credentials=$credentials, name=$name, slug=$slug, externalUrl=$externalUrl, " +
             "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
             "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
 }
 
 /**
- * Global media server defaults, server limit, Plex.tv discovery base URL, and optional keyed
- * declarative server definitions (`MEDIA_SERVER_<KEY>_*`).
+ * Global media server defaults, server limit, category feature flags, Plex.tv discovery base URL,
+ * and optional keyed declarative server definitions (`MEDIA_SERVER_<KEY>_*`).
  */
 data class MediaServersConfig(
     val pollIntervalSeconds: Int = DEFAULT_POLL_INTERVAL_SECONDS,
@@ -98,6 +141,7 @@ data class MediaServersConfig(
     val maxServers: Int = DEFAULT_MAX_SERVERS,
     val plexTvBaseUrl: String = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
     val servers: List<DeclaredMediaServerConfig> = emptyList(),
+    val features: MediaServerFeaturesConfig = MediaServerFeaturesConfig(),
 ) {
     companion object {
         const val DEFAULT_POLL_INTERVAL_SECONDS = 20
@@ -110,12 +154,13 @@ data class MediaServersConfig(
     }
 }
 
+@Suppress("LongMethod")
 internal fun parseMediaServersConfig(
     env: Map<String, String>,
     get: (String, String, String?) -> String?,
     isValidHttpUrl: (String) -> Boolean,
     errors: MutableMap<String, String>,
-    supportedServerTypes: Set<String> = MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES,
+    supportedServerTypes: Set<String>? = null,
 ): MediaServersConfig {
     rejectRemovedV1ServerEnvVars(env, errors)
 
@@ -161,8 +206,41 @@ internal fun parseMediaServersConfig(
         errors["PLEX_TV_BASE_URL"] = "must be a valid http:// or https:// URL"
     }
 
+    val musicServersRaw = get("ENABLE_MUSIC_SERVERS", "miru.mediaServers.features.musicServers.enabled", null) ?: "false"
+    val musicServersEnabled = musicServersRaw.toBooleanStrictOrNull()
+    if (musicServersEnabled == null) {
+        errors["ENABLE_MUSIC_SERVERS"] = "must be 'true' or 'false'"
+    }
+
+    val liveTvServersRaw = get("ENABLE_LIVE_TV_SERVERS", "miru.mediaServers.features.liveTvServers.enabled", null) ?: "false"
+    val liveTvServersEnabled = liveTvServersRaw.toBooleanStrictOrNull()
+    if (liveTvServersEnabled == null) {
+        errors["ENABLE_LIVE_TV_SERVERS"] = "must be 'true' or 'false'"
+    }
+
+    val features =
+        MediaServerFeaturesConfig(
+            musicServers = musicServersEnabled ?: false,
+            liveTvServers = liveTvServersEnabled ?: false,
+        )
+    val enabledMediaFeatures =
+        buildSet {
+            if (features.musicServers) add(MiruFeature.MUSIC_SERVERS)
+            if (features.liveTvServers) add(MiruFeature.LIVE_TV_SERVERS)
+        }
+    val effectiveSupportedTypes =
+        supportedServerTypes ?: MediaServerProviderCatalog.enabledServerTypes(enabledMediaFeatures)
+
     val effectiveMaxServers = maxServers ?: MediaServersConfig.DEFAULT_MAX_SERVERS
-    val declaredServers = parseDeclaredServers(env, isValidHttpUrl, supportedServerTypes, errors)
+    val declaredServers =
+        parseDeclaredServers(
+            env = env,
+            isValidHttpUrl = isValidHttpUrl,
+            supportedServerTypes = effectiveSupportedTypes,
+            enabledMediaFeatures = enabledMediaFeatures,
+            enforceFeatureFlags = supportedServerTypes == null,
+            errors = errors,
+        )
     if (declaredServers.size > effectiveMaxServers) {
         errors["MIRU_MAX_MEDIA_SERVERS"] =
             "declared ${declaredServers.size} MEDIA_SERVER_* server(s), which exceeds MIRU_MAX_MEDIA_SERVERS ($effectiveMaxServers)"
@@ -175,6 +253,7 @@ internal fun parseMediaServersConfig(
         maxServers = effectiveMaxServers,
         plexTvBaseUrl = plexTvBaseUrl,
         servers = declaredServers,
+        features = features,
     )
 }
 
@@ -190,10 +269,13 @@ private fun rejectRemovedV1ServerEnvVars(
     }
 }
 
+@Suppress("LongParameterList")
 private fun parseDeclaredServers(
     env: Map<String, String>,
     isValidHttpUrl: (String) -> Boolean,
     supportedServerTypes: Set<String>,
+    enabledMediaFeatures: Set<MiruFeature>,
+    enforceFeatureFlags: Boolean,
     errors: MutableMap<String, String>,
 ): List<DeclaredMediaServerConfig> {
     val fieldsByKey = linkedMapOf<String, MutableMap<DeclaredServerField, String>>()
@@ -228,6 +310,8 @@ private fun parseDeclaredServers(
                 fields = fields,
                 isValidHttpUrl = isValidHttpUrl,
                 supportedServerTypes = normalizedSupportedTypes,
+                enabledMediaFeatures = enabledMediaFeatures,
+                enforceFeatureFlags = enforceFeatureFlags,
                 seenSlugs = seenSlugs,
                 seenTypeUrls = seenTypeUrls,
                 errors = errors,
@@ -240,12 +324,14 @@ private fun parseDeclaredServers(
     return parsedServers
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "CyclomaticComplexMethod")
 private fun parseSingleDeclaredServer(
     serverKey: String,
     fields: Map<DeclaredServerField, String>,
     isValidHttpUrl: (String) -> Boolean,
     supportedServerTypes: Set<String>,
+    enabledMediaFeatures: Set<MiruFeature>,
+    enforceFeatureFlags: Boolean,
     seenSlugs: MutableMap<String, String>,
     seenTypeUrls: MutableMap<Pair<String, String>, String>,
     errors: MutableMap<String, String>,
@@ -255,8 +341,16 @@ private fun parseSingleDeclaredServer(
     var valid = true
     val rawType = fields[DeclaredServerField.TYPE]?.trim()?.lowercase(Locale.ROOT).orEmpty()
     if (rawType !in supportedServerTypes) {
-        errors[varName(DeclaredServerField.TYPE)] =
-            "is required and must be one of: ${supportedServerTypes.joinToString(", ")}"
+        val requiredFeature =
+            if (enforceFeatureFlags) MediaServerProviderCatalog.requiredFeatureFor(rawType) else null
+        if (requiredFeature != null && requiredFeature !in enabledMediaFeatures) {
+            val envFlag = requiredFeature.envVar ?: requiredFeature.name
+            errors[varName(DeclaredServerField.TYPE)] =
+                "server type '$rawType' requires ${requiredFeature.displayName} to be enabled (set $envFlag=true)"
+        } else {
+            errors[varName(DeclaredServerField.TYPE)] =
+                "is required and must be one of: ${supportedServerTypes.joinToString(", ")}"
+        }
         valid = false
     }
 
@@ -266,11 +360,8 @@ private fun parseSingleDeclaredServer(
         valid = false
     }
 
-    val rawToken = fields[DeclaredServerField.TOKEN].orEmpty()
-    val trimmedToken = rawToken.trim()
-    val invalidToken = trimmedToken.isEmpty() || trimmedToken.length > MAX_TOKEN_LENGTH || hasControlChars(rawToken)
-    if (invalidToken) {
-        errors[varName(DeclaredServerField.TOKEN)] = "is required and must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+    val credentials = parseDeclaredCredentials(serverKey, rawType, fields, errors)
+    if (credentials == null) {
         valid = false
     }
 
@@ -307,12 +398,12 @@ private fun parseSingleDeclaredServer(
         }
     }
 
-    return if (valid) {
+    return if (valid && credentials != null) {
         DeclaredMediaServerConfig(
             key = serverKey,
             serverType = rawType,
             baseUrl = rawUrl,
-            token = trimmedToken,
+            credentials = credentials,
             name = name,
             slug = slug,
             externalUrl = externalUrl,
@@ -324,6 +415,80 @@ private fun parseSingleDeclaredServer(
     } else {
         null
     }
+}
+
+@Suppress("ReturnCount", "CyclomaticComplexMethod")
+private fun parseDeclaredCredentials(
+    serverKey: String,
+    serverType: String,
+    fields: Map<DeclaredServerField, String>,
+    errors: MutableMap<String, String>,
+): ServerCredentials? {
+    fun varName(field: DeclaredServerField): String = "$MEDIA_SERVER_ENV_PREFIX$serverKey${field.suffix}"
+
+    val rawToken = fields[DeclaredServerField.TOKEN]
+    val rawUsername = fields[DeclaredServerField.USERNAME]
+    val rawPassword = fields[DeclaredServerField.PASSWORD]
+
+    val hasToken = rawToken != null
+    val hasUsernameOrPassword = rawUsername != null || rawPassword != null
+    val supportedAuthMethods =
+        if (serverType.isNotEmpty()) {
+            MediaServerProviderCatalog.supportedAuthMethodsFor(serverType)
+        } else {
+            setOf(ServerAuthMethod.TOKEN)
+        }
+
+    if (hasToken && hasUsernameOrPassword) {
+        errors[varName(DeclaredServerField.TOKEN)] =
+            "cannot be combined with ${varName(DeclaredServerField.USERNAME)} or ${varName(DeclaredServerField.PASSWORD)}"
+        return null
+    }
+
+    if (hasUsernameOrPassword) {
+        if (ServerAuthMethod.USERNAME_PASSWORD !in supportedAuthMethods) {
+            val targetVar =
+                if (rawUsername != null) varName(DeclaredServerField.USERNAME) else varName(DeclaredServerField.PASSWORD)
+            errors[targetVar] =
+                "username/password authentication is not supported for server type '$serverType'; use ${varName(DeclaredServerField.TOKEN)}"
+            return null
+        }
+        var valid = true
+        val trimmedUsername = rawUsername.orEmpty().trim()
+        if (trimmedUsername.isEmpty() || trimmedUsername.length > MAX_USERNAME_LENGTH || hasControlChars(rawUsername.orEmpty())) {
+            errors[varName(DeclaredServerField.USERNAME)] =
+                "is required and must be 1..$MAX_USERNAME_LENGTH characters without control characters"
+            valid = false
+        }
+        val passwordValue = rawPassword.orEmpty()
+        if (passwordValue.isEmpty() || passwordValue.length > MAX_TOKEN_LENGTH || hasControlChars(passwordValue)) {
+            errors[varName(DeclaredServerField.PASSWORD)] =
+                "is required and must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+            valid = false
+        }
+        return if (valid) ServerCredentials.UsernamePassword(username = trimmedUsername, password = passwordValue) else null
+    }
+
+    if (hasToken && ServerAuthMethod.TOKEN !in supportedAuthMethods) {
+        errors[varName(DeclaredServerField.TOKEN)] =
+            "token authentication is not supported for server type '$serverType'; " +
+            "use ${varName(DeclaredServerField.USERNAME)} and ${varName(DeclaredServerField.PASSWORD)}"
+        return null
+    }
+
+    val tokenText = rawToken.orEmpty()
+    val trimmedToken = tokenText.trim()
+    val invalidToken = trimmedToken.isEmpty() || trimmedToken.length > MAX_TOKEN_LENGTH || hasControlChars(tokenText)
+    if (invalidToken) {
+        errors[varName(DeclaredServerField.TOKEN)] =
+            if (ServerAuthMethod.USERNAME_PASSWORD in supportedAuthMethods && !hasToken) {
+                "is required (or provide ${varName(DeclaredServerField.USERNAME)} and ${varName(DeclaredServerField.PASSWORD)})"
+            } else {
+                "is required and must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+            }
+        return null
+    }
+    return ServerCredentials.Token(trimmedToken)
 }
 
 private fun parseDeclaredName(

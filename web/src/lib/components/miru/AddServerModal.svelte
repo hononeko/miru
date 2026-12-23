@@ -13,12 +13,14 @@
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import QrCode from '@lucide/svelte/icons/qr-code';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import UserRound from '@lucide/svelte/icons/user-round';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminServerStatusDto,
 		ConnectMediaServerResponse,
 		DiscoveredServerLibraryDto,
 		JellyfinQuickConnectPollResponse,
+		MediaServerProviderDescriptorDto,
 		PlexConnectionOptionDto,
 		PlexDiscoveredServerDto,
 		PlexSelectServerResponse
@@ -35,8 +37,57 @@
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import { cn, pluralize, safeHttpUrl } from '$lib/utils';
 
-	export type ServerProviderType = 'plex' | 'jellyfin' | 'silo';
-	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual';
+	export type ServerProviderType = MediaServerProviderDescriptorDto['serverType'];
+	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual' | 'credentials';
+	export type ServerProviderCategory = MediaServerProviderDescriptorDto['category'];
+
+	const DEFAULT_CAPABILITIES: MediaServerProviderDescriptorDto['capabilities'] = {
+		supportsLibraries: true,
+		supportsLibraryAccess: true,
+		supportsUserRoster: true,
+		supportsTermination: true,
+		supportsRealtime: true,
+		supportsDeepLinks: true,
+		supportsMediaChildren: true,
+		supportsMediaDetails: true,
+		supportsPlaybackProgress: true,
+		supportsUserIdentity: true,
+		supportedMediaTypes: ['movie', 'episode', 'season', 'show', 'artist', 'album', 'track', 'clip', 'live_tv'],
+		historyExportMode: 'NONE'
+	};
+
+	const DEFAULT_AVAILABLE_PROVIDERS: ReadonlyArray<MediaServerProviderDescriptorDto> = [
+		{
+			serverType: 'plex',
+			displayName: 'Plex',
+			category: 'VIDEO',
+			sortOrder: 0,
+			authMethods: ['TOKEN'],
+			capabilities: { ...DEFAULT_CAPABILITIES, historyExportMode: 'PER_PLAY_LOG' }
+		},
+		{
+			serverType: 'jellyfin',
+			displayName: 'Jellyfin',
+			category: 'VIDEO',
+			sortOrder: 1,
+			authMethods: ['TOKEN'],
+			capabilities: { ...DEFAULT_CAPABILITIES, historyExportMode: 'LAST_PLAYED_ONLY' }
+		},
+		{
+			serverType: 'silo',
+			displayName: 'Silo',
+			category: 'VIDEO',
+			sortOrder: 2,
+			authMethods: ['TOKEN'],
+			capabilities: { ...DEFAULT_CAPABILITIES, supportsMediaChildren: false, historyExportMode: 'PER_PLAY_LOG' }
+		}
+	];
+
+	const CATEGORY_ORDER: ReadonlyArray<{ category: ServerProviderCategory; label: string }> = [
+		{ category: 'VIDEO', label: 'Video' },
+		{ category: 'MUSIC', label: 'Music' },
+		{ category: 'LIVE_TV', label: 'Live TV' }
+	];
 
 	export type AddServerMode =
 		| {
@@ -53,6 +104,7 @@
 		open: boolean;
 		mode: AddServerMode;
 		existingServers: ReadonlyArray<AdminServerStatusDto>;
+		availableProviders?: ReadonlyArray<MediaServerProviderDescriptorDto>;
 		maxServers: number;
 		activeCount: number;
 		onOpenChange: (open: boolean) => void;
@@ -64,6 +116,7 @@
 		open = $bindable(false),
 		mode,
 		existingServers,
+		availableProviders = DEFAULT_AVAILABLE_PROVIDERS,
 		maxServers,
 		activeCount,
 		onOpenChange,
@@ -153,10 +206,13 @@
 	let jellyfinPollTimerId: ReturnType<typeof setInterval> | null = null;
 	let jellyfinCountdownTimerId: ReturnType<typeof setInterval> | null = null;
 
-	// Manual connect state
+	// Manual connect state (API Key / Token or Username & Password)
 	let manualStep = $state<ManualStep>('form');
+	let manualAuthMethod = $state<'TOKEN' | 'USERNAME_PASSWORD'>('TOKEN');
 	let manualUrlInput = $state('');
 	let manualTokenInput = $state('');
+	let manualUsernameInput = $state('');
+	let manualPasswordInput = $state('');
 	let manualShowToken = $state(false);
 	let manualNameInput = $state('');
 	let manualSlugInput = $state('');
@@ -268,6 +324,12 @@
 		return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 	});
 
+	const manualCredentialsMissing = $derived(
+		manualAuthMethod === 'USERNAME_PASSWORD'
+			? !manualUsernameInput.trim() || manualPasswordInput.length === 0
+			: !manualTokenInput.trim()
+	);
+
 	const modalBusy = $derived(
 		(activeFlow === 'plex-oauth' && (plexStep === 'scanning-libraries' || plexStep === 'saving')) ||
 			(activeFlow === 'jellyfin-qc' && (jellyfinStep === 'starting' || jellyfinStep === 'saving')) ||
@@ -298,6 +360,28 @@
 			(activeFlow === 'manual' && manualStep === 'probing')
 	);
 
+	const effectiveProviders = $derived<ReadonlyArray<MediaServerProviderDescriptorDto>>(
+		availableProviders.length > 0 ? availableProviders : DEFAULT_AVAILABLE_PROVIDERS
+	);
+
+	const groupedProviders = $derived.by(() =>
+		CATEGORY_ORDER.map((cat) => ({
+			category: cat.category,
+			label: cat.label,
+			providers: effectiveProviders
+				.filter((p) => p.category === cat.category)
+				.sort((a, b) => a.sortOrder - b.sortOrder || a.serverType.localeCompare(b.serverType))
+		})).filter((group) => group.providers.length > 0)
+	);
+
+	const orderedProviderTypes = $derived<ReadonlyArray<ServerProviderType>>(
+		groupedProviders.flatMap((group) => group.providers.map((p) => p.serverType))
+	);
+
+	const selectedProviderDescriptor = $derived(
+		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0] ?? DEFAULT_AVAILABLE_PROVIDERS[0]
+	);
+
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
 			return `Choose a media server type and connection method (${activeCount} of ${maxServers} active)`;
@@ -314,13 +398,19 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
 		}
+		if (manualAuthMethod === 'USERNAME_PASSWORD') {
+			return `Connect directly using your ${providerLabel(selectedProvider)} server URL, username, and password`;
+		}
 		if (selectedProvider === 'plex') {
 			return 'Connect directly using your Plex server URL and X-Plex-Token';
 		}
 		if (selectedProvider === 'silo') {
 			return 'Connect directly using your Silo server URL and an administrator or monitoring API key';
 		}
-		return 'Connect directly using your Jellyfin server URL and an administrator API key';
+		if (selectedProvider === 'jellyfin') {
+			return 'Connect directly using your Jellyfin server URL and an administrator API key';
+		}
+		return `Connect directly using your ${providerLabel(selectedProvider)} server URL and API key or token`;
 	});
 
 	const activeBannerError = $derived.by(() => {
@@ -374,9 +464,53 @@
 
 	function providerLabel(provider: string): string {
 		const normalized = provider.toLowerCase();
+		const descriptor = effectiveProviders.find((p) => p.serverType === normalized);
+		if (descriptor) return descriptor.displayName;
 		if (normalized === 'plex') return 'Plex';
 		if (normalized === 'silo') return 'Silo';
+		if (normalized === 'navidrome') return 'Navidrome';
+		if (normalized === 'opensubsonic') return 'OpenSubsonic';
+		if (normalized === 'dispatcharr') return 'Dispatcharr';
+		if (normalized === 'nodecasttv') return 'NodeCast TV';
 		return 'Jellyfin';
+	}
+
+	function providerDescription(provider: MediaServerProviderDescriptorDto): string {
+		switch (provider.serverType) {
+			case 'plex':
+				return 'Plex Media Server via plex.tv OAuth or a manual X-Plex-Token.';
+			case 'jellyfin':
+				return 'Jellyfin server via Quick Connect (admin) or a manual API key.';
+			case 'silo':
+				return 'Silo server via native API v2 key with live WebSocket updates.';
+			case 'navidrome':
+				return 'Navidrome music server via username/password (native API + SSE) or OpenSubsonic API key.';
+			case 'opensubsonic':
+				return 'OpenSubsonic / Subsonic-compatible music server via API key or salted username/password.';
+			case 'dispatcharr':
+				return 'Dispatcharr Live TV server via username/password or API token.';
+			case 'nodecasttv':
+				return 'NodeCast TV Live TV server via API token.';
+			default:
+				return `${provider.displayName} media server.`;
+		}
+	}
+
+	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
+		if (provider === 'plex') return ['oauth', 'manual'];
+		if (provider === 'jellyfin') return ['quick-connect', 'manual'];
+		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
+		const authMethods = descriptor?.authMethods ?? ['TOKEN'];
+		const mapped: ServerOnboardingMethod[] = [];
+		for (const auth of authMethods) {
+			const method: ServerOnboardingMethod = auth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual';
+			if (!mapped.includes(method)) mapped.push(method);
+		}
+		return mapped.length > 0 ? mapped : ['manual'];
+	}
+
+	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
+		return methodsForProvider(provider)[0] ?? 'manual';
 	}
 
 	function isAlreadyConnectedPlex(machineId: string): boolean {
@@ -465,10 +599,15 @@
 			});
 	}
 
-	function resetManualState(server?: AdminServerStatusDto | null) {
+	function resetManualState(server?: AdminServerStatusDto | null, authMethod?: 'TOKEN' | 'USERNAME_PASSWORD') {
 		manualStep = 'form';
+		manualAuthMethod =
+			authMethod ??
+			(server?.authMethod === 'USERNAME_PASSWORD' ? 'USERNAME_PASSWORD' : 'TOKEN');
 		manualUrlInput = server?.baseUrl ?? '';
 		manualTokenInput = '';
+		manualUsernameInput = server?.authUsername ?? '';
+		manualPasswordInput = '';
 		manualShowToken = false;
 		manualNameInput = '';
 		manualSlugInput = '';
@@ -521,9 +660,13 @@
 		resetManualState(nextMode.kind === 'reconnect' ? nextMode.server : null);
 
 		if (nextMode.kind === 'reconnect') {
-			const rawType = nextMode.server.serverType.toLowerCase();
+			const rawType = nextMode.server.serverType.toLowerCase() as ServerProviderType;
 			const provider: ServerProviderType =
-				rawType === 'jellyfin' ? 'jellyfin' : rawType === 'silo' ? 'silo' : 'plex';
+				effectiveProviders.some((p) => p.serverType === rawType)
+					? rawType
+					: rawType === 'jellyfin' || rawType === 'silo' || rawType === 'navidrome' || rawType === 'opensubsonic' || rawType === 'dispatcharr' || rawType === 'nodecasttv'
+						? rawType
+						: 'plex';
 			selectedProvider = provider;
 			if (provider === 'plex') {
 				selectedMethod = 'oauth';
@@ -533,24 +676,34 @@
 				selectedMethod = 'quick-connect';
 				activeFlow = 'jellyfin-qc';
 			} else {
-				selectedMethod = 'manual';
+				const reconnectAuth: 'TOKEN' | 'USERNAME_PASSWORD' =
+					nextMode.server.authMethod === 'USERNAME_PASSWORD'
+						? 'USERNAME_PASSWORD'
+						: defaultMethodForProvider(provider) === 'credentials' && nextMode.server.authMethod !== 'TOKEN'
+							? 'USERNAME_PASSWORD'
+							: 'TOKEN';
+				selectedMethod = reconnectAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual';
+				resetManualState(nextMode.server, reconnectAuth);
 				activeFlow = 'manual';
 			}
 			return;
 		}
 
-		const initialProvider = nextMode.initialProvider ?? 'plex';
+		const fallbackProvider = orderedProviderTypes[0] ?? 'plex';
+		const initialProvider =
+			nextMode.initialProvider && orderedProviderTypes.includes(nextMode.initialProvider)
+				? nextMode.initialProvider
+				: (nextMode.initialProvider ?? fallbackProvider);
 		selectedProvider = initialProvider;
-		selectedMethod =
-			nextMode.initialMethod ??
-			(initialProvider === 'plex' ? 'oauth' : initialProvider === 'jellyfin' ? 'quick-connect' : 'manual');
+		selectedMethod = nextMode.initialMethod ?? defaultMethodForProvider(initialProvider);
 
 		if (nextMode.initialMethod === 'oauth') {
 			activeFlow = 'plex-oauth';
 			void startPlexOAuth();
 		} else if (nextMode.initialMethod === 'quick-connect') {
 			activeFlow = 'jellyfin-qc';
-		} else if (nextMode.initialMethod === 'manual') {
+		} else if (nextMode.initialMethod === 'manual' || nextMode.initialMethod === 'credentials') {
+			resetManualState(null, nextMode.initialMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN');
 			activeFlow = 'manual';
 		} else {
 			activeFlow = 'choose';
@@ -566,6 +719,7 @@
 			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
+			manualPasswordInput = '';
 		}
 	});
 
@@ -573,27 +727,16 @@
 		cancelPendingJellyfinAttempt();
 		stopAllTimers();
 		manualTokenInput = '';
+		manualPasswordInput = '';
 	});
 
-	const PROVIDERS: ReadonlyArray<ServerProviderType> = ['plex', 'jellyfin', 'silo'];
 	const availableMethods = $derived<ReadonlyArray<ServerOnboardingMethod>>(
-		selectedProvider === 'plex'
-			? ['oauth', 'manual']
-			: selectedProvider === 'jellyfin'
-				? ['quick-connect', 'manual']
-				: ['manual']
+		methodsForProvider(selectedProvider)
 	);
 
 	function selectProvider(provider: ServerProviderType) {
-		const previousProvider = selectedProvider;
 		selectedProvider = provider;
-		if (provider === 'silo') {
-			selectedMethod = 'manual';
-		} else if (provider === 'plex' && (selectedMethod === 'quick-connect' || previousProvider === 'silo')) {
-			selectedMethod = 'oauth';
-		} else if (provider === 'jellyfin' && (selectedMethod === 'oauth' || previousProvider === 'silo')) {
-			selectedMethod = 'quick-connect';
-		}
+		selectedMethod = defaultMethodForProvider(provider);
 	}
 
 	function moveRadioSelection<T>(
@@ -623,17 +766,20 @@
 	}
 
 	function proceedFromChoice() {
-		if (selectedMethod === 'manual' || selectedProvider === 'silo') {
-			resetManualState(null);
+		if (selectedMethod === 'manual' || selectedMethod === 'credentials') {
+			resetManualState(null, selectedMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN');
 			activeFlow = 'manual';
 			return;
 		}
-		if (selectedProvider === 'plex') {
+		if (selectedMethod === 'oauth' && selectedProvider === 'plex') {
 			activeFlow = 'plex-oauth';
 			void startPlexOAuth();
-		} else {
+		} else if (selectedMethod === 'quick-connect' && selectedProvider === 'jellyfin') {
 			resetJellyfinState(null);
 			activeFlow = 'jellyfin-qc';
+		} else {
+			resetManualState(null, 'TOKEN');
+			activeFlow = 'manual';
 		}
 	}
 
@@ -641,6 +787,7 @@
 		cancelPendingJellyfinAttempt();
 		stopAllTimers();
 		manualTokenInput = '';
+		manualPasswordInput = '';
 		plexError = null;
 		jellyfinError = null;
 		manualError = null;
@@ -655,6 +802,7 @@
 			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
+			manualPasswordInput = '';
 		}
 		onOpenChange(nextOpen);
 	}
@@ -1140,12 +1288,24 @@
 		}
 	}
 
-	// --- Manual Token / API Key Connect flow ---
+	// --- Manual Token / API Key & Username/Password Connect flow ---
+
+	function buildManualCredentialPayload():
+		| { authMethod: 'USERNAME_PASSWORD'; username: string; password: string }
+		| { token: string } {
+		if (manualAuthMethod === 'USERNAME_PASSWORD') {
+			return {
+				authMethod: 'USERNAME_PASSWORD',
+				username: manualUsernameInput.trim(),
+				password: manualPasswordInput
+			};
+		}
+		return { token: manualTokenInput.trim() };
+	}
 
 	async function handleManualProbeSubmit(e?: SubmitEvent, isRetry = false) {
 		e?.preventDefault();
 		const baseUrl = manualUrlInput.trim();
-		const token = manualTokenInput.trim();
 		const externalUrl = manualExternalUrlInput.trim();
 		const slug = normalizeServerSlug(manualSlugInput);
 		const name = manualNameInput.trim();
@@ -1154,7 +1314,16 @@
 			manualError = `Enter your ${providerLabel(selectedProvider)} server URL.`;
 			return;
 		}
-		if (!token) {
+		if (manualAuthMethod === 'USERNAME_PASSWORD') {
+			if (!manualUsernameInput.trim()) {
+				manualError = `Enter your ${providerLabel(selectedProvider)} username.`;
+				return;
+			}
+			if (manualPasswordInput.length === 0) {
+				manualError = `Enter your ${providerLabel(selectedProvider)} password.`;
+				return;
+			}
+		} else if (!manualTokenInput.trim()) {
 			manualError =
 				selectedProvider === 'plex'
 					? 'Enter your X-Plex-Token.'
@@ -1178,7 +1347,7 @@
 					body: {
 						serverType: selectedProvider,
 						baseUrl,
-						token,
+						...buildManualCredentialPayload(),
 						...(externalUrl ? { externalUrl } : {}),
 						...(slug ? { slug } : {}),
 						...(name ? { name } : {})
@@ -1208,7 +1377,6 @@
 
 	async function handleManualConfirmConnect(includeExclusions = true) {
 		const baseUrl = manualUrlInput.trim();
-		const token = manualTokenInput.trim();
 		const externalUrl = manualExternalUrlInput.trim();
 		const slug = normalizeServerSlug(manualSlugInput);
 		const name = manualNameInput.trim();
@@ -1224,7 +1392,7 @@
 					body: {
 						serverType: selectedProvider,
 						baseUrl,
-						token,
+						...buildManualCredentialPayload(),
 						...(externalUrl ? { externalUrl } : {}),
 						...(slug ? { slug } : {}),
 						...(name ? { name } : {}),
@@ -1234,6 +1402,7 @@
 			);
 			manualResult = res;
 			manualTokenInput = '';
+			manualPasswordInput = '';
 			lastSavedTotalLibraries = totalLibraries;
 			lastSavedMonitoredCount = monitoredCount;
 			await onConnected(`Connected ${providerLabel(res.serverType)} server '${res.serverName}' (${res.slug}).`);
@@ -1309,7 +1478,8 @@
 {/snippet}
 
 {#snippet historyImportHandoffNote(serverName: string)}
-	{#if !isReconnecting}
+	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
+	{#if !isReconnecting && supportsHistoryExport}
 		<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
 			{#if hadExistingServersOnOpen}
 				Migrating from an older server? Import that server first and link users in
@@ -1328,9 +1498,10 @@
 
 {#snippet doneFooterActions(serverRef: string | null | undefined)}
 	{@const resolvedRef = serverRef?.trim() || ''}
+	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
 	<span class="text-xs text-fg-muted">Live telemetry ready</span>
 	<div class="ml-auto flex flex-wrap items-center gap-2">
-		{#if !isReconnecting && resolvedRef}
+		{#if !isReconnecting && supportsHistoryExport && resolvedRef}
 			<a
 				href={`/admin?section=import&source=server&server=${encodeURIComponent(resolvedRef)}`}
 				onclick={(e) => {
@@ -1464,6 +1635,66 @@
 	{/if}
 {/snippet}
 
+{#snippet providerGlyph(serverType: ServerProviderType, active: boolean)}
+	{@const iconClass = cn('h-4 w-4 shrink-0', active ? 'text-accent-hi' : 'text-fg-secondary')}
+	{#if serverType === 'plex'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
+		</svg>
+	{:else if serverType === 'jellyfin'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path
+				d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
+				fill="currentColor"
+				fill-rule="evenodd"
+			/>
+		</svg>
+	{:else if serverType === 'silo'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path
+				d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
+				fill="currentColor"
+			/>
+		</svg>
+	{:else if serverType === 'navidrome'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+			<circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4" />
+			<circle cx="8" cy="8" r="0.8" fill="currentColor" />
+		</svg>
+	{:else if serverType === 'opensubsonic'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path
+				d="M6.2 12.1a1.8 1.8 0 1 1-1.8-1.8c.3 0 .6.1.8.2V4.7l6.8-1.7v7.5a1.8 1.8 0 1 1-1.8-1.8c.3 0 .6.1.8.2V5.3L6.2 6.5v5.6Z"
+				fill="currentColor"
+			/>
+		</svg>
+	{:else if serverType === 'dispatcharr'}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path
+				d="M5.2 2.4 8 5.2l2.8-2.8M3 5.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.5"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			/>
+			<path d="M6.6 8.1 10 9.5l-3.4 1.4V8.1Z" fill="currentColor" />
+		</svg>
+	{:else}
+		<svg viewBox="0 0 16 16" aria-hidden="true" class={iconClass}>
+			<path
+				d="M3.2 12.8a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Zm0-4.4a4.4 4.4 0 0 1 4.4 4.4M3.2 4.8a8 8 0 0 1 8 8"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.5"
+				stroke-linecap="round"
+			/>
+			<circle cx="3.2" cy="11.6" r="1.1" fill="currentColor" />
+		</svg>
+	{/if}
+{/snippet}
+
 <Modal
 	bind:open
 	onOpenChange={handleClose}
@@ -1500,218 +1731,144 @@
 		<div class="flex flex-col gap-5">
 			<div class="flex flex-col gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">1. Media Server Type</span>
-				<div role="radiogroup" aria-label="Media server type" class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-					<button
-						type="button"
-						role="radio"
-						aria-checked={selectedProvider === 'plex'}
-						tabindex={selectedProvider === 'plex' ? 0 : -1}
-						onclick={() => selectProvider('plex')}
-						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
-						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							selectedProvider === 'plex'
-								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-						)}
-					>
-						<span class="flex w-full items-center justify-between gap-2">
-							<span class="flex min-w-0 items-center gap-2">
-								<svg
-									viewBox="0 0 16 16"
-									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'plex' ? 'text-accent-hi' : 'text-fg-secondary')}
-								>
-									<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
-								</svg>
-								<span class="font-heading text-sm font-semibold text-fg-primary">Plex</span>
-							</span>
-							{@render radioIndicator(selectedProvider === 'plex')}
-						</span>
-						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
-							Plex Media Server via plex.tv OAuth or a manual X-Plex-Token.
-						</span>
-					</button>
-
-					<button
-						type="button"
-						role="radio"
-						aria-checked={selectedProvider === 'jellyfin'}
-						tabindex={selectedProvider === 'jellyfin' ? 0 : -1}
-						onclick={() => selectProvider('jellyfin')}
-						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
-						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							selectedProvider === 'jellyfin'
-								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-						)}
-					>
-						<span class="flex w-full items-center justify-between gap-2">
-							<span class="flex min-w-0 items-center gap-2">
-								<svg
-									viewBox="0 0 16 16"
-									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'jellyfin' ? 'text-accent-hi' : 'text-fg-secondary')}
-								>
-									<path
-										d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
-										fill="currentColor"
-										fill-rule="evenodd"
-									/>
-								</svg>
-								<span class="font-heading text-sm font-semibold text-fg-primary">Jellyfin</span>
-							</span>
-							{@render radioIndicator(selectedProvider === 'jellyfin')}
-						</span>
-						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
-							Jellyfin server via Quick Connect (admin) or a manual API key.
-						</span>
-					</button>
-
-					<button
-						type="button"
-						role="radio"
-						aria-checked={selectedProvider === 'silo'}
-						tabindex={selectedProvider === 'silo' ? 0 : -1}
-						onclick={() => selectProvider('silo')}
-						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
-						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							selectedProvider === 'silo'
-								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-						)}
-					>
-						<span class="flex w-full items-center justify-between gap-2">
-							<span class="flex min-w-0 items-center gap-2">
-								<svg
-									viewBox="0 0 16 16"
-									aria-hidden="true"
-									class={cn('h-4 w-4 shrink-0', selectedProvider === 'silo' ? 'text-accent-hi' : 'text-fg-secondary')}
-								>
-									<path
-										d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
-										fill="currentColor"
-									/>
-								</svg>
-								<span class="font-heading text-sm font-semibold text-fg-primary">Silo</span>
-							</span>
-							{@render radioIndicator(selectedProvider === 'silo')}
-						</span>
-						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
-							Silo server via native API v2 key with live WebSocket updates.
-						</span>
-					</button>
+				<div role="radiogroup" aria-label="Media server type" class="flex flex-col gap-3">
+					{#each groupedProviders as group (group.category)}
+						<div class="flex flex-col gap-2" data-provider-category={group.category}>
+							{#if groupedProviders.length > 1}
+								<span class="text-[11px] font-semibold tracking-wider text-fg-muted uppercase">
+									{group.label}
+								</span>
+							{/if}
+							<div
+								class={cn(
+									'grid grid-cols-1 gap-2.5',
+									group.providers.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+								)}
+							>
+								{#each group.providers as provider (provider.serverType)}
+									{@const checked = selectedProvider === provider.serverType}
+									<button
+										type="button"
+										role="radio"
+										aria-checked={checked}
+										tabindex={checked ? 0 : -1}
+										onclick={() => selectProvider(provider.serverType)}
+										onkeydown={(e) =>
+											moveRadioSelection(e, orderedProviderTypes, selectedProvider, selectProvider)}
+										class={cn(
+											'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+											checked
+												? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
+												: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
+										)}
+									>
+										<span class="flex w-full items-center justify-between gap-2">
+											<span class="flex min-w-0 items-center gap-2">
+												{@render providerGlyph(provider.serverType, checked)}
+												<span class="font-heading text-sm font-semibold text-fg-primary">
+													{provider.displayName}
+												</span>
+											</span>
+											{@render radioIndicator(checked)}
+										</span>
+										<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
+											{providerDescription(provider)}
+										</span>
+									</button>
+								{/each}
+							</div>
+						</div>
+					{/each}
 				</div>
 			</div>
 
 			<div class="flex flex-col gap-2 border-t border-border pt-4">
 				<span class="font-heading text-xs font-semibold text-fg-primary">2. Connection Method</span>
 				<div role="radiogroup" aria-label="Connection method" class="flex flex-col gap-2">
-					{#if selectedProvider === 'plex'}
+					{#each availableMethods as method, idx (method)}
+						{@const checked = selectedMethod === method}
+						{@const recommended = idx === 0}
 						<button
 							type="button"
 							role="radio"
-							aria-checked={selectedMethod === 'oauth'}
-							tabindex={selectedMethod === 'oauth' ? 0 : -1}
-							onclick={() => (selectedMethod = 'oauth')}
-							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
+							aria-checked={checked}
+							tabindex={checked ? 0 : -1}
+							onclick={() => (selectedMethod = method)}
+							onkeydown={(e) =>
+								moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 							class={cn(
 								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								selectedMethod === 'oauth'
+								checked
 									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
 									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<span class="flex min-w-0 items-start gap-2.5">
-								<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'oauth' ? 'text-accent-hi' : 'text-fg-secondary')} />
+								{#if method === 'oauth'}
+									<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+								{:else if method === 'quick-connect'}
+									<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+								{:else if method === 'credentials'}
+									<UserRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+								{:else}
+									<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+								{/if}
 								<span class="min-w-0">
 									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-										Plex OAuth
-										<Tag tone="accent">Recommended</Tag>
+										{#if method === 'oauth'}
+											Plex OAuth
+										{:else if method === 'quick-connect'}
+											Quick Connect
+										{:else if method === 'credentials'}
+											Username &amp; Password
+										{:else if selectedProvider === 'plex'}
+											Manual Token Connect
+										{:else if selectedProvider === 'silo'}
+											API Key Connect
+										{:else if selectedProvider === 'jellyfin'}
+											Manual API Key Connect
+										{:else}
+											API Key / Token
+										{/if}
+										{#if recommended}
+											<Tag tone="accent">Recommended</Tag>
+										{/if}
 									</span>
 									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
-										Sign in with plex.tv and choose from every Plex Media Server on your account.
+										{#if method === 'oauth'}
+											Sign in with plex.tv and choose from every Plex Media Server on your account.
+										{:else if method === 'quick-connect'}
+											Pair with a one-time code approved by a Jellyfin administrator account.
+										{:else if method === 'credentials'}
+											{#if selectedProvider === 'navidrome'}
+												Sign in with your Navidrome username and password for native API, real-time SSE, and full metadata — encrypted at rest.
+											{:else if selectedProvider === 'opensubsonic'}
+												Sign in with username and password using salted MD5 Subsonic authentication — encrypted at rest.
+											{:else}
+												Sign in with your {providerLabel(selectedProvider)} username and password — encrypted at rest.
+											{/if}
+										{:else if selectedProvider === 'plex'}
+											Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.
+										{:else if selectedProvider === 'silo'}
+											Enter your Silo server URL and a scoped admin API key (
+											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+											+ optional
+											<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
+										{:else if selectedProvider === 'jellyfin'}
+											Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.
+										{:else if selectedProvider === 'navidrome'}
+											Enter your Navidrome server URL and OpenSubsonic API key (polling mode) — encrypted at rest.
+										{:else if selectedProvider === 'opensubsonic'}
+											Enter your OpenSubsonic server URL and API key (apiKeyAuthentication) — encrypted at rest.
+										{:else}
+											Enter your {providerLabel(selectedProvider)} server URL and API token — encrypted at rest.
+										{/if}
 									</span>
 								</span>
 							</span>
-							{@render radioIndicator(selectedMethod === 'oauth')}
+							{@render radioIndicator(checked)}
 						</button>
-					{:else if selectedProvider === 'jellyfin'}
-						<button
-							type="button"
-							role="radio"
-							aria-checked={selectedMethod === 'quick-connect'}
-							tabindex={selectedMethod === 'quick-connect' ? 0 : -1}
-							onclick={() => (selectedMethod = 'quick-connect')}
-							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
-							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								selectedMethod === 'quick-connect'
-									? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-							)}
-						>
-							<span class="flex min-w-0 items-start gap-2.5">
-								<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'quick-connect' ? 'text-accent-hi' : 'text-fg-secondary')} />
-								<span class="min-w-0">
-									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-										Quick Connect
-										<Tag tone="accent">Recommended</Tag>
-									</span>
-									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
-										Pair with a one-time code approved by a Jellyfin administrator account.
-									</span>
-								</span>
-							</span>
-							{@render radioIndicator(selectedMethod === 'quick-connect')}
-						</button>
-					{/if}
-
-					<button
-						type="button"
-						role="radio"
-						aria-checked={selectedMethod === 'manual'}
-						tabindex={selectedMethod === 'manual' ? 0 : -1}
-						onclick={() => (selectedMethod = 'manual')}
-						onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
-						class={cn(
-							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							selectedMethod === 'manual'
-								? 'border-accent bg-accent-soft/75 ring-1 ring-accent'
-								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-						)}
-					>
-						<span class="flex min-w-0 items-start gap-2.5">
-							<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'manual' ? 'text-accent-hi' : 'text-fg-secondary')} />
-							<span class="min-w-0">
-								<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-									{selectedProvider === 'plex'
-										? 'Manual Token Connect'
-										: selectedProvider === 'silo'
-											? 'API Key Connect'
-											: 'Manual API Key Connect'}
-									{#if selectedProvider === 'silo'}
-										<Tag tone="accent">Recommended</Tag>
-									{/if}
-								</span>
-								<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
-									{#if selectedProvider === 'plex'}
-										Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.
-									{:else if selectedProvider === 'silo'}
-										Enter your Silo server URL and a scoped admin API key (
-										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-										+ optional
-										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
-									{:else}
-										Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.
-									{/if}
-								</span>
-							</span>
-						</span>
-						{@render radioIndicator(selectedMethod === 'manual')}
-					</button>
+					{/each}
 				</div>
 			</div>
 		</div>
@@ -2245,7 +2402,15 @@
 							? 'http://192.168.1.50:32400'
 							: selectedProvider === 'silo'
 								? 'http://192.168.1.50:8080'
-								: 'http://192.168.1.50:8096'}
+								: selectedProvider === 'navidrome'
+									? 'http://192.168.1.50:4533'
+									: selectedProvider === 'opensubsonic'
+										? 'http://192.168.1.50:4747'
+										: selectedProvider === 'dispatcharr'
+											? 'http://192.168.1.50:9191'
+											: selectedProvider === 'nodecasttv'
+												? 'http://192.168.1.50:3000'
+												: 'http://192.168.1.50:8096'}
 						bind:value={manualUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
@@ -2254,59 +2419,156 @@
 					</span>
 				</label>
 
-				<div class="flex flex-col gap-1">
-					<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
-						{selectedProvider === 'plex'
-							? 'Plex Token (X-Plex-Token)'
-							: selectedProvider === 'silo'
-								? 'Silo API Key'
-								: 'Jellyfin API Key'}
-					</label>
-					<div class="relative">
-						<input
-							id="manual-server-token-input"
-							type={manualShowToken ? 'text' : 'password'}
-							required
-							autocomplete="off"
-							placeholder={selectedProvider === 'plex'
-								? 'Paste X-Plex-Token'
-								: selectedProvider === 'silo'
-									? 'Paste Silo API key (sa_…)'
-									: 'Paste Jellyfin administrator API key'}
-							bind:value={manualTokenInput}
-							class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						<button
-							type="button"
-							aria-label={manualShowToken ? 'Hide credential' : 'Show credential'}
-							aria-pressed={manualShowToken}
-							onclick={() => (manualShowToken = !manualShowToken)}
-							class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				{#if selectedProviderDescriptor.authMethods.length > 1}
+					<div class="flex flex-col gap-1.5">
+						<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Method</span>
+						<div
+							role="radiogroup"
+							aria-label="Authentication method"
+							class="grid grid-cols-2 gap-2"
 						>
-							<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
-								<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
-									<EyeOff class="h-4 w-4" />
-								</span>
-								<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
-									<Eye class="h-4 w-4" />
-								</span>
-							</span>
-						</button>
+							{#each selectedProviderDescriptor.authMethods as method (method)}
+								{@const active = manualAuthMethod === method}
+								<button
+									type="button"
+									role="radio"
+									aria-checked={active}
+									onclick={() => {
+										manualAuthMethod = method as 'TOKEN' | 'USERNAME_PASSWORD';
+										manualError = null;
+									}}
+									class={cn(
+										'flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										active
+											? 'border-accent bg-accent-soft/75 text-fg-primary ring-1 ring-accent'
+											: 'border-border bg-elevated/50 text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+									)}
+								>
+									{#if method === 'USERNAME_PASSWORD'}
+										<UserRound class="h-3.5 w-3.5 shrink-0" />
+										Username &amp; Password
+									{:else}
+										<KeyRound class="h-3.5 w-3.5 shrink-0" />
+										API Key / Token
+									{/if}
+								</button>
+							{/each}
+						</div>
 					</div>
-					<span class="text-xs text-fg-muted text-pretty">
-						{#if selectedProvider === 'silo'}
-							Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user with
-							<strong>Selected scopes</strong>:
-							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
-							(and optionally
-							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
-							for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
-							Encrypted with AES-256-GCM at rest.
-						{:else}
-							Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
-						{/if}
+				{/if}
+
+				{#if manualAuthMethod === 'USERNAME_PASSWORD'}
+					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+						<label class="flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								Username
+							</span>
+							<input
+								id="manual-server-username-input"
+								type="text"
+								required
+								autocomplete="username"
+								placeholder="Enter username"
+								bind:value={manualUsernameInput}
+								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+						</label>
+
+						<div class="flex flex-col gap-1">
+							<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
+								Password
+							</label>
+							<div class="relative">
+								<input
+									id="manual-server-password-input"
+									type={manualShowToken ? 'text' : 'password'}
+									required
+									autocomplete="current-password"
+									placeholder="Enter password"
+									bind:value={manualPasswordInput}
+									class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+								/>
+								<button
+									type="button"
+									aria-label={manualShowToken ? 'Hide password' : 'Show password'}
+									aria-pressed={manualShowToken}
+									onclick={() => (manualShowToken = !manualShowToken)}
+									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								>
+									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+										<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
+											<EyeOff class="h-4 w-4" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
+											<Eye class="h-4 w-4" />
+										</span>
+									</span>
+								</button>
+							</div>
+						</div>
+					</div>
+					<span class="-mt-2 text-xs text-fg-muted text-pretty">
+						Password is encrypted with AES-256-GCM before saving and never logged or returned in API responses.
 					</span>
-				</div>
+				{:else}
+					<div class="flex flex-col gap-1">
+						<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
+							{selectedProvider === 'plex'
+								? 'Plex Token (X-Plex-Token)'
+								: selectedProvider === 'silo'
+									? 'Silo API Key'
+									: selectedProvider === 'jellyfin'
+										? 'Jellyfin API Key'
+										: `${providerLabel(selectedProvider)} API Key / Token`}
+						</label>
+						<div class="relative">
+							<input
+								id="manual-server-token-input"
+								type={manualShowToken ? 'text' : 'password'}
+								required
+								autocomplete="off"
+								placeholder={selectedProvider === 'plex'
+									? 'Paste X-Plex-Token'
+									: selectedProvider === 'silo'
+										? 'Paste Silo API key (sa_…)'
+										: selectedProvider === 'jellyfin'
+											? 'Paste Jellyfin administrator API key'
+											: `Paste ${providerLabel(selectedProvider)} API key or token`}
+								bind:value={manualTokenInput}
+								class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+							<button
+								type="button"
+								aria-label={manualShowToken ? 'Hide credential' : 'Show credential'}
+								aria-pressed={manualShowToken}
+								onclick={() => (manualShowToken = !manualShowToken)}
+								class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
+								<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+									<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
+										<EyeOff class="h-4 w-4" />
+									</span>
+									<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
+										<Eye class="h-4 w-4" />
+									</span>
+								</span>
+							</button>
+						</div>
+						<span class="text-xs text-fg-muted text-pretty">
+							{#if selectedProvider === 'silo'}
+								Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user with
+								<strong>Selected scopes</strong>:
+								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
+								(and optionally
+								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
+								for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
+								Encrypted with AES-256-GCM at rest.
+							{:else}
+								Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
+							{/if}
+						</span>
+					</div>
+				{/if}
 
 				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
@@ -2622,7 +2884,7 @@
 						type="submit"
 						variant="primary"
 						size="sm"
-						disabled={!manualUrlInput.trim() || !manualTokenInput.trim() || Boolean(manualSlugError)}
+						disabled={!manualUrlInput.trim() || manualCredentialsMissing || Boolean(manualSlugError)}
 					>
 						<Link2 class="h-3.5 w-3.5" />
 						Continue to Libraries

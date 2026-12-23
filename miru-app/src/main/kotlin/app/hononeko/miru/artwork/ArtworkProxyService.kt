@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.MediaRatingKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -1001,8 +1002,8 @@ class ArtworkProxyService(
     ): Either<MiruError.ValidationError, Unit> =
         either {
             val errors = linkedMapOf<String, String>()
-            if (!RATING_KEY_REGEX.matches(ratingKey)) {
-                errors["ratingKey"] = "must match ^[A-Za-z0-9_-]+$"
+            if (!MediaRatingKey.isValid(ratingKey)) {
+                errors["ratingKey"] = MediaRatingKey.VALIDATION_HINT
             }
             if (width != null && width !in 1..MAX_ARTWORK_DIMENSION) {
                 errors["w"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
@@ -1139,7 +1140,6 @@ class ArtworkProxyService(
         private val JELLYFIN_IMAGE_PATH_REGEX =
             Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
         private val NON_RESIZABLE_UPSTREAM_STATUS_REGEX = Regex("""\bHTTP (?:429|5\d\d)\b""")
-        private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")

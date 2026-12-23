@@ -41,13 +41,15 @@
 	}: Props = $props();
 
 	const hasArrivals = $derived((arrivedIds?.size ?? 0) > 0);
-	const hasMusic = $derived(items.some((item) => item.mediaType.toLowerCase() === 'track'));
+	const watchedItems = $derived(
+		items.filter((item) => item.mediaType.trim().toLowerCase() !== 'track')
+	);
 </script>
 
 <section class={cn('flex flex-col gap-3', className)}>
 	<div class="flex items-center justify-between gap-2">
 		<h2 class="font-heading text-base font-semibold text-fg-primary">
-			{hasMusic ? 'Recently Played' : 'Recently Watched'}
+			Recently Watched
 		</h2>
 		<a
 			href={analyticsHref}
@@ -70,7 +72,7 @@
 				</Button>
 			{/if}
 		</div>
-	{:else if items.length === 0 && loading}
+	{:else if watchedItems.length === 0 && loading}
 		<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 xl:grid-cols-2">
 			<span class="sr-only">Loading recent plays…</span>
 			{#each [0, 1, 2, 3] as idx (idx)}
@@ -93,7 +95,7 @@
 				</div>
 			{/each}
 		</div>
-	{:else if items.length === 0}
+	{:else if watchedItems.length === 0}
 		<EmptyState
 			compact
 			title="No plays recorded yet"
@@ -108,7 +110,7 @@
 				loading && 'opacity-65'
 			)}
 		>
-			{#each items as item, idx (item.id)}
+			{#each watchedItems as item, idx (item.id)}
 				{@const arrived = arrivedIds?.has(item.id) ?? false}
 				<div
 					class="h-full"

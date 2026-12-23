@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type {
@@ -605,6 +605,7 @@ describe('Live Activity page', () => {
 						sortBy: 'stopped_at',
 						sortDir: 'desc',
 						includeTotal: false,
+						mediaType: ['movie', 'episode', 'clip', 'live_tv'],
 						serverId: 'srv-jf'
 					}
 				},
@@ -672,8 +673,10 @@ describe('Live Activity page', () => {
 		};
 		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1'), musicStream];
 
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+		let historyQueryParams: Record<string, unknown> | undefined;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
 			if (url === '/api/v1/history') {
+				historyQueryParams = init?.params?.query;
 				return {
 					data: {
 						items: [
@@ -708,20 +711,72 @@ describe('Live Activity page', () => {
 		expect(liveMetrics.textContent).toContain('Audio Transcode');
 		expect(liveMetrics.textContent).not.toContain('SW Transcode');
 
-		const musicCard = screen.getByRole('heading', { name: 'Feather' }).closest('article');
-		expect(musicCard?.textContent).toContain('Nujabes · Modal Soul');
-		expect(musicCard?.textContent).toContain('Audio Transcode');
-		expect(musicCard?.textContent).toContain('FLAC → OPUS');
-		expect(musicCard?.textContent).not.toContain('SW Transcode');
+		// Video and music streams split into dedicated sections when both are active
+		expect(screen.getByRole('heading', { name: 'Active Streams (1)' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Music Streams (1)' })).toBeTruthy();
+		const musicSection = screen.getByTestId('music-streams-section');
+		const musicCard = within(musicSection).getByTestId('music-stream-card');
+		expect(musicCard.textContent).toContain('Feather');
+		expect(musicCard.textContent).toContain('Nujabes · Modal Soul');
+		expect(musicCard.textContent).toContain('Audio Transcode');
+		expect(musicCard.textContent).toContain('FLAC → OPUS');
+		expect(musicCard.textContent).not.toContain('SW Transcode');
 
-		// Recent plays containing a track switch heading to Recently Played
-		expect(await screen.findByRole('heading', { name: 'Recently Played' })).toBeTruthy();
-		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
-		const recentTrackTitleBtn = screen.getByRole('button', { name: 'Luv(sic.) pt3' });
-		const recentTrackCard = recentTrackTitleBtn.closest('[data-testid="play-row"]');
-		expect(recentTrackCard?.textContent).toContain('Nujabes · Modal Soul');
-		await fireEvent.click(recentTrackTitleBtn);
-		expect(openSpy).toHaveBeenCalledWith('trk-302', expect.objectContaining({ serverId: 'srv-1' }));
+		// Recently Watched queries non-music media types and omits tracks
+		const recentMovieBtn = await screen.findByRole('button', { name: 'Spirited Away' });
+		expect(screen.getByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Recently Played' })).toBeNull();
+		expect(historyQueryParams?.mediaType).toEqual(['movie', 'episode', 'clip', 'live_tv']);
+		expect(screen.queryByText('Luv(sic.) pt3')).toBeNull();
+		await fireEvent.click(recentMovieBtn);
+		expect(openSpy).toHaveBeenCalledWith('rk-h-mov-1', expect.objectContaining({ serverId: 'srv-1' }));
+	});
+
+	it('leads directly with Music Streams without an empty video box when only music is playing', async () => {
+		const musicOnly: ActiveStreamDto = {
+			serverId: 'srv-navi',
+			serverType: 'navidrome',
+			serverName: 'Home Navidrome',
+			sessionKey: 's-navi-1',
+			sessionId: 's-navi-1',
+			user: { id: 'u-1', username: 'alice', displayName: 'Alice', avatarUrl: null },
+			media: {
+				ratingKey: 'track:trk-1',
+				mediaType: 'track',
+				title: 'Aruarian Dance',
+				parentTitle: 'Samurai Champloo',
+				grandparentTitle: 'Nujabes',
+				year: 2004,
+				thumbUrl: null,
+				librarySectionKey: 'music-1',
+				durationMs: 250_000
+			},
+			player: { name: 'Symfonium', platform: 'Android', product: 'Symfonium', location: 'lan' },
+			technical: {
+				streamDecision: 'direct_play',
+				videoDecision: null,
+				audioDecision: 'direct_play',
+				hwTranscode: false,
+				videoCodec: null,
+				videoResolution: null,
+				audioCodec: 'flac',
+				bandwidthKbps: 900,
+				throttled: false
+			},
+			state: 'playing',
+			viewOffsetMs: 0,
+			progressPercent: 0,
+			startedAtMs: 1_700_000_000_000,
+			lastSeenAtMs: 1_700_000_005_000,
+			pausedDurationSec: 0
+		};
+		streamsStore.streams = [musicOnly];
+		render(LiveActivityPage);
+
+		expect(screen.getByRole('heading', { name: 'Music Streams (1)' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: /^Active Streams/i })).toBeNull();
+		expect(screen.queryByText('No active streams right now')).toBeNull();
+		expect(screen.getByTestId('music-stream-card').textContent).toContain('Aruarian Dance');
 	});
 
 	it('freezes stream card order while pointer hovers over the grid and applies priority order once pointer leaves', async () => {

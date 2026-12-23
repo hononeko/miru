@@ -122,7 +122,7 @@ describe('RecentlyWatchedPanel', () => {
 		expect(rows[1].className).not.toContain('miru-recent-arrived');
 	});
 
-	it('uses Recently Played heading when recent items include music tracks', () => {
+	it('omits music tracks and keeps the Recently Watched heading', () => {
 		render(RecentlyWatchedPanel, {
 			props: {
 				items: [
@@ -133,7 +133,9 @@ describe('RecentlyWatchedPanel', () => {
 			}
 		});
 
-		expect(screen.getByRole('heading', { name: 'Recently Played' })).toBeTruthy();
-		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Recently Played' })).toBeNull();
+		expect(screen.getByText('Spirited Away')).toBeTruthy();
+		expect(screen.queryByText('Feather')).toBeNull();
 	});
 });

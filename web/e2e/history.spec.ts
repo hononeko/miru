@@ -284,10 +284,10 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 	test('reports music honestly on Live Activity, History, Clients & Codecs, and Recap', async ({ page }) => {
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 
-		// 1. Live Activity recent plays switches to Recently Played when music tracks are present
-		await expect(page.getByRole('heading', { name: 'Recently Played' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Recently Watched' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: /Feather/ }).first()).toBeVisible();
+		// 1. Live Activity omits music tracks from Recently Watched
+		await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Recently Played' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /Feather/ })).toHaveCount(0);
 
 		// 2. History page: Clients & Codecs excludes audio-only tracks from Video codecs and filters Music cleanly
 		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'History' }).click();

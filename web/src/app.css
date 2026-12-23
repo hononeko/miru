@@ -866,6 +866,50 @@
 	animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
 }
 
+/* Subtle 3-bar compositor-only audio equalizer for live music stream cards */
+@keyframes miru-eq-bar {
+	0%,
+	100% {
+		transform: scaleY(0.32);
+	}
+	50% {
+		transform: scaleY(1);
+	}
+}
+
+.miru-eq-bars {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 1.5px;
+	height: 10px;
+	width: 9px;
+}
+
+.miru-eq-bars > span {
+	display: block;
+	width: 2px;
+	height: 100%;
+	border-radius: 9999px;
+	background-color: currentColor;
+	transform-origin: bottom;
+	animation: miru-eq-bar 0.85s ease-in-out infinite;
+}
+
+.miru-eq-bars > span:nth-child(1) {
+	animation-duration: 0.9s;
+	animation-delay: -0.25s;
+}
+
+.miru-eq-bars > span:nth-child(2) {
+	animation-duration: 0.72s;
+	animation-delay: -0.55s;
+}
+
+.miru-eq-bars > span:nth-child(3) {
+	animation-duration: 1.02s;
+	animation-delay: -0.1s;
+}
+
 /* Full-width indeterminate shimmer while a completed hold-to-confirm destructive action executes */
 .hold-confirm-busy::after {
 	content: '';
@@ -1606,6 +1650,22 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	opacity: 0.45;
 }
 
+:root[data-motion='reduced'] .miru-eq-bars > span {
+	animation: none !important;
+}
+
+:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(1) {
+	transform: scaleY(0.48);
+}
+
+:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(2) {
+	transform: scaleY(0.92);
+}
+
+:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(3) {
+	transform: scaleY(0.64);
+}
+
 :root[data-motion='reduced'] .miru-logo-iris,
 :root[data-motion='reduced'] .miru-logo-glint {
 	transition: none !important;
@@ -1705,6 +1765,22 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	:root:not([data-motion='full']) .stream-card-live::before {
 		animation: none !important;
 		opacity: 0.45;
+	}
+
+	:root:not([data-motion='full']) .miru-eq-bars > span {
+		animation: none !important;
+	}
+
+	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(1) {
+		transform: scaleY(0.48);
+	}
+
+	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(2) {
+		transform: scaleY(0.92);
+	}
+
+	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(3) {
+		transform: scaleY(0.64);
 	}
 
 	:root:not([data-motion='full']) .miru-logo-iris,

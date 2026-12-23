@@ -416,7 +416,8 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		);
 
 		const trackCard = page.locator('article').filter({ hasText: 'Feather' });
-		await expect(page.getByRole('heading', { name: 'Active Streams (1)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Music Streams (1)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: /Active Streams/ })).toHaveCount(0);
 		await expect(trackCard).toBeVisible();
 		await expect(trackCard).toContainText('Nujabes · Modal Soul');
 		await expect(trackCard).toContainText('Audio Transcode');
@@ -441,6 +442,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		// Stop the music stream cleanly
 		mockPlex.setActiveSessions([]);
 		mockPlex.pushPlayingNotification(trackSession.sessionKey, trackSession.ratingKey, 'stopped', 175_000);
+		await expect(page.getByRole('heading', { name: 'Music Streams (1)' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible({ timeout: 4_000 });
 	});
 });

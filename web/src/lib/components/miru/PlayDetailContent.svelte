@@ -115,7 +115,7 @@
 					/>
 				{/if}
 				{#if userLabel}
-					{#if authStore.isAdmin && !detail.userDeactivated}
+					{#if authStore.isAdmin && !detail.userDeactivated && serversStore.supportsUserIdentity(detail.serverId)}
 						<a
 							href={`/users/${encodeURIComponent(detail.userId)}`}
 							class="inline-flex rounded-md transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -123,7 +123,7 @@
 							<Tag tone="neutral">{userLabel}</Tag>
 						</a>
 					{:else}
-						<!-- Non-admin viewers and deactivated users do not link to /users/[id]. -->
+						<!-- Non-admin viewers, deactivated users, and anonymous servers do not link to /users/[id]. -->
 						<Tag tone="neutral">{userLabel}</Tag>
 					{/if}
 				{/if}

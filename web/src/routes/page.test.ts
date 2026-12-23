@@ -1057,4 +1057,45 @@ describe('Live Activity page', () => {
 		expect(screen.getByRole('region', { name: 'Live metrics' })).toBeTruthy();
 		expect(screen.getByTestId('live-partial-outage-notice').textContent).toContain('Active counts');
 	});
+
+	it('hides Recently Watched and skips history fetch on music-only setups when no server filter is selected', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { items: [], page: 1, pageSize: 6, totalCount: 0, totalPages: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [];
+		serversStore.applyServers([
+			{
+				id: 'srv-nd',
+				name: 'Navidrome',
+				serverType: 'navidrome',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: false,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: true,
+					historyExportMode: 'NONE',
+					supportedMediaTypes: ['artist', 'album', 'track']
+				}
+			}
+		]);
+
+		render(LiveActivityPage);
+
+		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
+		const historyCalls = getSpy.mock.calls.filter((call) => (call as unknown[])[0] === '/api/v1/history');
+		expect(historyCalls).toHaveLength(0);
+	});
 });

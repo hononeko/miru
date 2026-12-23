@@ -7,11 +7,13 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import { authStore } from '$stores/auth.svelte';
 
-	const RATING_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
+	const RATING_KEY_REGEX = /^[A-Za-z0-9_.:-]{1,256}$/;
 
 	const rawRatingKey = $derived(page.url.searchParams.get('rating_key')?.trim() ?? '');
 	const validRatingKey = $derived(
-		rawRatingKey && RATING_KEY_REGEX.test(rawRatingKey) ? rawRatingKey : null
+		rawRatingKey && !rawRatingKey.includes('..') && RATING_KEY_REGEX.test(rawRatingKey)
+			? rawRatingKey
+			: null
 	);
 	const rawServerId = $derived(
 		page.url.searchParams.get('serverId')?.trim() || page.url.searchParams.get('server_id')?.trim() || ''
@@ -58,7 +60,7 @@
 				icon={AlertCircle}
 				title={rawRatingKey ? 'Invalid media link' : 'Missing media link'}
 				description={rawRatingKey
-					? 'The rating_key parameter contains unsupported characters. Media keys may only include letters, numbers, hyphens, and underscores.'
+					? 'The rating_key parameter contains unsupported characters. Media keys may include letters, numbers, colons, dots, hyphens, and underscores.'
 					: 'This link is missing a rating_key parameter, so Miru cannot look up a media item.'}
 				action={{ label: 'Go to Playback History', href: '/history' }}
 			/>

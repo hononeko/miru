@@ -734,9 +734,9 @@
 											>
 												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 											</button>
-											{#if item.year || item.videoResolution}
+											{#if item.year || item.videoResolution || item.audioCodec}
 												<p class="mt-0.5 font-mono text-xs text-fg-muted tabular-nums">
-													{[item.year, item.videoResolution?.toUpperCase()].filter(Boolean).join(' · ')}
+													{[item.year, item.videoResolution?.toUpperCase() || item.audioCodec?.toUpperCase()].filter(Boolean).join(' · ')}
 												</p>
 											{/if}
 											<div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted sm:hidden">
@@ -780,6 +780,9 @@
 				{:else}
 					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{#each allStaleItems as item (`${item.serverId ?? ''}:${item.ratingKey}`)}
+							{@const isMusicItem =
+								bundle.sectionType.toLowerCase() === 'artist' ||
+								['track', 'album', 'artist'].includes(item.mediaType.toLowerCase())}
 							<button
 								type="button"
 								onclick={() => {
@@ -794,8 +797,9 @@
 									alt={item.title}
 									fallbackLabel={item.title}
 									variant="poster"
+									aspect={isMusicItem ? 'square' : 'poster'}
 									width={96}
-									class="h-16 w-11 shrink-0 rounded-sm"
+									class={isMusicItem ? 'h-16 w-16 shrink-0 rounded-sm' : 'h-16 w-11 shrink-0 rounded-sm'}
 								/>
 								<div class="min-w-0 flex-1">
 									<p class="truncate font-heading text-xs font-semibold text-fg-primary">

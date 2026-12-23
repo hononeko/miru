@@ -97,9 +97,11 @@
 		stale ? 'stale' : isPaused ? 'paused' : isBuffering ? 'buffering' : 'playing'
 	);
 
-	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
+	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId, stream.serverType));
 	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
-	const hasPlaybackProgress = $derived(serversStore.supportsPlaybackProgress(stream.serverId));
+	const hasPlaybackProgress = $derived(
+		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
+	);
 	const hasUserIdentity = $derived(serversStore.supportsUserIdentity(stream.serverId));
 
 	const durationMs = $derived(stream.media.durationMs ?? 0);

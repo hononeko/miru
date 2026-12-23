@@ -1,5 +1,6 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { MediaDetailsResponse } from '$api/types';
+import { serversStore } from '$stores/servers.svelte';
 import {
 	activeRouteCacheScope,
 	onRouteCacheClear,
@@ -278,7 +279,9 @@ export class MediaDetailsModalStore {
 		this.abortInFlight();
 		const requestedServerId = options?.serverId?.trim() || null;
 		const preferSeries = Boolean(options?.preferSeries);
-		const archivedOnly = Boolean(options?.archivedOnly);
+		const serverLacksMediaDetails =
+			requestedServerId !== null && !serversStore.supportsMediaDetails(requestedServerId);
+		const archivedOnly = Boolean(options?.archivedOnly) || serverLacksMediaDetails;
 		const normalizedTitle = options?.title?.trim() || null;
 		const normalizedHistoryQuery = options?.historyQuery?.trim() || null;
 		const normalizedServerName = options?.serverName?.trim() || null;
@@ -496,7 +499,9 @@ export class MediaDetailsModalStore {
 				this.errorStatus = err.status;
 				this.errorRetryable = err.status >= 500 || err.status === 408 || err.status === 429;
 				this.errorCanViewRecordedStats =
-					!archivedOnly && Boolean(trimmed) && (err.status >= 500 || err.status === 408 || err.status === 429);
+					!archivedOnly &&
+					Boolean(trimmed) &&
+					(err.status >= 500 || err.status === 408 || err.status === 409 || err.status === 429);
 			} else if (err instanceof Error && err.message.trim().length > 0) {
 				this.error = err.message;
 				this.errorStatus = null;

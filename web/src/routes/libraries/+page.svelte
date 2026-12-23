@@ -1228,7 +1228,7 @@
 				<Server class="h-4 w-4 shrink-0 text-accent-hi" />
 				<div>
 					<p class="font-heading font-semibold text-fg-primary">No media server connected</p>
-					<p class="text-fg-secondary">Connect Plex, Jellyfin, or Silo in Admin before syncing library sections.</p>
+					<p class="text-fg-secondary">Connect a media server in Admin before syncing library sections.</p>
 				</div>
 			</div>
 			<a

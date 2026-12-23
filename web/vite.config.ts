@@ -52,9 +52,30 @@ const clientChunkConsolidation: Plugin = {
 	}
 };
 
+const forbidTestingInProdBuild: Plugin = {
+	name: 'miru-forbid-testing-in-prod-build',
+	apply: 'build',
+	enforce: 'pre',
+	resolveId(source, importer) {
+		if (source === '$testing' || source.startsWith('$testing/')) {
+			throw new Error(
+				`Production build cannot import test-only helper "${source}"` +
+					(importer ? ` (imported from ${importer})` : '')
+			);
+		}
+		return null;
+	},
+	load(id) {
+		if (id.replace(/\\/g, '/').includes('/src/testing/')) {
+			throw new Error(`Production build cannot bundle test-only module "${id}"`);
+		}
+		return null;
+	}
+};
+
 export default defineConfig({
 	plugins: [
-		...(process.env.VITEST ? [] : [tailwindcss(), clientChunkConsolidation]),
+		...(process.env.VITEST ? [] : [tailwindcss(), clientChunkConsolidation, forbidTestingInProdBuild]),
 		sveltekit({
 			preprocess: vitePreprocess(),
 			adapter: adapter({

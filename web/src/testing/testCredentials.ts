@@ -63,7 +63,7 @@ function randomBytes(domain: string, count: number, seed?: string): Uint8Array {
 	const webCrypto = globalThis.crypto;
 	if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
 		webCrypto.getRandomValues(bytes);
-		// Fold callCounter into first bytes to guarantee uniqueness even under mocked zeroed RNGs.
+		// Mix callCounter into the first two bytes so mocked all-zero RNGs still vary across calls.
 		if (count > 0) {
 			bytes[0] = (bytes[0] ^ (callCounter & 0xff)) & 0xff;
 		}
@@ -153,8 +153,8 @@ export function testToken(prefix = 'tok', options: TokenOptions = {}): string {
 	if (!Number.isInteger(byteLength) || byteLength <= 0) {
 		throw new RangeError('byteLength must be a positive integer');
 	}
-	const encoded = toBase64Url(randomBytes(`token:${prefix}:${byteLength}`, byteLength, options.seed));
 	const cleanPrefix = sanitizePrefix(prefix);
+	const encoded = toBase64Url(randomBytes(`token:${cleanPrefix}:${byteLength}`, byteLength, options.seed));
 	return cleanPrefix ? `${cleanPrefix}_${encoded}` : encoded;
 }
 
@@ -163,8 +163,8 @@ export function testApiKey(prefix = 'miru', options: TokenOptions = {}): string 
 	if (!Number.isInteger(byteLength) || byteLength <= 0) {
 		throw new RangeError('byteLength must be a positive integer');
 	}
-	const encoded = toBase64Url(randomBytes(`apiKey:${prefix}:${byteLength}`, byteLength, options.seed));
 	const cleanPrefix = sanitizePrefix(prefix);
+	const encoded = toBase64Url(randomBytes(`apiKey:${cleanPrefix}:${byteLength}`, byteLength, options.seed));
 	return cleanPrefix ? `${cleanPrefix}_${encoded}` : encoded;
 }
 
@@ -185,7 +185,7 @@ export function testPassword(options: SecretKeyOptions = {}): string {
 	if (!Number.isInteger(length) || length < MIN_PASSWORD_LENGTH) {
 		throw new RangeError(`length must be at least ${MIN_PASSWORD_LENGTH}`);
 	}
-	const bytes = randomBytes(`password:${length}`, length * 2, options.seed);
+	const bytes = randomBytes(`password:${length}`, length + length * 4, options.seed);
 	const chars: string[] = [
 		UPPER_CHARS[bytes[0] % UPPER_CHARS.length],
 		LOWER_CHARS[bytes[1] % LOWER_CHARS.length],
@@ -196,7 +196,14 @@ export function testPassword(options: SecretKeyOptions = {}): string {
 		chars.push(PASSWORD_POOL[bytes[i] % PASSWORD_POOL.length]);
 	}
 	for (let i = length - 1; i >= 1; i--) {
-		const swapIndex = bytes[length + i] % (i + 1);
+		const offset = length + i * 4;
+		const rand =
+			((bytes[offset] << 24) |
+				(bytes[offset + 1] << 16) |
+				(bytes[offset + 2] << 8) |
+				bytes[offset + 3]) >>>
+			0;
+		const swapIndex = rand % (i + 1);
 		const tmp = chars[i];
 		chars[i] = chars[swapIndex];
 		chars[swapIndex] = tmp;
@@ -253,7 +260,7 @@ export function testJwt(options: JwtOptions = {}): string {
 	const subject = options.subject ?? 'test-user';
 	const issuer = options.issuer ?? 'https://issuer.test';
 	const jti = toHex(randomBytes(`jwt:jti:${issuer}:${subject}`, JWT_JTI_BYTES, options.seed));
-	const header = encodeUtf8Base64Url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
+	const header = encodeUtf8Base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
 	const payload = encodeUtf8Base64Url(JSON.stringify({ iss: issuer, sub: subject, jti }));
 	const signature = toBase64Url(randomBytes(`jwt:sig:${issuer}:${subject}`, JWT_SIGNATURE_BYTES, options.seed));
 	return `${header}.${payload}.${signature}`;

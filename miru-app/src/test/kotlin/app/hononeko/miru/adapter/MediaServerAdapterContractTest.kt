@@ -1222,7 +1222,7 @@ private val SILO_CONTRACT_SHOW_JSON =
     """.trimIndent()
 
 private const val LIVETV_CONTRACT_URL = "http://livetv.contract.local:9191"
-private const val LIVETV_CONTRACT_TOKEN = "livetv-secret-token-555"
+private val LIVETV_CONTRACT_TOKEN = TestCredentials.token(prefix = "livetv", seed = "livetv-contract")
 
 private val LIVE_TV_ONLY_CAPABILITIES =
     MediaServerCapabilities(

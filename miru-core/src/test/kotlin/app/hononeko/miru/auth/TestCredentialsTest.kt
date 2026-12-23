@@ -3,7 +3,6 @@ package app.hononeko.miru.auth
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -16,6 +15,9 @@ import io.kotest.matchers.string.shouldHaveLength
 import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotStartWith
 import io.kotest.matchers.string.shouldStartWith
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.Base64
 
 class TestCredentialsTest :
@@ -38,6 +40,10 @@ class TestCredentialsTest :
             val minLengthPwd = TestCredentials.password(length = PasswordPolicy.MIN_LENGTH)
             minLengthPwd shouldHaveLength PasswordPolicy.MIN_LENGTH
             PasswordPolicy.validationError(minLengthPwd).shouldBeNull()
+
+            val longPwd = TestCredentials.password(length = 300, seed = "long-pwd")
+            longPwd shouldHaveLength 300
+            PasswordPolicy.validationError(longPwd).shouldBeNull()
 
             TestCredentials.password(seed = "stable-1") shouldBe TestCredentials.password(seed = "stable-1")
             TestCredentials.password(seed = "stable-1") shouldNotBe TestCredentials.password(seed = "stable-2")
@@ -88,12 +94,15 @@ class TestCredentialsTest :
             tok1 shouldStartWith "tok_"
             tok1 shouldNotBe tok2
             TestCredentials.token(prefix = "custom", seed = "s1") shouldStartWith "custom_"
-            TestCredentials.token(prefix = "custom", seed = "s1") shouldBe TestCredentials.token(prefix = "custom", seed = "s1")
-            TestCredentials.token(prefix = "").contains('_').shouldBeFalse()
+            TestCredentials.token(prefix = "custom", seed = "s1") shouldBe TestCredentials.token(prefix = " custom ", seed = "s1")
+            TestCredentials.token(prefix = "") shouldMatch Regex("^[A-Za-z0-9_-]{24}$")
+            TestCredentials.token(prefix = "   ") shouldMatch Regex("^[A-Za-z0-9_-]{24}$")
 
             val apiKey = TestCredentials.apiKey()
             apiKey shouldStartWith "miru_"
             apiKey shouldNotBe TestCredentials.apiKey()
+            TestCredentials.apiKey(prefix = "") shouldMatch Regex("^[A-Za-z0-9_-]{32}$")
+            TestCredentials.apiKey(prefix = "miru", seed = "a1") shouldBe TestCredentials.apiKey(prefix = " miru ", seed = "a1")
 
             val plex = TestCredentials.plexToken()
             plex shouldStartWith "plex_"
@@ -148,11 +157,17 @@ class TestCredentialsTest :
             val payload = String(base64UrlDecoder.decode(segments[1]), Charsets.UTF_8)
             val sigBytes = base64UrlDecoder.decode(segments[2])
 
-            header shouldBe """{"alg":"none","typ":"JWT"}"""
+            header shouldBe """{"alg":"HS256","typ":"JWT"}"""
             payload shouldContain """"sub":"alice""""
             payload shouldContain """"iss":"https://idp.example.test""""
             payload shouldContain """"jti":""""
             sigBytes.size shouldBe 32
+
+            val specialSubject = listOf("alice", '\b', '\u000C', '\u0001', '\n', '"', '\\').joinToString(separator = "")
+            val escapedJwt = TestCredentials.jwt(subject = specialSubject, issuer = "https://idp.example.test", seed = "esc")
+            val escapedPayload =
+                Json.parseToJsonElement(String(base64UrlDecoder.decode(escapedJwt.split('.')[1]), Charsets.UTF_8)).jsonObject
+            escapedPayload["sub"]?.jsonPrimitive?.content shouldBe specialSubject
 
             TestCredentials.jwt(subject = "bob", seed = "jwt-1") shouldBe TestCredentials.jwt(subject = "bob", seed = "jwt-1")
         }

@@ -49,8 +49,8 @@ object TestCredentials {
         seed: String? = null,
     ): String {
         require(byteLength > 0) { "byteLength must be > 0" }
-        val encoded = base64UrlEncoder.encodeToString(generateBytes("token:$prefix:$byteLength", byteLength, seed))
         val cleanPrefix = sanitizePrefix(prefix)
+        val encoded = base64UrlEncoder.encodeToString(generateBytes("token:$cleanPrefix:$byteLength", byteLength, seed))
         return if (cleanPrefix.isEmpty()) encoded else "${cleanPrefix}_$encoded"
     }
 
@@ -60,8 +60,8 @@ object TestCredentials {
         seed: String? = null,
     ): String {
         require(byteLength > 0) { "byteLength must be > 0" }
-        val encoded = base64UrlEncoder.encodeToString(generateBytes("apiKey:$prefix:$byteLength", byteLength, seed))
         val cleanPrefix = sanitizePrefix(prefix)
+        val encoded = base64UrlEncoder.encodeToString(generateBytes("apiKey:$cleanPrefix:$byteLength", byteLength, seed))
         return if (cleanPrefix.isEmpty()) encoded else "${cleanPrefix}_$encoded"
     }
 
@@ -79,7 +79,7 @@ object TestCredentials {
         require(length >= PasswordPolicy.MIN_LENGTH) {
             "length must be at least ${PasswordPolicy.MIN_LENGTH} to satisfy PasswordPolicy"
         }
-        val bytes = generateBytes("password:$length", length * 2, seed)
+        val bytes = generateBytes("password:$length", length + length * 4, seed)
         val chars = CharArray(length)
         chars[0] = pickChar(UPPER_CHARS, bytes[0])
         chars[1] = pickChar(LOWER_CHARS, bytes[1])
@@ -89,7 +89,13 @@ object TestCredentials {
             chars[i] = pickChar(PASSWORD_POOL, bytes[i])
         }
         for (i in length - 1 downTo 1) {
-            val swapIndex = (bytes[length + i].toInt() and 0xFF) % (i + 1)
+            val offset = length + i * 4
+            val rand =
+                ((bytes[offset].toLong() and 0xFF) shl 24) or
+                    ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+                    ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+                    (bytes[offset + 3].toLong() and 0xFF)
+            val swapIndex = (rand % (i + 1).toLong()).toInt()
             val tmp = chars[i]
             chars[i] = chars[swapIndex]
             chars[swapIndex] = tmp
@@ -156,7 +162,7 @@ object TestCredentials {
         seed: String? = null,
     ): String {
         val jti = hexFormat.formatHex(generateBytes("jwt:jti:$issuer:$subject", JWT_JTI_BYTES, seed))
-        val headerJson = """{"alg":"none","typ":"JWT"}"""
+        val headerJson = """{"alg":"HS256","typ":"JWT"}"""
         val payloadJson =
             """{"iss":"${escapeJson(issuer)}","sub":"${escapeJson(subject)}","jti":"$jti"}"""
         val headerPart = base64UrlEncoder.encodeToString(headerJson.toByteArray(Charsets.UTF_8))
@@ -230,12 +236,18 @@ private fun expandSha256(
 private fun escapeJson(raw: String): String =
     buildString(raw.length) {
         for (ch in raw) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
+            when {
+                ch == '\\' -> append("\\\\")
+                ch == '"' -> append("\\\"")
+                ch == '\b' -> append("\\b")
+                ch == '\u000C' -> append("\\f")
+                ch == '\n' -> append("\\n")
+                ch == '\r' -> append("\\r")
+                ch == '\t' -> append("\\t")
+                ch.code < 0x20 -> {
+                    append("\\u")
+                    append(ch.code.toString(16).padStart(4, '0'))
+                }
                 else -> append(ch)
             }
         }

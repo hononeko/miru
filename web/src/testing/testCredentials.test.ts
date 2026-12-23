@@ -42,6 +42,10 @@ describe('testCredentials', () => {
 		expect(minPwd.length).toBe(MIN_PASSWORD_LENGTH);
 		expect(validatePassword(minPwd)).toBeNull();
 
+		const longPwd = testPassword({ length: 300, seed: 'long-pwd' });
+		expect(longPwd.length).toBe(300);
+		expect(validatePassword(longPwd)).toBeNull();
+
 		expect(testPassword({ seed: 'pwd-1' })).toBe(testPassword({ seed: 'pwd-1' }));
 		expect(testPassword({ seed: 'pwd-1' })).not.toBe(testPassword({ seed: 'pwd-2' }));
 		expect(() => testPassword({ length: MIN_PASSWORD_LENGTH - 1 })).toThrow(RangeError);
@@ -78,13 +82,16 @@ describe('testCredentials', () => {
 		const tok2 = testToken();
 		expect(tok1.startsWith('tok_')).toBe(true);
 		expect(tok1).not.toBe(tok2);
-		expect(testToken('custom', { seed: 't1' })).toBe(testToken('custom', { seed: 't1' }));
-		expect(testToken('')).not.toContain('_');
+		expect(testToken('custom', { seed: 't1' })).toBe(testToken(' custom ', { seed: 't1' }));
+		expect(testToken('')).toMatch(/^[A-Za-z0-9_-]{24}$/);
+		expect(testToken('   ')).toMatch(/^[A-Za-z0-9_-]{24}$/);
 		expect(() => testToken('tok', { byteLength: 0 })).toThrow(RangeError);
 
 		const apiKey = testApiKey();
 		expect(apiKey.startsWith('miru_')).toBe(true);
 		expect(apiKey).not.toBe(testApiKey());
+		expect(testApiKey('')).toMatch(/^[A-Za-z0-9_-]{32}$/);
+		expect(testApiKey('miru', { seed: 'a1' })).toBe(testApiKey(' miru ', { seed: 'a1' }));
 		expect(() => testApiKey('miru', { byteLength: 0 })).toThrow(RangeError);
 
 		expect(testPlexToken().startsWith('plex_')).toBe(true);
@@ -119,7 +126,7 @@ describe('testCredentials', () => {
 
 		const segments = jwt1.split('.');
 		expect(segments).toHaveLength(3);
-		expect(JSON.parse(decodeBase64UrlUtf8(segments[0]))).toEqual({ alg: 'none', typ: 'JWT' });
+		expect(JSON.parse(decodeBase64UrlUtf8(segments[0]))).toEqual({ alg: 'HS256', typ: 'JWT' });
 		expect(JSON.parse(decodeBase64UrlUtf8(segments[1]))).toEqual(
 			expect.objectContaining({ iss: 'https://idp.example.test', sub: 'alice', jti: expect.stringMatching(/^[0-9a-f]{16}$/) })
 		);

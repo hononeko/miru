@@ -29,7 +29,7 @@ class AppConfigLoaderTest :
                     "DB_ENGINE" to "postgres",
                     "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
                     "DATABASE_USER" to "miru",
-                    "DATABASE_PASSWORD" to "db-password",
+                    "DATABASE_PASSWORD" to TestCredentials.password(),
                 )
             val message = "m".repeat(GuardrailsConfig.MAX_MESSAGE_LENGTH)
 
@@ -886,6 +886,10 @@ class AppConfigLoaderTest :
         }
 
         test("parses, validates, and redacts keyed MEDIA_SERVER_<KEY>_* multi-server configuration") {
+            val homePlexToken = TestCredentials.plexToken()
+            val plex4kToken = TestCredentials.plexToken()
+            val studioJfKey = TestCredentials.jellyfinApiKey()
+            val vaultSiloKey = TestCredentials.siloApiKey()
             val env =
                 baseSqliteEnv(
                     mapOf(
@@ -895,7 +899,7 @@ class AppConfigLoaderTest :
                         "MIRU_MAX_MEDIA_SERVERS" to "5",
                         "MEDIA_SERVER_HOME_TYPE" to "PLEX",
                         "MEDIA_SERVER_HOME_URL" to "http://plex-home:32400/",
-                        "MEDIA_SERVER_HOME_TOKEN" to "secret-plex-home-token",
+                        "MEDIA_SERVER_HOME_TOKEN" to homePlexToken,
                         "MEDIA_SERVER_HOME_NAME" to "Home Plex",
                         "MEDIA_SERVER_HOME_SLUG" to "Home-Plex",
                         "MEDIA_SERVER_HOME_EXTERNAL_URL" to "https://app.plex.tv/",
@@ -905,16 +909,16 @@ class AppConfigLoaderTest :
                         "MEDIA_SERVER_HOME_CLIENT_IDENTIFIER" to "miru-home",
                         "MEDIA_SERVER_PLEX_4K_TYPE" to "plex",
                         "MEDIA_SERVER_PLEX_4K_URL" to "http://plex-4k:32400",
-                        "MEDIA_SERVER_PLEX_4K_TOKEN" to "secret-plex-4k-token",
+                        "MEDIA_SERVER_PLEX_4K_TOKEN" to plex4kToken,
                         "MEDIA_SERVER_STUDIO_TYPE" to "jellyfin",
                         "MEDIA_SERVER_STUDIO_URL" to "https://jellyfin.local:8920/",
-                        "MEDIA_SERVER_STUDIO_TOKEN" to "secret-jf-studio-key",
+                        "MEDIA_SERVER_STUDIO_TOKEN" to studioJfKey,
                         "MEDIA_SERVER_STUDIO_POLL_INTERVAL_SECONDS" to "25",
                         "MEDIA_SERVER_STUDIO_WEBSOCKET_ENABLED" to "false",
                         "MEDIA_SERVER_STUDIO_CLIENT_IDENTIFIER" to "miru-jf-prod",
                         "MEDIA_SERVER_VAULT_TYPE" to "SILO",
                         "MEDIA_SERVER_VAULT_URL" to "http://silo.local:8080/",
-                        "MEDIA_SERVER_VAULT_TOKEN" to "sa_secret_silo_vault_key",
+                        "MEDIA_SERVER_VAULT_TOKEN" to vaultSiloKey,
                     ),
                 )
 
@@ -928,7 +932,7 @@ class AppConfigLoaderTest :
             val home = loaded.mediaServers.servers.first { it.key == "HOME" }
             home.serverType shouldBe "plex"
             home.baseUrl shouldBe "http://plex-home:32400"
-            home.token shouldBe "secret-plex-home-token"
+            home.token shouldBe homePlexToken
             home.name shouldBe "Home Plex"
             home.slug shouldBe "home-plex"
             home.externalUrl shouldBe "https://app.plex.tv"
@@ -947,13 +951,13 @@ class AppConfigLoaderTest :
             val vault = loaded.mediaServers.servers.first { it.key == "VAULT" }
             vault.serverType shouldBe "silo"
             vault.baseUrl shouldBe "http://silo.local:8080"
-            vault.token shouldBe "sa_secret_silo_vault_key"
+            vault.token shouldBe vaultSiloKey
 
             val rendered = loaded.toString()
-            rendered shouldNotContain "secret-plex-home-token"
-            rendered shouldNotContain "secret-plex-4k-token"
-            rendered shouldNotContain "sa_secret_silo_vault_key"
-            rendered shouldNotContain "secret-jf-studio-key"
+            rendered shouldNotContain homePlexToken
+            rendered shouldNotContain plex4kToken
+            rendered shouldNotContain vaultSiloKey
+            rendered shouldNotContain studioJfKey
 
             // Rejects unknown suffix, invalid key, bad field values, duplicate slug/URL, and maxServers overflow
             val invalid =
@@ -1047,6 +1051,7 @@ class AppConfigLoaderTest :
         }
 
         test("loads and validates PostgreSQL read pool URL, pool sizing, timeouts, and analytics bulkhead settings") {
+            val pgPassword = TestCredentials.password()
             val loaded =
                 AppConfigLoader
                     .load(
@@ -1057,7 +1062,7 @@ class AppConfigLoaderTest :
                                     "DATABASE_URL" to "jdbc:postgresql://primary:5432/miru",
                                     "DATABASE_READ_URL" to "jdbc:postgresql://replica:5432/miru",
                                     "DATABASE_USER" to "miru",
-                                    "DATABASE_PASSWORD" to "secret-pg-pw",
+                                    "DATABASE_PASSWORD" to pgPassword,
                                     "DATABASE_MAX_POOL_SIZE" to "8",
                                     "DATABASE_READ_MAX_POOL_SIZE" to "12",
                                     "DATABASE_STATEMENT_TIMEOUT_MS" to "15000",
@@ -1076,7 +1081,7 @@ class AppConfigLoaderTest :
             pg.statementTimeoutMs shouldBe 15_000
             pg.readStatementTimeoutMs shouldBe 45_000
             pg.brinIndexEnabled shouldBe true
-            pg.toString() shouldNotContain "secret-pg-pw"
+            pg.toString() shouldNotContain pgPassword
             loaded.analytics.maxConcurrentReads shouldBe 6
             loaded.analytics.readAcquireTimeoutMs shouldBe 2_500L
 
@@ -1091,7 +1096,7 @@ class AppConfigLoaderTest :
                                     "DATABASE_READ_URL" to "http://not-postgres:5432/miru",
                                     "DATABASE_PG_BRIN_ENABLED" to "maybe",
                                     "DATABASE_USER" to "miru",
-                                    "DATABASE_PASSWORD" to "secret-pg-pw",
+                                    "DATABASE_PASSWORD" to pgPassword,
                                 ),
                             ),
                     ).shouldBeLeft()
@@ -1176,7 +1181,7 @@ class AppConfigLoaderTest :
                             DatabaseConfig.Postgres(
                                 url = "jdbc:postgresql://localhost:5432/miru",
                                 user = "miru",
-                                password = "secret",
+                                password = TestCredentials.password(),
                             ),
                     ),
                 ) shouldBe tmpFallback
@@ -1203,13 +1208,14 @@ class AppConfigLoaderTest :
                     healthCheckIntervalSeconds = 5,
                 )
 
+            val pgPassword = TestCredentials.password()
             val pgEnv =
                 baseSqliteEnv(
                     mapOf(
                         "DB_ENGINE" to "postgres",
                         "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
                         "DATABASE_USER" to "miru",
-                        "DATABASE_PASSWORD" to "db-password",
+                        "DATABASE_PASSWORD" to pgPassword,
                         "LEADER_ELECTION_ENABLED" to "true",
                         "LEADER_ELECTION_LOCK_KEY" to "-42",
                         "LEADER_ELECTION_RETRY_INTERVAL_SECONDS" to "2",
@@ -1234,7 +1240,7 @@ class AppConfigLoaderTest :
                                 "miru.database.engine" to "postgres",
                                 "miru.database.postgres.url" to "jdbc:postgresql://db.local:5432/miru",
                                 "miru.database.postgres.user" to "miru",
-                                "miru.database.postgres.password" to "db-password",
+                                "miru.database.postgres.password" to pgPassword,
                                 "miru.auth.mode" to "none",
                                 "miru.leaderElection.enabled" to "true",
                                 "miru.leaderElection.lockKey" to "9876543210",
@@ -1310,7 +1316,7 @@ class AppConfigLoaderTest :
                         "DB_ENGINE" to "postgres",
                         "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
                         "DATABASE_USER" to "miru",
-                        "DATABASE_PASSWORD" to "db-password",
+                        "DATABASE_PASSWORD" to TestCredentials.password(),
                         "AUTH_MODE" to "none",
                     ),
                 )
@@ -1561,6 +1567,7 @@ class AppConfigLoaderTest :
         }
 
         test("rejects control characters and disallowed pgJDBC parameters in DATABASE_URL and DATABASE_READ_URL") {
+            val pgPassword = TestCredentials.password()
             val validPgEnv =
                 baseSqliteEnv(
                     mapOf(
@@ -1568,7 +1575,7 @@ class AppConfigLoaderTest :
                         "DATABASE_URL" to "jdbc:postgresql://pg-a:5432,pg-b:5432/miru?sslmode=require&currentSchema=miru",
                         "DATABASE_READ_URL" to "jdbc:postgresql://pg-ro:5432/miru?sslmode=verify-full&targetServerType=preferSecondary",
                         "DATABASE_USER" to "miru",
-                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                        "DATABASE_PASSWORD" to pgPassword,
                     ),
                 )
             AppConfigLoader.load(env = validPgEnv).shouldBeRight()
@@ -1596,7 +1603,7 @@ class AppConfigLoaderTest :
                                         "DB_ENGINE" to "postgres",
                                         "DATABASE_URL" to badUrl,
                                         "DATABASE_USER" to "miru",
-                                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                                        "DATABASE_PASSWORD" to pgPassword,
                                     ),
                                 ),
                         ).shouldBeLeft()
@@ -1612,7 +1619,7 @@ class AppConfigLoaderTest :
                                         "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
                                         "DATABASE_READ_URL" to badUrl,
                                         "DATABASE_USER" to "miru",
-                                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                                        "DATABASE_PASSWORD" to pgPassword,
                                     ),
                                 ),
                         ).shouldBeLeft()

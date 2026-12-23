@@ -228,6 +228,7 @@ export type ReconcileApplyReportDto = Schemas['ReconcileApplyReportDto'];
 export type ReconcileApplyJobResponse = Schemas['ReconcileApplyJobResponse'];
 
 export type MediaServerCapabilitiesDto = Schemas['MediaServerCapabilitiesDto'];
+export type MediaServerProviderDescriptorDto = Schemas['MediaServerProviderDescriptorDto'];
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];
 export type MediaServersResponse = Schemas['MediaServersResponse'];
 export type ServerDataSummaryDto = Schemas['ServerDataSummaryDto'];

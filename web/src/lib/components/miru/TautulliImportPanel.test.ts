@@ -25,6 +25,9 @@ function makePlexServer(overrides: Partial<AdminServerStatusDto> = {}): AdminSer
 			supportsRealtime: true,
 			supportsDeepLinks: true,
 			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
 			historyExportMode: 'PER_PLAY_LOG',
 			supportedMediaTypes: ['movie', 'episode']
 		},

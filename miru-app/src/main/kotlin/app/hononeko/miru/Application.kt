@@ -1121,12 +1121,17 @@ private fun createMediaServerRegistry(
         SiloMediaServerProvider(
             sharedHttpEngine = mediaServerHttpEngine,
         )
-    val providers =
-        mapOf(
-            plexProvider.serverType to plexProvider,
-            jellyfinProvider.serverType to jellyfinProvider,
-            siloProvider.serverType to siloProvider,
+    val enabledFeatures = appConfig.enabledFeatures()
+    val allProviders =
+        listOf(
+            plexProvider,
+            jellyfinProvider,
+            siloProvider,
         )
+    val providers =
+        allProviders
+            .filter { provider -> provider.requiredFeature == null || provider.requiredFeature in enabledFeatures }
+            .associateBy { it.serverType }
     val runtimeFactory =
         ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
             ServerInstanceRuntime(
@@ -1151,6 +1156,7 @@ private fun createMediaServerRegistry(
         providers = providers,
         mediaServersConfig = appConfig.mediaServers,
         runtimeFactory = runtimeFactory,
+        enabledFeatures = enabledFeatures,
     )
 }
 

@@ -12,6 +12,9 @@ import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.SecretDecryptor
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
@@ -272,12 +275,13 @@ class ServerInstanceRuntime(
 
     override val serverType: String = provider.serverType
     override val displayName: String = provider.displayName
-    override val capabilities: MediaServerCapabilities = provider.capabilities
     override val adapter: DelegatingMediaServerAdapter =
         DelegatingMediaServerAdapter(
             serverType = provider.serverType,
             defaultCapabilities = provider.capabilities,
         )
+    override val capabilities: MediaServerCapabilities
+        get() = adapter.currentDelegate()?.capabilities ?: provider.capabilities
 
     private val _reconcileHealth =
         MutableSharedFlow<ReconcileHealthSignal>(
@@ -338,6 +342,9 @@ class ServerInstanceRuntime(
 
     @Volatile
     private var activeCredentialSource: CredentialSource = CredentialSource.NOT_CONFIGURED
+
+    @Volatile
+    private var activeCredentials: ServerCredentials? = null
 
     @Volatile
     private var onReloadLibrarySync: (suspend () -> Unit)? = null
@@ -417,6 +424,10 @@ class ServerInstanceRuntime(
 
     override fun currentCredentialSource(): CredentialSource = activeCredentialSource
 
+    override fun currentAuthMethod(): ServerAuthMethod? = activeCredentials?.authMethod
+
+    override fun currentAuthUsername(): String? = activeCredentials?.usernameOrNull()
+
     override fun isConfigured(): Boolean = adapter.currentDelegate() != null
 
     override fun websocketEnabled(): Boolean = activeWebsocketEnabled
@@ -491,7 +502,7 @@ class ServerInstanceRuntime(
             if (staticConfig != null) {
                 activateLocked(
                     baseUrl = staticConfig.baseUrl,
-                    secret = staticConfig.secret,
+                    credentials = staticConfig.credentials,
                     machineId = null,
                     clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
                     source = CredentialSource.ENV_OVERRIDE,
@@ -520,11 +531,12 @@ class ServerInstanceRuntime(
         machineId: String? = null,
         clientIdentifier: String? = options.defaultClientIdentifier,
         source: CredentialSource = CredentialSource.STORED_ENCRYPTED,
+        credentials: ServerCredentials = ServerCredentials.Token(secret),
     ) {
         reloadMutex.withLock {
             activateLocked(
                 baseUrl = baseUrl,
-                secret = secret,
+                credentials = credentials,
                 machineId = machineId,
                 clientIdentifier = clientIdentifier,
                 source = source,
@@ -647,6 +659,7 @@ class ServerInstanceRuntime(
         cachedServerId = targetServerId
         reachabilityTracker.reset()
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
+        activeCredentials = null
         activePollIntervalSeconds = options.pollIntervalSeconds
         activeWebsocketEnabled = options.websocketEnabled && capabilities.supportsRealtime
         _websocketConnected.value = false
@@ -684,9 +697,23 @@ class ServerInstanceRuntime(
                     ifRight = { it },
                 )
 
+            val credentials =
+                ServerCredentialsCodec.decode(decrypted).fold(
+                    ifLeft = { error ->
+                        runtimeLogger.warn(
+                            "Stored {} credentials for '{}' failed validation: {}",
+                            displayName,
+                            stored.name,
+                            error.message,
+                        )
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
+
             activateLocked(
                 baseUrl = stored.baseUrl,
-                secret = decrypted,
+                credentials = credentials,
                 machineId = stored.machineId,
                 clientIdentifier = stored.clientIdentifier ?: options.defaultClientIdentifier,
                 source = CredentialSource.STORED_ENCRYPTED,
@@ -701,7 +728,7 @@ class ServerInstanceRuntime(
     @Suppress("LongParameterList")
     private suspend fun activateLocked(
         baseUrl: String,
-        secret: String,
+        credentials: ServerCredentials,
         machineId: String?,
         clientIdentifier: String?,
         source: CredentialSource,
@@ -713,19 +740,21 @@ class ServerInstanceRuntime(
         stopActivePipelineLocked()
 
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
-        val effectiveWebsocketEnabled = websocketEnabled && capabilities.supportsRealtime
+        val requestedWebsocketEnabled = websocketEnabled && provider.capabilities.supportsRealtime
         val connectionConfig =
             ServerInstanceConnectionConfig(
                 baseUrl = normalizedBaseUrl,
-                secret = secret,
+                credentials = credentials,
                 pollIntervalSeconds = pollIntervalSeconds,
-                websocketEnabled = effectiveWebsocketEnabled,
+                websocketEnabled = requestedWebsocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
                 requestTimeoutSeconds = options.staticConfig?.requestTimeoutOverrideSeconds ?: options.requestTimeoutSeconds,
             )
         val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
-        val notificationSource = if (capabilities.supportsRealtime) connection.notificationSource else null
+        val connectionSupportsRealtime = connection.adapter.capabilities.supportsRealtime
+        val notificationSource = if (connectionSupportsRealtime) connection.notificationSource else null
+        val effectiveWebsocketEnabled = requestedWebsocketEnabled && connectionSupportsRealtime && notificationSource != null
         val wsDisconnectSignals =
             MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val wsConnectSignals =
@@ -768,6 +797,7 @@ class ServerInstanceRuntime(
         activeBaseUrl = normalizedBaseUrl
         activeMachineId = machineId
         activeCredentialSource = source
+        activeCredentials = credentials
         activePollIntervalSeconds = pollIntervalSeconds
         activeWebsocketEnabled = effectiveWebsocketEnabled
         cachedServerId = serverId

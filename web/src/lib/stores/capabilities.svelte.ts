@@ -3,7 +3,9 @@ import type { SystemFeatureFlagsDto } from '$api/types';
 
 export const DEFAULT_SYSTEM_FEATURES: Readonly<SystemFeatureFlagsDto> = Object.freeze({
 	seerrIntegration: false,
-	tautulliCompatApi: false
+	tautulliCompatApi: false,
+	musicServers: false,
+	liveTvServers: false
 });
 
 function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
@@ -11,14 +13,27 @@ function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
 	const candidate = value as Record<string, unknown>;
 	return (
 		typeof candidate.seerrIntegration === 'boolean' &&
-		typeof candidate.tautulliCompatApi === 'boolean'
+		typeof candidate.tautulliCompatApi === 'boolean' &&
+		(candidate.musicServers === undefined || typeof candidate.musicServers === 'boolean') &&
+		(candidate.liveTvServers === undefined || typeof candidate.liveTvServers === 'boolean')
 	);
+}
+
+function normalizeFeatures(value: SystemFeatureFlagsDto): SystemFeatureFlagsDto {
+	return {
+		seerrIntegration: Boolean(value.seerrIntegration),
+		tautulliCompatApi: Boolean(value.tautulliCompatApi),
+		musicServers: Boolean(value.musicServers),
+		liveTvServers: Boolean(value.liveTvServers)
+	};
 }
 
 function sameFeatures(a: SystemFeatureFlagsDto, b: SystemFeatureFlagsDto): boolean {
 	return (
 		a.seerrIntegration === b.seerrIntegration &&
-		a.tautulliCompatApi === b.tautulliCompatApi
+		a.tautulliCompatApi === b.tautulliCompatApi &&
+		a.musicServers === b.musicServers &&
+		a.liveTvServers === b.liveTvServers
 	);
 }
 
@@ -29,6 +44,8 @@ export class CapabilitiesStore {
 
 	readonly seerrIntegrationEnabled = $derived(this.features.seerrIntegration);
 	readonly tautulliCompatApiEnabled = $derived(this.features.tautulliCompatApi);
+	readonly musicServersEnabled = $derived(this.features.musicServers);
+	readonly liveTvServersEnabled = $derived(this.features.liveTvServers);
 
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so an in-flight request finishing after logout/reset is ignored. */
@@ -46,8 +63,9 @@ export class CapabilitiesStore {
 				if (generation !== this.generation) return;
 				const nextFeatures = res.data?.features;
 				if (isSystemFeatureFlags(nextFeatures)) {
-					if (!sameFeatures(this.features, nextFeatures)) {
-						this.features = { ...nextFeatures };
+					const normalized = normalizeFeatures(nextFeatures);
+					if (!sameFeatures(this.features, normalized)) {
+						this.features = normalized;
 					}
 					this.loaded = true;
 				}

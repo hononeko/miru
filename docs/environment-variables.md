@@ -72,6 +72,8 @@ Miru can monitor multiple Plex and Jellyfin servers concurrently up to `MIRU_MAX
 | `MEDIA_SERVERS_WEBSOCKET_ENABLED` | `true` | `true` to receive live updates over each server's real-time WebSocket. `false` runs servers in polling-only mode by default. Can be overridden per server. |
 | `MIRU_MAX_MEDIA_SERVERS` | `10` | Maximum number of simultaneously monitored media servers (declarative + UI-connected combined), from `1` to `50`. Exceeding this limit fails startup for declarative servers and returns `409 Conflict` when adding servers via the Admin UI/API. |
 | `PLEX_TV_BASE_URL` | `https://plex.tv` | Base URL of the plex.tv API, used for sign-in, server discovery, users and avatars. Change it only to route plex.tv traffic through a proxy or a test double. |
+| `ENABLE_MUSIC_SERVERS` | `false` | `true` enables music media server providers (`navidrome`, `opensubsonic`) for declarative configuration and Admin UI onboarding. When `false`, existing music server rows and playback history are preserved in the database without starting their runtimes, declarative music server declarations fail startup, and probe/connect returns `409 Conflict`. |
+| `ENABLE_LIVE_TV_SERVERS` | `false` | `true` enables Live TV media server providers (`dispatcharr`, `nodecasttv`) for declarative configuration and Admin UI onboarding. When `false`, existing Live TV server rows and playback history are preserved without starting their runtimes, declarative Live TV server declarations fail startup, and probe/connect returns `409 Conflict`. |
 
 ### Declarative media servers (`MEDIA_SERVER_<KEY>_*`)
 
@@ -79,9 +81,11 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MEDIA_SERVER_<KEY>_TYPE` | *(required)* | Server provider type: `plex`, `jellyfin`, or `silo`. |
+| `MEDIA_SERVER_<KEY>_TYPE` | *(required)* | Server provider type: `plex`, `jellyfin`, or `silo` (plus `navidrome` / `opensubsonic` when `ENABLE_MUSIC_SERVERS=true`, and `dispatcharr` / `nodecasttv` when `ENABLE_LIVE_TV_SERVERS=true`). |
 | `MEDIA_SERVER_<KEY>_URL` | *(required)* | Base URL of the media server, for example `http://plex:32400`, `http://jellyfin:8096`, or `http://silo:8080`. Must be an `http://` or `https://` URL. |
-| `MEDIA_SERVER_<KEY>_TOKEN` 🔒 | *(required)* | Authentication token (Plex `X-Plex-Token`, Jellyfin API key, or Silo API key). Kept in memory only and never persisted to the database. |
+| `MEDIA_SERVER_<KEY>_TOKEN` 🔒 | *(required for token auth)* | Authentication token or API key (Plex `X-Plex-Token`, Jellyfin/Silo API key, or OpenSubsonic/Navidrome API key). Mutually exclusive with `_USERNAME`/`_PASSWORD`. Kept in memory only and never persisted to the database. |
+| `MEDIA_SERVER_<KEY>_USERNAME` | *(required for password auth)* | Username for providers supporting username/password authentication (e.g. `navidrome`, `opensubsonic`, `dispatcharr`). Must be paired with `MEDIA_SERVER_<KEY>_PASSWORD` and cannot be combined with `_TOKEN`. |
+| `MEDIA_SERVER_<KEY>_PASSWORD` 🔒 | *(required for password auth)* | Password for providers supporting username/password authentication. Must be paired with `MEDIA_SERVER_<KEY>_USERNAME`. Kept in memory only and never persisted to the database. |
 | `MEDIA_SERVER_<KEY>_NAME` | *(upstream name)* | Optional display name override (max 128 characters). Defaults to the server's friendly name. |
 | `MEDIA_SERVER_<KEY>_SLUG` | *(auto-generated)* | Optional persistent URL-safe slug (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`) for external integrations. Must be unique across servers. |
 | `MEDIA_SERVER_<KEY>_EXTERNAL_URL` | *(none)* | Optional public `http://` or `https://` URL shown in deep links and webhook payloads. |

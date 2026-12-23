@@ -1,6 +1,5 @@
 package app.hononeko.miru.config
 
-import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.backup.S3EndpointUrlSafety
@@ -339,9 +338,12 @@ data class GuardrailsConfig(
 
 enum class MiruFeature(
     val displayName: String,
+    val envVar: String? = null,
 ) {
-    TAUTULLI_COMPAT("Tautulli compatibility API"),
-    SEERR_INTEGRATION("Seerr integration"),
+    TAUTULLI_COMPAT("Tautulli compatibility API", "ENABLE_TAUTULLI_COMPAT_API"),
+    SEERR_INTEGRATION("Seerr integration", "ENABLE_SEERR_INTEGRATION"),
+    MUSIC_SERVERS("Music media servers", "ENABLE_MUSIC_SERVERS"),
+    LIVE_TV_SERVERS("Live TV media servers", "ENABLE_LIVE_TV_SERVERS"),
 }
 
 data class TautulliCompatConfig(
@@ -542,6 +544,8 @@ data class AppConfig(
         buildSet {
             if (tautulliCompat.enabled) add(MiruFeature.TAUTULLI_COMPAT)
             if (integrations.seerr.enabled) add(MiruFeature.SEERR_INTEGRATION)
+            if (mediaServers.features.musicServers) add(MiruFeature.MUSIC_SERVERS)
+            if (mediaServers.features.liveTvServers) add(MiruFeature.LIVE_TV_SERVERS)
         }
 }
 
@@ -833,7 +837,7 @@ object AppConfigLoader {
     fun load(
         env: Map<String, String> = System.getenv(),
         hocon: ConfigSource? = null,
-        supportedServerTypes: Set<String> = MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES,
+        supportedServerTypes: Set<String>? = null,
     ): Either<MiruError.ValidationError, AppConfig> =
         either {
             val errors = linkedMapOf<String, String>()

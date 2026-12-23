@@ -484,6 +484,23 @@
         "websocketEnabled": { "type": "boolean" },
         "maxServers": { "type": "integer", "minimum": 1, "maximum": 50 },
         "plexTvBaseUrl": { "type": "string" },
+        "features": {
+          "type": "object",
+          "properties": {
+            "musicServers": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            },
+            "liveTvServers": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            }
+          }
+        },
         "servers": {
           "type": "array",
           "items": {
@@ -491,9 +508,11 @@
             "required": ["key", "type", "url"],
             "properties": {
               "key": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9]+(_[A-Za-z0-9]+)*$" },
-              "type": { "type": "string", "enum": ["plex", "jellyfin", "silo"] },
+              "type": { "type": "string", "enum": ["plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr", "nodecasttv"] },
               "url": { "type": "string", "minLength": 1 },
               "token": { "type": ["string", "null"] },
+              "username": { "type": ["string", "null"] },
+              "password": { "type": ["string", "null"] },
               "name": { "type": "string" },
               "slug": { "type": "string", "pattern": "^$|^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
               "externalUrl": { "type": "string" },

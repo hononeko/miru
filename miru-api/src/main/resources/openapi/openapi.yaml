@@ -8969,7 +8969,7 @@ components:
 
     SystemFeatureFlagsDto:
       type: object
-      required: [seerrIntegration, tautulliCompatApi]
+      required: [seerrIntegration, tautulliCompatApi, musicServers, liveTvServers]
       properties:
         seerrIntegration:
           type: boolean
@@ -8977,6 +8977,12 @@ components:
         tautulliCompatApi:
           type: boolean
           description: True when `ENABLE_TAUTULLI_COMPAT_API=true`.
+        musicServers:
+          type: boolean
+          description: True when `ENABLE_MUSIC_SERVERS=true`.
+        liveTvServers:
+          type: boolean
+          description: True when `ENABLE_LIVE_TV_SERVERS=true`.
 
     SystemCapabilitiesResponse:
       type: object
@@ -14254,6 +14260,18 @@ components:
             `GET /api/v1/media/{ratingKey}/children`. Servers with `supportsMediaChildren = false`
             and `supportsLibraries = true` (such as Silo) still support `allLeaves=true` for shows
             and artists from Miru's deep-synced library cache.
+        supportsMediaDetails:
+          type: boolean
+          default: true
+          description: True when the server supports live upstream media details lookups.
+        supportsPlaybackProgress:
+          type: boolean
+          default: true
+          description: True when active stream snapshots report live playback progress offsets.
+        supportsUserIdentity:
+          type: boolean
+          default: true
+          description: True when streams and history report individual viewer identities rather than an anonymous stream.
         supportedMediaTypes:
           type: array
           items:
@@ -14342,6 +14360,15 @@ components:
           type: boolean
         credentialSource:
           $ref: '#/components/schemas/PlexCredentialSource'
+        authMethod:
+          type: string
+          enum: [TOKEN, USERNAME_PASSWORD]
+          nullable: true
+          description: Non-secret authentication mode used by this server connection.
+        authUsername:
+          type: string
+          nullable: true
+          description: Non-secret username when `authMethod` is `USERNAME_PASSWORD`; null otherwise.
         envManaged:
           type: boolean
           description: True when the server is declared via MEDIA_SERVER_<KEY>_* environment variables (read-only in Admin UI).
@@ -15052,6 +15079,29 @@ components:
           items:
             type: string
 
+    MediaServerProviderDescriptorDto:
+      type: object
+      required: [serverType, displayName, category, sortOrder, authMethods, capabilities]
+      properties:
+        serverType:
+          type: string
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+        displayName:
+          type: string
+        category:
+          type: string
+          enum: [VIDEO, MUSIC, LIVE_TV]
+        sortOrder:
+          type: integer
+          format: int32
+        authMethods:
+          type: array
+          items:
+            type: string
+            enum: [TOKEN, USERNAME_PASSWORD]
+        capabilities:
+          $ref: '#/components/schemas/MediaServerCapabilitiesDto'
+
     AdminServersResponse:
       type: object
       required: [servers, maxServers, activeCount, encryptionKeyConfigured]
@@ -15069,6 +15119,11 @@ components:
         encryptionKeyConfigured:
           type: boolean
           description: True when MIRU_ENCRYPTION_KEY is configured and valid (>= 32 chars) for storing UI-added credentials.
+        availableProviders:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaServerProviderDescriptorDto'
+          description: Enabled media server providers available for onboarding, sorted by display order.
 
     UpdateMediaServerRequest:
       type: object
@@ -15106,20 +15161,37 @@ components:
 
     ProbeMediaServerRequest:
       type: object
-      required: [serverType, baseUrl, token]
+      required: [serverType, baseUrl]
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin, silo]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
         baseUrl:
           type: string
           minLength: 1
           maxLength: 2048
+        authMethod:
+          type: string
+          enum: [TOKEN, USERNAME_PASSWORD]
+          nullable: true
+          description: Optional authentication method override (inferred from credentials when omitted).
         token:
           type: string
           format: password
           minLength: 1
           maxLength: 4096
+          nullable: true
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          nullable: true
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 4096
+          nullable: true
         externalUrl:
           type: string
           maxLength: 2048
@@ -15143,7 +15215,7 @@ components:
           type: string
         serverType:
           type: string
-          enum: [plex, jellyfin, silo]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
         machineId:
           type: string
         baseUrl:
@@ -15163,22 +15235,41 @@ components:
 
     ConnectMediaServerRequest:
       type: object
-      required: [serverType, baseUrl, token]
+      required: [serverType, baseUrl]
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin, silo]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
         baseUrl:
           type: string
           minLength: 1
           maxLength: 2048
           description: Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets).
+        authMethod:
+          type: string
+          enum: [TOKEN, USERNAME_PASSWORD]
+          nullable: true
+          description: Optional authentication method override (inferred from credentials when omitted).
         token:
           type: string
           format: password
           minLength: 1
           maxLength: 4096
-          description: Plex access token, Jellyfin API key, or Silo API key (encrypted at rest; never logged or returned).
+          nullable: true
+          description: Access token or API key for TOKEN authentication (encrypted at rest; never logged or returned).
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          nullable: true
+          description: Username for USERNAME_PASSWORD authentication.
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 4096
+          nullable: true
+          description: Password for USERNAME_PASSWORD authentication (encrypted at rest; never logged or returned).
         externalUrl:
           type: string
           maxLength: 2048
@@ -15215,7 +15306,7 @@ components:
           type: string
         serverType:
           type: string
-          enum: [plex, jellyfin, silo]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
         machineId:
           type: string
         baseUrl:

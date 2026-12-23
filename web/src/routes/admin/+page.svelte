@@ -89,7 +89,7 @@
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
-	import type { AddServerMode } from '$components/miru/AddServerModal.svelte';
+	import type { AddServerMode, ServerOnboardingMethod, ServerProviderType } from '$components/miru/AddServerModal.svelte';
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -1071,8 +1071,8 @@
 	}
 
 	function openAddServerModal(
-		initialProvider?: 'plex' | 'jellyfin' | 'silo',
-		initialMethod?: 'oauth' | 'quick-connect' | 'manual'
+		initialProvider?: ServerProviderType,
+		initialMethod?: ServerOnboardingMethod
 	) {
 		serverNotice = null;
 		pendingServerNotice = null;
@@ -3122,6 +3122,7 @@
 		bind:open={addServerOpen}
 		mode={addServerMode}
 		existingServers={adminServers}
+		availableProviders={adminServersResponse?.availableProviders}
 		{maxServers}
 		activeCount={activeServerCount}
 		onOpenChange={(nextOpen) => {

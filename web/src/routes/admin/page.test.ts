@@ -2493,7 +2493,12 @@ describe('Admin console System Status release update badge & sheet', () => {
 			cleanup();
 
 			// Enabled via capabilities -> Integrations tab renders and loads IntegrationsPanel
-			capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+			capabilitiesStore.features = {
+				seerrIntegration: true,
+				tautulliCompatApi: false,
+				musicServers: false,
+				liveTvServers: false
+			};
 			capabilitiesStore.loaded = true;
 			render(AdminPage);
 			const integrationsTab = await screen.findByRole('tab', { name: 'Integrations' });

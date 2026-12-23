@@ -29,7 +29,9 @@ describe('CapabilitiesStore', () => {
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(
 			capabilitiesResponse({
 				seerrIntegration: true,
-				tautulliCompatApi: true
+				tautulliCompatApi: true,
+				musicServers: true,
+				liveTvServers: false
 			})
 		);
 
@@ -50,7 +52,9 @@ describe('CapabilitiesStore', () => {
 		getSpy.mockResolvedValueOnce(
 			capabilitiesResponse({
 				seerrIntegration: false,
-				tautulliCompatApi: true
+				tautulliCompatApi: true,
+				musicServers: false,
+				liveTvServers: true
 			})
 		);
 		await store.refresh(true);
@@ -80,7 +84,14 @@ describe('CapabilitiesStore', () => {
 		expect(getSpy).toHaveBeenCalledTimes(1);
 		expect(store.loading).toBe(true);
 
-		resolveRequest(capabilitiesResponse({ seerrIntegration: true, tautulliCompatApi: false }));
+		resolveRequest(
+			capabilitiesResponse({
+				seerrIntegration: true,
+				tautulliCompatApi: false,
+				musicServers: false,
+				liveTvServers: false
+			})
+		);
 		await Promise.all([p1, p2]);
 
 		expect(store.loading).toBe(false);
@@ -98,7 +109,14 @@ describe('CapabilitiesStore', () => {
 		const request = store.refresh();
 		store.reset();
 
-		resolveRequest(capabilitiesResponse({ seerrIntegration: true, tautulliCompatApi: true }));
+		resolveRequest(
+			capabilitiesResponse({
+				seerrIntegration: true,
+				tautulliCompatApi: true,
+				musicServers: true,
+				liveTvServers: true
+			})
+		);
 		await request;
 
 		expect(store.loaded).toBe(false);

@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.MediaRatingKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
@@ -192,10 +193,10 @@ class MediaDetailsService(
         archivedOnly: Boolean = false,
     ): Either<MiruError, MediaDetailsResult> =
         either {
-            ensure(RATING_KEY_REGEX.matches(ratingKey)) {
+            ensure(MediaRatingKey.isValid(ratingKey)) {
                 MiruError.ValidationError(
                     message = "Invalid media ratingKey",
-                    fieldErrors = mapOf("ratingKey" to "must match ^[A-Za-z0-9_-]+$"),
+                    fieldErrors = mapOf("ratingKey" to MediaRatingKey.VALIDATION_HINT),
                 )
             }
 
@@ -436,10 +437,10 @@ class MediaDetailsService(
         allLeaves: Boolean = false,
     ): Either<MiruError, MediaChildrenResult> =
         either {
-            ensure(RATING_KEY_REGEX.matches(ratingKey)) {
+            ensure(MediaRatingKey.isValid(ratingKey)) {
                 MiruError.ValidationError(
                     message = "Invalid media ratingKey",
-                    fieldErrors = mapOf("ratingKey" to "must match ^[A-Za-z0-9_-]+$"),
+                    fieldErrors = mapOf("ratingKey" to MediaRatingKey.VALIDATION_HINT),
                 )
             }
 
@@ -1082,6 +1083,30 @@ class MediaDetailsService(
             raise(error)
         }
 
+    private suspend fun fetchDetailsForExplicitServer(
+        ratingKey: String,
+        requestedServerId: String,
+    ): Either<MiruError, Pair<String?, MediaItemDetails>> =
+        either {
+            val adapter =
+                adapterResolver.adapterForServer(requestedServerId)
+                    ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
+            if (!adapter.capabilities.supportsMediaDetails) {
+                raise(MiruError.Conflict("Media server does not support media item details"))
+            }
+            requestedServerId to adapter.fetchMediaDetails(ratingKey).bind()
+        }
+
+    private suspend fun isDetailsSectionAllowed(
+        preloadedAccess: ResolvedLibraryAccess?,
+        sectionId: String?,
+        serverId: String?,
+    ): Boolean =
+        preloadedAccess == null ||
+            sectionAccessChecker
+                .isSectionAccessibleFor(preloadedAccess, sectionId, serverId)
+                .getOrNull() == true
+
     private suspend fun fetchDetailsAcrossServers(
         ratingKey: String,
         requestedServerId: String?,
@@ -1089,10 +1114,7 @@ class MediaDetailsService(
     ): Either<MiruError, Pair<String?, MediaItemDetails>> =
         either {
             if (requestedServerId != null) {
-                val adapter =
-                    adapterResolver.adapterForServer(requestedServerId)
-                        ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
-                return@either requestedServerId to adapter.fetchMediaDetails(ratingKey).bind()
+                return@either fetchDetailsForExplicitServer(ratingKey, requestedServerId).bind()
             }
 
             val dbPairs =
@@ -1111,14 +1133,10 @@ class MediaDetailsService(
             for (dbServerId in dbServerIds) {
                 triedServerIds += dbServerId
                 val candidateAdapter = adapterResolver.adapterForServer(dbServerId) ?: continue
+                if (!candidateAdapter.capabilities.supportsMediaDetails) continue
                 val result = candidateAdapter.fetchMediaDetails(ratingKey)
                 if (result is Either.Right) {
-                    val allowed =
-                        preloadedAccess == null ||
-                            sectionAccessChecker
-                                .isSectionAccessibleFor(preloadedAccess, result.value.librarySectionId, dbServerId)
-                                .getOrNull() == true
-                    if (allowed) {
+                    if (isDetailsSectionAllowed(preloadedAccess, result.value.librarySectionId, dbServerId)) {
                         return@either dbServerId to result.value
                     }
                     if (forbiddenCandidate == null) {
@@ -1129,8 +1147,9 @@ class MediaDetailsService(
 
             val allCandidates = adapterResolver.activeServerAdapters()
             val candidates =
-                allCandidates.filter { (candidateServerId, _) ->
-                    (candidateServerId == null || candidateServerId !in triedServerIds) &&
+                allCandidates.filter { (candidateServerId, candidateAdapter) ->
+                    candidateAdapter.capabilities.supportsMediaDetails &&
+                        (candidateServerId == null || candidateServerId !in triedServerIds) &&
                         (preloadedAccess == null || candidateServerId == null || preloadedAccess.hasAnyAccessToServer(candidateServerId))
                 }
             var lastError: MiruError? = null
@@ -1138,12 +1157,7 @@ class MediaDetailsService(
             for ((candidateServerId, candidateAdapter) in candidates) {
                 when (val result = candidateAdapter.fetchMediaDetails(ratingKey)) {
                     is Either.Right -> {
-                        val allowed =
-                            preloadedAccess == null ||
-                                sectionAccessChecker
-                                    .isSectionAccessibleFor(preloadedAccess, result.value.librarySectionId, candidateServerId)
-                                    .getOrNull() == true
-                        if (allowed) {
+                        if (isDetailsSectionAllowed(preloadedAccess, result.value.librarySectionId, candidateServerId)) {
                             return@either candidateServerId to result.value
                         }
                         if (forbiddenCandidate == null) {
@@ -1282,7 +1296,6 @@ class MediaDetailsService(
         private const val MAX_SYNCED_MEDIA_CHILDREN = 5_000
         private const val MILLIS_PER_SECOND = 1_000L
         private val DEFAULT_STATS_DAYS = listOf(1, 7, 30, 0)
-        private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val RESOLVABLE_MEDIA_TYPES = setOf("movie", "show", "episode", "artist", "album", "track")
         private const val MEDIA_SERVER_RESOURCE = "Media server"
         private const val MEDIA_ITEM_RESOURCE = "Media item"

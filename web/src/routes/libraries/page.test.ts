@@ -885,6 +885,9 @@ describe('Libraries page', () => {
 					supportsRealtime: false,
 					supportsDeepLinks: false,
 					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}
@@ -1476,7 +1479,12 @@ describe('Libraries page', () => {
 		).toBe(false);
 
 		// Enable Seerr capability -> admin sees both Request Funnel and Zombie Requests tabs
-		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			musicServers: false,
+			liveTvServers: false
+		};
 		capabilitiesStore.loaded = true;
 
 		const funnelTab = await screen.findByRole('tab', { name: 'Request Funnel' });

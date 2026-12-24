@@ -3636,19 +3636,19 @@ export interface components {
             uniqueMoviesCount: number;
             uniqueShowsCount: number;
             /**
-             * @description Distinct music tracks (`media_type = track`) played in this year.
+             * @description Distinct music tracks (`media_type = track`) played in this year (`0` when `ENABLE_MUSIC=false`).
              * @default 0
              */
             uniqueTracksCount: number;
             /**
              * Format: int64
-             * @description Total music track plays in this year.
+             * @description Total music track plays in this year (`0` when `ENABLE_MUSIC=false`).
              * @default 0
              */
             totalMusicPlays: number;
             /**
              * Format: int64
-             * @description Total music listening duration in seconds in this year.
+             * @description Total music listening duration in seconds in this year (`0` when `ENABLE_MUSIC=false`).
              * @default 0
              */
             totalListenDurationSec: number;
@@ -3656,7 +3656,7 @@ export interface components {
             peakDayOfWeek?: string | null;
             topMovies: components["schemas"]["TopMediaStatDto"][];
             topShows: components["schemas"]["TopMediaStatDto"][];
-            /** @description Top played music tracks separated from video watch rankings. */
+            /** @description Top played music tracks separated from video watch rankings (empty when `ENABLE_MUSIC=false`). */
             topTracks?: components["schemas"]["TopTrackStatDto"][];
             /** @description Most rewatched video items (movies, episodes, clips, live TV); excludes music tracks. */
             mostRewatched: components["schemas"]["RewatchedMediaStatDto"][];
@@ -13712,7 +13712,7 @@ export interface operations {
     listTopStats: {
         parameters: {
             query: {
-                /** @description Entity type to rank (`channels` requires `ENABLE_LIVE_TV=true`) */
+                /** @description Entity type to rank (`artists` requires `ENABLE_MUSIC=true`; `channels` requires `ENABLE_LIVE_TV=true`) */
                 entity: "movies" | "shows" | "artists" | "channels" | "users";
                 /** @description Ranking metric (`uniqueViewers` is rejected with `400` when `entity=users`) */
                 sortBy?: "plays" | "duration" | "uniqueViewers";
@@ -13766,6 +13766,15 @@ export interface operations {
             };
             /** @description Forbidden access to target user */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requested entity requires a disabled optional feature (`ENABLE_MUSIC` for `artists`, `ENABLE_LIVE_TV` for `channels`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

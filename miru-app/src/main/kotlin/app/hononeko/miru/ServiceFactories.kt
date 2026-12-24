@@ -30,6 +30,7 @@ import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
@@ -100,6 +101,7 @@ internal fun createTautulliCompatService(
         authAccountRepository = authAccountRepository,
         activeSessionRepository = activeSessionRepository,
         liveTechnicalProvider = { mediaServerRegistry.currentLiveTechnical() },
+        featurePolicy = mediaServerRegistry.featurePolicy,
     )
 
 @Suppress("LongParameterList")
@@ -172,6 +174,7 @@ internal fun createAnalyticsServices(
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
                 mediaServerRepository = mediaServerRepository,
+                featurePolicy = featurePolicy,
                 wrappedPatternsService =
                     wrappedPatternsService ?: WrappedPatternsService(
                         analyticsQueryRepository = analyticsQueryRepository,
@@ -300,3 +303,60 @@ internal fun createAdminImportRuntime(
         onAccountProfileChanged = onAccountProfileChanged,
         historyReadRepository = historyReadRepository,
     ).adminImportRuntime
+
+internal data class LegacyMusicDataPresence(
+    val artistLibrarySectionCount: Int,
+    val hasTrackHistory: Boolean,
+) {
+    val hasLegacyMusicData: Boolean
+        get() = artistLibrarySectionCount > 0 || hasTrackHistory
+}
+
+internal suspend fun warnIfLegacyMusicDataPresent(
+    libraryRepository: LibraryRepository,
+    historyReadRepository: HistoryReadRepository,
+    log: org.slf4j.Logger = serviceFactoryLogger,
+): LegacyMusicDataPresence {
+    val artistSectionCount =
+        libraryRepository
+            .findAllSections()
+            .fold(
+                ifLeft = { err ->
+                    log.debug("Skipped startup music library detection check: {}", err.message)
+                    0
+                },
+                ifRight = { sections ->
+                    sections.count { it.sectionType.equals("artist", ignoreCase = true) }
+                },
+            )
+    val hasTrackHistory =
+        historyReadRepository
+            .query(
+                HistoryFilter(
+                    mediaTypes = setOf("track"),
+                    limit = 1,
+                    includeTotal = false,
+                ),
+            ).fold(
+                ifLeft = { err ->
+                    log.debug("Skipped startup music history detection check: {}", err.message)
+                    false
+                },
+                ifRight = { page -> page.items.isNotEmpty() },
+            )
+    val presence =
+        LegacyMusicDataPresence(
+            artistLibrarySectionCount = artistSectionCount,
+            hasTrackHistory = hasTrackHistory,
+        )
+    if (presence.hasLegacyMusicData) {
+        log.warn(
+            "Music tracking is disabled (ENABLE_MUSIC=false), but existing music data was detected in the database " +
+                "(artistLibrarySections={}, hasTrackHistory={}). Existing music libraries and playback history are " +
+                "preserved; set ENABLE_MUSIC=true to resume music tracking across Plex, Jellyfin, Silo, and dedicated music servers.",
+            presence.artistLibrarySectionCount,
+            presence.hasTrackHistory,
+        )
+    }
+    return presence
+}

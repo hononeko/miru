@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
@@ -232,6 +233,7 @@ class TautulliCompatService(
     private val activeSessionRepository: ActiveSessionRepository? = null,
     private val liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
     private val serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) {
     private data class CachedServerIdentity(
         val identity: ServerIdentity,
@@ -276,11 +278,20 @@ class TautulliCompatService(
     ): Either<MiruError, List<TautulliHomeStat>> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            val includeUsers = TautulliStat.TOP_USERS in query.stats
-            val includeMedia = query.stats.any { it.mediaType != null }
+            val effectiveStats =
+                if (featurePolicy.isMusicEnabled) {
+                    query.stats
+                } else {
+                    query.stats.filterNot { it == TautulliStat.TOP_MUSIC || it == TautulliStat.POPULAR_MUSIC }
+                }
+            if (effectiveStats.isEmpty()) {
+                return@either emptyList()
+            }
+            val includeUsers = TautulliStat.TOP_USERS in effectiveStats
+            val includeMedia = effectiveStats.any { it.mediaType != null }
             val mediaTypes =
                 buildSet {
-                    query.stats.mapNotNullTo(this) { it.mediaType }
+                    effectiveStats.mapNotNullTo(this) { it.mediaType }
                     if (includeUsers) addAll(WATCH_TIME_MEDIA_TYPES)
                 }
             val mediaAccumulator =
@@ -312,7 +323,7 @@ class TautulliCompatService(
                     emptyList()
                 }
 
-            query.stats.map { stat ->
+            effectiveStats.map { stat ->
                 val rows: List<TautulliHomeStatRow> =
                     if (stat.mediaType == null) {
                         topUserRows

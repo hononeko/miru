@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -162,6 +163,7 @@ class MediaDetailsService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val seerrContextResolver: MediaSeerrContextResolver? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) {
     @Suppress("LongParameterList")
     constructor(
@@ -175,6 +177,7 @@ class MediaDetailsService(
         authAccountRepository: AuthAccountRepository? = null,
         seerrContextResolver: MediaSeerrContextResolver? = null,
         clock: () -> Long = System::currentTimeMillis,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
     ) : this(
         adapterResolver = ServerAdapterResolver.single(mediaServerAdapter),
         playbackHistoryRepository = playbackHistoryRepository,
@@ -185,6 +188,7 @@ class MediaDetailsService(
         authAccountRepository = authAccountRepository,
         seerrContextResolver = seerrContextResolver,
         clock = clock,
+        featurePolicy = featurePolicy,
     )
     suspend fun getMediaDetails(
         principal: MiruPrincipal,
@@ -270,6 +274,9 @@ class MediaDetailsService(
                     preloadedAccess = preloadedAccess,
                     serverId = resolvedServerId,
                 ).bind()
+            if (!featurePolicy.isSessionMediaTypeAllowed(details.mediaType)) {
+                raise(disabledMediaTypeConflict(details.mediaType))
+            }
             buildLiveMediaDetailsResult(
                 principal = principal,
                 ratingKey = ratingKey,
@@ -364,6 +371,13 @@ class MediaDetailsService(
 
             val resolvedGuid =
                 canonicalGuid ?: raise(MiruError.ValidationError("Invalid media resolve query parameters", fieldErrors))
+            if (normalizedMediaType != null) {
+                parseMediaTypeOrNull(normalizedMediaType)?.let { requestedType ->
+                    if (!featurePolicy.isSessionMediaTypeAllowed(requestedType)) {
+                        raise(disabledMediaTypeConflict(requestedType))
+                    }
+                }
+            }
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
                 return@either MediaResolveResult(guid = resolvedGuid, matches = emptyList())
             }
@@ -395,6 +409,10 @@ class MediaDetailsService(
 
             val visibleMatches =
                 rawMatches.mapNotNull { match ->
+                    val matchMediaType = parseMediaTypeOrNull(match.mediaType)
+                    if (matchMediaType != null && !featurePolicy.isSessionMediaTypeAllowed(matchMediaType)) {
+                        return@mapNotNull null
+                    }
                     val visibleTargets =
                         match.targets.filter { target ->
                             access == null || (target.sectionKey != null && access.canAccess(target.serverId, target.sectionKey))
@@ -475,6 +493,9 @@ class MediaDetailsService(
                     preloadedAccess = preloadedAccess,
                     serverId = resolvedServerId,
                 ).bind()
+            if (!featurePolicy.isSessionMediaTypeAllowed(parentDetails.mediaType)) {
+                raise(disabledMediaTypeConflict(parentDetails.mediaType))
+            }
 
             val resolvedCapabilities = adapterResolver.capabilitiesForServer(resolvedServerId)
             val parentRatingKey = parentDetails.ratingKey.ifBlank { ratingKey }
@@ -892,6 +913,27 @@ class MediaDetailsService(
                 ).bind()
             }
             null
+        }
+
+    private fun disabledMediaTypeConflict(mediaType: MediaType): MiruError.Conflict =
+        when (mediaType) {
+            MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK -> MiruError.Conflict("Music is disabled")
+            MediaType.LIVE_TV -> MiruError.Conflict("Live TV is disabled")
+            else -> MiruError.Conflict("Media type '${mediaType.name.lowercase()}' is disabled")
+        }
+
+    private fun parseMediaTypeOrNull(raw: String): MediaType? =
+        when (raw.trim().lowercase()) {
+            "movie" -> MediaType.MOVIE
+            "episode" -> MediaType.EPISODE
+            "show" -> MediaType.SHOW
+            "season" -> MediaType.SEASON
+            "artist" -> MediaType.ARTIST
+            "album" -> MediaType.ALBUM
+            "track" -> MediaType.TRACK
+            "clip" -> MediaType.CLIP
+            "live_tv" -> MediaType.LIVE_TV
+            else -> null
         }
 
     private fun isCompatibleMediaType(

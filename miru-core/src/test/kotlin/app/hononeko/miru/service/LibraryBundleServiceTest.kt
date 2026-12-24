@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -251,5 +252,73 @@ class LibraryBundleServiceTest :
                 listOf("Movies" to "movie", "TV Shows" to "show")
             suggestions[0].overlapPercent shouldBe 75.0
             suggestions[1].overlapPercent shouldBe 35.0
+        }
+
+        test("filters music bundles and suggestions and rejects bundling artist libraries when ENABLE_MUSIC is false") {
+            val bundleRepo = mockk<LibraryBundleRepository>()
+            val libraryRepo = mockk<LibraryRepository>()
+            val exclusionRepo = mockk<LibraryExclusionRepository>()
+            val serverRepo = mockk<MediaServerRepository>()
+
+            coEvery { serverRepo.findAll() } returns listOf(plex, jf).right()
+            coEvery { exclusionRepo.findAll() } returns emptyList<ExcludedLibraryRecord>().right()
+            coEvery { libraryRepo.findSectionsByServerIncludingExcluded("srv-plex") } returns
+                listOf(sec("srv-plex", "1", "Movies", "movie"), sec("srv-plex", "3", "Music", "artist")).right()
+            coEvery { libraryRepo.findSectionsByServerIncludingExcluded("srv-jf") } returns
+                listOf(sec("srv-jf", "2", "Movies", "movie"), sec("srv-jf", "4", "Music", "artist")).right()
+            coEvery { libraryRepo.findAllSections() } returns
+                listOf(
+                    sec("srv-plex", "1", "Movies", "movie", 100),
+                    sec("srv-jf", "2", "Movies", "movie", 80),
+                    sec("srv-plex", "3", "Music", "artist", 50),
+                    sec("srv-jf", "4", "Music", "artist", 50),
+                ).right()
+            coEvery { bundleRepo.findAll() } returns
+                listOf(
+                    LibraryBundleRecord(
+                        id = "b-mov",
+                        name = "Movies",
+                        sectionType = "movie",
+                        members =
+                            listOf(
+                                LibraryBundleMemberRecord("b-mov", "srv-plex", "1", 1L),
+                                LibraryBundleMemberRecord("b-mov", "srv-jf", "2", 1L),
+                            ),
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                    LibraryBundleRecord(
+                        id = "b-mus",
+                        name = "Music",
+                        sectionType = "artist",
+                        members =
+                            listOf(
+                                LibraryBundleMemberRecord("b-mus", "srv-plex", "3", 1L),
+                                LibraryBundleMemberRecord("b-mus", "srv-jf", "4", 1L),
+                            ),
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                ).right()
+            coEvery { libraryRepo.findBundleOverlapPairs(any()) } returns emptyList<LibraryBundleOverlapPairRecord>().right()
+
+            val disabledService =
+                LibraryBundleService(
+                    libraryBundleRepository = bundleRepo,
+                    libraryRepository = libraryRepo,
+                    libraryExclusionRepository = exclusionRepo,
+                    mediaServerRepository = serverRepo,
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                )
+
+            disabledService.listBundles().shouldBeRight().map { it.id } shouldContainExactly listOf("b-mov")
+            disabledService.suggestBundles().shouldBeRight().shouldBeEmpty()
+            disabledService
+                .createBundle(
+                    admin,
+                    "Music Bundle",
+                    listOf(LibraryBundleMemberRefRecord("srv-plex", "3"), LibraryBundleMemberRefRecord("srv-jf", "4")),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

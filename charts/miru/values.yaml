@@ -324,7 +324,7 @@ mediaServers:
   plexTvBaseUrl: ""
   # -- Opt-in feature flags for music and Live TV capabilities.
   features:
-    # -- Enable music features and dedicated music servers (navidrome, opensubsonic).
+    # -- Enable music tracking (Plex/Jellyfin/Silo music, libraries, stats, UI) and dedicated music servers (navidrome, opensubsonic).
     music:
       enabled: false
     # -- Enable Live TV tracking, UI, analytics, and dedicated Live TV servers (dispatcharr, nodecasttv).

@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
@@ -62,6 +63,7 @@ class WrappedStatsService(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     mediaServerRepository: MediaServerRepository? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
     private val wrappedPatternsService: WrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = analyticsQueryRepository,
@@ -405,14 +407,18 @@ class WrappedStatsService(
                     )
                 }
             val topMusicDeferred =
-                async {
-                    analyticsQueryRepository.aggregateTopMusicStats(
-                        serverId = serverId,
-                        userIds = userIds,
-                        fromMs = fromMs,
-                        toMs = toMs,
-                        metric = sortMetric,
-                    )
+                if (featurePolicy.isMusicEnabled) {
+                    async {
+                        analyticsQueryRepository.aggregateTopMusicStats(
+                            serverId = serverId,
+                            userIds = userIds,
+                            fromMs = fromMs,
+                            toMs = toMs,
+                            metric = sortMetric,
+                        )
+                    }
+                } else {
+                    null
                 }
             val rewatchDeferred =
                 async {
@@ -470,7 +476,7 @@ class WrappedStatsService(
                 daily = dailyDeferred.await(),
                 dimensions = dimDeferred.await(),
                 topMedia = topDeferred.await(),
-                topMusic = topMusicDeferred.await(),
+                topMusic = topMusicDeferred?.await() ?: Either.Right(TopMusicStatsRollup.EMPTY),
                 rewatched = rewatchDeferred.await(),
                 personalMoviePlays = personalMoviePlaysDeferred?.await(),
                 personalPatternPlays = personalPatternPlaysDeferred?.await(),

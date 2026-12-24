@@ -266,9 +266,15 @@
 	});
 
 	const mediaTypeOptions = $derived<ReadonlyArray<SelectOption<Exclude<MediaFilter, ''>>>>(
-		capabilitiesStore.liveTvEnabled || mediaTypes.includes('live_tv')
-			? MEDIA_TYPE_OPTIONS
-			: MEDIA_TYPE_OPTIONS.filter((opt) => opt.value !== 'live_tv')
+		MEDIA_TYPE_OPTIONS.filter(
+			(opt) =>
+				(opt.value !== 'live_tv' ||
+					capabilitiesStore.liveTvEnabled ||
+					mediaTypes.includes('live_tv')) &&
+				(opt.value !== 'track' ||
+					capabilitiesStore.musicEnabled ||
+					mediaTypes.includes('track'))
+		)
 	);
 
 	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseCode>>>(
@@ -534,7 +540,7 @@
 									<div class="flex items-baseline justify-between gap-2">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">type: / media:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
-											movie, episode, track, live_tv
+											movie, episode{#if capabilitiesStore.musicEnabled}, track{/if}{#if capabilitiesStore.liveTvEnabled}, live_tv{/if}
 										</dd>
 									</div>
 									<div class="flex items-baseline justify-between gap-2">

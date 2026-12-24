@@ -15,6 +15,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -115,13 +116,15 @@
 		})
 	);
 	const previewDeckCards = $derived(deckCards.slice(0, 3));
+	const musicEnabled = $derived(capabilitiesStore.musicEnabled);
 	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));
 	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
-	const sheetTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 3));
-	const musicSummaryCaption = $derived(wrapped ? formatMusicRecapSummary(wrapped) : null);
+	const sheetTopTracks = $derived(musicEnabled ? (wrapped?.topTracks ?? []).slice(0, 3) : []);
+	const musicSummaryCaption = $derived(musicEnabled && wrapped ? formatMusicRecapSummary(wrapped) : null);
 	const isMusicOnlyYear = $derived(
 		Boolean(
-			wrapped &&
+			musicEnabled &&
+				wrapped &&
 				wrapped.totalPlays > 0 &&
 				(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
 				wrapped.uniqueMoviesCount === 0 &&
@@ -130,7 +133,8 @@
 	);
 	const hasMixedMusicAndVideo = $derived(
 		Boolean(
-			wrapped &&
+			musicEnabled &&
+				wrapped &&
 				(wrapped.totalMusicPlays ?? 0) > 0 &&
 				((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
 					wrapped.uniqueMoviesCount > 0 ||
@@ -188,7 +192,7 @@
 				secondary: 'No shows'
 			};
 		}
-		const topTrack = wrapped.topTracks?.[0];
+		const topTrack = musicEnabled ? wrapped.topTracks?.[0] : undefined;
 		if (topTrack?.title) {
 			return {
 				label: 'Top Track',

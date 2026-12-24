@@ -6695,7 +6695,7 @@ paths:
         - name: entity
           in: query
           required: true
-          description: Entity type to rank (`channels` requires `ENABLE_LIVE_TV=true`)
+          description: Entity type to rank (`artists` requires `ENABLE_MUSIC=true`; `channels` requires `ENABLE_LIVE_TV=true`)
           schema:
             type: string
             enum: [movies, shows, artists, channels, users]
@@ -6784,6 +6784,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Forbidden access to target user
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Requested entity requires a disabled optional feature (`ENABLE_MUSIC` for `artists`, `ENABLE_LIVE_TV` for `channels`)
           content:
             application/problem+json:
               schema:
@@ -11416,17 +11422,17 @@ components:
         uniqueTracksCount:
           type: integer
           default: 0
-          description: Distinct music tracks (`media_type = track`) played in this year.
+          description: Distinct music tracks (`media_type = track`) played in this year (`0` when `ENABLE_MUSIC=false`).
         totalMusicPlays:
           type: integer
           format: int64
           default: 0
-          description: Total music track plays in this year.
+          description: Total music track plays in this year (`0` when `ENABLE_MUSIC=false`).
         totalListenDurationSec:
           type: integer
           format: int64
           default: 0
-          description: Total music listening duration in seconds in this year.
+          description: Total music listening duration in seconds in this year (`0` when `ENABLE_MUSIC=false`).
         peakMonth:
           type: string
           nullable: true
@@ -11445,7 +11451,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TopTrackStatDto'
-          description: Top played music tracks separated from video watch rankings.
+          description: Top played music tracks separated from video watch rankings (empty when `ENABLE_MUSIC=false`).
         mostRewatched:
           type: array
           items:

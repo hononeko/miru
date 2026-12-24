@@ -9,37 +9,73 @@ import io.kotest.matchers.shouldBe
 
 class MediaFeaturePolicyTest :
     FunSpec({
-        test("isSessionMediaTypeAllowed gates LIVE_TV on MiruFeature.LIVE_TV and allows VOD and track sessions") {
+        test("isSessionMediaTypeAllowed gates LIVE_TV on MiruFeature.LIVE_TV and music types on MiruFeature.MUSIC") {
             val disabled = MediaFeaturePolicy(emptySet())
             disabled.isLiveTvEnabled shouldBe false
             disabled.isMusicEnabled shouldBe false
             disabled.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe false
+            disabled.isSessionMediaTypeAllowed(MediaType.ARTIST) shouldBe false
+            disabled.isSessionMediaTypeAllowed(MediaType.ALBUM) shouldBe false
+            disabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe false
             disabled.isSessionMediaTypeAllowed(MediaType.MOVIE) shouldBe true
             disabled.isSessionMediaTypeAllowed(MediaType.EPISODE) shouldBe true
-            disabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe true
             disabled.isSessionMediaTypeAllowed(MediaType.CLIP) shouldBe true
 
             val liveTvEnabled = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV))
             liveTvEnabled.isLiveTvEnabled shouldBe true
             liveTvEnabled.isMusicEnabled shouldBe false
             liveTvEnabled.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe true
+            liveTvEnabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe false
+
+            val musicEnabled = MediaFeaturePolicy(setOf(MiruFeature.MUSIC))
+            musicEnabled.isLiveTvEnabled shouldBe false
+            musicEnabled.isMusicEnabled shouldBe true
+            musicEnabled.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe false
+            musicEnabled.isSessionMediaTypeAllowed(MediaType.ARTIST) shouldBe true
+            musicEnabled.isSessionMediaTypeAllowed(MediaType.ALBUM) shouldBe true
+            musicEnabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe true
 
             MediaFeaturePolicy.ALL_ENABLED.isLiveTvEnabled shouldBe true
             MediaFeaturePolicy.ALL_ENABLED.isMusicEnabled shouldBe true
         }
 
-        test("effectiveCapabilities strips LIVE_TV when disabled and preserves it when enabled") {
+        test("isLibrarySectionEnabled and isLibrarySectionTypeAllowed gate ARTIST sections on MiruFeature.MUSIC") {
+            val disabled = MediaFeaturePolicy(emptySet())
+            disabled.isLibrarySectionEnabled(LibrarySectionType.ARTIST) shouldBe false
+            disabled.isLibrarySectionEnabled(LibrarySectionType.MOVIE) shouldBe true
+            disabled.isLibrarySectionEnabled(LibrarySectionType.SHOW) shouldBe true
+            disabled.isLibrarySectionEnabled(LibrarySectionType.PHOTO) shouldBe true
+            disabled.isLibrarySectionTypeAllowed("artist") shouldBe false
+            disabled.isLibrarySectionTypeAllowed("ARTIST") shouldBe false
+            disabled.isLibrarySectionTypeAllowed("music") shouldBe false
+            disabled.isLibrarySectionTypeAllowed("movie") shouldBe true
+            disabled.isLibrarySectionTypeAllowed("show") shouldBe true
+
+            val musicEnabled = MediaFeaturePolicy(setOf(MiruFeature.MUSIC))
+            musicEnabled.isLibrarySectionEnabled(LibrarySectionType.ARTIST) shouldBe true
+            musicEnabled.isLibrarySectionTypeAllowed("artist") shouldBe true
+        }
+
+        test("effectiveCapabilities strips disabled LIVE_TV and MUSIC media types and preserves enabled ones") {
             val disabled = MediaFeaturePolicy(emptySet())
             val fullEffective = disabled.effectiveCapabilities(MediaServerCapabilities.FULL)
             fullEffective.supportedMediaTypes shouldNotContain MediaType.LIVE_TV
+            fullEffective.supportedMediaTypes shouldNotContain MediaType.ARTIST
+            fullEffective.supportedMediaTypes shouldNotContain MediaType.ALBUM
+            fullEffective.supportedMediaTypes shouldNotContain MediaType.TRACK
             fullEffective.supportedMediaTypes shouldContain MediaType.MOVIE
-            fullEffective.supportedMediaTypes shouldContain MediaType.TRACK
+            fullEffective.supportedMediaTypes shouldContain MediaType.EPISODE
 
             val musicOnly = MediaServerCapabilities.FULL.copy(supportedMediaTypes = MediaServerCapabilities.MUSIC_MEDIA_TYPES)
-            disabled.effectiveCapabilities(musicOnly) shouldBe musicOnly
+            disabled.effectiveCapabilities(musicOnly).supportedMediaTypes shouldBe emptySet()
 
-            val enabled = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV))
-            enabled.effectiveCapabilities(MediaServerCapabilities.FULL) shouldBe MediaServerCapabilities.FULL
+            val musicEnabled = MediaFeaturePolicy(setOf(MiruFeature.MUSIC))
+            musicEnabled.effectiveCapabilities(musicOnly) shouldBe musicOnly
+            musicEnabled.effectiveCapabilities(MediaServerCapabilities.FULL).supportedMediaTypes shouldNotContain MediaType.LIVE_TV
+            musicEnabled.effectiveCapabilities(MediaServerCapabilities.FULL).supportedMediaTypes shouldContain MediaType.TRACK
+
+            val bothEnabled = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV, MiruFeature.MUSIC))
+            bothEnabled.effectiveCapabilities(MediaServerCapabilities.FULL) shouldBe MediaServerCapabilities.FULL
         }
 
         test("requiredFeatureFor maps MediaType and LibrarySectionType to their gating MiruFeature") {

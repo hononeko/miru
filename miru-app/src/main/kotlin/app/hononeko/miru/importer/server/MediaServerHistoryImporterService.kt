@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer.server
 
 import app.hononeko.miru.adapter.HistoryExportMode
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.ServerAdapterResolver
@@ -54,6 +55,7 @@ class MediaServerHistoryImporterService(
     private val defaultWatchedThresholdPercent: Int = DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT,
     private val defaultMinPlayDurationSeconds: Int = DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) {
     internal data class ResolvedImportServer(
         val record: MediaServerRecord,
@@ -316,6 +318,10 @@ class MediaServerHistoryImporterService(
 
                 for (entry in page.items) {
                     currentCoroutineContext().ensureActive()
+                    if (!featurePolicy.isSessionMediaTypeAllowed(entry.media.mediaType)) {
+                        stats.adapterSkippedUnsupported++
+                        continue
+                    }
                     val extUserId = entry.userExternalId.trim()
                     val userMatchKey = if (isJellyfin) normalizeJellyfinUserId(extUserId) else extUserId
                     if (normalizedAllowedUsers != null && userMatchKey !in normalizedAllowedUsers) {

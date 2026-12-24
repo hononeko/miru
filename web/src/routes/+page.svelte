@@ -461,10 +461,12 @@
 
 	const sortedVisibleStreams = $derived.by(() => {
 		const includeLiveTv = capabilitiesStore.liveTvEnabled;
+		const includeMusic = capabilitiesStore.musicEnabled;
 		const scoped = streamsStore.streams.filter(
 			(s) =>
 				(!selectedServerId || s.serverId === selectedServerId) &&
-				(includeLiveTv || !isLiveTvMedia(s.media.mediaType))
+				(includeLiveTv || !isLiveTvMedia(s.media.mediaType)) &&
+				(includeMusic || !isTrackMedia(s.media.mediaType))
 		);
 		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
 	});
@@ -495,10 +497,14 @@
 			? visibleStreams.filter((s) => isLiveTvMedia(s.media.mediaType))
 			: []
 	);
-	const musicStreams = $derived(visibleStreams.filter((s) => isTrackMedia(s.media.mediaType)));
+	const musicStreams = $derived(
+		capabilitiesStore.musicEnabled
+			? visibleStreams.filter((s) => isTrackMedia(s.media.mediaType))
+			: []
+	);
 	const showVideoSection = $derived(visibleStreams.length === 0 || videoStreams.length > 0);
 	const showLiveTvSection = $derived(capabilitiesStore.liveTvEnabled && liveTvStreams.length > 0);
-	const showMusicSection = $derived(musicStreams.length > 0);
+	const showMusicSection = $derived(capabilitiesStore.musicEnabled && musicStreams.length > 0);
 
 	function lockStreamsGridOrder() {
 		if (!frozenOrderKeys && sortedVisibleStreams.length > 1) {

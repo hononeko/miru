@@ -10,6 +10,7 @@ import type {
 	TranscodeCausesStatsResponse
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -1647,6 +1648,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 	});
 
 	it('filters, renders, and opens play details for music tracks without watched or empty video fields', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const trackItems: HistoryItemDto[] = [
 			{
@@ -3656,5 +3658,39 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		render(HistoryPage);
 		await screen.findByText('No playback history yet');
 		expect(screen.queryByRole('link', { name: 'Import Past History' })).toBeNull();
+	});
+
+	it('hides Music media type option when music feature is disabled unless present in URL query params', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: false };
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('No playback history yet');
+
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: /Media Type/ }));
+		expect(await screen.findByRole('option', { name: 'Movies' })).toBeTruthy();
+		expect(screen.queryByRole('option', { name: 'Music' })).toBeNull();
+
+		// Preserves Music option when already present in URL query params (?mediaType=track)
+		cleanup();
+		pageState.url = new URL('http://localhost/history?mediaType=track');
+		render(HistoryPage);
+		const mediaFacetTrigger = await screen.findByLabelText('Filter by media type');
+		expect(mediaFacetTrigger.textContent).toContain('Music');
+		await fireEvent.click(mediaFacetTrigger);
+		expect(await screen.findByRole('option', { name: 'Music' })).toBeTruthy();
+		capabilitiesStore.reset();
+		pageState.url = new URL('http://localhost/history');
 	});
 });

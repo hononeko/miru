@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
@@ -90,6 +91,7 @@ class LibraryQueryService(
     private val libraryBundleRepository: LibraryBundleRepository? = null,
     private val historyReadRepository: HistoryReadRepository? = null,
     private val sectionAccessChecker: MediaSectionAccessChecker? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
 
@@ -110,11 +112,13 @@ class LibraryQueryService(
             }
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val sections =
-                if (normalizedServerId != null) {
-                    libraryRepository.findSectionsByServer(normalizedServerId).bind()
-                } else {
-                    libraryRepository.findAllSections().bind()
-                }
+                (
+                    if (normalizedServerId != null) {
+                        libraryRepository.findSectionsByServer(normalizedServerId).bind()
+                    } else {
+                        libraryRepository.findAllSections().bind()
+                    }
+                ).filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             if (principal.isAdmin()) {
                 sections
             } else {
@@ -1031,11 +1035,13 @@ class LibraryQueryService(
                 }
 
             val candidates =
-                if (normalizedServerId != null) {
-                    listOfNotNull(libraryRepository.findSection(normalizedServerId, trimmedId).bind())
-                } else {
-                    libraryRepository.findSectionsByKey(trimmedId).bind()
-                }
+                (
+                    if (normalizedServerId != null) {
+                        listOfNotNull(libraryRepository.findSection(normalizedServerId, trimmedId).bind())
+                    } else {
+                        libraryRepository.findSectionsByKey(trimmedId).bind()
+                    }
+                ).filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
 
             if (candidates.isEmpty()) {
                 raise(MiruError.NotFound(resource = "Library section", id = trimmedId))

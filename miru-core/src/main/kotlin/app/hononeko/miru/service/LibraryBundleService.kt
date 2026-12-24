@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
@@ -86,12 +87,17 @@ class LibraryBundleService(
     private val mediaServerRepository: MediaServerRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryBundleService::class.java)
 
     suspend fun listBundles(): Either<MiruError, List<AdminLibraryBundleDetail>> =
         either {
-            val bundles = libraryBundleRepository.findAll().bind()
+            val bundles =
+                libraryBundleRepository
+                    .findAll()
+                    .bind()
+                    .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             if (bundles.isEmpty()) return@either emptyList()
 
             val serversById = mediaServerRepository.findAll().bind().associateBy { it.id }
@@ -256,7 +262,10 @@ class LibraryBundleService(
                 libraryRepository
                     .findAllSections()
                     .bind()
-                    .filter { (it.serverId to it.sectionKey) !in bundledKeys }
+                    .filter {
+                        featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) &&
+                            (it.serverId to it.sectionKey) !in bundledKeys
+                    }
             if (activeSections.size < 2) return@either emptyList()
 
             val sectionsByKey = activeSections.associateBy { it.serverId to it.sectionKey }
@@ -533,6 +542,13 @@ class LibraryBundleService(
                 val section =
                     sectionsByKey[key]
                         ?: raise(MiruError.NotFound(resource = "Library section", id = "${member.serverId}:${member.sectionKey}"))
+                if (!featurePolicy.isLibrarySectionTypeAllowed(section.sectionType)) {
+                    raise(
+                        MiruError.Conflict(
+                            "Music is disabled (ENABLE_MUSIC=false); library '${section.title}' cannot be bundled",
+                        ),
+                    )
+                }
                 val isExcluded = member.sectionKey in excludedByServer[member.serverId].orEmpty()
                 if (isExcluded && key !in existingMembers) {
                     raise(

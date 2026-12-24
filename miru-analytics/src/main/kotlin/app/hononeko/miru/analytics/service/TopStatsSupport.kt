@@ -149,6 +149,9 @@ internal suspend fun executeTopStatsEncoded(
         if (validated.entity == TopStatsEntity.CHANNELS && !featurePolicy.isLiveTvEnabled) {
             raise(MiruError.Conflict("Live TV is disabled"))
         }
+        if (validated.entity == TopStatsEntity.ARTISTS && !featurePolicy.isMusicEnabled) {
+            raise(MiruError.Conflict("Music is disabled"))
+        }
         val resolvedServerId = scopeSupport.resolveServerId(params.serverId).bind()
         val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, params.userId).bind()
         val rangeLabel = validated.days?.let { if (it == 0) "all" else "${it}d" } ?: "custom"

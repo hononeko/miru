@@ -44,6 +44,7 @@
 		cn,
 		formatDurationSec,
 		formatMediaTitle,
+		formatViewerPlayerSuffix,
 		getDecisionMeta,
 		hasHistoricalCompletion,
 		isLiveTvMedia,
@@ -108,7 +109,8 @@
 	const who = $derived(
 		showUser ? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated) : null
 	);
-	const player = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
+	const rawPlayer = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
+	const player = $derived(formatViewerPlayerSuffix(who, rawPlayer));
 
 	function openMedia(event: MouseEvent) {
 		if (!canOpenMediaDetails) return;

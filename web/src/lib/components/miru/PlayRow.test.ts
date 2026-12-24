@@ -196,6 +196,9 @@ describe('PlayRow', () => {
 			serverId: 'srv-disp',
 			serverType: 'dispatcharr',
 			serverName: 'Dispatcharr',
+			username: 'Infuse',
+			displayName: 'Infuse',
+			playerName: 'Infuse (192.168.1.88)',
 			ratingKey: 'channel:espn',
 			mediaType: 'live_tv',
 			title: 'SportsCenter',
@@ -211,6 +214,8 @@ describe('PlayRow', () => {
 		expect(row.textContent).toContain('SportsCenter');
 		expect(row.textContent).toContain('Live');
 		expect(row.textContent).not.toContain('0%');
+		expect(row.textContent).toContain('192.168.1.88');
+		expect(row.textContent).not.toContain('Infuse (192.168.1.88)');
 		expect(screen.queryByRole('button', { name: /ESPN HD/ })).toBeNull();
 	});
 });

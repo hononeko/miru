@@ -454,10 +454,10 @@
 							alt=""
 							fallbackLabel={displayUser}
 							variant="avatar"
-							width={20}
-							height={20}
+							width={24}
+							height={24}
 							eager
-							class="h-5 w-5 shrink-0 text-xs"
+							class="h-6 w-6 shrink-0 text-xs"
 						/>
 						<span class="max-w-[9rem] shrink-0 truncate font-heading text-xs font-semibold text-fg-primary sm:max-w-none">
 							{displayUser}

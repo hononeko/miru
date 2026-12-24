@@ -187,15 +187,20 @@
 </script>
 
 {#if variant === 'avatar'}
+	{@const initials = safeInitials(fallbackLabel || alt)}
+	{@const isCompactMultiInitial = intrinsic.width <= 24 && initials.length > 1}
 	<span
 		aria-label={safeSrc || !alt ? undefined : alt}
 		class={cn(
-			'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-primary/70 bg-primary-soft font-heading font-bold text-primary-text',
+			'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-primary/70 bg-primary-soft font-heading font-bold leading-none text-primary-text',
 			className
 		)}
 	>
 		{#if !safeSrc || !isLoaded}
-			<span aria-hidden={Boolean(safeSrc) || alt === ''}>{safeInitials(fallbackLabel || alt)}</span>
+			<span
+				aria-hidden={Boolean(safeSrc) || alt === ''}
+				class={cn('leading-none', isCompactMultiInitial && 'scale-[0.84] tracking-tight')}
+			>{initials}</span>
 		{/if}
 		{#if safeSrc}
 			<img

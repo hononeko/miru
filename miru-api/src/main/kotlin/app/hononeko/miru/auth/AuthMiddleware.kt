@@ -454,6 +454,6 @@ private fun featureDisabledError(feature: MiruFeature): MiruError.Conflict =
     when (feature) {
         MiruFeature.TAUTULLI_COMPAT -> MiruError.Conflict("${feature.displayName} is disabled")
         MiruFeature.SEERR_INTEGRATION -> MiruError.Conflict("${feature.displayName} is disabled")
-        MiruFeature.MUSIC_SERVERS -> MiruError.Conflict("${feature.displayName} are disabled")
-        MiruFeature.LIVE_TV_SERVERS -> MiruError.Conflict("${feature.displayName} are disabled")
+        MiruFeature.MUSIC -> MiruError.Conflict("${feature.displayName} is disabled")
+        MiruFeature.LIVE_TV -> MiruError.Conflict("${feature.displayName} is disabled")
     }

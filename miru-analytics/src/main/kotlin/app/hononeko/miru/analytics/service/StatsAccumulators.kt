@@ -92,6 +92,7 @@ internal data class DecisionSummary(
 internal fun summarizeDecisions(
     decisions: List<DecisionRollupBucket>,
     metric: AnalyticsMetric,
+    completionExcludedPlays: Long = 0L,
 ): DecisionSummary {
     var totalPlays = 0L
     var totalWatchDurationSec = 0L
@@ -171,11 +172,12 @@ internal fun summarizeDecisions(
                 )
         }
 
+    val completionPlays = (totalPlays - completionExcludedPlays).coerceAtLeast(0L)
     return DecisionSummary(
         totalPlays = totalPlays,
         totalWatchDurationSec = totalWatchDurationSec,
         completedPlays = completedPlays,
-        averageCompletionPercent = averageCompletionPercentFromBp(completionBpSum, totalPlays),
+        averageCompletionPercent = averageCompletionPercentFromBp(completionBpSum, completionPlays).coerceIn(0.0, 100.0),
         decisionBreakdown = decisionBreakdown,
     )
 }
@@ -302,18 +304,24 @@ internal fun buildLibraryBreakdownFromRollup(
     sectionTitleResolver: (serverId: String, sectionKey: String) -> String? = { _, _ -> null },
 ): List<LibraryBreakdown> {
     val grouped = LinkedHashMap<Triple<String, String?, String?>, CountDuration>()
+    var libraryTotalPlays = 0L
+    var libraryTotalWatchDurationSec = 0L
     for ((keyPair, stats) in libraries) {
         val (serverId, sectionKey) = keyPair
         val title = sectionKey?.let { sectionTitleResolver(serverId, it) }?.trim()?.takeIf { it.isNotEmpty() }
         grouped.getOrPut(Triple(serverId, sectionKey, title)) { CountDuration() }.add(stats.playCount, stats.watchDurationSec)
+        libraryTotalPlays += stats.playCount
+        libraryTotalWatchDurationSec += stats.watchDurationSec
     }
+    val effectiveTotalPlays = if (libraryTotalPlays > 0L) libraryTotalPlays else totalPlays
+    val effectiveTotalWatchSec = if (libraryTotalWatchDurationSec > 0L) libraryTotalWatchDurationSec else totalWatchDurationSec
     return grouped.entries
         .map { (sectionTriple, stats) ->
             val (_, librarySectionKey, librarySectionTitle) = sectionTriple
             val pct =
                 when (metric) {
-                    AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
-                    AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
+                    AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, effectiveTotalPlays)
+                    AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, effectiveTotalWatchSec)
                 }
             LibraryBreakdown(
                 librarySectionKey = librarySectionKey,

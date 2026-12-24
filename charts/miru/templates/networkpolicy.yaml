@@ -79,12 +79,22 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     {{- end }}
-    {{- if or .Values.networkPolicy.egress.navidrome.enabled (((.Values.mediaServers).features).musicServers).enabled }}
+    {{- if or .Values.networkPolicy.egress.navidrome.enabled (((.Values.mediaServers).features).music).enabled }}
     # Navidrome Music Server
     - ports:
         - port: {{ .Values.networkPolicy.egress.navidrome.port }}
           protocol: TCP
       {{- with .Values.networkPolicy.egress.navidrome.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- if or .Values.networkPolicy.egress.dispatcharr.enabled (((.Values.mediaServers).features).liveTv).enabled }}
+    # Dispatcharr Live TV Proxy
+    - ports:
+        - port: {{ .Values.networkPolicy.egress.dispatcharr.port }}
+          protocol: TCP
+      {{- with .Values.networkPolicy.egress.dispatcharr.to }}
       to:
         {{- toYaml . | nindent 8 }}
       {{- end }}

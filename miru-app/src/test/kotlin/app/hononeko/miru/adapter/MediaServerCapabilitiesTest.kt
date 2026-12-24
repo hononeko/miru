@@ -10,6 +10,7 @@ import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.GuardrailsConfig
 import app.hononeko.miru.config.MediaServersConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.toDto
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -28,6 +29,7 @@ import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.ConnectMediaServerCommand
@@ -37,6 +39,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
+import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import arrow.core.left
@@ -257,8 +260,10 @@ class MediaServerCapabilitiesTest :
 
                 val registry =
                     MediaServerRegistry(
-                        runtimes = listOf(runtime),
                         mediaServerRepository = serverRepo,
+                        providers = mapOf(liveTvProvider.serverType to liveTvProvider),
+                        staticRuntimes = listOf(runtime),
+                        enabledFeatures = setOf(MiruFeature.LIVE_TV),
                     )
                 runtime.initialize().shouldBeRight() shouldBe true
 
@@ -295,7 +300,7 @@ class MediaServerCapabilitiesTest :
                     .shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.Conflict>()
 
-                // Status service & DTOs expose capabilities accurately
+                // Status service & DTOs expose capabilities accurately under MediaFeaturePolicy
                 MediaServerStatusService(
                     mediaServerRegistry = registry,
                     mediaServerRepository = serverRepo,
@@ -313,6 +318,27 @@ class MediaServerCapabilitiesTest :
                     admin.capabilities shouldBe limitedLiveTvCapabilities
                     admin.websocketEnabled shouldBe false
                     admin.toDto().capabilities.supportedMediaTypes shouldContainExactly listOf("live_tv")
+                }
+
+                // When ENABLE_LIVE_TV is disabled, effective capabilities strip live_tv
+                val disabledRegistry =
+                    MediaServerRegistry(
+                        mediaServerRepository = serverRepo,
+                        providers = mapOf(liveTvProvider.serverType to liveTvProvider),
+                        staticRuntimes = listOf(runtime),
+                        enabledFeatures = emptySet(),
+                    )
+                MediaServerStatusService(
+                    mediaServerRegistry = disabledRegistry,
+                    mediaServerRepository = serverRepo,
+                ).use { disabledStatusService ->
+                    disabledStatusService
+                        .listPublicServers()
+                        .servers
+                        .single()
+                        .capabilities
+                        .supportedMediaTypes
+                        .shouldBeEmpty()
                 }
 
                 registry.stop()
@@ -668,6 +694,218 @@ class MediaServerCapabilitiesTest :
                     .shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.Forbidden>()
             } finally {
+                dbHandle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("MediaServerRegistry clears stale active_sessions for skipped disabled-feature servers on boot") {
+            val dir = Files.createTempDirectory("miru-caps-zombie-")
+            val dbHandle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(dbHandle)
+                val userRepo = ExposedUserRepository(dbHandle)
+                val activeRepo = ExposedActiveSessionRepository(dbHandle)
+
+                serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-disp-1",
+                        name = "Dispatcharr",
+                        serverType = "dispatcharr",
+                        machineId = "disp-m1",
+                        baseUrl = "http://dispatcharr.local:9191",
+                        encryptedToken = "enc-dummy",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        id = "u-client-tivimate",
+                        serverId = "srv-disp-1",
+                        externalUserId = "client:tivimate",
+                        username = "TiviMate",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                activeRepo.upsert(
+                    ActiveSessionRecord(
+                        serverId = "srv-disp-1",
+                        sessionKey = "disp:ch-1:hash",
+                        sessionId = "disp:ch-1:hash",
+                        userId = "u-client-tivimate",
+                        media = MediaMetadataRecord(ratingKey = "channel:ch-1", mediaType = "live_tv", title = "ESPN HD", durationMs = 0L),
+                        viewOffsetMs = 0L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_stream"),
+                        player = PlayerRecord(playerName = "TiviMate", playerProduct = "TiviMate"),
+                        startedAtMs = 1_000L,
+                        lastSeenAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+                activeRepo.findAll().shouldBeRight() shouldHaveSize 1
+
+                val gatedProvider =
+                    object : MediaServerProvider {
+                        override val serverType = "dispatcharr"
+                        override val displayName = "Dispatcharr"
+                        override val category = MediaServerCategory.LIVE_TV
+                        override val requiredFeature = MiruFeature.LIVE_TV
+                        override val capabilities = limitedLiveTvCapabilities.copy(supportsUserIdentity = false)
+
+                        override fun openConnection(
+                            config: ServerInstanceConnectionConfig,
+                            pipelineScope: CoroutineScope,
+                        ): OpenedServerConnection = error("Must not start disabled provider")
+                    }
+
+                val skippedIds = mutableListOf<String>()
+                val registry =
+                    MediaServerRegistry(
+                        mediaServerRepository = serverRepo,
+                        providers = mapOf(gatedProvider.serverType to gatedProvider),
+                        runtimeFactory =
+                            ServerRuntimeFactory { _, _, _, _, _ ->
+                                error("Must not start disabled provider")
+                            },
+                        enabledFeatures = emptySet(),
+                        onSkippedDisabledServer = { sid ->
+                            skippedIds += sid
+                            activeRepo.deleteStaleMissing(sid, emptySet()).getOrNull()
+                        },
+                    )
+                registry.bootConfiguredServers()
+
+                skippedIds shouldContainExactly listOf("srv-disp-1")
+                activeRepo.findAll().shouldBeRight().shouldBeEmpty()
+            } finally {
+                dbHandle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test(
+            "StreamControlService skips CONCURRENT_STREAMS guardrail and listUsers hides unlinked synthetic users " +
+                "when supportsUserIdentity=false",
+        ) {
+            val dir = Files.createTempDirectory("miru-caps-anon-")
+            val dbHandle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val runnerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val serverRepo = ExposedMediaServerRepository(dbHandle)
+                val userRepo = ExposedUserRepository(dbHandle)
+                val activeRepo = ExposedActiveSessionRepository(dbHandle)
+                val historyRepo = ExposedPlaybackHistoryRepository(dbHandle)
+                val ruleRepo = ExposedGuardrailRuleRepository(dbHandle)
+                val auditRepo = ExposedStreamTerminationAuditRepository(dbHandle)
+
+                val anonCaps = limitedLiveTvCapabilities.copy(supportsUserIdentity = false)
+                serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-disp-anon",
+                        name = "Dispatcharr",
+                        serverType = "dispatcharr",
+                        machineId = "disp-anon-1",
+                        baseUrl = "http://dispatcharr.local:9191",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-plex-real",
+                        name = "Plex",
+                        serverType = "plex",
+                        machineId = "plex-real-1",
+                        baseUrl = "http://plex.local:32400",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+                userRepo.upsert(
+                    UserRecord(
+                        id = "u-synth-1",
+                        serverId = "srv-disp-anon",
+                        externalUserId = "client:tivimate",
+                        username = "TiviMate",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        id = "u-real-1",
+                        serverId = "srv-plex-real",
+                        externalUserId = "100",
+                        username = "alice",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+                val sessions =
+                    listOf(1, 2, 3).map { idx ->
+                        ActiveSessionRecord(
+                            serverId = "srv-disp-anon",
+                            sessionKey = "sk-$idx",
+                            sessionId = "sid-$idx",
+                            userId = "u-synth-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "ch-$idx",
+                                    mediaType = "live_tv",
+                                    title = "Channel $idx",
+                                    durationMs = 0L,
+                                ),
+                            viewOffsetMs = 0L,
+                            state = "playing",
+                            streamTech = StreamTechRecord(streamDecision = "direct_stream"),
+                            player = PlayerRecord(playerName = "TiviMate", playerProduct = "TiviMate"),
+                            startedAtMs = 1_000L * idx,
+                            lastSeenAtMs = 2_000L * idx,
+                        )
+                    }
+                sessions.forEach { activeRepo.upsert(it).shouldBeRight() }
+
+                val dispAdapter = CapabilityRecordingAdapter("dispatcharr", anonCaps)
+                val plexAdapter = CapabilityRecordingAdapter("plex", MediaServerCapabilities.FULL)
+                val resolver =
+                    ServerAdapterResolver.of(
+                        adapterForServer = { sid -> if (sid == "srv-disp-anon") dispAdapter else plexAdapter },
+                        capabilitiesForServer = { sid -> if (sid == "srv-disp-anon") anonCaps else MediaServerCapabilities.FULL },
+                        activeServerAdapters = { listOf("srv-disp-anon" to dispAdapter, "srv-plex-real" to plexAdapter) },
+                    )
+                val controlService =
+                    StreamControlService(
+                        adapterResolver = resolver,
+                        activeSessionRepository = activeRepo,
+                        userRepository = userRepo,
+                        guardrailRuleRepository = ruleRepo,
+                        auditRepository = auditRepo,
+                        guardrailsConfig =
+                            GuardrailsConfig(
+                                concurrentStreamsMode = GuardrailMode.WARN,
+                                concurrentStreamsMax = 1,
+                            ),
+                        clock = { 10_000L },
+                    )
+                controlService.evaluateActiveSessions(sessions)
+                auditRepo.query(TerminationAuditFilter()).shouldBeRight().items.shouldBeEmpty()
+
+                val streamsAndUsers =
+                    StreamsAndUsersService(
+                        activeSessionRepository = activeRepo,
+                        playbackHistoryRepository = historyRepo,
+                        userRepository = userRepo,
+                        mediaServerRepository = serverRepo,
+                        capabilitiesForServer = { sid -> if (sid == "srv-disp-anon") anonCaps else MediaServerCapabilities.FULL },
+                    )
+                val listedUsers = streamsAndUsers.listUsers(adminPrincipal, includeStats = false).shouldBeRight()
+                listedUsers.users.map { it.username } shouldContainExactly listOf("alice")
+            } finally {
+                runnerScope.cancel()
                 dbHandle.close()
                 dir.toFile().deleteRecursively()
             }

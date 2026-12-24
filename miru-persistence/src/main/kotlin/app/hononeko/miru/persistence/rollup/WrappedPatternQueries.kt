@@ -418,9 +418,9 @@ private fun queryPriorScalarStats(
         SELECT COUNT(*)$cast,
                COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'movie' THEN 1 ELSE 0 END)$cast, 0),
                COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'episode' THEN 1 ELSE 0 END)$cast, 0),
-               COALESCE(SUM(CASE WHEN LOWER(TRIM(m.media_type)) <> 'track' THEN $sanitizedSec ELSE 0 END)$cast, 0),
-               MIN(CASE WHEN LOWER(TRIM(m.media_type)) <> 'track' THEN ph.stopped_at_ms END),
-               MAX(CASE WHEN LOWER(TRIM(m.media_type)) <> 'track' THEN ph.stopped_at_ms END)
+               COALESCE(SUM(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN $sanitizedSec ELSE 0 END)$cast, 0),
+               MIN(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END),
+               MAX(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END)
         FROM playback_history ph
         JOIN history_media_dim m ON m.id = ph.media_dim_id
         $whereSql
@@ -458,7 +458,7 @@ private fun queryPriorWatchSecByLocalYear(
 
     val cast = priorBigintCast(isPg)
     val sanitizedSec = priorSanitizedSecSql(isPg)
-    val clauses = mutableListOf("LOWER(TRIM(m.media_type)) <> 'track'")
+    val clauses = mutableListOf("LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv')")
     val params = mutableListOf<Any>()
     appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"

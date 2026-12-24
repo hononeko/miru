@@ -1900,7 +1900,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Query flexible, paginated ranked playback statistics across movies, shows, artists, and users
+         * Query flexible, paginated ranked playback statistics across movies, shows, artists, channels, and users
          * @description Returns ranked items sorted by plays, watch duration, or distinct canonical viewers (`uniqueViewers`). Supports rolling `days` (`0` = all time, default `30`) or custom ISO-8601 `from`/`to` windows, optional `serverId` (UUID or slug), `libraryId`, and `userId` filters, and `limit` up to `10000` for collection builders. RBAC-scoped for `USER` principals.
          */
         get: operations["listTopStats"];
@@ -2497,10 +2497,10 @@ export interface components {
             seerrIntegration: boolean;
             /** @description True when `ENABLE_TAUTULLI_COMPAT_API=true`. */
             tautulliCompatApi: boolean;
-            /** @description True when `ENABLE_MUSIC_SERVERS=true`. */
-            musicServers: boolean;
-            /** @description True when `ENABLE_LIVE_TV_SERVERS=true`. */
-            liveTvServers: boolean;
+            /** @description True when `ENABLE_MUSIC=true`. */
+            music: boolean;
+            /** @description True when `ENABLE_LIVE_TV=true`. */
+            liveTv: boolean;
         };
         SystemCapabilitiesResponse: {
             features: components["schemas"]["SystemFeatureFlagsDto"];
@@ -3422,6 +3422,8 @@ export interface components {
             playsPerDay: components["schemas"]["DailyPlayStatDto"][];
             topMovies: components["schemas"]["TopMediaStatDto"][];
             topShows: components["schemas"]["TopMediaStatDto"][];
+            /** @description Top Live TV channels (`media_type = live_tv`); empty when `ENABLE_LIVE_TV=false`. */
+            topChannels?: components["schemas"]["TopMediaStatDto"][];
             decisionBreakdown: components["schemas"]["DecisionBreakdownDto"];
         };
         RewatchedMediaStatDto: {
@@ -3833,6 +3835,8 @@ export interface components {
             playsPerDay: components["schemas"]["DailyPlayStatDto"][];
             topMovies: components["schemas"]["TopMediaStatDto"][];
             topShows: components["schemas"]["TopMediaStatDto"][];
+            /** @description Top Live TV channels (`media_type = live_tv`); empty when `ENABLE_LIVE_TV=false`. */
+            topChannels?: components["schemas"]["TopMediaStatDto"][];
             mostRewatched: components["schemas"]["RewatchedMediaStatDto"][];
             decisionBreakdown: components["schemas"]["DecisionBreakdownDto"];
             topPlatforms: components["schemas"]["PlatformStatDto"][];
@@ -5840,7 +5844,7 @@ export interface components {
             /** Format: int32 */
             rank: number;
             /** @enum {string} */
-            entityType: "movie" | "show" | "artist" | "user";
+            entityType: "movie" | "show" | "artist" | "channel" | "user";
             ratingKey?: string | null;
             title: string;
             year?: number | null;
@@ -13708,8 +13712,8 @@ export interface operations {
     listTopStats: {
         parameters: {
             query: {
-                /** @description Entity type to rank */
-                entity: "movies" | "shows" | "artists" | "users";
+                /** @description Entity type to rank (`channels` requires `ENABLE_LIVE_TV=true`) */
+                entity: "movies" | "shows" | "artists" | "channels" | "users";
                 /** @description Ranking metric (`uniqueViewers` is rejected with `400` when `entity=users`) */
                 sortBy?: "plays" | "duration" | "uniqueViewers";
                 /** @description Rolling lookback window in days (`0` = all time, default `30`; mutually exclusive with `from`/`to`) */

@@ -597,6 +597,7 @@ data class OverviewStatsResponse(
     val playsPerDay: List<DailyPlayStatDto>,
     val topMovies: List<TopMediaStatDto>,
     val topShows: List<TopMediaStatDto>,
+    val topChannels: List<TopMediaStatDto> = emptyList(),
     val decisionBreakdown: DecisionBreakdownDto,
 )
 
@@ -621,6 +622,7 @@ data class UserStatsResponse(
     val playsPerDay: List<DailyPlayStatDto>,
     val topMovies: List<TopMediaStatDto>,
     val topShows: List<TopMediaStatDto>,
+    val topChannels: List<TopMediaStatDto> = emptyList(),
     val mostRewatched: List<RewatchedMediaStatDto> = emptyList(),
     val decisionBreakdown: DecisionBreakdownDto,
     val topPlatforms: List<PlatformStatDto>,

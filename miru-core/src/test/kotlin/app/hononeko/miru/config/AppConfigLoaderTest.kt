@@ -1679,10 +1679,10 @@ class AppConfigLoaderTest :
             invalid.fieldErrors shouldContainKey "ENABLE_SEERR_INTEGRATION"
         }
 
-        test("parses ENABLE_MUSIC_SERVERS and ENABLE_LIVE_TV_SERVERS flags and gates declared server types") {
+        test("parses ENABLE_MUSIC and ENABLE_LIVE_TV flags and gates declared server types") {
             val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
-            defaults.mediaServers.features.musicServers shouldBe false
-            defaults.mediaServers.features.liveTvServers shouldBe false
+            defaults.mediaServers.features.music shouldBe false
+            defaults.mediaServers.features.liveTv shouldBe false
             defaults.enabledFeatures() shouldBe emptySet()
 
             val hocon =
@@ -1691,17 +1691,17 @@ class AppConfigLoaderTest :
                     miru {
                       mediaServers {
                         features {
-                          musicServers { enabled = true }
-                          liveTvServers { enabled = true }
+                          music { enabled = true }
+                          liveTv { enabled = true }
                         }
                       }
                     }
                     """.trimIndent(),
                 )
             val fromHocon = AppConfigLoader.load(env = baseSqliteEnv(), hocon = hocon).shouldBeRight()
-            fromHocon.mediaServers.features.musicServers shouldBe true
-            fromHocon.mediaServers.features.liveTvServers shouldBe true
-            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.MUSIC_SERVERS, MiruFeature.LIVE_TV_SERVERS)
+            fromHocon.mediaServers.features.music shouldBe true
+            fromHocon.mediaServers.features.liveTv shouldBe true
+            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.MUSIC, MiruFeature.LIVE_TV)
 
             // Rejects disabled music/live TV server types with actionable env flag error
             val naviUsername = TestCredentials.username(prefix = "navi")
@@ -1720,7 +1720,7 @@ class AppConfigLoaderTest :
                                 ),
                             ),
                     ).shouldBeLeft()
-            disabledMusic.fieldErrors["MEDIA_SERVER_NAVI_TYPE"].orEmpty() shouldContain "ENABLE_MUSIC_SERVERS=true"
+            disabledMusic.fieldErrors["MEDIA_SERVER_NAVI_TYPE"].orEmpty() shouldContain "ENABLE_MUSIC=true"
 
             val disabledLiveTv =
                 AppConfigLoader
@@ -1734,16 +1734,16 @@ class AppConfigLoaderTest :
                                 ),
                             ),
                     ).shouldBeLeft()
-            disabledLiveTv.fieldErrors["MEDIA_SERVER_TV_TYPE"].orEmpty() shouldContain "ENABLE_LIVE_TV_SERVERS=true"
+            disabledLiveTv.fieldErrors["MEDIA_SERVER_TV_TYPE"].orEmpty() shouldContain "ENABLE_LIVE_TV=true"
 
-            // Accepts username/password and token auth when ENABLE_MUSIC_SERVERS=true
+            // Accepts username/password and token auth when ENABLE_MUSIC=true
             val enabledMusic =
                 AppConfigLoader
                     .load(
                         env =
                             baseSqliteEnv(
                                 mapOf(
-                                    "ENABLE_MUSIC_SERVERS" to "true",
+                                    "ENABLE_MUSIC" to "true",
                                     "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
                                     "MEDIA_SERVER_NAVI_URL" to "http://navidrome:4533",
                                     "MEDIA_SERVER_NAVI_USERNAME" to naviUsername,
@@ -1769,7 +1769,7 @@ class AppConfigLoaderTest :
                         env =
                             baseSqliteEnv(
                                 mapOf(
-                                    "ENABLE_MUSIC_SERVERS" to "true",
+                                    "ENABLE_MUSIC" to "true",
                                     "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
                                     "MEDIA_SERVER_NAVI_URL" to "http://navidrome:4533",
                                     "MEDIA_SERVER_NAVI_TOKEN" to TestCredentials.token(),
@@ -1803,12 +1803,12 @@ class AppConfigLoaderTest :
                         env =
                             baseSqliteEnv(
                                 mapOf(
-                                    "ENABLE_MUSIC_SERVERS" to "yep",
-                                    "ENABLE_LIVE_TV_SERVERS" to "nope",
+                                    "ENABLE_MUSIC" to "yep",
+                                    "ENABLE_LIVE_TV" to "nope",
                                 ),
                             ),
                     ).shouldBeLeft()
-            badFlags.fieldErrors shouldContainKey "ENABLE_MUSIC_SERVERS"
-            badFlags.fieldErrors shouldContainKey "ENABLE_LIVE_TV_SERVERS"
+            badFlags.fieldErrors shouldContainKey "ENABLE_MUSIC"
+            badFlags.fieldErrors shouldContainKey "ENABLE_LIVE_TV"
         }
     })

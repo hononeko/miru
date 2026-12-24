@@ -20,6 +20,7 @@ import {
 	formatCount,
 	formatDateTime,
 	formatDurationSec,
+	formatElapsedWatching,
 	formatHourOfDay,
 	formatHourRange,
 	formatIsoDateInTimeZone,
@@ -37,6 +38,9 @@ import {
 	getCalendarDateAxisParts,
 	getDecisionMeta,
 	getZonedDateTimeParts,
+	hasHistoricalCompletion,
+	isLiveTvMedia,
+	isTrackMedia,
 	mediaUserLabel,
 	parseCalendarDateInput,
 	safeHttpUrl,
@@ -882,5 +886,49 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 		expect(formatPlayerNetwork({ location: null, ipAddress: '::1' })).toBe('::1');
 		expect(formatPlayerNetwork({ location: 'wan', ipAddress: null })).toBe('WAN');
 		expect(formatPlayerNetwork({})).toBe('—');
+	});
+
+	it('formats Live TV titles, active badges, historical completion eligibility, and elapsed watching timers', () => {
+		expect(isLiveTvMedia('live_tv')).toBe(true);
+		expect(isLiveTvMedia('LIVE_TV')).toBe(true);
+		expect(isLiveTvMedia('movie')).toBe(false);
+		expect(isTrackMedia('track')).toBe(true);
+		expect(hasHistoricalCompletion('live_tv')).toBe(false);
+		expect(hasHistoricalCompletion('movie')).toBe(true);
+
+		expect(formatMediaTitle({ mediaType: 'live_tv', title: 'SportsCenter', grandparentTitle: 'ESPN HD' })).toEqual({
+			primary: 'ESPN HD',
+			secondary: 'SportsCenter'
+		});
+		expect(formatMediaTitle({ mediaType: 'live_tv', title: 'ESPN HD', grandparentTitle: 'ESPN HD' })).toEqual({
+			primary: 'ESPN HD',
+			secondary: 'Live TV'
+		});
+		expect(formatMediaTitle({ mediaType: 'live_tv', title: 'BBC News', grandparentTitle: null })).toEqual({
+			primary: 'BBC News',
+			secondary: 'Live TV'
+		});
+
+		const badge = formatActiveStreamBadge({
+			state: 'playing',
+			serverName: 'Dispatcharr',
+			media: {
+				ratingKey: 'ch-1',
+				mediaType: 'live_tv',
+				title: 'SportsCenter',
+				grandparentTitle: 'ESPN HD',
+				durationMs: 0
+			}
+		});
+		expect(badge.label).toBe('Live · ESPN HD · SportsCenter');
+		expect(badge.tone).toBe('accent');
+		expect(badge.pulse).toBe(true);
+
+		const now = 1_750_000_000_000;
+		expect(formatElapsedWatching(null, now)).toBeNull();
+		expect(formatElapsedWatching(now - 30_000, now)).toBe('Watching < 1m');
+		expect(formatElapsedWatching(now - 14 * 60_000, now)).toBe('Watching 14m');
+		expect(formatElapsedWatching(now - 120 * 60_000, now)).toBe('Watching 2h');
+		expect(formatElapsedWatching(now - 95 * 60_000, now)).toBe('Watching 1h 35m');
 	});
 });

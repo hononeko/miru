@@ -398,4 +398,47 @@ describe('PlayDetailContent', () => {
 		expect(screen.getByTestId('completion-progress-bar')).toBe(bar);
 		expect(bar.style.transform).toBe('scaleX(0.8)');
 	});
+
+	it('renders Live TV tag, hides completion bar and Media info button, and omits user link for Dispatcharr live_tv plays', () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		const { container } = render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					serverId: 'srv-disp',
+					serverType: 'dispatcharr',
+					serverName: 'Dispatcharr',
+					userId: 'u-tivimate',
+					username: 'TiviMate',
+					displayName: 'TiviMate',
+					completionPercent: 0,
+					isWatched: true,
+					media: {
+						ratingKey: 'channel:espn',
+						mediaType: 'live_tv',
+						title: 'SportsCenter',
+						grandparentTitle: 'ESPN HD',
+						durationMs: 0,
+						thumbUrl: null
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		expect(screen.getByRole('heading', { level: 3, name: 'ESPN HD' })).toBeTruthy();
+		expect(screen.getByText('SportsCenter')).toBeTruthy();
+		expect(screen.getByText('Live TV')).toBeTruthy();
+		expect(screen.queryByTestId('completion-progress-bar')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Media info/ })).toBeNull();
+		expect(container.querySelector('a[href*="/users/"]')).toBeNull();
+		authStore.principal = null;
+	});
 });

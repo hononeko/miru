@@ -4,8 +4,8 @@ import type { SystemFeatureFlagsDto } from '$api/types';
 export const DEFAULT_SYSTEM_FEATURES: Readonly<SystemFeatureFlagsDto> = Object.freeze({
 	seerrIntegration: false,
 	tautulliCompatApi: false,
-	musicServers: false,
-	liveTvServers: false
+	music: false,
+	liveTv: false
 });
 
 function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
@@ -14,8 +14,8 @@ function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
 	return (
 		typeof candidate.seerrIntegration === 'boolean' &&
 		typeof candidate.tautulliCompatApi === 'boolean' &&
-		(candidate.musicServers === undefined || typeof candidate.musicServers === 'boolean') &&
-		(candidate.liveTvServers === undefined || typeof candidate.liveTvServers === 'boolean')
+		(candidate.music === undefined || typeof candidate.music === 'boolean') &&
+		(candidate.liveTv === undefined || typeof candidate.liveTv === 'boolean')
 	);
 }
 
@@ -23,8 +23,8 @@ function normalizeFeatures(value: SystemFeatureFlagsDto): SystemFeatureFlagsDto 
 	return {
 		seerrIntegration: Boolean(value.seerrIntegration),
 		tautulliCompatApi: Boolean(value.tautulliCompatApi),
-		musicServers: Boolean(value.musicServers),
-		liveTvServers: Boolean(value.liveTvServers)
+		music: Boolean(value.music),
+		liveTv: Boolean(value.liveTv)
 	};
 }
 
@@ -32,8 +32,8 @@ function sameFeatures(a: SystemFeatureFlagsDto, b: SystemFeatureFlagsDto): boole
 	return (
 		a.seerrIntegration === b.seerrIntegration &&
 		a.tautulliCompatApi === b.tautulliCompatApi &&
-		a.musicServers === b.musicServers &&
-		a.liveTvServers === b.liveTvServers
+		a.music === b.music &&
+		a.liveTv === b.liveTv
 	);
 }
 
@@ -44,8 +44,8 @@ export class CapabilitiesStore {
 
 	readonly seerrIntegrationEnabled = $derived(this.features.seerrIntegration);
 	readonly tautulliCompatApiEnabled = $derived(this.features.tautulliCompatApi);
-	readonly musicServersEnabled = $derived(this.features.musicServers);
-	readonly liveTvServersEnabled = $derived(this.features.liveTvServers);
+	readonly musicEnabled = $derived(this.features.music);
+	readonly liveTvEnabled = $derived(this.features.liveTv);
 
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so an in-flight request finishing after logout/reset is ignored. */

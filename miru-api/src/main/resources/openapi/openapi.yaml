@@ -6681,7 +6681,7 @@ paths:
     get:
       tags: [Stats]
       operationId: listTopStats
-      summary: Query flexible, paginated ranked playback statistics across movies, shows, artists, and users
+      summary: Query flexible, paginated ranked playback statistics across movies, shows, artists, channels, and users
       description: >-
         Returns ranked items sorted by plays, watch duration, or distinct canonical viewers
         (`uniqueViewers`). Supports rolling `days` (`0` = all time, default `30`) or custom
@@ -6695,10 +6695,10 @@ paths:
         - name: entity
           in: query
           required: true
-          description: Entity type to rank
+          description: Entity type to rank (`channels` requires `ENABLE_LIVE_TV=true`)
           schema:
             type: string
-            enum: [movies, shows, artists, users]
+            enum: [movies, shows, artists, channels, users]
         - name: sortBy
           in: query
           required: false
@@ -8979,7 +8979,7 @@ components:
 
     SystemFeatureFlagsDto:
       type: object
-      required: [seerrIntegration, tautulliCompatApi, musicServers, liveTvServers]
+      required: [seerrIntegration, tautulliCompatApi, music, liveTv]
       properties:
         seerrIntegration:
           type: boolean
@@ -8987,12 +8987,12 @@ components:
         tautulliCompatApi:
           type: boolean
           description: True when `ENABLE_TAUTULLI_COMPAT_API=true`.
-        musicServers:
+        music:
           type: boolean
-          description: True when `ENABLE_MUSIC_SERVERS=true`.
-        liveTvServers:
+          description: True when `ENABLE_MUSIC=true`.
+        liveTv:
           type: boolean
-          description: True when `ENABLE_LIVE_TV_SERVERS=true`.
+          description: True when `ENABLE_LIVE_TV=true`.
 
     SystemCapabilitiesResponse:
       type: object
@@ -10945,6 +10945,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TopMediaStatDto'
+        topChannels:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopMediaStatDto'
+          description: Top Live TV channels (`media_type = live_tv`); empty when `ENABLE_LIVE_TV=false`.
         decisionBreakdown:
           $ref: '#/components/schemas/DecisionBreakdownDto'
 
@@ -11897,6 +11902,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TopMediaStatDto'
+        topChannels:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopMediaStatDto'
+          description: Top Live TV channels (`media_type = live_tv`); empty when `ENABLE_LIVE_TV=false`.
         mostRewatched:
           type: array
           items:
@@ -16573,7 +16583,7 @@ components:
           format: int32
         entityType:
           type: string
-          enum: [movie, show, artist, user]
+          enum: [movie, show, artist, channel, user]
         ratingKey:
           type: string
           nullable: true

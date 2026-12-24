@@ -114,9 +114,10 @@ data class DailyUserRollupBucket(
 data class DailyPlaybackStatsRollup(
     val decisions: List<DecisionRollupBucket>,
     val dailyBuckets: List<DailyUserRollupBucket>,
+    val completionExcludedPlays: Long = 0L,
 ) {
     companion object {
-        val EMPTY = DailyPlaybackStatsRollup(emptyList(), emptyList())
+        val EMPTY = DailyPlaybackStatsRollup(emptyList(), emptyList(), 0L)
     }
 }
 
@@ -151,13 +152,15 @@ data class TopMediaRollupCandidate(
     val year: Int? = null,
 )
 
-/** Ranked top movies, top shows, and unique title counts for a stats window. */
+/** Ranked top movies, top shows, top Live TV channels, and unique title counts for a stats window. */
 data class TopMediaStatsRollup(
     val uniqueMoviesCount: Int,
     val uniqueShowsCount: Int,
     val topMovies: List<TopMediaRollupCandidate>,
     val topShows: List<TopMediaRollupCandidate>,
     val topMoviesRankingMode: TopMoviesRankingMode? = null,
+    val uniqueChannelsCount: Int = 0,
+    val topChannels: List<TopMediaRollupCandidate> = emptyList(),
 ) {
     companion object {
         val EMPTY = TopMediaStatsRollup(0, 0, emptyList(), emptyList())
@@ -344,6 +347,7 @@ enum class TopStatsEntity(
     MOVIES("movies"),
     SHOWS("shows"),
     ARTISTS("artists"),
+    CHANNELS("channels"),
     USERS("users"),
 }
 

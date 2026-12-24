@@ -70,11 +70,11 @@ private val REMOVED_V1_SERVER_ENV_VARS: Map<String, String> =
     )
 
 /**
- * Category-level opt-in feature flags for non-video media server providers.
+ * Category-level opt-in feature flags for music and Live TV capabilities.
  */
 data class MediaServerFeaturesConfig(
-    val musicServers: Boolean = false,
-    val liveTvServers: Boolean = false,
+    val music: Boolean = false,
+    val liveTv: Boolean = false,
 )
 
 /**
@@ -206,27 +206,27 @@ internal fun parseMediaServersConfig(
         errors["PLEX_TV_BASE_URL"] = "must be a valid http:// or https:// URL"
     }
 
-    val musicServersRaw = get("ENABLE_MUSIC_SERVERS", "miru.mediaServers.features.musicServers.enabled", null) ?: "false"
-    val musicServersEnabled = musicServersRaw.toBooleanStrictOrNull()
-    if (musicServersEnabled == null) {
-        errors["ENABLE_MUSIC_SERVERS"] = "must be 'true' or 'false'"
+    val musicRaw = get("ENABLE_MUSIC", "miru.mediaServers.features.music.enabled", null) ?: "false"
+    val musicEnabled = musicRaw.toBooleanStrictOrNull()
+    if (musicEnabled == null) {
+        errors["ENABLE_MUSIC"] = "must be 'true' or 'false'"
     }
 
-    val liveTvServersRaw = get("ENABLE_LIVE_TV_SERVERS", "miru.mediaServers.features.liveTvServers.enabled", null) ?: "false"
-    val liveTvServersEnabled = liveTvServersRaw.toBooleanStrictOrNull()
-    if (liveTvServersEnabled == null) {
-        errors["ENABLE_LIVE_TV_SERVERS"] = "must be 'true' or 'false'"
+    val liveTvRaw = get("ENABLE_LIVE_TV", "miru.mediaServers.features.liveTv.enabled", null) ?: "false"
+    val liveTvEnabled = liveTvRaw.toBooleanStrictOrNull()
+    if (liveTvEnabled == null) {
+        errors["ENABLE_LIVE_TV"] = "must be 'true' or 'false'"
     }
 
     val features =
         MediaServerFeaturesConfig(
-            musicServers = musicServersEnabled ?: false,
-            liveTvServers = liveTvServersEnabled ?: false,
+            music = musicEnabled ?: false,
+            liveTv = liveTvEnabled ?: false,
         )
     val enabledMediaFeatures =
         buildSet {
-            if (features.musicServers) add(MiruFeature.MUSIC_SERVERS)
-            if (features.liveTvServers) add(MiruFeature.LIVE_TV_SERVERS)
+            if (features.music) add(MiruFeature.MUSIC)
+            if (features.liveTv) add(MiruFeature.LIVE_TV)
         }
     val effectiveSupportedTypes =
         supportedServerTypes ?: MediaServerProviderCatalog.enabledServerTypes(enabledMediaFeatures)

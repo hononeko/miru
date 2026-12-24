@@ -199,8 +199,8 @@ describe('Root layout auth redirect preservation', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: true,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
@@ -235,8 +235,8 @@ describe('Root layout auth redirect preservation', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: true,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;

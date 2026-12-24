@@ -265,7 +265,7 @@ class NavidromeAdapterTest :
 
             val provider = NavidromeMediaServerProvider(httpClientEngineFactory = { engine })
             provider.category shouldBe MediaServerCategory.MUSIC
-            provider.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            provider.requiredFeature shouldBe MiruFeature.MUSIC
             provider.supportedAuthMethods shouldBe setOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

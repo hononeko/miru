@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
@@ -9,6 +10,7 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
@@ -63,6 +65,8 @@ class StatsOverviewService(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     mediaServerRepository: MediaServerRepository? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
 ) {
     private val scopeSupport =
         AnalyticsScopeSupport(
@@ -131,6 +135,7 @@ class StatsOverviewService(
             libraryRepository = libraryRepository,
             transactionRunner = transactionRunner,
             clock = clock,
+            featurePolicy = featurePolicy,
         )
 
     suspend fun getTopStats(
@@ -579,7 +584,12 @@ class StatsOverviewService(
                                     fromMs = range.fromMs,
                                 ).bind()
                         }
-                    val activeUserCount = rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
+                    val activeUserCount =
+                        countRealActiveUsers(
+                            rawActiveUserIds = rawActiveUserIds,
+                            allLinks = allLinks,
+                            canonicalUserIdFor = canonicalUserIdFor,
+                        )
                     val usersById =
                         if (includePerDayUsers) {
                             ViewerIdentityResolver
@@ -593,7 +603,12 @@ class StatsOverviewService(
                         } else {
                             emptyMap()
                         }
-                    val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+                    val decisionSummary =
+                        summarizeDecisions(
+                            decisions = dailyPlayback.decisions,
+                            metric = metric,
+                            completionExcludedPlays = dailyPlayback.completionExcludedPlays,
+                        )
 
                     // Batch top-media and daily-media live target lookups into a single pass over media_items_cache.
                     val showLookups = LinkedHashSet<ShowTargetLookup>()
@@ -632,6 +647,13 @@ class StatsOverviewService(
                             )
                         }
 
+                    val topChannels =
+                        if (featurePolicy.isLiveTvEnabled) {
+                            buildTopMediaDtos(topMedia.topChannels, emptyMap(), normalizedServerId)
+                        } else {
+                            emptyList()
+                        }
+
                     OverviewStats(
                         range = range.label,
                         fromMs = range.fromMs,
@@ -643,6 +665,7 @@ class StatsOverviewService(
                         playsPerDay = playsPerDay,
                         topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
                         topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
+                        topChannels = topChannels,
                         decisionBreakdown = decisionSummary.decisionBreakdown,
                     )
                 }.bind()
@@ -714,7 +737,12 @@ class StatsOverviewService(
                         id = resolved.canonicalId,
                         deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
                     ).withShownName(resolved.primaryDisplayName)
-            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val decisionSummary =
+                summarizeDecisions(
+                    decisions = dailyPlayback.decisions,
+                    metric = metric,
+                    completionExcludedPlays = dailyPlayback.completionExcludedPlays,
+                )
             val showLookups = LinkedHashSet<ShowTargetLookup>()
             val movieLookups = LinkedHashSet<MovieTargetLookup>()
             topMedia.topShows.forEach { showLookups += scopeSupport.showLookupFor(it, normalizedServerId) }
@@ -774,6 +802,12 @@ class StatsOverviewService(
                 playsPerDay = playsPerDay,
                 topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
                 topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
+                topChannels =
+                    if (featurePolicy.isLiveTvEnabled) {
+                        buildTopMediaDtos(topMedia.topChannels, emptyMap(), normalizedServerId)
+                    } else {
+                        emptyList()
+                    },
                 mostRewatched = buildMostRewatchedDtos(resolvedMostRewatched, mediaAvailability, normalizedServerId),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 topPlatforms =
@@ -1155,5 +1189,36 @@ class StatsOverviewService(
                     candidate.playCount > current.playCount
                 }
         }
+    }
+
+    private suspend fun countRealActiveUsers(
+        rawActiveUserIds: Set<String>,
+        allLinks: Map<String, String>,
+        canonicalUserIdFor: (String) -> String,
+    ): Int {
+        if (rawActiveUserIds.isEmpty()) return 0
+        val capLookup = capabilitiesForServer ?: return rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
+        val users = userRepository.findByIds(rawActiveUserIds).getOrNull()
+            ?: return rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
+        val serverByUserId = users.associate { it.id to it.serverId }
+        val identitySupportedByServer = HashMap<String, Boolean>()
+        val realCanonicalIds = HashSet<String>(rawActiveUserIds.size)
+        for (rawId in rawActiveUserIds) {
+            if (rawId in allLinks) {
+                realCanonicalIds += canonicalUserIdFor(rawId)
+                continue
+            }
+            val serverId = serverByUserId[rawId]
+            val supportsIdentity =
+                if (serverId == null) {
+                    true
+                } else {
+                    identitySupportedByServer.getOrPut(serverId) { capLookup(serverId).supportsUserIdentity }
+                }
+            if (supportsIdentity) {
+                realCanonicalIds += canonicalUserIdFor(rawId)
+            }
+        }
+        return realCanonicalIds.size
     }
 }

@@ -496,14 +496,14 @@
 					};
 		}
 		if (selectedProvider === 'dispatcharr') {
-			return manualAuthMethod === 'USERNAME_PASSWORD'
+			return manualAuthMethod === 'TOKEN'
 				? {
 						recommended: true,
-						text: 'Signs in with a Dispatcharr account to monitor active live TV streams.'
+						text: 'Uses a Dispatcharr Personal API Key (X-API-Key) without storing an account password. Dispatcharr streams and history are visible to admins only.'
 					}
 				: {
 						recommended: false,
-						text: 'Authenticates directly using a Dispatcharr API token instead of a password.'
+						text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh). Dispatcharr streams and history are visible to admins only.'
 					};
 		}
 		return null;

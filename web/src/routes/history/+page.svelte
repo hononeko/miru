@@ -17,6 +17,7 @@
 		HistoryFilterOptionsResponse,
 		HistoryItemDto,
 		StatsRange,
+		TopMediaStatDto,
 		TranscodeCauseCode,
 		TranscodeCausesScope,
 		TranscodeCausesStatsResponse,
@@ -76,6 +77,7 @@
 		formatTranscodeCauseLabel,
 		getDecisionMeta,
 		getZonedDateTimeParts,
+		hasHistoricalCompletion,
 		mediaUserLabel,
 		TRANSCODE_CAUSE_LABELS,
 		zonedDateBoundsMs
@@ -908,6 +910,40 @@
 
 	function applyDailyWindow(window: { from: string; to: string }) {
 		applyWindowDrilldown(window, formatTimeWindow(window.from, window.to) || 'selected day');
+	}
+
+	function applyChannelDrilldown(channel: TopMediaStatDto, range: StatsRange) {
+		const channelTitle = channel.title.trim();
+		if (!channelTitle) return;
+		recordDrilldownUndo(`Channel: ${channelTitle}`);
+
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		clearJumpHighlight();
+		searchInput = channelTitle;
+		q = channelTitle;
+		userIds = [];
+		mediaTypes = ['live_tv'];
+		decisions = [];
+		transcodeCauses = [];
+		playerFilters = [];
+		platformFilters = [];
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		if (range !== 'all' && range in RANGE_PRESET_DAYS) {
+			const preset = range as Exclude<PlaybackLogRangePreset, 'all' | 'custom'>;
+			rangePreset = preset;
+			fromIso = new Date(Date.now() - RANGE_PRESET_DAYS[preset] * 86_400_000).toISOString();
+			toIso = null;
+		} else {
+			rangePreset = 'all';
+			fromIso = null;
+			toIso = null;
+		}
+		pageNum = 1;
+		scrollToPlaybackLogAfterFilter();
 	}
 
 	function applyDetailCauseFilter(cause: TranscodeCauseCode) {
@@ -1853,6 +1889,7 @@
 		onInspectHour={applyHeatmapWindow}
 		onInspectTranscodeCause={applyTranscodeCauseDrilldown}
 		onInspectTranscodeDecision={applyTranscodeDecisionDrilldown}
+		onInspectChannel={applyChannelDrilldown}
 	/>
 
 	<section
@@ -2155,6 +2192,7 @@
 							})}
 							{@const userLabel = mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
 							{@const playerLabel = item.playerName || item.playerProduct || item.playerPlatform || '—'}
+							{@const canOpenMedia = serversStore.supportsMediaDetails(item.serverId, item.serverType)}
 							{@const selected = selectedId === item.id && detailOpen}
 							{@const isJumpMatch =
 								highlightedJumpDate !== null &&
@@ -2184,26 +2222,34 @@
 									</td>
 								{/if}
 								<td class="max-w-[22rem] px-4 py-3">
-									<button
-										type="button"
-										title="View media details"
-										onclick={(e) => {
-											e.stopPropagation();
-											const sid = item.serverId?.trim();
-											void mediaDetailsModal.open(item.ratingKey, {
-												...(sid ? { serverId: sid } : {}),
-												mediaAvailable: item.mediaAvailable,
-												title: titles.primary,
-												serverName: item.serverName,
-												anchorEl: e.currentTarget
-											});
-										}}
-										class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-									>
-										<span class="block truncate font-heading text-xs font-semibold">
-											{titles.primary}
-										</span>
-									</button>
+									{#if canOpenMedia}
+										<button
+											type="button"
+											title="View media details"
+											onclick={(e) => {
+												e.stopPropagation();
+												const sid = item.serverId?.trim();
+												void mediaDetailsModal.open(item.ratingKey, {
+													...(sid ? { serverId: sid } : {}),
+													mediaAvailable: item.mediaAvailable,
+													title: titles.primary,
+													serverName: item.serverName,
+													anchorEl: e.currentTarget
+												});
+											}}
+											class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+										>
+											<span class="block truncate font-heading text-xs font-semibold">
+												{titles.primary}
+											</span>
+										</button>
+									{:else}
+										<div class="inline-flex min-h-6 max-w-full items-center text-left text-fg-primary">
+											<span class="block truncate font-heading text-xs font-semibold">
+												{titles.primary}
+											</span>
+										</div>
+									{/if}
 									<div class="flex min-w-0 items-center gap-1.5">
 										<p class="min-w-0 truncate text-xs text-fg-muted">{titles.secondary}</p>
 										{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
@@ -2238,10 +2284,12 @@
 								<td
 									class={cn(
 										'whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums',
-										item.isWatched ? 'text-accent-hi' : 'text-fg-muted'
+										hasHistoricalCompletion(item.mediaType) && item.isWatched
+											? 'text-accent-hi'
+											: 'text-fg-muted'
 									)}
 								>
-									{Math.round(item.completionPercent)}%
+									{hasHistoricalCompletion(item.mediaType) ? `${Math.round(item.completionPercent)}%` : 'Live'}
 								</td>
 								<td class="whitespace-nowrap px-4 py-3 text-right">
 									<button

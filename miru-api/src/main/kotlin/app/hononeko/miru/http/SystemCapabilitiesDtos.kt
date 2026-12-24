@@ -7,8 +7,8 @@ import kotlinx.serialization.Serializable
 data class SystemFeatureFlagsDto(
     val seerrIntegration: Boolean,
     val tautulliCompatApi: Boolean,
-    val musicServers: Boolean = false,
-    val liveTvServers: Boolean = false,
+    val music: Boolean = false,
+    val liveTv: Boolean = false,
 )
 
 @Serializable
@@ -22,7 +22,7 @@ fun Set<MiruFeature>.toSystemCapabilitiesResponse(): SystemCapabilitiesResponse 
             SystemFeatureFlagsDto(
                 seerrIntegration = MiruFeature.SEERR_INTEGRATION in this,
                 tautulliCompatApi = MiruFeature.TAUTULLI_COMPAT in this,
-                musicServers = MiruFeature.MUSIC_SERVERS in this,
-                liveTvServers = MiruFeature.LIVE_TV_SERVERS in this,
+                music = MiruFeature.MUSIC in this,
+                liveTv = MiruFeature.LIVE_TV in this,
             ),
     )

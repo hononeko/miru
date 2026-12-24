@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -69,6 +70,7 @@ fun ServerInstanceRuntime(
     onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     libraryRepository: LibraryRepository? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): ServerInstanceRuntime =
     ServerInstanceRuntime(
         provider = provider,
@@ -90,4 +92,5 @@ fun ServerInstanceRuntime(
         },
         excludedSectionsProvider = excludedSectionsProvider,
         libraryRepository = libraryRepository,
+        featurePolicy = featurePolicy,
     )

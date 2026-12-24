@@ -39,7 +39,17 @@
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
-	import { cn, formatDurationSec, formatMediaTitle, getDecisionMeta, mediaUserLabel } from '$lib/utils';
+	import { serversStore } from '$stores/servers.svelte';
+	import {
+		cn,
+		formatDurationSec,
+		formatMediaTitle,
+		getDecisionMeta,
+		hasHistoricalCompletion,
+		isLiveTvMedia,
+		isTrackMedia,
+		mediaUserLabel
+	} from '$lib/utils';
 
 
 	/**
@@ -81,7 +91,13 @@
 	}: Props = $props();
 
 	const titles = $derived(formatMediaTitle(play));
-	const isTrack = $derived(play.mediaType.trim().toLowerCase() === 'track');
+	const isTrack = $derived(isTrackMedia(play.mediaType));
+	const isLiveTv = $derived(isLiveTvMedia(play.mediaType));
+	const useSquareArtwork = $derived(isTrack || isLiveTv);
+	const showCompletion = $derived(hasHistoricalCompletion(play.mediaType));
+	const canOpenMediaDetails = $derived(
+		serversStore.supportsMediaDetails(play.serverId, play.serverType)
+	);
 	const decision = $derived(
 		getDecisionMeta(play.streamDecision, play.hwTranscode, {
 			videoDecision: play.videoDecision,
@@ -95,6 +111,7 @@
 	const player = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
 
 	function openMedia(event: MouseEvent) {
+		if (!canOpenMediaDetails) return;
 		const sid = play.serverId?.trim();
 		void mediaDetailsModal.open(play.ratingKey, {
 			...(sid ? { serverId: sid } : {}),
@@ -121,13 +138,15 @@
 		alt=""
 		fallbackLabel={titles.primary}
 		variant="poster"
-		width={isTrack ? 64 : 56}
-		height={isTrack ? 64 : 84}
-		aspect={isTrack ? 'square' : 'poster'}
-		sizes={isTrack ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
+		width={useSquareArtwork ? 64 : 56}
+		height={useSquareArtwork ? 64 : 84}
+		aspect={useSquareArtwork ? 'square' : 'poster'}
+		sizes={useSquareArtwork ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
 		class={cn(
-			'rounded-md transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
-			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'
+			'rounded-md',
+			canOpenMediaDetails &&
+				'transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
+			useSquareArtwork ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'
 		)}
 	/>
 {/snippet}
@@ -202,36 +221,57 @@
 	)}
 >
 	{#if showPoster}
-		<button
-			type="button"
-			onclick={openMedia}
-			aria-label={`View media details for ${titles.primary}`}
-			class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-		>
-			{@render posterImage()}
-		</button>
+		{#if canOpenMediaDetails}
+			<button
+				type="button"
+				onclick={openMedia}
+				aria-label={`View media details for ${titles.primary}`}
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				{@render posterImage()}
+			</button>
+		{:else}
+			<div class="shrink-0 overflow-hidden rounded-md">
+				{@render posterImage()}
+			</div>
+		{/if}
 	{/if}
 	<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
 		<div class="flex items-start justify-between gap-2">
 			<div class="min-w-0 flex-1">
-				<button
-					type="button"
-					onclick={openMedia}
-					class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
-				</button>
+				{#if canOpenMediaDetails}
+					<button
+						type="button"
+						onclick={openMedia}
+						class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+					</button>
+				{:else}
+					<div class="inline-flex min-h-6 max-w-full items-center text-left text-fg-primary">
+						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+					</div>
+				{/if}
 				{@render playSubtitleAndAttribution()}
 			</div>
-			<span
-				title={`${Math.round(play.completionPercent)}% watched`}
-				class={cn(
-					'shrink-0 font-mono text-xs font-bold tabular-nums',
-					play.isWatched ? 'text-accent-hi' : 'text-fg-muted'
-				)}
-			>
-				{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
-			</span>
+			{#if showCompletion}
+				<span
+					title={`${Math.round(play.completionPercent)}% watched`}
+					class={cn(
+						'shrink-0 font-mono text-xs font-bold tabular-nums',
+						play.isWatched ? 'text-accent-hi' : 'text-fg-muted'
+					)}
+				>
+					{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
+				</span>
+			{:else}
+				<span
+					title="Live TV"
+					class="shrink-0 font-mono text-xs font-semibold text-fg-muted"
+				>
+					Live
+				</span>
+			{/if}
 		</div>
 		{@render rowMetaAndFooter()}
 	</div>

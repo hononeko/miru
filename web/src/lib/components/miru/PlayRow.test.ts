@@ -188,4 +188,29 @@ describe('PlayRow', () => {
 		expect(onopen).toHaveBeenCalledTimes(2);
 		vi.restoreAllMocks();
 	});
+
+	it('renders Live instead of 0% for live_tv plays and omits Media Details button when supportsMediaDetails is false', () => {
+		const liveTvPlay: PlayRowPlay = {
+			...play,
+			id: 'h-live-1',
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			serverName: 'Dispatcharr',
+			ratingKey: 'channel:espn',
+			mediaType: 'live_tv',
+			title: 'SportsCenter',
+			grandparentTitle: 'ESPN HD',
+			completionPercent: 0,
+			isWatched: true
+		};
+
+		render(PlayRow, { props: { play: liveTvPlay, showPoster: true } });
+
+		const row = screen.getByTestId('play-row');
+		expect(row.textContent).toContain('ESPN HD');
+		expect(row.textContent).toContain('SportsCenter');
+		expect(row.textContent).toContain('Live');
+		expect(row.textContent).not.toContain('0%');
+		expect(screen.queryByRole('button', { name: /ESPN HD/ })).toBeNull();
+	});
 });

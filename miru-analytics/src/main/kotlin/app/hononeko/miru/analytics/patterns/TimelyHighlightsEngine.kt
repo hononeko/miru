@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 8
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 9
 
 private const val MAX_HIGHLIGHT_CARDS = 3
 private const val EVERGREEN_MAX_PER_FAMILY = 1

@@ -2,6 +2,7 @@
 
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeShowTitle
@@ -1036,6 +1037,7 @@ object MediaGraphStore {
 
     private fun buildHistoryMediaEntitySpec(item: HistoryMediaEntityInput): MediaEntitySpec? {
         val type = item.mediaType.trim().lowercase(Locale.ROOT)
+        if (!MediaPlaybackSemantics.tracksCanonicalMediaEntity(type)) return null
         val thumb = item.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
         return when (type) {
             "movie" -> {

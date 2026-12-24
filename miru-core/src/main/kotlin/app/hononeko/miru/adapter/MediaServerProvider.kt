@@ -312,10 +312,10 @@ object MediaServerProviderCatalog {
 
     private val REQUIRED_FEATURES: Map<String, MiruFeature> =
         mapOf(
-            NAVIDROME to MiruFeature.MUSIC_SERVERS,
-            OPENSUBSONIC to MiruFeature.MUSIC_SERVERS,
-            DISPATCHARR to MiruFeature.LIVE_TV_SERVERS,
-            NODECASTTV to MiruFeature.LIVE_TV_SERVERS,
+            NAVIDROME to MiruFeature.MUSIC,
+            OPENSUBSONIC to MiruFeature.MUSIC,
+            DISPATCHARR to MiruFeature.LIVE_TV,
+            NODECASTTV to MiruFeature.LIVE_TV,
         )
 
     private val CATEGORIES: Map<String, MediaServerCategory> =
@@ -336,7 +336,7 @@ object MediaServerProviderCatalog {
             SILO to linkedSetOf(ServerAuthMethod.TOKEN),
             NAVIDROME to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
             OPENSUBSONIC to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
-            DISPATCHARR to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
+            DISPATCHARR to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
             NODECASTTV to linkedSetOf(ServerAuthMethod.TOKEN),
         )
 

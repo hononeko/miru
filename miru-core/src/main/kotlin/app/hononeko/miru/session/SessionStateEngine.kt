@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.config.SessionConfig
@@ -864,21 +865,22 @@ class SessionStateEngine(
         return null
     }
 
-    @Suppress("LongParameterList")
-    private suspend fun Raise<MiruError>.finalizeSession(
-        serverId: String,
+    private data class FinalizationMetrics(
+        val pausedSec: Int,
+        val watchedSec: Int,
+        val completionPercent: Double,
+        val isWatched: Boolean,
+    )
+
+    private fun computeFinalizationMetrics(
         record: ActiveSessionRecord,
         pausedDurationMs: Long,
         stoppedAtMs: Long,
-        reason: StopReason,
-        eventTimestampMs: Long,
-        peakStreamTech: StreamTechRecord = record.streamTech,
-        working: WorkingState,
-    ): SessionEvent.SessionStopped? {
+    ): FinalizationMetrics {
         val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND).toInt()
         val pausedSec = (pausedDurationMs / MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
         val rawWatchedSec = (wallSec - pausedSec).coerceAtLeast(0)
-        val isTrack = record.media.mediaType.equals("track", ignoreCase = true)
+        val isTrack = MediaPlaybackSemantics.isTrack(record.media.mediaType)
         // On progress-less music servers (viewOffsetMs == 0), Subsonic retains nowPlaying through a
         // staleness grace window after track completion; cap wall-clock listen duration at track length.
         val watchedSec =
@@ -894,8 +896,39 @@ class SessionStateEngine(
             } else {
                 record.viewOffsetMs
             }
-        val completionPercent = calculateCompletionPercent(effectiveViewOffsetMs, record.media.durationMs)
-        val isWatched = completionPercent >= config.watchedThresholdPercent.toDouble()
+        val completionPercent =
+            if (MediaPlaybackSemantics.supportsCompletionPercent(record.media.mediaType)) {
+                calculateCompletionPercent(effectiveViewOffsetMs, record.media.durationMs)
+            } else {
+                0.0
+            }
+        val isWatched =
+            if (MediaPlaybackSemantics.usesDurationThresholdForWatched(record.media.mediaType)) {
+                watchedSec >= config.minPlayDurationSeconds
+            } else {
+                completionPercent >= config.watchedThresholdPercent.toDouble()
+            }
+        return FinalizationMetrics(
+            pausedSec = pausedSec,
+            watchedSec = watchedSec,
+            completionPercent = completionPercent,
+            isWatched = isWatched,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun Raise<MiruError>.finalizeSession(
+        serverId: String,
+        record: ActiveSessionRecord,
+        pausedDurationMs: Long,
+        stoppedAtMs: Long,
+        reason: StopReason,
+        eventTimestampMs: Long,
+        peakStreamTech: StreamTechRecord = record.streamTech,
+        working: WorkingState,
+    ): SessionEvent.SessionStopped? {
+        val (pausedSec, watchedSec, completionPercent, isWatched) =
+            computeFinalizationMetrics(record = record, pausedDurationMs = pausedDurationMs, stoppedAtMs = stoppedAtMs)
 
         if (!playbackHistoryRepository.claimsActiveSessionOnFinalize) {
             val claimed = activeSessionRepository.deleteByKey(record.key).bind()

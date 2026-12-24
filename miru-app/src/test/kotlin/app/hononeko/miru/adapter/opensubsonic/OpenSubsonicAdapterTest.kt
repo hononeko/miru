@@ -290,7 +290,7 @@ class OpenSubsonicAdapterTest :
                 }
             val provider = OpenSubsonicMediaServerProvider(httpClientEngineFactory = { engine })
             provider.category shouldBe MediaServerCategory.MUSIC
-            provider.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            provider.requiredFeature shouldBe MiruFeature.MUSIC
             provider.supportedAuthMethods shouldBe setOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
             provider.capabilities.supportsRealtime shouldBe false
             provider.capabilities.supportsDeepLinks shouldBe false

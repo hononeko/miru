@@ -254,4 +254,21 @@ class MediaSectionAccessCheckerTest :
             emptyChecker.requireAccessForRatingKey(linkedUser, "rk-404", serverId = null).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Forbidden>()
         }
+
+        test("requireAccessForRatingKey allows allLibraries viewers for section-less Live TV without upstream lookup") {
+            val repo = mockk<LibraryRepository>(relaxed = true)
+            val plexAdapter = adapter(supportsLibraryAccess = true)
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns
+                ResolvedLibraryAccess(
+                    allLibrariesServerIds = setOf("srv-plex"),
+                    allowedSections = emptySet(),
+                ).right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-livetv-ephemeral") } returns
+                emptySet<Pair<String, String>>().right()
+
+            val checker = MediaSectionAccessChecker(repo, ServerAdapterResolver.single(plexAdapter, "srv-plex"))
+
+            checker.requireAccessForRatingKey(linkedUser, "rk-livetv-ephemeral", serverId = "srv-plex").shouldBeRight()
+            coVerify(exactly = 0) { plexAdapter.fetchMediaSectionKey(any()) }
+        }
     })

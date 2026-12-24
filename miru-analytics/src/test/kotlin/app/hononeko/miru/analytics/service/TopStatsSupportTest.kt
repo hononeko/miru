@@ -1,10 +1,13 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
@@ -24,6 +27,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
 import java.time.ZoneId
@@ -277,6 +281,86 @@ class TopStatsSupportTest :
                 val mapped = scopeSupport.applyRewatchedMovieTargets(rewatched, resolvedTargets, scopeServerId = "srv-1")
                 mapped[0].ratingKey shouldBe "rk-1-live"
                 mapped[1].ratingKey shouldBe "rk-miss"
+            }
+
+            test("channels entity validates cleanly, returns 409 Conflict when LIVE_TV disabled, and enriches channel items when enabled") {
+                val parsed =
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "channels", sortByRaw = "duration", daysRaw = "30"),
+                        nowMs,
+                    ).shouldBeRight()
+                parsed.entity shouldBe TopStatsEntity.CHANNELS
+                parsed.isCacheEligible shouldBe true
+
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+                val libRepo = mockk<LibraryRepository>(relaxed = true)
+                val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+                val userRepo = mockk<UserRepository>(relaxed = true)
+                val scopeSupport = AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = userRepo)
+
+                executeTopStatsEncoded(
+                    principal = admin,
+                    params = TopStatsQueryParams(entityRaw = "channels", sortByRaw = "plays", daysRaw = "30"),
+                    scopeSupport = scopeSupport,
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = null,
+                    libraryRepository = libRepo,
+                    transactionRunner = DatabaseTransactionRunner.Noop,
+                    clock = { nowMs },
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                ).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                    TopStatsPageRecord(
+                        totalCount = 1L,
+                        items =
+                            listOf(
+                                TopStatRow(
+                                    key = "espn hd",
+                                    title = "ESPN HD",
+                                    ratingKey = "channel:ch-1",
+                                    year = null,
+                                    serverId = "srv-disp",
+                                    librarySectionKey = null,
+                                    thumbPath = "/api/channels/logos/42/cache",
+                                    userId = null,
+                                    playCount = 12L,
+                                    watchDurationSec = 14_400L,
+                                    uniqueViewers = 2,
+                                    lastWatchedAtMs = nowMs,
+                                ),
+                            ),
+                    ).right()
+
+                val resp =
+                    executeTopStatsEncoded(
+                        principal = admin,
+                        params = TopStatsQueryParams(entityRaw = "channels", sortByRaw = "duration", daysRaw = "30"),
+                        scopeSupport = scopeSupport,
+                        analyticsQueryRepository = analyticsRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = null,
+                        libraryRepository = libRepo,
+                        transactionRunner = DatabaseTransactionRunner.Noop,
+                        clock = { nowMs },
+                        featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV)),
+                    ).shouldBeRight() as StatsHttpResponse.Direct<TopStatsResult>
+                resp.value.entity shouldBe "channels"
+                resp.value.items shouldHaveSize 1
+                resp.value.items.single().let { ch ->
+                    ch.entityType shouldBe "channel"
+                    ch.title shouldBe "ESPN HD"
+                    ch.playCount shouldBe 12L
+                    ch.watchDurationSec shouldBe 14_400L
+                    ch.mediaAvailable.shouldBeNull()
+                }
             }
         }
     })

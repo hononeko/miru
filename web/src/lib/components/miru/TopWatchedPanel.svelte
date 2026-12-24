@@ -7,18 +7,20 @@
 	import { cn, formatCount, formatDurationSec, statBarScale } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
-	export type TopWatchedTab = 'shows' | 'movies';
-	export type TopWatchedItem = TopMediaStatDto & { kind: 'TV Show' | 'Movie' };
+	export type TopWatchedTab = 'shows' | 'movies' | 'channels';
+	export type TopWatchedItem = TopMediaStatDto & { kind: 'TV Show' | 'Movie' | 'Channel' };
 
 	const MAX_ITEMS = 5;
-	const TAB_OPTIONS: ReadonlyArray<SegmentOption<TopWatchedTab>> = [
+	const BASE_TAB_OPTIONS: ReadonlyArray<SegmentOption<TopWatchedTab>> = [
 		{ value: 'shows', label: 'Shows' },
 		{ value: 'movies', label: 'Movies' }
 	];
+	const CHANNELS_TAB_OPTION: SegmentOption<TopWatchedTab> = { value: 'channels', label: 'Channels' };
 
 	type Props = {
 		shows: TopMediaStatDto[];
 		movies: TopMediaStatDto[];
+		channels?: TopMediaStatDto[];
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
 		hasAnyPlays?: boolean;
@@ -30,6 +32,7 @@
 	let {
 		shows,
 		movies,
+		channels = [],
 		range,
 		metric,
 		hasAnyPlays = false,
@@ -40,19 +43,30 @@
 
 	let selectedTab = $state<TopWatchedTab | null>(null);
 
+	const tabOptions = $derived<ReadonlyArray<SegmentOption<TopWatchedTab>>>(
+		channels.length > 0 ? [...BASE_TAB_OPTIONS, CHANNELS_TAB_OPTION] : BASE_TAB_OPTIONS
+	);
+
 	const activeTab = $derived.by<TopWatchedTab>(() => {
-		if (selectedTab !== null) return selectedTab;
-		if (shows.length === 0 && movies.length > 0) return 'movies';
+		if (selectedTab !== null) {
+			if (selectedTab !== 'channels' || channels.length > 0) return selectedTab;
+		}
+		if (shows.length > 0) return 'shows';
+		if (movies.length > 0) return 'movies';
+		if (channels.length > 0) return 'channels';
 		return 'shows';
 	});
 
 	$effect(() => {
 		const hasShows = shows.length > 0;
 		const hasMovies = movies.length > 0;
+		const hasChannels = channels.length > 0;
 		const current = untrack(() => selectedTab);
-		if (current === 'shows' && !hasShows && hasMovies) {
+		if (current === 'channels' && !hasChannels) {
 			selectedTab = null;
-		} else if (current === 'movies' && !hasMovies && hasShows) {
+		} else if (current === 'shows' && !hasShows && (hasMovies || hasChannels)) {
+			selectedTab = null;
+		} else if (current === 'movies' && !hasMovies && (hasShows || hasChannels)) {
 			selectedTab = null;
 		}
 	});
@@ -62,8 +76,12 @@
 		selectedTab = next;
 	}
 
-	const activeKind = $derived<'TV Show' | 'Movie'>(activeTab === 'shows' ? 'TV Show' : 'Movie');
-	const visibleItems = $derived((activeTab === 'shows' ? shows : movies).slice(0, MAX_ITEMS));
+	const activeKind = $derived<'TV Show' | 'Movie' | 'Channel'>(
+		activeTab === 'shows' ? 'TV Show' : activeTab === 'movies' ? 'Movie' : 'Channel'
+	);
+	const visibleItems = $derived(
+		(activeTab === 'shows' ? shows : activeTab === 'movies' ? movies : channels).slice(0, MAX_ITEMS)
+	);
 
 	const maxMetricValue = $derived(
 		Math.max(
@@ -74,9 +92,10 @@
 
 	const emptyMessage = $derived.by(() => {
 		if (loading) return 'Loading stats…';
-		if (shows.length === 0 && movies.length === 0) {
+		if (shows.length === 0 && movies.length === 0 && channels.length === 0) {
 			return hasAnyPlays ? 'No show or movie plays in this range' : 'No plays in this range';
 		}
+		if (activeTab === 'channels') return 'No channel plays in this range';
 		return activeTab === 'shows' ? 'No show plays in this range' : 'No movie plays in this range';
 	});
 </script>
@@ -96,7 +115,7 @@
 			</p>
 		</div>
 		<SegmentedControl
-			options={TAB_OPTIONS}
+			options={tabOptions}
 			value={activeTab}
 			onchange={handleTabChange}
 			label="Top watched media type"
@@ -141,7 +160,9 @@
 						<button
 							type="button"
 							onclick={(e) => onselect({ ...item, kind: activeKind }, e.currentTarget)}
-							title={`View details for ${item.title}`}
+							title={activeKind === 'Channel'
+								? `Filter playback log for ${item.title}`
+								: `View details for ${item.title}`}
 							class="group flex w-full cursor-pointer items-center gap-2.5 rounded-md bg-elevated px-2.5 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<span

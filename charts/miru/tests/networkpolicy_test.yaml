@@ -66,3 +66,25 @@ tests:
             ports:
               - port: 8080
                 protocol: TCP
+
+  - it: enables Navidrome and Dispatcharr egress automatically when music and liveTv features are enabled
+    set:
+      mediaServers:
+        features:
+          music:
+            enabled: true
+          liveTv:
+            enabled: true
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 4533
+                protocol: TCP
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 9191
+                protocol: TCP

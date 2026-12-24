@@ -21,6 +21,9 @@
 		formatTranscodeCauseLabel,
 		formatVideoStreamSummary,
 		getDecisionMeta,
+		hasHistoricalCompletion,
+		isLiveTvMedia,
+		isTrackMedia,
 		mediaUserLabel,
 		statBarScale
 	} from '$lib/utils';
@@ -42,9 +45,16 @@
 	let { detail, onopenMedia, onFilterCause }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(detail.media));
-	const isTrack = $derived(detail.media.mediaType.trim().toLowerCase() === 'track');
+	const isTrack = $derived(isTrackMedia(detail.media.mediaType));
+	const isLiveTv = $derived(isLiveTvMedia(detail.media.mediaType));
+	const useSquareArtwork = $derived(isTrack || isLiveTv);
+	const showCompletion = $derived(hasHistoricalCompletion(detail.media.mediaType));
+	const canOpenMediaDetails = $derived(
+		serversStore.supportsMediaDetails(detail.serverId, detail.serverType)
+	);
 
 	function triggerOpenMedia() {
+		if (!canOpenMediaDetails) return;
 		onopenMedia(detail.media.ratingKey, {
 			serverId: detail.serverId,
 			mediaAvailable: detail.media.mediaAvailable,
@@ -89,12 +99,12 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
-				width={isTrack ? 80 : 64}
-				height={isTrack ? 80 : 96}
-				aspect={isTrack ? 'square' : 'poster'}
-				sizes={isTrack ? '80px' : '64px'}
+				width={useSquareArtwork ? 80 : 64}
+				height={useSquareArtwork ? 80 : 96}
+				aspect={useSquareArtwork ? 'square' : 'poster'}
+				sizes={useSquareArtwork ? '80px' : '64px'}
 				eager
-				class={isTrack ? 'h-20 w-20' : 'h-24 w-16'}
+				class={useSquareArtwork ? 'h-20 w-20' : 'h-24 w-16'}
 			/>
 		</div>
 		<div class="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -103,9 +113,13 @@
 			</h3>
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-				<Tag tone={detail.isWatched ? 'accent' : 'neutral'}>
-					{detail.isWatched ? `${isTrack ? 'Played' : 'Watched'} · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
-				</Tag>
+				{#if showCompletion}
+					<Tag tone={detail.isWatched ? 'accent' : 'neutral'}>
+						{detail.isWatched ? `${isTrack ? 'Played' : 'Watched'} · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
+					</Tag>
+				{:else}
+					<Tag tone={detail.isWatched ? 'accent' : 'neutral'}>Live TV</Tag>
+				{/if}
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(detail.serverId)}
 					<ServerBadge
 						serverId={detail.serverId}
@@ -115,7 +129,7 @@
 					/>
 				{/if}
 				{#if userLabel}
-					{#if authStore.isAdmin && !detail.userDeactivated && serversStore.supportsUserIdentity(detail.serverId)}
+					{#if authStore.isAdmin && !detail.userDeactivated && serversStore.supportsUserIdentity(detail.serverId, detail.serverType)}
 						<a
 							href={`/users/${encodeURIComponent(detail.userId)}`}
 							class="inline-flex rounded-md transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -127,34 +141,38 @@
 						<Tag tone="neutral">{userLabel}</Tag>
 					{/if}
 				{/if}
-				<button
-					type="button"
-					onclick={triggerOpenMedia}
-					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					<span>Media info</span>
-					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-				</button>
+				{#if canOpenMediaDetails}
+					<button
+						type="button"
+						onclick={triggerOpenMedia}
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						<span>Media info</span>
+						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				{/if}
 			</div>
 		</div>
 	</div>
 
-	<!-- Completion bar -->
-	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
-		<div class="flex items-center justify-between text-xs">
-			<span class="font-heading font-semibold text-fg-secondary">Completion</span>
-			<span class="font-mono font-semibold text-accent-hi tabular-nums">
-				{formatClockMs(detail.viewOffsetMs)} / {formatClockMs(detail.media.durationMs)} ({pct.toFixed(1)}%)
-			</span>
+	{#if showCompletion}
+		<!-- Completion bar -->
+		<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
+			<div class="flex items-center justify-between text-xs">
+				<span class="font-heading font-semibold text-fg-secondary">Completion</span>
+				<span class="font-mono font-semibold text-accent-hi tabular-nums">
+					{formatClockMs(detail.viewOffsetMs)} / {formatClockMs(detail.media.durationMs)} ({pct.toFixed(1)}%)
+				</span>
+			</div>
+			<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+				<div
+					data-testid="completion-progress-bar"
+					class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+					style:transform={statBarScale(pct)}
+				></div>
+			</div>
 		</div>
-		<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-			<div
-				data-testid="completion-progress-bar"
-				class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-				style:transform={statBarScale(pct)}
-			></div>
-		</div>
-	</div>
+	{/if}
 
 	<!-- Stream & Transcode -->
 	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">

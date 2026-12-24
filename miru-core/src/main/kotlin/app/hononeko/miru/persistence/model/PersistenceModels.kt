@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.model
 
 import app.hononeko.miru.domain.TranscodeCauseClassification
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.TranscodeCauseInput
 import java.nio.charset.StandardCharsets
@@ -330,12 +331,20 @@ fun mergeHistoryCandidate(
             mergedViewOffsetMs
         }
     val mergedCompletion =
-        if (mergedMedia.durationMs > 0L) {
-            calculateCompletionPercent(effectiveMergedOffsetMs, mergedMedia.durationMs)
-        } else {
-            candidate.completionPercent
+        when {
+            !MediaPlaybackSemantics.supportsCompletionPercent(mergedMedia.mediaType) -> 0.0
+            mergedMedia.durationMs > 0L -> calculateCompletionPercent(effectiveMergedOffsetMs, mergedMedia.durationMs)
+            else -> candidate.completionPercent
         }
     val wasPreviouslyWatched = candidate.isWatched
+    val mergedIsWatched =
+        wasPreviouslyWatched ||
+            request.isWatched ||
+            if (MediaPlaybackSemantics.usesDurationThresholdForWatched(mergedMedia.mediaType)) {
+                mergedWatchedDurationSec >= request.minPlayDurationSeconds
+            } else {
+                mergedCompletion >= request.watchedThresholdPercent.toDouble()
+            }
     val mergedStreamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech)
     val merged =
         PlaybackWriteEnricher.enrich(
@@ -345,10 +354,7 @@ fun mergeHistoryCandidate(
                 watchedDurationSec = mergedWatchedDurationSec,
                 pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
                 completionPercent = mergedCompletion,
-                isWatched =
-                    wasPreviouslyWatched ||
-                        request.isWatched ||
-                        mergedCompletion >= request.watchedThresholdPercent.toDouble(),
+                isWatched = mergedIsWatched,
                 streamTech = mergedStreamTech,
                 player = record.player,
                 startedAtMs = candidate.startedAtMs,

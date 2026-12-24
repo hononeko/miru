@@ -23,6 +23,7 @@ import app.hononeko.miru.adapter.StaticServerConfig
 import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -38,6 +39,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.ExcludedLibrarySessionFilter
+import app.hononeko.miru.session.FeatureGatedSessionFilter
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
@@ -249,6 +251,7 @@ class ServerInstanceRuntime(
     onReconcileCompleted: ((trigger: ReconcileTrigger, durationNanos: Long) -> Unit)? = null,
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     private val libraryRepository: LibraryRepository? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
@@ -281,7 +284,7 @@ class ServerInstanceRuntime(
             defaultCapabilities = provider.capabilities,
         )
     override val capabilities: MediaServerCapabilities
-        get() = adapter.currentDelegate()?.capabilities ?: provider.capabilities
+        get() = featurePolicy.effectiveCapabilities(adapter.currentDelegate()?.capabilities ?: provider.capabilities)
 
     private val _reconcileHealth =
         MutableSharedFlow<ReconcileHealthSignal>(
@@ -776,7 +779,11 @@ class ServerInstanceRuntime(
                 clock = clock,
             )
         activeSessionFilter = sessionFilter
-        val sink: ActiveSessionsSink = sessionFilter
+        val sink: ActiveSessionsSink =
+            FeatureGatedSessionFilter(
+                delegate = sessionFilter,
+                policy = featurePolicy,
+            )
         val reconciler =
             createReconciler(
                 concreteAdapter = connection.adapter,

@@ -25,7 +25,7 @@ private val openSubsonicProviderLogger =
 
 /**
  * Feature-gated [MediaServerProvider] for generic OpenSubsonic / Subsonic 1.16.1 music servers
- * (`ENABLE_MUSIC_SERVERS=true`).
+ * (`ENABLE_MUSIC=true`).
  */
 class OpenSubsonicMediaServerProvider(
     private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
@@ -34,7 +34,7 @@ class OpenSubsonicMediaServerProvider(
     override val serverType: String = MediaServerProviderCatalog.OPENSUBSONIC
     override val displayName: String = DISPLAY_NAME
     override val category: MediaServerCategory = MediaServerCategory.MUSIC
-    override val requiredFeature: MiruFeature = MiruFeature.MUSIC_SERVERS
+    override val requiredFeature: MiruFeature = MiruFeature.MUSIC
     override val supportedAuthMethods: Set<ServerAuthMethod> =
         linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
     override val capabilities: MediaServerCapabilities = CAPABILITIES

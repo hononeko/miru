@@ -142,7 +142,7 @@ private class StubMusicProvider(
     val capturedConfigs: MutableList<ServerInstanceConnectionConfig> = mutableListOf(),
 ) : MediaServerProvider {
     override val category: MediaServerCategory = MediaServerCategory.MUSIC
-    override val requiredFeature: MiruFeature = MiruFeature.MUSIC_SERVERS
+    override val requiredFeature: MiruFeature = MiruFeature.MUSIC
     override val supportedAuthMethods: Set<ServerAuthMethod> =
         linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
     override val sortOrder: Int = 10
@@ -239,16 +239,16 @@ class MediaServerProviderPlatformTest :
             MediaServerProviderCatalog.ALL_SERVER_TYPES shouldContainExactly
                 listOf("plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr", "nodecasttv")
 
-            MediaServerProviderCatalog.requiredFeatureFor("navidrome") shouldBe MiruFeature.MUSIC_SERVERS
-            MediaServerProviderCatalog.requiredFeatureFor("opensubsonic") shouldBe MiruFeature.MUSIC_SERVERS
-            MediaServerProviderCatalog.requiredFeatureFor("dispatcharr") shouldBe MiruFeature.LIVE_TV_SERVERS
-            MediaServerProviderCatalog.requiredFeatureFor("nodecasttv") shouldBe MiruFeature.LIVE_TV_SERVERS
+            MediaServerProviderCatalog.requiredFeatureFor("navidrome") shouldBe MiruFeature.MUSIC
+            MediaServerProviderCatalog.requiredFeatureFor("opensubsonic") shouldBe MiruFeature.MUSIC
+            MediaServerProviderCatalog.requiredFeatureFor("dispatcharr") shouldBe MiruFeature.LIVE_TV
+            MediaServerProviderCatalog.requiredFeatureFor("nodecasttv") shouldBe MiruFeature.LIVE_TV
             MediaServerProviderCatalog.requiredFeatureFor("plex") shouldBe null
 
             MediaServerProviderCatalog.enabledServerTypes(emptySet()) shouldContainExactly listOf("plex", "jellyfin", "silo")
-            MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.MUSIC_SERVERS)) shouldContainExactly
+            MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.MUSIC)) shouldContainExactly
                 listOf("plex", "jellyfin", "silo", "navidrome", "opensubsonic")
-            MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.LIVE_TV_SERVERS)) shouldContainExactly
+            MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.LIVE_TV)) shouldContainExactly
                 listOf("plex", "jellyfin", "silo", "dispatcharr", "nodecasttv")
 
             MediaServerProviderCatalog.categoryFor("navidrome") shouldBe MediaServerCategory.MUSIC
@@ -331,7 +331,7 @@ class MediaServerProviderPlatformTest :
             entry.configured shouldBe false
             entry.authMethod shouldBe "USERNAME_PASSWORD"
             entry.authUsername shouldBe "alice"
-            entry.statusMessage.orEmpty() shouldContain "ENABLE_MUSIC_SERVERS=false"
+            entry.statusMessage.orEmpty() shouldContain "ENABLE_MUSIC=false"
             statusService.close()
 
             val onboarding =
@@ -353,7 +353,7 @@ class MediaServerProviderPlatformTest :
                         ),
                     ).shouldBeLeft()
             probeErr.shouldBeInstanceOf<MiruError.Conflict>()
-            probeErr.message shouldContain "ENABLE_MUSIC_SERVERS=true"
+            probeErr.message shouldContain "ENABLE_MUSIC=true"
 
             val connectErr =
                 onboarding
@@ -366,7 +366,7 @@ class MediaServerProviderPlatformTest :
                         ),
                     ).shouldBeLeft()
             connectErr.shouldBeInstanceOf<MiruError.Conflict>()
-            connectErr.message shouldContain "ENABLE_LIVE_TV_SERVERS=true"
+            connectErr.message shouldContain "ENABLE_LIVE_TV=true"
         }
 
         test("connects USERNAME_PASSWORD provider, encrypts password, activates runtime with credentials, and exposes availableProviders") {
@@ -400,7 +400,7 @@ class MediaServerProviderPlatformTest :
                                 onServerIdResolved = onResolved,
                             )
                         },
-                    enabledFeatures = setOf(MiruFeature.MUSIC_SERVERS),
+                    enabledFeatures = setOf(MiruFeature.MUSIC),
                 )
 
             val onboarding =
@@ -474,7 +474,7 @@ class MediaServerProviderPlatformTest :
                     ).shouldBeLeft()
             notInstalled.shouldBeInstanceOf<MiruError.Conflict>()
             notInstalled.message shouldContain "not installed"
-            notInstalled.message shouldNotContain "ENABLE_MUSIC_SERVERS=true"
+            notInstalled.message shouldNotContain "ENABLE_MUSIC=true"
 
             statusService.close()
             registry.stop()

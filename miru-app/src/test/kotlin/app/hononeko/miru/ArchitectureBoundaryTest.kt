@@ -133,6 +133,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("adapter (pure contracts)", files, forbidden)
             assertNoForbiddenFqns("adapter (pure contracts)", files, forbidden)
@@ -156,6 +157,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("session.. & library..", files, forbidden)
             assertNoForbiddenFqns("session.. & library..", files, forbidden)
@@ -179,6 +181,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.silo",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             concreteProviders.forEach { providerPkg ->
                 val files = filesInPackageOrSubpackages(providerPkg)
@@ -219,6 +222,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
             assertNoForbiddenFqns("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
@@ -280,6 +284,7 @@ class ArchitectureBoundaryTest :
                         "$ROOT_PKG.adapter.subsonic",
                         "$ROOT_PKG.adapter.opensubsonic",
                         "$ROOT_PKG.adapter.navidrome",
+                        "$ROOT_PKG.adapter.dispatcharr",
                     ),
             )
 
@@ -326,6 +331,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("persistence.repository..", files, forbidden)
             assertNoForbiddenFqns("persistence.repository..", files, forbidden)
@@ -349,6 +355,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("analytics.rollup..", files, forbidden)
             assertNoForbiddenFqns("analytics.rollup..", files, forbidden)
@@ -370,6 +377,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             assertNoForbiddenImports("analytics.patterns.. & analytics.service..", files, forbidden)
             assertNoForbiddenFqns("analytics.patterns.. & analytics.service..", files, forbidden)
@@ -535,6 +543,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                 )
             val integrationHttpFiles = filesInPackageOrSubpackages("$ROOT_PKG.integration.http")
             assertNoForbiddenImports("integration.http..", integrationHttpFiles, sharedForbidden)
@@ -588,6 +597,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
                 )
@@ -614,6 +624,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.adapter.subsonic",
                     "$ROOT_PKG.adapter.opensubsonic",
                     "$ROOT_PKG.adapter.navidrome",
+                    "$ROOT_PKG.adapter.dispatcharr",
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
                 )

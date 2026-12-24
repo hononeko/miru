@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
@@ -20,10 +21,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 8
+const val CURRENT_DETECTOR_VERSION = 9
 
 internal fun isMusicMediaType(mediaType: String?): Boolean =
-    mediaType?.trim()?.equals("track", ignoreCase = true) == true
+    !MediaPlaybackSemantics.isVodForPatternsAndRewatches(mediaType)
 
 private const val MILLIS_PER_SECOND_LONG = 1_000L
 private const val SANITIZED_DURATION_MILLIS_DIVISOR = 800L

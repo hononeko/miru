@@ -8,6 +8,7 @@
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { clock } from '$stores/clock.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -22,11 +23,14 @@
 		cn,
 		formatBandwidthKbps,
 		formatClockMs,
+		formatElapsedWatching,
 		formatLivePlayerLabel,
 		formatMediaTitle,
 		formatResolutionLabel,
 		formatStreamDecision,
-		getDecisionMeta
+		getDecisionMeta,
+		isLiveTvMedia,
+		isTrackMedia
 	} from '$lib/utils';
 
 	type Props = {
@@ -84,7 +88,9 @@
 
 	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(stream.media));
-	const isTrack = $derived(stream.media.mediaType.trim().toLowerCase() === 'track');
+	const isTrack = $derived(isTrackMedia(stream.media.mediaType));
+	const isLiveTv = $derived(isLiveTvMedia(stream.media.mediaType));
+	const useSquareArtwork = $derived(isTrack || isLiveTv);
 	const decision = $derived(
 		getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
 			videoDecision: stream.technical.videoDecision,
@@ -95,8 +101,8 @@
 	const stateLower = $derived((stream.state || 'playing').toLowerCase());
 	const isPaused = $derived(stateLower === 'paused');
 	const isBuffering = $derived(stateLower === 'buffering');
-	const playbackBadgeKey = $derived<'stale' | 'paused' | 'buffering' | 'playing'>(
-		stale ? 'stale' : isPaused ? 'paused' : isBuffering ? 'buffering' : 'playing'
+	const playbackBadgeKey = $derived<'stale' | 'paused' | 'buffering' | 'live' | 'playing'>(
+		stale ? 'stale' : isPaused ? 'paused' : isBuffering ? 'buffering' : isLiveTv ? 'live' : 'playing'
 	);
 	const durationMs = $derived(stream.media.durationMs ?? 0);
 	const serverOffsetMs = $derived(stream.viewOffsetMs ?? 0);
@@ -130,9 +136,21 @@
 	}
 
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId, stream.serverType));
-	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
+	const canOpenMediaDetails = $derived(
+		serversStore.supportsMediaDetails(stream.serverId, stream.serverType)
+	);
 	const hasPlaybackProgress = $derived(
 		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
+	);
+	const showProgressBar = $derived(hasPlaybackProgress && durationMs > 0);
+
+	$effect(() => {
+		if (!isLiveTv || showProgressBar || stale) return;
+		return clock.use();
+	});
+
+	const elapsedWatchingLabel = $derived(
+		isLiveTv && !showProgressBar ? formatElapsedWatching(stream.startedAtMs, clock.now) : null
 	);
 
 	const smoothProgressActive = $derived.by(() => {
@@ -367,7 +385,22 @@
 		return parts.join(', ');
 	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
-	const hasUserIdentity = $derived(serversStore.supportsUserIdentity(stream.serverId));
+	const hasUserIdentity = $derived(
+		serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
+	);
+	const viewerPlayerSuffix = $derived.by(() => {
+		const raw = playerLabel?.trim();
+		if (!raw) return null;
+		const normUser = displayUser.trim().toLowerCase();
+		const normPlayer = raw.toLowerCase();
+		if (normPlayer === normUser) return null;
+		const prefix = `${normUser} · `;
+		if (normPlayer.startsWith(prefix)) {
+			const stripped = raw.slice(prefix.length).trim();
+			return stripped.length > 0 ? stripped : null;
+		}
+		return raw;
+	});
 
 	function openMedia() {
 		if (!canOpenMediaDetails) return;
@@ -405,15 +438,15 @@
 					alt=""
 					fallbackLabel={titles.primary}
 					variant="poster"
-					width={isTrack ? 88 : 70}
-					height={isTrack ? 88 : 104}
-					aspect={isTrack ? 'square' : 'poster'}
-					sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
+					width={useSquareArtwork ? 88 : 70}
+					height={useSquareArtwork ? 88 : 104}
+					aspect={useSquareArtwork ? 'square' : 'poster'}
+					sizes={useSquareArtwork ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
 					eager
 					fetchpriority="high"
 					class={cn(
 						'rounded-md',
-						isTrack
+						useSquareArtwork
 							? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
 							: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
 						stale && 'opacity-70 saturate-50'
@@ -428,15 +461,15 @@
 					alt=""
 					fallbackLabel={titles.primary}
 					variant="poster"
-					width={isTrack ? 88 : 70}
-					height={isTrack ? 88 : 104}
-					aspect={isTrack ? 'square' : 'poster'}
-					sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
+					width={useSquareArtwork ? 88 : 70}
+					height={useSquareArtwork ? 88 : 104}
+					aspect={useSquareArtwork ? 'square' : 'poster'}
+					sizes={useSquareArtwork ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
 					eager
 					fetchpriority="high"
 					class={cn(
 						'rounded-md',
-						isTrack ? 'h-20 w-20 sm:h-[88px] sm:w-[88px]' : 'h-24 w-16 sm:h-[104px] sm:w-[70px]',
+						useSquareArtwork ? 'h-20 w-20 sm:h-[88px] sm:w-[88px]' : 'h-24 w-16 sm:h-[104px] sm:w-[70px]',
 						stale && 'opacity-70 saturate-50'
 					)}
 				/>
@@ -521,6 +554,8 @@
 									</StatusBadge>
 								{:else if isBuffering}
 									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
+								{:else if isLiveTv}
+									<StatusBadge tone="accent" pulse>LIVE</StatusBadge>
 								{:else}
 									<StatusBadge tone="success">Playing</StatusBadge>
 								{/if}
@@ -547,12 +582,12 @@
 							<span class="truncate font-heading text-xs font-semibold text-fg-primary">
 								{displayUser}
 							</span>
-							{#if playerLabel}
-								<span class="hidden truncate text-xs text-fg-secondary sm:inline">· {playerLabel}</span>
+							{#if viewerPlayerSuffix}
+								<span class="hidden truncate text-xs text-fg-secondary sm:inline">· {viewerPlayerSuffix}</span>
 							{/if}
 						</span>
-						{#if playerLabel}
-							<span class="block truncate text-xs text-fg-muted sm:hidden">{playerLabel}</span>
+						{#if viewerPlayerSuffix}
+							<span class="block truncate text-xs text-fg-muted sm:hidden">{viewerPlayerSuffix}</span>
 						{/if}
 					</span>
 				{/snippet}
@@ -771,7 +806,7 @@
 
 	<!-- Progress + Transcode Buffer Bar -->
 	<div class="mt-auto flex flex-col gap-1.5 pt-3">
-		{#if hasPlaybackProgress}
+		{#if showProgressBar}
 			<div
 				role="progressbar"
 				aria-label={`Playback progress for ${titles.primary}`}
@@ -816,13 +851,19 @@
 		{/if}
 		<div class="flex items-center justify-between gap-2">
 			<div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
-				{#if hasPlaybackProgress}
+				{#if showProgressBar}
 					<span class="text-fg-secondary">
 						{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 					</span>
 					{#if remainingLabel}
 						<span aria-hidden="true" class="text-fg-muted/70">·</span>
 						<span class="text-fg-muted">{remainingLabel}</span>
+					{/if}
+				{:else if isLiveTv}
+					<span class="text-fg-secondary">Live</span>
+					{#if elapsedWatchingLabel}
+						<span aria-hidden="true" class="text-fg-muted/70">·</span>
+						<span data-testid="stream-elapsed-watching" class="text-fg-muted">{elapsedWatchingLabel}</span>
 					{/if}
 				{:else if stream.media.durationMs && stream.media.durationMs > 0}
 					<span class="text-fg-muted">{formatClockMs(stream.media.durationMs)}</span>

@@ -403,11 +403,54 @@ class JellyfinMapperTest :
                 )
             liveSession.sessionId.shouldBeNull()
             liveSession.media.title shouldBe "News 24"
-            liveSession.media.grandparentTitle.shouldBeNull()
+            liveSession.media.grandparentTitle shouldBe "News 24"
             liveSession.technical.decision shouldBe StreamDecision.DIRECT_PLAY
             liveSession.technical.videoDecision.shouldBeNull()
             liveSession.technical.audioDecision.shouldBeNull()
             liveSession.technical.subtitleDecision shouldBe "copy"
+        }
+
+        test("mapSession enriches Jellyfin Live TV TvChannel with CurrentProgram EPG window and channel image fallback") {
+            val nowMs = java.time.Instant.parse("2026-06-01T20:15:00Z").toEpochMilli()
+            val mapped =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "jf-live-1",
+                            userId = "u-1",
+                            userName = "alice",
+                            deviceId = "dev-1",
+                            client = "Jellyfin Web",
+                            playState = JellyfinPlayStateDto(playMethod = "DirectStream", positionTicks = 0L),
+                        ),
+                    item =
+                        JellyfinBaseItemDto(
+                            id = "chan-espn",
+                            name = "ESPN HD",
+                            type = "TvChannel",
+                            channelId = "chan-espn",
+                            channelName = "ESPN HD",
+                            channelNumber = "206",
+                            channelPrimaryImageTag = "ch-tag-9",
+                            currentProgram =
+                                JellyfinCurrentProgramDto(
+                                    id = "prog-100",
+                                    name = "SportsCenter",
+                                    episodeTitle = "NBA Finals Preview",
+                                    startDate = "2026-06-01T20:00:00Z",
+                                    endDate = "2026-06-01T21:00:00Z",
+                                ),
+                        ),
+                    nowMs = nowMs,
+                )
+
+            mapped.media.mediaType shouldBe MediaType.LIVE_TV
+            mapped.media.grandparentTitle shouldBe "ESPN HD"
+            mapped.media.title shouldBe "SportsCenter"
+            mapped.media.parentTitle shouldBe "NBA Finals Preview"
+            mapped.media.durationMs shouldBe 3_600_000L
+            mapped.viewOffsetMs shouldBe 900_000L
+            mapped.media.thumbPath shouldBe "/Items/chan-espn/Images/Primary?tag=ch-tag-9"
         }
 
         test("mapMediaItemDetails handles fallbacks for episode, season, show, movie, track, and technical specs") {

@@ -60,6 +60,56 @@ function sameServerList(
 	return true;
 }
 
+/** Fallback capability hints used only when a stream/play renders before `/api/v1/servers` resolves. */
+const FALLBACK_CAPS_BY_TYPE: Record<
+	string,
+	Partial<
+		Pick<
+			MediaServerCapabilitiesDto,
+			| 'supportsTermination'
+			| 'supportsLibraries'
+			| 'supportsRealtime'
+			| 'supportsMediaDetails'
+			| 'supportsPlaybackProgress'
+			| 'supportsUserIdentity'
+		>
+	>
+> = {
+	navidrome: {
+		supportsTermination: false,
+		supportsPlaybackProgress: false
+	},
+	opensubsonic: {
+		supportsTermination: false,
+		supportsPlaybackProgress: false
+	},
+	dispatcharr: {
+		supportsTermination: false,
+		supportsLibraries: false,
+		supportsRealtime: false,
+		supportsMediaDetails: false,
+		supportsPlaybackProgress: false,
+		supportsUserIdentity: false
+	},
+	nodecasttv: {
+		supportsTermination: false,
+		supportsLibraries: false,
+		supportsRealtime: false,
+		supportsMediaDetails: false,
+		supportsPlaybackProgress: false,
+		supportsUserIdentity: false
+	}
+};
+
+function fallbackCapability(
+	serverType: string | null | undefined,
+	key: keyof (typeof FALLBACK_CAPS_BY_TYPE)[string]
+): boolean {
+	const type = serverType?.trim().toLowerCase();
+	if (!type) return true;
+	return FALLBACK_CAPS_BY_TYPE[type]?.[key] ?? true;
+}
+
 export class ServersStore {
 	servers = $state.raw<MediaServerSummaryDto[]>([]);
 	loading = $state(false);
@@ -123,41 +173,37 @@ export class ServersStore {
 	supportsTermination(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsTermination;
-		const type = serverType?.trim().toLowerCase();
-		if (type === 'navidrome' || type === 'opensubsonic' || type === 'dispatcharr' || type === 'nodecasttv') {
-			return false;
-		}
-		return true;
+		return fallbackCapability(serverType, 'supportsTermination');
 	}
 
-	supportsLibraries(serverId: string | null | undefined): boolean {
+	supportsLibraries(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsLibraries ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsLibraries;
+		return fallbackCapability(serverType, 'supportsLibraries');
 	}
 
-	supportsRealtime(serverId: string | null | undefined): boolean {
+	supportsRealtime(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsRealtime ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsRealtime;
+		return fallbackCapability(serverType, 'supportsRealtime');
 	}
 
-	supportsMediaDetails(serverId: string | null | undefined): boolean {
+	supportsMediaDetails(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsMediaDetails ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsMediaDetails;
+		return fallbackCapability(serverType, 'supportsMediaDetails');
 	}
 
 	supportsPlaybackProgress(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsPlaybackProgress;
-		const type = serverType?.trim().toLowerCase();
-		if (type === 'navidrome' || type === 'opensubsonic' || type === 'dispatcharr' || type === 'nodecasttv') {
-			return false;
-		}
-		return true;
+		return fallbackCapability(serverType, 'supportsPlaybackProgress');
 	}
 
-	supportsUserIdentity(serverId: string | null | undefined): boolean {
+	supportsUserIdentity(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
-		return srv?.capabilities?.supportsUserIdentity ?? true;
+		if (srv?.capabilities) return srv.capabilities.supportsUserIdentity;
+		return fallbackCapability(serverType, 'supportsUserIdentity');
 	}
 
 	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */

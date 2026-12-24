@@ -112,7 +112,7 @@ class MediaServerStatusService(
                 } else {
                     false
                 }
-            val capabilities = runtime.capabilities
+            val capabilities = mediaServerRegistry.featurePolicy.effectiveCapabilities(runtime.capabilities)
             val effectiveWebsocketEnabled = configured && capabilities.supportsRealtime && runtime.websocketEnabled()
             val effectiveWebsocketState =
                 if (configured && capabilities.supportsRealtime) {
@@ -199,7 +199,7 @@ class MediaServerStatusService(
                     category = provider.category,
                     sortOrder = provider.sortOrder,
                     authMethods = provider.supportedAuthMethods.toList(),
-                    capabilities = provider.capabilities,
+                    capabilities = mediaServerRegistry.featurePolicy.effectiveCapabilities(provider.capabilities),
                 )
             }
         return AdminServersListResult(
@@ -457,7 +457,7 @@ class MediaServerStatusService(
         val statusMessage =
             if (disabledFeature != null) {
                 val envFlag = disabledFeature.envVar ?: disabledFeature.name
-                "${disabledFeature.displayName} are disabled ($envFlag=false). Server record and history are preserved."
+                "${disabledFeature.displayName} is disabled ($envFlag=false). Server record and history are preserved."
             } else {
                 "Historical or unconfigured server record"
             }
@@ -496,13 +496,16 @@ class MediaServerStatusService(
         )
     }
 
-    private fun resolveCapabilitiesForType(serverType: String): MediaServerCapabilities =
-        mediaServerRegistry.providerForType(serverType)?.capabilities
-            ?: if (MediaServerProviderCatalog.isKnownServerType(serverType)) {
-                MediaServerProviderCatalog.fallbackCapabilitiesFor(serverType)
-            } else {
-                MediaServerCapabilities.FULL
-            }
+    private fun resolveCapabilitiesForType(serverType: String): MediaServerCapabilities {
+        val raw =
+            mediaServerRegistry.providerForType(serverType)?.capabilities
+                ?: if (MediaServerProviderCatalog.isKnownServerType(serverType)) {
+                    MediaServerProviderCatalog.fallbackCapabilitiesFor(serverType)
+                } else {
+                    MediaServerCapabilities.FULL
+                }
+        return mediaServerRegistry.featurePolicy.effectiveCapabilities(raw)
+    }
 
     private fun resolveTautulliBasePath(
         serverType: String,

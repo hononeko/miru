@@ -19,9 +19,11 @@ import app.hononeko.miru.analytics.rollup.rollupUtcHour
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.domain.MOVIE_KEY_YEAR_SEPARATOR
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeClientKey
+import app.hononeko.miru.domain.normalizeLiveTvChannelKey
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.domain.normalizePlayerPlatformKey
@@ -411,7 +413,13 @@ internal fun queryDailyPlaybackRollup(
     val jdbc = tx.connection.connection as Connection
     val cast = bigintCast(jdbc)
 
-    val decisions = queryDecisionsRollup(jdbc, cast, scope, monthSplit)
+    val (decisions, partialExcludedPlays) = queryDecisionsRollup(jdbc, cast, scope, monthSplit)
+    val fullMonthExcludedPlays =
+        if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
+            queryFullMonthCompletionExcludedPlays(jdbc, cast, scope, monthSplit)
+        } else {
+            0L
+        }
     val dailyBuckets =
         if (includeDailyBuckets) {
             queryDailyBucketsRollup(jdbc, cast, scope, daySplit, includePerDayUsers)
@@ -422,6 +430,7 @@ internal fun queryDailyPlaybackRollup(
     return DailyPlaybackStatsRollup(
         decisions = decisions,
         dailyBuckets = dailyBuckets,
+        completionExcludedPlays = fullMonthExcludedPlays + partialExcludedPlays,
     )
 }
 
@@ -465,12 +474,34 @@ internal fun queryActiveUserIdsRollup(
     return activeUserIds
 }
 
+private fun queryFullMonthCompletionExcludedPlays(
+    jdbc: Connection,
+    cast: String,
+    scope: StatsQueryScope,
+    split: MonthlyRangeSplit,
+): Long {
+    val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+    val whereSql =
+        if (filter.whereSql.isBlank()) {
+            "WHERE dimension_type = '$ROLLUP_DIM_COMPLETION_EXCLUDED'"
+        } else {
+            "${filter.whereSql} AND dimension_type = '$ROLLUP_DIM_COMPLETION_EXCLUDED'"
+        }
+    val sql = "SELECT COALESCE(SUM(play_count)$cast, 0) FROM monthly_dimension_rollups $whereSql"
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, filter.params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            return if (rs.next()) rs.getLong(1) else 0L
+        }
+    }
+}
+
 private fun queryDecisionsRollup(
     jdbc: Connection,
     cast: String,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
-): List<DecisionRollupBucket> {
+): Pair<List<DecisionRollupBucket>, Long> {
     if (split.isFullMonthsOnly) {
         val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
         val sql =
@@ -494,7 +525,7 @@ private fun queryDecisionsRollup(
                 }
             }
         }
-        return results
+        return results to 0L
     }
 
     val decisions = HashMap<Pair<String, Boolean>, LongArray>()
@@ -522,8 +553,9 @@ private fun queryDecisionsRollup(
         }
     }
 
+    var partialExcludedPlays = 0L
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialDecisionsSql(jdbc, scope, partial, decisions)
+        partialExcludedPlays += foldPartialDecisionsSql(jdbc, scope, partial, decisions)
     }
 
     return decisions.entries.map { (key, vals) ->
@@ -535,7 +567,7 @@ private fun queryDecisionsRollup(
             completedPlays = vals[2],
             completionPercentBp = vals[3],
         )
-    }
+    } to partialExcludedPlays
 }
 
 private fun foldPartialDecisionsSql(
@@ -543,7 +575,7 @@ private fun foldPartialDecisionsSql(
     scope: StatsQueryScope,
     partial: TimeRange,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
-) {
+): Long {
     val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type, " +
@@ -551,17 +583,22 @@ private fun foldPartialDecisionsSql(
             "FROM playback_history p " +
             "JOIN history_stream_profile_dim s ON s.id = p.stream_profile_dim_id " +
             filter.whereSql
+    var excludedPlays = 0L
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
+                val mediaType = rs.getString(5)
+                if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+                    excludedPlays++
+                }
                 val effective =
                     classifyStreamDecision(
                         streamDecision = rs.getString(1),
                         videoDecision = rs.getString(2),
                         audioDecision = rs.getString(3),
                         hwTranscode = rs.getBoolean(4),
-                        mediaType = rs.getString(5),
+                        mediaType = mediaType,
                     )
                 val watchSec = rs.getInt(6).toLong()
                 val completed = if (rs.getBoolean(7)) 1L else 0L
@@ -578,6 +615,7 @@ private fun foldPartialDecisionsSql(
             }
         }
     }
+    return excludedPlays
 }
 
 private fun queryDailyBucketsRollup(
@@ -820,7 +858,7 @@ private fun foldPartialMonthlyDimensionsSql(
 ) {
     val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
-        "SELECT p.server_id, m.library_section_key, d.player_platform, d.player_product, d.player_name, " +
+        "SELECT p.server_id, m.library_section_key, m.media_type, d.player_platform, d.player_product, d.player_name, " +
             "p.watched_duration_sec " +
             "FROM playback_history p " +
             "JOIN history_media_dim m ON m.id = p.media_dim_id " +
@@ -832,16 +870,17 @@ private fun foldPartialMonthlyDimensionsSql(
             while (rs.next()) {
                 val serverId = rs.getString(1)
                 val librarySectionKey = rs.getString(2)
-                val playerPlatform = rs.getString(3)
-                val playerProduct = rs.getString(4)
-                val playerName = rs.getString(5)
-                val watchSec = rs.getInt(6).toLong()
+                val mediaType = rs.getString(3)
+                val playerPlatform = rs.getString(4)
+                val playerProduct = rs.getString(5)
+                val playerName = rs.getString(6)
+                val watchSec = rs.getInt(7).toLong()
                 addDimensionCounts(platforms, normalizePlatformKey(playerPlatform, playerProduct, playerName), 1L, watchSec)
                 if (includeClients) {
                     addDimensionCounts(clients, normalizeClientKey(playerProduct, playerName), 1L, watchSec)
                 }
-                if (includeLibraries) {
-                    val sectionKey = librarySectionKey?.takeIf { it.isNotBlank() }
+                val sectionKey = if (includeLibraries) librarySectionKey?.takeIf { it.isNotBlank() } else null
+                if (includeLibraries && !(MediaPlaybackSemantics.isLiveTv(mediaType) && sectionKey == null)) {
                     addDimensionCounts(libraries, serverId to sectionKey, 1L, watchSec)
                 }
                 if (includePlayerPlatforms) {
@@ -882,6 +921,7 @@ internal fun queryTopMediaRollup(
 
     val topMovies = resolveMovieCandidates(jdbc, scope, ranked.movies, ranked.movieComparator, limit)
     val topShows = resolveShowCandidates(jdbc, scope, ranked.shows, ranked.showComparator, limit)
+    val topChannels = resolveChannelCandidates(jdbc, scope, ranked.channels, ranked.channelComparator, limit)
 
     return TopMediaStatsRollup(
         uniqueMoviesCount = ranked.uniqueMoviesCount,
@@ -889,6 +929,8 @@ internal fun queryTopMediaRollup(
         topMovies = topMovies,
         topShows = topShows,
         topMoviesRankingMode = ranked.topMoviesRankingMode,
+        uniqueChannelsCount = ranked.uniqueChannelsCount,
+        topChannels = topChannels,
     )
 }
 
@@ -900,6 +942,9 @@ private data class RankedTopMediaOutcome(
     val movieComparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>>,
     val showComparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>>,
     val topMoviesRankingMode: TopMoviesRankingMode? = null,
+    val uniqueChannelsCount: Int = 0,
+    val channels: List<RankedMediaKey> = emptyList(),
+    val channelComparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>> = showComparator,
 )
 
 @Suppress("LongParameterList")
@@ -949,17 +994,20 @@ private fun queryTopMediaOverview(
         } else {
             val movieTotals = HashMap<String, LongArray>()
             val showTotals = HashMap<String, LongArray>()
+            val channelTotals = HashMap<String, LongArray>()
             if (split.hasFullMonths) {
-                foldFullMonthlyMediaSql(jdbc, cast, scope, split, movieTotals, showTotals)
+                foldFullMonthlyMediaSql(jdbc, cast, scope, split, movieTotals, showTotals, channelTotals)
             }
             for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-                foldPartialMonthlyMediaSql(jdbc, scope, partial, movieTotals, showTotals)
+                foldPartialMonthlyMediaSql(jdbc, scope, partial, movieTotals, showTotals, channelTotals)
             }
             RankedMediaRollupResult(
                 uniqueMoviesCount = movieTotals.size,
                 uniqueShowsCount = showTotals.size,
                 movies = selectTopOverviewWithTies(movieTotals, movieMetric, limit, watchedThresholdPercent),
                 shows = selectTopOverviewWithTies(showTotals, showMetric, limit, watchedThresholdPercent),
+                uniqueChannelsCount = channelTotals.size,
+                channels = selectTopOverviewWithTies(channelTotals, showMetric, limit, watchedThresholdPercent),
             )
         }
     return RankedTopMediaOutcome(
@@ -969,6 +1017,9 @@ private fun queryTopMediaOverview(
         shows = ranked.shows,
         movieComparator = compareBy(topCandidateComparator(movieMetric)) { it.second },
         showComparator = compareBy(topCandidateComparator(showMetric)) { it.second },
+        uniqueChannelsCount = ranked.uniqueChannelsCount,
+        channels = ranked.channels,
+        channelComparator = compareBy(topCandidateComparator(showMetric)) { it.second },
     )
 }
 
@@ -1405,6 +1456,75 @@ private fun resolveShowCandidates(
         .map { it.second }
 }
 
+private fun resolveChannelCandidates(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    candidates: List<RankedMediaKey>,
+    comparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>>,
+    limit: Int,
+): List<TopMediaRollupCandidate> {
+    if (candidates.isEmpty() || limit <= 0) return emptyList()
+    val metaByKey = lookupLatestChannelMetadataFromDims(jdbc, scope, candidates.map { it.key })
+    return candidates
+        .mapNotNull { candidate ->
+            val meta = metaByKey[candidate.key] ?: return@mapNotNull null
+            val resolvedRatingKey = meta.thumbRatingKey ?: meta.ratingKey
+            val resolvedServerId = if (meta.thumbRatingKey != null) meta.thumbServerId ?: meta.serverId else meta.serverId
+            val resolved =
+                TopMediaRollupCandidate(
+                    ratingKey = resolvedRatingKey,
+                    title = meta.title,
+                    playCount = candidate.playCount,
+                    watchDurationSec = candidate.watchDurationSec,
+                    thumbPath = meta.thumbPath,
+                    serverId = resolvedServerId,
+                    completedPlayCount = 0L,
+                    uniqueViewers = candidate.uniqueViewers,
+                )
+            candidate to resolved
+        }.sortedWith(comparator)
+        .take(limit)
+        .map { it.second }
+}
+
+private fun lookupLatestChannelMetadataFromDims(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    channelKeys: List<String>,
+): Map<String, LatestPlayMeta> {
+    if (channelKeys.isEmpty()) return emptyMap()
+    val targetKeys = LinkedHashSet(channelKeys)
+    val bucketsByKey = HashMap<String, DimIdBuckets>(targetKeys.size)
+    val sql =
+        "SELECT id, title, grandparent_title, thumb_path FROM history_media_dim " +
+            "WHERE LOWER(media_type) = 'live_tv'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeLiveTvChannelKey(rs.getString(3), rs.getString(2))
+                if (key !in targetKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
+    if (bucketsByKey.isEmpty()) return emptyMap()
+    val result = HashMap<String, LatestPlayMeta>(targetKeys.size)
+    resolveUnresolvedWithThumbFallback(
+        jdbc = jdbc,
+        scope = scope,
+        bucketsByKey = bucketsByKey,
+        isShow = true,
+        result = result,
+        remainingLatest = targetKeys,
+        remainingThumb = targetKeys,
+    )
+    return result
+}
+
 internal fun queryMostRewatched(
     tx: JdbcTransaction,
     scope: StatsQueryScope,
@@ -1683,7 +1803,7 @@ private fun collectNonMovieDimsForServerPg(
 ) {
     val sql =
         "SELECT id, rating_key, duration_ms FROM history_media_dim " +
-            "WHERE server_id = ? AND rating_key = ANY(?::text[]) AND LOWER(media_type) NOT IN ('movie', 'track')"
+            "WHERE server_id = ? AND rating_key = ANY(?::text[]) AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')"
     val rkArr = jdbc.createArrayOf("text", ratingKeys.toTypedArray())
     try {
         jdbc.prepareStatement(sql).use { stmt ->
@@ -1706,7 +1826,7 @@ private fun collectNonMovieDimsForServerChunk(
     val placeholders = chunk.joinToString(",") { "?" }
     val sql =
         "SELECT id, rating_key, duration_ms FROM history_media_dim " +
-            "WHERE server_id = ? AND rating_key IN ($placeholders) AND LOWER(media_type) NOT IN ('movie', 'track')"
+            "WHERE server_id = ? AND rating_key IN ($placeholders) AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')"
     jdbc.prepareStatement(sql).use { stmt ->
         stmt.setString(1, serverId)
         bindParams(stmt, chunk, startIndex = 2)
@@ -1831,6 +1951,8 @@ private data class RankedMediaRollupResult(
     val uniqueShowsCount: Int,
     val movies: List<RankedMediaKey>,
     val shows: List<RankedMediaKey>,
+    val uniqueChannelsCount: Int = 0,
+    val channels: List<RankedMediaKey> = emptyList(),
 )
 
 @Suppress("LongParameterList")
@@ -1942,9 +2064,9 @@ private fun executeRankedMediaRollupQuery(
         }
     val effectiveWhereSql =
         if (whereSql.isBlank()) {
-            "WHERE media_type IN ('movie', 'episode')"
+            "WHERE media_type IN ('movie', 'episode', 'live_tv')"
         } else {
-            "$whereSql AND media_type IN ('movie', 'episode')"
+            "$whereSql AND media_type IN ('movie', 'episode', 'live_tv')"
         }
     val sql =
         """
@@ -1971,8 +2093,10 @@ private fun executeRankedMediaRollupQuery(
 
     var uniqueMovies = 0
     var uniqueShows = 0
+    var uniqueChannels = 0
     val movies = ArrayList<RankedMediaKey>()
     val shows = ArrayList<RankedMediaKey>()
+    val channels = ArrayList<RankedMediaKey>()
     jdbc.prepareStatement(sql).use { stmt ->
         val idx = bindParams(stmt, params, startIndex = 1)
         stmt.setInt(idx, limit)
@@ -1991,17 +2115,24 @@ private fun executeRankedMediaRollupQuery(
                         effectiveCompletions = effectiveCompletions(cp, wr, watchedThresholdPercent),
                     )
                 val uniqueCount = rs.getInt(7)
-                if (mediaType == "movie") {
-                    uniqueMovies = uniqueCount
-                    movies += entry
-                } else {
-                    uniqueShows = uniqueCount
-                    shows += entry
+                when (mediaType) {
+                    "movie" -> {
+                        uniqueMovies = uniqueCount
+                        movies += entry
+                    }
+                    "episode" -> {
+                        uniqueShows = uniqueCount
+                        shows += entry
+                    }
+                    "live_tv" -> {
+                        uniqueChannels = uniqueCount
+                        channels += entry
+                    }
                 }
             }
         }
     }
-    return RankedMediaRollupResult(uniqueMovies, uniqueShows, movies, shows)
+    return RankedMediaRollupResult(uniqueMovies, uniqueShows, movies, shows, uniqueChannels, channels)
 }
 
 @Suppress("LongParameterList")
@@ -2012,14 +2143,21 @@ private fun foldFullMonthlyMediaSql(
     split: MonthlyRangeSplit,
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
+    channelTotals: MutableMap<String, LongArray>? = null,
 ) {
     val tableName = if (scope.userIds == null) "server_monthly_media_rollups" else "monthly_media_rollups"
     val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+    val mediaInClause =
+        if (channelTotals != null) {
+            "media_type IN ('movie', 'episode', 'live_tv')"
+        } else {
+            "media_type IN ('movie', 'episode')"
+        }
     val effectiveWhere =
         if (filter.whereSql.isBlank()) {
-            "WHERE media_type IN ('movie', 'episode')"
+            "WHERE $mediaInClause"
         } else {
-            "${filter.whereSql} AND media_type IN ('movie', 'episode')"
+            "${filter.whereSql} AND $mediaInClause"
         }
     val sql =
         "SELECT media_type, media_key, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
@@ -2029,7 +2167,13 @@ private fun foldFullMonthlyMediaSql(
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val target = if (rs.getString(1) == "movie") movieTotals else showTotals
+                val target =
+                    when (rs.getString(1)) {
+                        "movie" -> movieTotals
+                        "episode" -> showTotals
+                        "live_tv" -> channelTotals
+                        else -> null
+                    } ?: continue
                 addMediaCounts4(target, rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6))
             }
         }
@@ -2042,6 +2186,7 @@ private fun foldPartialMonthlyMediaSql(
     partial: TimeRange,
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
+    channelTotals: MutableMap<String, LongArray>? = null,
 ) {
     val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
@@ -2067,6 +2212,15 @@ private fun foldPartialMonthlyMediaSql(
                     addMediaCounts4(movieTotals, normalizeMovieKey(title, year), 1L, watchedSec.toLong(), completed, ratioBp)
                 } else if (mediaType.equals("episode", ignoreCase = true)) {
                     addMediaCounts4(showTotals, normalizeShowKey(grandparentTitle, title), 1L, watchedSec.toLong(), completed, ratioBp)
+                } else if (channelTotals != null && MediaPlaybackSemantics.isLiveTv(mediaType)) {
+                    addMediaCounts4(
+                        channelTotals,
+                        normalizeLiveTvChannelKey(grandparentTitle, title),
+                        1L,
+                        watchedSec.coerceAtLeast(0).toLong(),
+                        0L,
+                        0L,
+                    )
                 }
             }
         }
@@ -2204,7 +2358,7 @@ private fun lookupLatestScopedRatingKeyMetadata(
         clauses += "LOWER(m.media_type) = ?"
         baseParams += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track')"
+        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track', 'live_tv')"
     }
     appendHistoryScopeClauses(clauses, baseParams, scope, prefix = SqlColumnPrefix.P)
     val baseWhere = clauses.joinToString(" AND ")
@@ -2307,7 +2461,7 @@ private fun lookupLatestScopedRatingKeysLateralPg(
         clauses += "LOWER(m.media_type) = ?"
         params += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track')"
+        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track', 'live_tv')"
     }
     appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =

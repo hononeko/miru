@@ -293,7 +293,7 @@ class WrappedStatsService(
                     resolveStoredPatternTargets(it, libraryRepository, scopeServerId = normalizedServerId)
                 }
 
-            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric, dailyPlayback.completionExcludedPlays)
             val calendar = summarizeWrappedCalendar(effectiveDailyBuckets, metric)
             val availabilityKeys =
                 collectAvailabilityKeys(

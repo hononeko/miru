@@ -66,15 +66,19 @@ object JellyfinMapper {
         )
     }
 
-    fun mapSessions(sessions: List<JellyfinSessionDto>): List<ActiveStreamSnapshot> =
+    fun mapSessions(
+        sessions: List<JellyfinSessionDto>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<ActiveStreamSnapshot> =
         sessions.mapNotNull { session ->
             val item = session.nowPlayingItem ?: return@mapNotNull null
-            mapSession(session, item)
+            mapSession(session, item, nowMs = nowMs)
         }
 
     fun mapSession(
         session: JellyfinSessionDto,
         item: JellyfinBaseItemDto,
+        nowMs: Long = System.currentTimeMillis(),
     ): ActiveStreamSnapshot {
         val mediaType = mapMediaType(item)
         val playState = session.playState
@@ -86,13 +90,20 @@ object JellyfinMapper {
         val sessionId = session.id?.trim()?.takeIf { it.isNotEmpty() }
         val isLocal = isLocalEndpoint(session.remoteEndPoint)
         val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
+        val liveTvWindow = if (mediaType == MediaType.LIVE_TV) resolveJellyfinLiveTvWindow(item, nowMs) else null
+        val viewOffsetMs =
+            if (mediaType == MediaType.LIVE_TV) {
+                ticksToMs(playState?.positionTicks)?.takeIf { it > 0L } ?: liveTvWindow?.second ?: 0L
+            } else {
+                ticksToMs(playState?.positionTicks) ?: 0L
+            }
 
         return ActiveStreamSnapshot(
             sessionId = sessionId,
             sessionKey = sessionId,
             state = if (playState?.isPaused == true) PlaybackState.PAUSED else PlaybackState.PLAYING,
-            viewOffsetMs = ticksToMs(playState?.positionTicks) ?: 0L,
-            media = mapStreamMedia(item, mediaType, selectedSource),
+            viewOffsetMs = viewOffsetMs,
+            media = mapStreamMedia(item, mediaType, selectedSource, liveTvWindow?.first),
             user = mapStreamUser(session),
             player = mapStreamPlayer(session, location, isLocal),
             technical =
@@ -688,11 +699,99 @@ private fun mapTechnicalSpecs(
     )
 }
 
+private fun resolveJellyfinLiveTvWindow(
+    item: JellyfinBaseItemDto,
+    nowMs: Long,
+): Pair<Long?, Long?> {
+    val startMs = parseEpochMillis(item.currentProgram?.startDate ?: item.startDate)
+    val endMs = parseEpochMillis(item.currentProgram?.endDate ?: item.endDate)
+    val epgDurationMs =
+        if (startMs != null && endMs != null && endMs > startMs) {
+            endMs - startMs
+        } else {
+            null
+        }
+    val epgOffsetMs =
+        if (startMs != null && epgDurationMs != null) {
+            (nowMs - startMs).coerceIn(0L, epgDurationMs)
+        } else {
+            null
+        }
+    return epgDurationMs to epgOffsetMs
+}
+
+private fun mapLiveTvStreamMedia(
+    item: JellyfinBaseItemDto,
+    selectedSource: JellyfinMediaSourceDto?,
+    epgDurationMs: Long?,
+): StreamMedia {
+    val isChannelItem =
+        item.type.equals("TvChannel", ignoreCase = true) ||
+            item.type.equals("LiveTvChannel", ignoreCase = true)
+    val channelName =
+        item.channelName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (if (isChannelItem) item.name?.trim()?.takeIf { it.isNotEmpty() } else null)
+            ?: item.channelNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { "Channel $it" }
+    val programName = item.currentProgram?.name?.trim()?.takeIf { it.isNotEmpty() }
+    val itemName = item.name?.trim()?.takeIf { it.isNotEmpty() }
+    val title =
+        if (isChannelItem) {
+            programName ?: itemName ?: channelName ?: "Live TV"
+        } else {
+            itemName ?: programName ?: channelName ?: "Live TV"
+        }
+    val parentTitle =
+        item.currentProgram?.episodeTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(title, ignoreCase = true)
+        } ?: item.seasonName?.trim()?.takeIf { it.isNotEmpty() }
+    val durationMs =
+        JellyfinMapper
+            .ticksToMs(item.runTimeTicks ?: item.currentProgram?.runTimeTicks ?: selectedSource?.runTimeTicks)
+            ?.takeIf { it > 0L }
+            ?: epgDurationMs
+    val programThumb =
+        item.currentProgram?.let { program ->
+            val id = program.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@let null
+            val tag = program.imageTags?.get("Primary")?.trim()?.takeIf { it.isNotEmpty() } ?: return@let null
+            buildJellyfinImagePath(itemId = id, imageType = "Primary", tag = tag)
+        }
+    val channelThumb =
+        item.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let { channelId ->
+            val tag = item.channelPrimaryImageTag?.trim()?.takeIf { it.isNotEmpty() } ?: return@let null
+            buildJellyfinImagePath(itemId = channelId, imageType = "Primary", tag = tag)
+        }
+    val thumbPath = resolvePrimaryImagePath(item) ?: programThumb ?: channelThumb
+    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+
+    return StreamMedia(
+        ratingKey = item.id?.trim().orEmpty(),
+        mediaType = MediaType.LIVE_TV,
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = channelName,
+        parentIndex = item.parentIndexNumber,
+        index = item.indexNumber,
+        year = item.productionYear ?: parseYearFromIso(item.premiereDate),
+        durationMs = durationMs,
+        thumbPath = thumbPath,
+        grandparentThumbPath = null,
+        artPath = resolveBackdropImagePath(item),
+        librarySectionId = null,
+        providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+        externalGuids = externalGuids,
+    )
+}
+
 private fun mapStreamMedia(
     item: JellyfinBaseItemDto,
     mediaType: MediaType,
     selectedSource: JellyfinMediaSourceDto?,
+    liveTvEpgDurationMs: Long? = null,
 ): StreamMedia {
+    if (mediaType == MediaType.LIVE_TV) {
+        return mapLiveTvStreamMedia(item, selectedSource, liveTvEpgDurationMs)
+    }
+
     val title =
         item.name?.trim()?.takeIf { it.isNotEmpty() }
             ?: item.channelName?.trim()?.takeIf { it.isNotEmpty() }
@@ -704,7 +803,6 @@ private fun mapStreamMedia(
             MediaType.TRACK ->
                 item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
                     ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            MediaType.LIVE_TV -> item.channelName?.trim()?.takeIf { it.isNotEmpty() && it != title }
             else -> item.seriesName?.trim()?.takeIf { it.isNotEmpty() }
         }
 

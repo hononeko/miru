@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
 import arrow.core.Either
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -181,6 +182,7 @@ object DatabaseFactory {
                     ?.isTransactionalLock = false
             }
             val result = flywayConfig.load().migrate()
+            alignEmptyStatsRollupVersion(dataSource)
 
             val database = Database.connect(datasource = dataSource)
             val resolvedReadDataSource: HikariDataSource
@@ -347,6 +349,21 @@ object DatabaseFactory {
                 .normalize()
                 .parent
                 ?.let { Files.createDirectories(it) }
+        }
+    }
+
+    private fun alignEmptyStatsRollupVersion(dataSource: HikariDataSource) {
+        dataSource.connection.use { conn ->
+            conn
+                .prepareStatement(
+                    "UPDATE stats_rollup_state SET rollup_version = ? " +
+                        "WHERE id = 1 AND rollup_version < ? AND history_row_count = 0 " +
+                        "AND NOT EXISTS (SELECT 1 FROM playback_history)",
+                ).use { stmt ->
+                    stmt.setInt(1, STATS_ROLLUP_VERSION)
+                    stmt.setInt(2, STATS_ROLLUP_VERSION)
+                    stmt.executeUpdate()
+                }
         }
     }
 

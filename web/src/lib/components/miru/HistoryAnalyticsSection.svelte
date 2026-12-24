@@ -7,6 +7,7 @@
 		HeatmapStatsResponse,
 		OverviewStatsResponse,
 		StatsRange,
+		TopMediaStatDto,
 		TranscodeCausesScope,
 		TranscodeCausesStatsResponse
 	} from '$api/types';
@@ -52,6 +53,7 @@
 		onInspectHour?: (window: { from: string; to: string }) => void;
 		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
 		onInspectTranscodeDecision?: (target: TranscodeDecisionDrilldown) => void;
+		onInspectChannel?: (channel: TopMediaStatDto, range: StatsRange) => void;
 	};
 
 	let {
@@ -68,7 +70,8 @@
 		onInspectPlatform,
 		onInspectHour,
 		onInspectTranscodeCause,
-		onInspectTranscodeDecision
+		onInspectTranscodeDecision,
+		onInspectChannel
 	}: Props = $props();
 
 	function normalizeRange(r: StatsRange): StatsRange {
@@ -427,7 +430,7 @@
 					<p class="text-xs text-pretty text-fg-muted tabular-nums" data-testid="watch-time-summary">
 						{#if overview}
 							{#if overview.totalPlays > 0}
-								{authStore.isAdmin
+								{authStore.isAdmin && overview.activeUsers > 0
 									? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
 									: formatCount(overview.totalPlays, 'play', 'plays')}
 							{:else}
@@ -462,11 +465,16 @@
 			<TopWatchedPanel
 				shows={overview?.topShows ?? []}
 				movies={overview?.topMovies ?? []}
+				channels={overview?.topChannels ?? []}
 				{range}
 				metric={analyticsMetric}
 				hasAnyPlays={Boolean(overview && overview.totalPlays > 0)}
 				loading={loadingOverview && !overview}
 				onselect={(item, anchorEl) => {
+					if (item.kind === 'Channel') {
+						onInspectChannel?.(item, range);
+						return;
+					}
 					const sid = item.serverId?.trim() || selectedServerId || null;
 					void mediaDetailsModal.open(item.ratingKey, {
 						preferSeries: item.kind === 'TV Show',

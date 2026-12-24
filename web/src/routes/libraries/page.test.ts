@@ -1482,8 +1482,8 @@ describe('Libraries page', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 

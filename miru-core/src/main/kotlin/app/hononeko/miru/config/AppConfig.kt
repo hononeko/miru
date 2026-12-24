@@ -342,8 +342,8 @@ enum class MiruFeature(
 ) {
     TAUTULLI_COMPAT("Tautulli compatibility API", "ENABLE_TAUTULLI_COMPAT_API"),
     SEERR_INTEGRATION("Seerr integration", "ENABLE_SEERR_INTEGRATION"),
-    MUSIC_SERVERS("Music media servers", "ENABLE_MUSIC_SERVERS"),
-    LIVE_TV_SERVERS("Live TV media servers", "ENABLE_LIVE_TV_SERVERS"),
+    MUSIC("Music", "ENABLE_MUSIC"),
+    LIVE_TV("Live TV", "ENABLE_LIVE_TV"),
 }
 
 data class TautulliCompatConfig(
@@ -544,8 +544,8 @@ data class AppConfig(
         buildSet {
             if (tautulliCompat.enabled) add(MiruFeature.TAUTULLI_COMPAT)
             if (integrations.seerr.enabled) add(MiruFeature.SEERR_INTEGRATION)
-            if (mediaServers.features.musicServers) add(MiruFeature.MUSIC_SERVERS)
-            if (mediaServers.features.liveTvServers) add(MiruFeature.LIVE_TV_SERVERS)
+            if (mediaServers.features.music) add(MiruFeature.MUSIC)
+            if (mediaServers.features.liveTv) add(MiruFeature.LIVE_TV)
         }
 }
 

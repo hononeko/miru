@@ -362,9 +362,17 @@ class StreamControlService(
         targetUsername: String?,
     ) {
         val session = decision.session
-        if (decision.mode == GuardrailMode.ENFORCE &&
-            !adapterResolver.capabilitiesForServer(session.serverId).supportsTermination
-        ) {
+        val capabilities = adapterResolver.capabilitiesForServer(session.serverId)
+        if (decision.ruleType == GuardrailRuleType.CONCURRENT_STREAMS && !capabilities.supportsUserIdentity) {
+            logger.debug(
+                "Skipping concurrent-stream guardrail for server without viewer identity {} {} {}",
+                kv("rule", decision.ruleType.name),
+                kv("serverId", session.serverId),
+                kv("sessionKey", session.sessionKey),
+            )
+            return
+        }
+        if (decision.mode == GuardrailMode.ENFORCE && !capabilities.supportsTermination) {
             logger.debug(
                 "Skipping guardrail termination for server that does not support stream termination {} {} {}",
                 kv("rule", decision.ruleType.name),

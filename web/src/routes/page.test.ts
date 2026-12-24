@@ -6,6 +6,7 @@ import type {
 	HistoryItemDto
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
@@ -605,7 +606,7 @@ describe('Live Activity page', () => {
 						sortBy: 'stopped_at',
 						sortDir: 'desc',
 						includeTotal: false,
-						mediaType: ['movie', 'episode', 'clip', 'live_tv'],
+						mediaType: ['movie', 'episode', 'clip'],
 						serverId: 'srv-jf'
 					}
 				},
@@ -726,7 +727,7 @@ describe('Live Activity page', () => {
 		const recentMovieBtn = await screen.findByRole('button', { name: 'Spirited Away' });
 		expect(screen.getByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Recently Played' })).toBeNull();
-		expect(historyQueryParams?.mediaType).toEqual(['movie', 'episode', 'clip', 'live_tv']);
+		expect(historyQueryParams?.mediaType).toEqual(['movie', 'episode', 'clip']);
 		expect(screen.queryByText('Luv(sic.) pt3')).toBeNull();
 		await fireEvent.click(recentMovieBtn);
 		expect(openSpy).toHaveBeenCalledWith('rk-h-mov-1', expect.objectContaining({ serverId: 'srv-1' }));
@@ -1097,5 +1098,83 @@ describe('Live Activity page', () => {
 		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
 		const historyCalls = getSpy.mock.calls.filter((call) => (call as unknown[])[0] === '/api/v1/history');
 		expect(historyCalls).toHaveLength(0);
+	});
+
+	it('renders dedicated Live TV section and includes live_tv in Recently Watched only when capabilitiesStore.liveTv is enabled', async () => {
+		const liveTvStream: ActiveStreamDto = {
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			serverName: 'Dispatcharr',
+			sessionKey: 'disp:ch-1:abc',
+			sessionId: 'disp:ch-1:abc',
+			user: { id: 'u-tivimate', username: 'TiviMate', displayName: 'TiviMate', avatarUrl: null },
+			media: {
+				ratingKey: 'channel:ch-1',
+				mediaType: 'live_tv',
+				title: 'SportsCenter',
+				grandparentTitle: 'ESPN HD',
+				thumbUrl: '/api/v1/media/channel%3Ach-1/thumb?serverId=srv-disp',
+				durationMs: 0
+			},
+			player: { name: 'TiviMate', platform: 'Android TV', product: 'TiviMate', location: 'lan', ipAddress: '192.168.1.50' },
+			technical: {
+				streamDecision: 'direct_stream',
+				videoDecision: 'direct_stream',
+				audioDecision: 'direct_stream',
+				hwTranscode: false,
+				videoCodec: 'h264',
+				videoResolution: '1080p',
+				audioCodec: 'aac',
+				bandwidthKbps: 6_400,
+				throttled: false
+			},
+			state: 'playing',
+			viewOffsetMs: 0,
+			progressPercent: 0,
+			startedAtMs: Date.now() - 10 * 60_000,
+			lastSeenAtMs: Date.now(),
+			pausedDurationSec: 0
+		};
+
+		let lastMediaTypes: unknown;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+			if (url === '/api/v1/history') {
+				lastMediaTypes = init?.params?.query?.mediaType;
+				return {
+					data: { items: [], page: 1, pageSize: 6, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1'), liveTvStream];
+
+		// 1. Disabled by default: Live TV section stays hidden and Recently Watched omits live_tv
+		capabilitiesStore.reset();
+		const disabledView = render(LiveActivityPage);
+		expect(screen.queryByTestId('live-tv-streams-section')).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Active Streams (1)' })).toBeTruthy();
+		await waitFor(() => expect(lastMediaTypes).toEqual(['movie', 'episode', 'clip']));
+		disabledView.unmount();
+
+		// 2. Enabled: Live TV renders in its own section with channel-primary title and Recently Watched includes live_tv
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: true
+		};
+		capabilitiesStore.loaded = true;
+		render(LiveActivityPage);
+		const liveTvSection = screen.getByTestId('live-tv-streams-section');
+		expect(within(liveTvSection).getByRole('heading', { name: 'Live TV (1)' })).toBeTruthy();
+		expect(within(liveTvSection).getByText('ESPN HD')).toBeTruthy();
+		expect(within(liveTvSection).getByText('SportsCenter')).toBeTruthy();
+		expect(within(liveTvSection).getByText('LIVE')).toBeTruthy();
+		await waitFor(() => expect(lastMediaTypes).toEqual(['movie', 'episode', 'clip', 'live_tv']));
+		capabilitiesStore.reset();
 	});
 });

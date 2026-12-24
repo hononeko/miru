@@ -1,5 +1,6 @@
 package app.hononeko.miru
 
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -17,6 +18,7 @@ import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
@@ -121,6 +123,7 @@ internal fun createAnalyticsServices(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     adapterResolverProvider: () -> ServerAdapterResolver? = { null },
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): AnalyticsServices =
     AnalyticsServices(
         history =
@@ -150,6 +153,10 @@ internal fun createAnalyticsServices(
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
                 mediaServerRepository = mediaServerRepository,
+                featurePolicy = featurePolicy,
+                capabilitiesForServer = { sid ->
+                    adapterResolverProvider()?.capabilitiesForServer(sid) ?: MediaServerCapabilities.FULL
+                },
             ),
         wrapped =
             WrappedStatsService(

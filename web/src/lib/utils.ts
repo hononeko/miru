@@ -1136,7 +1136,7 @@ export function formatCount(count: number, singular: string, plural: string, loc
 
 export interface ActiveStreamHeaderBadge {
 	label: string;
-	tone: 'success' | 'warning' | 'neutral';
+	tone: 'success' | 'warning' | 'neutral' | 'accent';
 	pulse: boolean;
 	stale?: boolean;
 }
@@ -1168,6 +1168,11 @@ export function formatActiveStreamBadge(
 
 	const { media } = stream;
 	const mediaType = media.mediaType.trim().toLowerCase();
+	if (mediaType === 'live_tv' && stateNorm !== 'paused' && stateNorm !== 'buffering') {
+		stateLabel = 'Live';
+		tone = 'accent';
+		pulse = true;
+	}
 	let mediaLabel = media.title;
 	if (mediaType === 'episode' && media.grandparentTitle) {
 		const s = media.parentIndex != null ? `S${pad2(media.parentIndex)}` : '';
@@ -1177,6 +1182,14 @@ export function formatActiveStreamBadge(
 	} else if (mediaType === 'track') {
 		const trackPrefix = media.grandparentTitle?.trim() || media.parentTitle?.trim() || null;
 		mediaLabel = trackPrefix ? `${trackPrefix} · ${media.title}` : media.title;
+	} else if (mediaType === 'live_tv') {
+		const channel = media.grandparentTitle?.trim() || null;
+		const program = media.title.trim();
+		if (channel && program && channel.toLowerCase() !== program.toLowerCase()) {
+			mediaLabel = `${channel} · ${program}`;
+		} else {
+			mediaLabel = channel || program || 'Live TV';
+		}
 	}
 
 	const parts = [stateLabel, mediaLabel];
@@ -1390,6 +1403,34 @@ export function fillDailyPlaySeries(
 	return filled;
 }
 
+export function isLiveTvMedia(mediaType: string | null | undefined): boolean {
+	return (mediaType ?? '').trim().toLowerCase() === 'live_tv';
+}
+
+export function isTrackMedia(mediaType: string | null | undefined): boolean {
+	return (mediaType ?? '').trim().toLowerCase() === 'track';
+}
+
+/** Live TV plays have no bounded historical completion percentage (broadcast clock time is not completion). */
+export function hasHistoricalCompletion(mediaType: string | null | undefined): boolean {
+	return !isLiveTvMedia(mediaType);
+}
+
+/** Formats elapsed watching duration for unbounded live streams (e.g. "Watching < 1m", "Watching 14m", "Watching 1h 20m"). */
+export function formatElapsedWatching(
+	startedAtMs: number | null | undefined,
+	nowMs: number
+): string | null {
+	if (startedAtMs == null || !Number.isFinite(startedAtMs) || startedAtMs <= 0) return null;
+	const elapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+	if (elapsedSec < 60) return 'Watching < 1m';
+	const totalMin = Math.floor(elapsedSec / 60);
+	if (totalMin < 60) return `Watching ${totalMin}m`;
+	const hours = Math.floor(totalMin / 60);
+	const mins = totalMin % 60;
+	return mins > 0 ? `Watching ${hours}h ${mins}m` : `Watching ${hours}h`;
+}
+
 export function formatMediaTitle(media: {
 	mediaType: string;
 	title: string;
@@ -1417,6 +1458,20 @@ export function formatMediaTitle(media: {
 				secondary: trackMeta
 			};
 		}
+	}
+	if (mediaType === 'live_tv') {
+		const channel = media.grandparentTitle?.trim() || null;
+		const program = media.title.trim();
+		if (channel && program && channel.toLowerCase() !== program.toLowerCase()) {
+			return {
+				primary: channel,
+				secondary: program
+			};
+		}
+		return {
+			primary: channel || program || 'Live TV',
+			secondary: 'Live TV'
+		};
 	}
 	const typeLabel = mediaType.replace('_', ' ');
 	return {

@@ -17,6 +17,7 @@ import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.createAnalyticsServices
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.metrics.MiruMetricsService
 import kotlin.time.Duration.Companion.seconds
 
@@ -168,6 +169,7 @@ internal fun createAnalyticsRuntime(
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,
             adapterResolverProvider = adapterResolverProvider,
+            featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
         )
     return AnalyticsRuntime(
         statsCache = statsCache,

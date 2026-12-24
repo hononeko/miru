@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
@@ -22,9 +23,16 @@ fun canMergeFinalizedCandidate(
     candidate: PlaybackHistoryRecord,
     request: SessionFinalizationRequest,
 ): Boolean {
-    val isTrack = request.session.media.mediaType.equals("track", ignoreCase = true)
-    // Repeating a finished music track back-to-back is a new play, not a paused-session resume.
-    return !(isTrack && candidate.isWatched)
+    val mediaType = request.session.media.mediaType
+    if (MediaPlaybackSemantics.isTrack(mediaType)) {
+        // Repeating a finished music track back-to-back is a new play, not a paused-session resume.
+        return !candidate.isWatched
+    }
+    if (MediaPlaybackSemantics.isLiveTv(mediaType)) {
+        // Do not merge distinct EPG programs on the same channel; merge brief reconnects on the same program.
+        return candidate.media.title.trim().equals(request.session.media.title.trim(), ignoreCase = true)
+    }
+    return true
 }
 
 fun meetsMinPlayDuration(

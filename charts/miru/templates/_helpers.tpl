@@ -156,8 +156,8 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if gt (len $declaredServers) $maxServers -}}
 {{- fail (printf "mediaServers.servers declares %d server(s), which exceeds mediaServers.maxServers (%d)." (len $declaredServers) $maxServers) -}}
 {{- end -}}
-{{- $musicEnabled := (((.Values.mediaServers).features).musicServers).enabled | default false -}}
-{{- $liveTvEnabled := (((.Values.mediaServers).features).liveTvServers).enabled | default false -}}
+{{- $musicEnabled := (((.Values.mediaServers).features).music).enabled | default false -}}
+{{- $liveTvEnabled := (((.Values.mediaServers).features).liveTv).enabled | default false -}}
 {{- $seenServerKeys := dict -}}
 {{- range $srv := $declaredServers -}}
 {{- $k := upper (trim ($srv.key | default "")) -}}
@@ -173,10 +173,10 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- $hasPassword := not (empty ($srv.password | default "")) -}}
 {{- $srvType := lower (trim ($srv.type | default "")) -}}
 {{- if and (or (eq $srvType "navidrome") (eq $srvType "opensubsonic")) (not $musicEnabled) -}}
-{{- fail (printf "mediaServers.servers[%q] uses music server type %q, which requires mediaServers.features.musicServers.enabled=true." $srv.key $srvType) -}}
+{{- fail (printf "mediaServers.servers[%q] uses music server type %q, which requires mediaServers.features.music.enabled=true." $srv.key $srvType) -}}
 {{- end -}}
 {{- if and (or (eq $srvType "dispatcharr") (eq $srvType "nodecasttv")) (not $liveTvEnabled) -}}
-{{- fail (printf "mediaServers.servers[%q] uses Live TV server type %q, which requires mediaServers.features.liveTvServers.enabled=true." $srv.key $srvType) -}}
+{{- fail (printf "mediaServers.servers[%q] uses Live TV server type %q, which requires mediaServers.features.liveTv.enabled=true." $srv.key $srvType) -}}
 {{- end -}}
 {{- if and (or $hasUsername $hasPassword) (or (eq $srvType "plex") (eq $srvType "jellyfin") (eq $srvType "silo") (eq $srvType "nodecasttv")) -}}
 {{- fail (printf "mediaServers.servers[%q] uses username/password authentication, which is not supported for server type %q; use token instead." $srv.key $srvType) -}}

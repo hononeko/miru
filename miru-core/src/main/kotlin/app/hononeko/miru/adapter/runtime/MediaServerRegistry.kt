@@ -21,6 +21,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.config.DeclaredMediaServerConfig
 import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
@@ -211,6 +212,7 @@ class MediaServerRegistry(
     private val runtimeFactory: ServerRuntimeFactory? = null,
     private val staticRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
     private val enabledFeatures: Set<MiruFeature> = emptySet(),
+    private val onSkippedDisabledServer: (suspend (serverId: String) -> Unit)? = null,
 ) : RealtimeLifecycle,
     ServerAdapterResolver,
     LibrarySyncTrigger {
@@ -226,8 +228,18 @@ class MediaServerRegistry(
         staticRuntimes = runtimes,
     )
 
+    val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy(enabledFeatures)
+
     private val providersByType: Map<String, MediaServerProvider> =
-        providers.entries.associate { (k, v) -> k.lowercase(Locale.ROOT) to v }
+        providers.entries
+            .filter { (_, v) -> featurePolicy.isProviderEnabled(v) }
+            .associate { (k, v) -> k.lowercase(Locale.ROOT) to v }
+    private val disabledFeatureByProviderType: Map<String, MiruFeature> =
+        providers.entries
+            .mapNotNull { (k, v) ->
+                val required = v.requiredFeature ?: return@mapNotNull null
+                if (required in enabledFeatures) null else k.lowercase(Locale.ROOT) to required
+            }.toMap()
     private val isDynamic: Boolean = runtimeFactory != null
 
     private var scope = newRegistryScope()
@@ -715,6 +727,7 @@ class MediaServerRegistry(
                             disabledFeature.displayName,
                             disabledFeature.envVar ?: disabledFeature.name,
                         )
+                        onSkippedDisabledServer?.invoke(record.id)
                     }
                     continue
                 }
@@ -980,6 +993,7 @@ class MediaServerRegistry(
     fun disabledFeatureForType(serverType: String): MiruFeature? {
         val normalized = serverType.trim().lowercase(Locale.ROOT)
         if (providerForType(normalized) != null) return null
+        disabledFeatureByProviderType[normalized]?.let { return it }
         val required = MediaServerProviderCatalog.requiredFeatureFor(normalized) ?: return null
         return required.takeUnless { it in enabledFeatures }
     }
@@ -997,16 +1011,16 @@ class MediaServerRegistry(
 
     override suspend fun capabilitiesForServer(serverId: String?): MediaServerCapabilities {
         val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return MediaServerCapabilities.FULL
-        runtimeForServerId(normalizedId)?.let { return it.capabilities }
+        runtimeForServerId(normalizedId)?.let { return featurePolicy.effectiveCapabilities(it.capabilities) }
         val record = mediaServerRepository.findById(normalizedId).getOrNull()
         if (record != null) {
-            runtimeForRecord(record)?.let { return it.capabilities }
-            providerForType(record.serverType)?.let { return it.capabilities }
+            runtimeForRecord(record)?.let { return featurePolicy.effectiveCapabilities(it.capabilities) }
+            providerForType(record.serverType)?.let { return featurePolicy.effectiveCapabilities(it.capabilities) }
             if (MediaServerProviderCatalog.isKnownServerType(record.serverType)) {
-                return MediaServerProviderCatalog.fallbackCapabilitiesFor(record.serverType)
+                return featurePolicy.effectiveCapabilities(MediaServerProviderCatalog.fallbackCapabilitiesFor(record.serverType))
             }
         }
-        return super.capabilitiesForServer(normalizedId)
+        return featurePolicy.effectiveCapabilities(super.capabilitiesForServer(normalizedId))
     }
 
     override fun providerForType(serverType: String): MediaServerProvider? =

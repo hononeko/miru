@@ -68,7 +68,7 @@ When `existingSecret` is set, the chart creates no `Secret` of its own, and it r
 
 #### Declarative multi-server configuration
 
-To declare one or more Plex, Jellyfin, Silo, or opt-in music/Live TV servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens or passwords directly in `token` / `password` (rendered into the chart-managed `Secret`) or omit them and provide `MEDIA_SERVER_<KEY>_TOKEN` / `MEDIA_SERVER_<KEY>_PASSWORD` in `existingSecret`. Enable opt-in provider categories under `mediaServers.features` (`musicServers.enabled` for `navidrome` / `opensubsonic`, `liveTvServers.enabled` for `dispatcharr` / `nodecasttv`):
+To declare one or more Plex, Jellyfin, Silo, or opt-in music/Live TV servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens or passwords directly in `token` / `password` (rendered into the chart-managed `Secret`) or omit them and provide `MEDIA_SERVER_<KEY>_TOKEN` / `MEDIA_SERVER_<KEY>_PASSWORD` in `existingSecret`. Enable opt-in categories under `mediaServers.features` (`music.enabled` for music / `navidrome` / `opensubsonic`, `liveTv.enabled` for Live TV / `dispatcharr` / `nodecasttv`):
 
 ```yaml
 existingSecret: miru-secrets # provides AUTH_SESSION_SECRET, MEDIA_SERVER_HOME_TOKEN, MEDIA_SERVER_STUDIO_TOKEN, MEDIA_SERVER_MUSIC_PASSWORD
@@ -78,7 +78,7 @@ mediaServers:
   websocketEnabled: true
   maxServers: 10
   features:
-    musicServers:
+    music:
       enabled: true
   servers:
     - key: home
@@ -472,7 +472,7 @@ Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe o
 - `metrics.grafanaOperator.instanceSelector` must specify non-empty `matchLabels` or `matchExpressions` when `metrics.enabled` and `metrics.grafanaOperator.enabled` are `true`.
 - At most one of `metrics.grafanaOperator.folder`, `metrics.grafanaOperator.folderRef`, or `metrics.grafanaOperator.folderUID` may be set.
 - `metrics.grafanaOperator.resyncPeriod` must be a valid Go duration (e.g. `10m`, `1h30m`), and `metrics.grafanaOperator.uid` must be at most 40 alphanumeric/`-`/`_` characters.
-- Declarative `mediaServers.servers[]` entries with music types (`navidrome`, `opensubsonic`) require `mediaServers.features.musicServers.enabled: true`, and Live TV types (`dispatcharr`, `nodecasttv`) require `mediaServers.features.liveTvServers.enabled: true`.
+- Declarative `mediaServers.servers[]` entries with music types (`navidrome`, `opensubsonic`) require `mediaServers.features.music.enabled: true`, and Live TV types (`dispatcharr`, `nodecasttv`) require `mediaServers.features.liveTv.enabled: true`.
 - Each `mediaServers.servers[]` entry cannot combine `token` with `username`/`password`, and inline `token`/`password` values cannot be set alongside `existingSecret`.
 
 ## Storage

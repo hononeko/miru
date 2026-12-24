@@ -1,5 +1,7 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.domain.MediaPlaybackSemantics
+import app.hononeko.miru.domain.normalizeLiveTvChannelTitle
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.DailyMediaBucketRow
@@ -83,13 +85,20 @@ class DailyMediaAccumulator(
         totalsByDayUser.getOrPut(epochDay to userId) { CountDuration() }.add(playCount, watchDurationSec)
         val mediaMap = mediaByDay.getOrPut(epochDay) { HashMap() }
         val isEpisode = mediaType.equals("episode", ignoreCase = true)
-        val isTrack = mediaType.equals("track", ignoreCase = true)
+        val isTrack = MediaPlaybackSemantics.isTrack(mediaType)
+        val isLiveTv = MediaPlaybackSemantics.isLiveTv(mediaType)
         val artist = if (isTrack) grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } else null
-        val displayTitle = if (isEpisode) normalizeShowTitle(grandparentTitle, title) else title
+        val displayTitle =
+            when {
+                isEpisode -> normalizeShowTitle(grandparentTitle, title)
+                isLiveTv -> normalizeLiveTvChannelTitle(grandparentTitle, title)
+                else -> title
+            }
         val mediaKey =
             when {
                 isEpisode -> "show:${displayTitle.lowercase()}"
                 isTrack -> "track:${normalizeTrackKey(artist, title)}"
+                isLiveTv -> "live_tv:${displayTitle.lowercase()}"
                 else -> "${mediaType.lowercase()}:$serverId:$ratingKey"
             }
 

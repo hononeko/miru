@@ -2496,8 +2496,8 @@ describe('Admin console System Status release update badge & sheet', () => {
 			capabilitiesStore.features = {
 				seerrIntegration: true,
 				tautulliCompatApi: false,
-				musicServers: false,
-				liveTvServers: false
+				music: false,
+				liveTv: false
 			};
 			capabilitiesStore.loaded = true;
 			render(AdminPage);

@@ -1,7 +1,10 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -29,6 +32,9 @@ import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsQuery
+import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
@@ -39,7 +45,9 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
 import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsInTransaction
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
@@ -68,10 +76,10 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.longs.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.Instant
@@ -434,6 +442,12 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
 
             test("computes identical Wrapped patterns via SQL prior-history summary vs raw PriorMediaPlayRow across timezones and genres") {
                 assertWrappedPriorHistorySqlParity(handleProvider())
+            }
+
+            test(
+                "rolls up live_tv channels, excludes live_tv from completion/rewatches/patterns/media_entities, and omits synthetic users",
+            ) {
+                assertLiveTvRollupAndCompletionParity(handleProvider())
             }
         }
     }
@@ -2065,4 +2079,274 @@ private suspend fun seedPriorPatternParityData(
 
     library.upsertMediaItems(cacheItems).shouldBeRight()
     history.insertBatchIfAbsentByImportKey(priorPlays).shouldBeRight()
+}
+
+private suspend fun seedLiveTvParityData(
+    servers: ExposedMediaServerRepository,
+    users: ExposedUserRepository,
+    history: ExposedPlaybackHistoryRepository,
+) {
+    servers.upsert(
+        MediaServerRecord(
+            id = "srv-plex",
+            name = "Plex",
+            serverType = "plex",
+            machineId = "m-plex-tv",
+            baseUrl = "http://plex.local:32400",
+            createdAtMs = 1_000L,
+            updatedAtMs = 1_000L,
+        ),
+    ).shouldBeRight()
+    servers.upsert(
+        MediaServerRecord(
+            id = "srv-disp",
+            name = "Dispatcharr",
+            serverType = "dispatcharr",
+            machineId = "m-disp-tv",
+            baseUrl = "http://dispatcharr.local:9191",
+            createdAtMs = 1_000L,
+            updatedAtMs = 1_000L,
+        ),
+    ).shouldBeRight()
+
+    users.upsert(
+        UserRecord(
+            id = "u-alice",
+            serverId = "srv-plex",
+            externalUserId = "100",
+            username = "alice",
+            createdAtMs = 1_000L,
+            updatedAtMs = 1_000L,
+        ),
+    ).shouldBeRight()
+    users.upsert(
+        UserRecord(
+            id = "u-synth-tivimate",
+            serverId = "srv-disp",
+            externalUserId = "client:tivimate",
+            username = "TiviMate",
+            createdAtMs = 1_000L,
+            updatedAtMs = 1_000L,
+        ),
+    ).shouldBeRight()
+
+    buildLiveTvParityPlays().forEach { history.insert(it).shouldBeRight() }
+}
+
+private fun buildLiveTvParityPlays(): List<PlaybackHistoryRecord> =
+    listOf(
+        PlaybackHistoryRecord(
+            id = "ltv-mov-may",
+            serverId = "srv-plex",
+            userId = "u-alice",
+            media = MediaMetadataRecord("rk-mov-1", "movie", "Dune", year = 2021, librarySectionKey = "1", durationMs = 7_200_000L),
+            viewOffsetMs = 6_480_000L,
+            watchedDurationSec = 6_480,
+            completionPercent = 90.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = Instant.parse("2026-05-10T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-05-10T20:00:00Z").toEpochMilli(),
+        ),
+        PlaybackHistoryRecord(
+            id = "ltv-espn-may-1",
+            serverId = "srv-disp",
+            userId = "u-synth-tivimate",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "channel:espn",
+                    mediaType = "live_tv",
+                    title = "SportsCenter",
+                    grandparentTitle = "ESPN HD",
+                    thumbPath = "/api/channels/logos/1/cache",
+                    durationMs = 0L,
+                ),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 1_800,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_stream"),
+            player = PlayerRecord(playerName = "TiviMate", playerProduct = "TiviMate", playerPlatform = "Android TV"),
+            startedAtMs = Instant.parse("2026-05-12T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-05-12T18:30:00Z").toEpochMilli(),
+        ),
+        PlaybackHistoryRecord(
+            id = "ltv-espn-may-2",
+            serverId = "srv-plex",
+            userId = "u-alice",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "plex-live-1",
+                    mediaType = "live_tv",
+                    title = "NFL Live",
+                    grandparentTitle = "ESPN HD",
+                    thumbPath = "/thumb/espn",
+                    durationMs = 0L,
+                ),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 2_400,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = Instant.parse("2026-05-20T19:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-05-20T19:40:00Z").toEpochMilli(),
+        ),
+        PlaybackHistoryRecord(
+            id = "ltv-mov-jun",
+            serverId = "srv-plex",
+            userId = "u-alice",
+            media = MediaMetadataRecord("rk-mov-2", "movie", "Arrival", year = 2016, librarySectionKey = "1", durationMs = 6_960_000L),
+            viewOffsetMs = 5_568_000L,
+            watchedDurationSec = 5_568,
+            completionPercent = 80.0,
+            isWatched = false,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = Instant.parse("2026-06-05T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-06-05T19:32:48Z").toEpochMilli(),
+        ),
+        PlaybackHistoryRecord(
+            id = "ltv-espn-jun",
+            serverId = "srv-disp",
+            userId = "u-synth-tivimate",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "channel:espn",
+                    mediaType = "live_tv",
+                    title = "NBA Today",
+                    grandparentTitle = "ESPN HD",
+                    thumbPath = "/api/channels/logos/1/cache",
+                    durationMs = 0L,
+                ),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 3_600,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_stream"),
+            player = PlayerRecord(playerName = "TiviMate", playerProduct = "TiviMate", playerPlatform = "Android TV"),
+            startedAtMs = Instant.parse("2026-06-10T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-06-10T19:00:00Z").toEpochMilli(),
+        ),
+        PlaybackHistoryRecord(
+            id = "ltv-bbc-jun",
+            serverId = "srv-disp",
+            userId = "u-synth-tivimate",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "channel:bbc",
+                    mediaType = "live_tv",
+                    title = "World News",
+                    grandparentTitle = "BBC News",
+                    thumbPath = "/api/channels/logos/2/cache",
+                    durationMs = 0L,
+                ),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 1_200,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_stream"),
+            player = PlayerRecord(playerName = "TiviMate", playerProduct = "TiviMate", playerPlatform = "Android TV"),
+            startedAtMs = Instant.parse("2026-06-12T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-06-12T18:20:00Z").toEpochMilli(),
+        ),
+    )
+
+private suspend fun assertLiveTvRollupAndCompletionParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val library = ExposedLibraryRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    val nowMs = Instant.parse("2026-06-15T12:00:00Z").toEpochMilli()
+
+    seedLiveTvParityData(servers, users, history)
+
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+
+    // MediaGraphStore must never create media_entities for ephemeral live_tv broadcasts
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT COUNT(*) FROM media_entities WHERE LOWER(media_type) = 'live_tv'").use { rs ->
+                rs.next() shouldBe true
+                rs.getInt(1) shouldBe 0
+            }
+        }
+    }
+
+    // Daily rollup reports completionExcludedPlays across all-time and boundary range
+    val allDaily = history.aggregateDailyPlaybackStats(serverId = null, userIds = null, fromMs = null, toMs = null).shouldBeRight()
+    allDaily.completionExcludedPlays shouldBe 4L
+    val boundaryFromMs = Instant.parse("2026-05-15T00:00:00Z").toEpochMilli()
+    val partialDaily =
+        history.aggregateDailyPlaybackStats(serverId = null, userIds = null, fromMs = boundaryFromMs, toMs = nowMs).shouldBeRight()
+    partialDaily.completionExcludedPlays shouldBe 3L
+
+    // TopStatsEntity.CHANNELS ranks ESPN HD (3 plays, 7800s) above BBC News (1 play, 1200s)
+    val channelsPage =
+        history
+            .queryTopStats(TopStatsQuery(entity = TopStatsEntity.CHANNELS, sortBy = TopStatsSortBy.DURATION, limit = 10, offset = 0))
+            .shouldBeRight()
+    channelsPage.totalCount shouldBe 2L
+    channelsPage.items.map { it.title to it.playCount } shouldBe listOf("ESPN HD" to 3L, "BBC News" to 1L)
+    channelsPage.items.first().watchDurationSec shouldBe 7_800L
+
+    // Most rewatched and Wrapped prior-history summary exclude live_tv
+    val rewatched =
+        history.aggregateMostRewatched(serverId = null, userIds = null, fromMs = null, toMs = null, limit = 10).shouldBeRight()
+    rewatched.none { it.mediaType.equals("live_tv", ignoreCase = true) } shouldBe true
+
+    val priorSummary =
+        history
+            .summarizePersonalPriorHistoryForPatterns(
+                userIds = setOf("u-alice"),
+                beforeMs = nowMs,
+                timeZone = ZoneOffset.UTC,
+                candidateMovieKeys = emptySet(),
+                candidateShowKeys = emptySet(),
+                includePriorGenresFromCache = false,
+            ).shouldBeRight()
+            .shouldNotBeNull()
+    // Alice's 2400s live_tv play must be excluded from prior-history VOD watch seconds (6480 + 5568 = 12048)
+    priorSummary.totalWatchedDurationSec shouldBe 12_048L
+
+    val anonCaps = MediaServerCapabilities(supportsUserIdentity = false)
+    val capsLookup: (String) -> MediaServerCapabilities = { sid -> if (sid == "srv-disp") anonCaps else MediaServerCapabilities.FULL }
+    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+
+    val enabledOverviewSvc =
+        StatsOverviewService(
+            analyticsQueryRepository = history,
+            userRepository = users,
+            clock = { nowMs },
+            libraryRepository = library,
+            featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV)),
+            capabilitiesForServer = capsLookup,
+        )
+    val enabledOverview = enabledOverviewSvc.getOverviewStats(admin, rangeRaw = "90d").shouldBeRight()
+    enabledOverview.totalPlays shouldBe 6L
+    enabledOverview.activeUsers shouldBe 1
+    enabledOverview.topChannels.map { it.title to it.playCount } shouldBe listOf("ESPN HD" to 3L, "BBC News" to 1L)
+
+    val dispOnlyOverview = enabledOverviewSvc.getOverviewStats(admin, rangeRaw = "90d", serverId = "srv-disp").shouldBeRight()
+    dispOnlyOverview.totalPlays shouldBe 3L
+    dispOnlyOverview.activeUsers shouldBe 0
+    dispOnlyOverview.topChannels.map { it.title } shouldBe listOf("ESPN HD", "BBC News")
+
+    val disabledOverviewSvc =
+        StatsOverviewService(
+            analyticsQueryRepository = history,
+            userRepository = users,
+            clock = { nowMs },
+            libraryRepository = library,
+            featurePolicy = MediaFeaturePolicy(emptySet()),
+            capabilitiesForServer = capsLookup,
+        )
+    disabledOverviewSvc.getOverviewStats(admin, rangeRaw = "90d").shouldBeRight().topChannels shouldBe emptyList()
+
+    // User stats exclude live_tv from averageCompletionPercent (85.0%) and section-less live_tv from libraryBreakdown
+    val aliceStats = enabledOverviewSvc.getUserStats(admin, userId = "u-alice", rangeRaw = "all").shouldBeRight()
+    aliceStats.totalPlays shouldBe 3L
+    aliceStats.averageCompletionPercent shouldBe 85.0
+    aliceStats.libraryBreakdown.map { it.librarySectionKey to it.playCount } shouldBe listOf("1" to 2L)
 }

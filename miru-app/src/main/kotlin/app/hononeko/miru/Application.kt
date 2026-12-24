@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
+import app.hononeko.miru.adapter.dispatcharr.DispatcharrMediaServerProvider
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
@@ -42,6 +43,7 @@ import app.hononeko.miru.config.BackupDirResolution
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.resolveBackupDir
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessService
@@ -734,6 +736,7 @@ internal fun createCoreServiceWiring(
     val excludedSectionsProvider: suspend (String) -> Set<String> = { sid ->
         libraryExclusionRepository.findByServer(sid).getOrNull().orEmpty()
     }
+    val activeSessionRepository = activeSessionRepositoryOverride ?: ExposedActiveSessionRepository(databaseHandle)
     val mediaServerRegistry =
         createMediaServerRegistry(
             appConfig = appConfig,
@@ -746,6 +749,7 @@ internal fun createCoreServiceWiring(
             transactionRunner = transactionRunner,
             excludedSectionsProvider = excludedSectionsProvider,
             libraryRepository = libraryRepository,
+            onSkippedDisabledServer = { sid -> activeSessionRepository.deleteStaleMissing(sid, emptySet()) },
         )
     val mediaServerStatusService =
         MediaServerStatusService(
@@ -800,7 +804,6 @@ internal fun createCoreServiceWiring(
             tieredCache = artworkCache,
             mediaServerRepository = mediaServerRepository,
         )
-    val activeSessionRepository = activeSessionRepositoryOverride ?: ExposedActiveSessionRepository(databaseHandle)
     val liveActiveSessionRepository =
         LiveActiveSessionRepository(
             delegate = activeSessionRepository,
@@ -1105,6 +1108,7 @@ private fun createMediaServerRegistry(
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     libraryRepository: LibraryRepository? = null,
+    onSkippedDisabledServer: (suspend (serverId: String) -> Unit)? = null,
 ): MediaServerRegistry {
     val secretDecryptor = mediaServerSecretDecryptor(appConfig.security.encryptionKey)
     val plexProvider =
@@ -1132,7 +1136,12 @@ private fun createMediaServerRegistry(
         OpenSubsonicMediaServerProvider(
             sharedHttpEngine = mediaServerHttpEngine,
         )
+    val dispatcharrProvider =
+        DispatcharrMediaServerProvider(
+            sharedHttpEngine = mediaServerHttpEngine,
+        )
     val enabledFeatures = appConfig.enabledFeatures()
+    val featurePolicy = MediaFeaturePolicy(enabledFeatures)
     val allProviders =
         listOf(
             plexProvider,
@@ -1140,6 +1149,7 @@ private fun createMediaServerRegistry(
             siloProvider,
             navidromeProvider,
             openSubsonicProvider,
+            dispatcharrProvider,
         )
     val providers =
         allProviders
@@ -1162,6 +1172,7 @@ private fun createMediaServerRegistry(
                 onServerIdResolved = onServerIdResolved,
                 excludedSectionsProvider = excludedSectionsProvider,
                 libraryRepository = libraryRepository,
+                featurePolicy = featurePolicy,
             )
         }
     return MediaServerRegistry(
@@ -1170,6 +1181,7 @@ private fun createMediaServerRegistry(
         mediaServersConfig = appConfig.mediaServers,
         runtimeFactory = runtimeFactory,
         enabledFeatures = enabledFeatures,
+        onSkippedDisabledServer = onSkippedDisabledServer,
     )
 }
 
@@ -1276,7 +1288,14 @@ private fun createWebhookServices(
         SessionWebhookSource(
             rail = rail,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            deviceSeenChecker = { uid, machineId -> playbackHistoryRepository.hasUserSeenDevice(uid, machineId).getOrNull() },
+            deviceSeenChecker = { uid, machineId ->
+                val serverId = userRepository.findById(uid).getOrNull()?.serverId
+                if (serverId != null && !mediaServerRegistry.capabilitiesForServer(serverId).supportsUserIdentity) {
+                    null
+                } else {
+                    playbackHistoryRepository.hasUserSeenDevice(uid, machineId).getOrNull()
+                }
+            },
         )
     val healthSource = ServerHealthWebhookSource(emitter = rail)
     val realtimeSource = RealtimeConnectionWebhookSource(emitter = rail, scope = scope)

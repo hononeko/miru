@@ -203,11 +203,17 @@ networkPolicy:
       # -- Optional destination selectors; empty allows all destinations on silo.port.
       to: []
     navidrome:
-      # -- Enabled automatically when mediaServers.features.musicServers.enabled is true, or set explicitly to true.
+      # -- Enabled automatically when mediaServers.features.music.enabled is true, or set explicitly to true.
       # Use extraEgress for custom OpenSubsonic ports (e.g. 4040 or 4747).
       enabled: false
       port: 4533
       # -- Optional destination selectors; empty allows all destinations on navidrome.port.
+      to: []
+    dispatcharr:
+      # -- Enabled automatically when mediaServers.features.liveTv.enabled is true, or set explicitly to true.
+      enabled: false
+      port: 9191
+      # -- Optional destination selectors; empty allows all destinations on dispatcharr.port.
       to: []
     https:
       enabled: true
@@ -316,13 +322,13 @@ mediaServers:
   maxServers: 10
   # -- Optional override for plex.tv OAuth / discovery base URL.
   plexTvBaseUrl: ""
-  # -- Opt-in feature flags for non-video media server provider categories.
+  # -- Opt-in feature flags for music and Live TV capabilities.
   features:
-    # -- Enable music media server providers (navidrome, opensubsonic).
-    musicServers:
+    # -- Enable music features and dedicated music servers (navidrome, opensubsonic).
+    music:
       enabled: false
-    # -- Enable Live TV media server providers (dispatcharr, nodecasttv).
-    liveTvServers:
+    # -- Enable Live TV tracking, UI, analytics, and dedicated Live TV servers (dispatcharr, nodecasttv).
+    liveTv:
       enabled: false
   # -- Optional declarative media servers rendered as MEDIA_SERVER_<KEY>_* env vars (read-only in Admin UI).
   # Non-secret fields (including `username`) go into the ConfigMap; `token` and `password` go into the chart Secret

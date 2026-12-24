@@ -904,6 +904,7 @@ private fun buildTopStatsSqlSpec(query: TopStatsQuery): TopStatsSqlSpec {
         TopStatsEntity.MOVIES -> clauses += "LOWER(m.media_type) = 'movie'"
         TopStatsEntity.SHOWS -> clauses += "LOWER(m.media_type) = 'episode'"
         TopStatsEntity.ARTISTS -> clauses += "LOWER(m.media_type) = 'track'"
+        TopStatsEntity.CHANNELS -> clauses += "LOWER(m.media_type) = 'live_tv'"
         TopStatsEntity.USERS -> Unit
     }
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
@@ -996,7 +997,7 @@ private fun topStatsGroupKeyExpr(
 ): String =
     when (entity) {
         TopStatsEntity.MOVIES -> "LOWER(TRIM(m.title)) || '|' || COALESCE(CAST(m.year AS TEXT), '')"
-        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS ->
+        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS, TopStatsEntity.CHANNELS ->
             "LOWER(COALESCE(NULLIF(TRIM(m.grandparent_title), ''), TRIM(m.title)))"
         TopStatsEntity.USERS ->
             if (serverId == null) "COALESCE(link.account_id, ph.user_id)" else "ph.user_id"
@@ -1005,7 +1006,7 @@ private fun topStatsGroupKeyExpr(
 private fun topStatsDisplayTitleExpr(entity: TopStatsEntity): String =
     when (entity) {
         TopStatsEntity.MOVIES -> "m.title"
-        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS ->
+        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS, TopStatsEntity.CHANNELS ->
             "COALESCE(NULLIF(TRIM(m.grandparent_title), ''), m.title)"
         TopStatsEntity.USERS -> "ph.user_id"
     }

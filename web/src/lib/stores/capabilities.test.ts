@@ -30,8 +30,8 @@ describe('CapabilitiesStore', () => {
 			capabilitiesResponse({
 				seerrIntegration: true,
 				tautulliCompatApi: true,
-				musicServers: true,
-				liveTvServers: false
+				music: true,
+				liveTv: false
 			})
 		);
 
@@ -53,8 +53,8 @@ describe('CapabilitiesStore', () => {
 			capabilitiesResponse({
 				seerrIntegration: false,
 				tautulliCompatApi: true,
-				musicServers: false,
-				liveTvServers: true
+				music: false,
+				liveTv: true
 			})
 		);
 		await store.refresh(true);
@@ -88,8 +88,8 @@ describe('CapabilitiesStore', () => {
 			capabilitiesResponse({
 				seerrIntegration: true,
 				tautulliCompatApi: false,
-				musicServers: false,
-				liveTvServers: false
+				music: false,
+				liveTv: false
 			})
 		);
 		await Promise.all([p1, p2]);
@@ -113,8 +113,8 @@ describe('CapabilitiesStore', () => {
 			capabilitiesResponse({
 				seerrIntegration: true,
 				tautulliCompatApi: true,
-				musicServers: true,
-				liveTvServers: true
+				music: true,
+				liveTv: true
 			})
 		);
 		await request;

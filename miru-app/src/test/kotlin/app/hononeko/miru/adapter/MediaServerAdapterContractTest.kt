@@ -1,5 +1,8 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.adapter.dispatcharr.DispatcharrMediaServerAdapter
+import app.hononeko.miru.adapter.dispatcharr.DispatcharrMediaServerProvider
+import app.hononeko.miru.adapter.dispatcharr.createDispatcharrHttpClient
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
@@ -425,6 +428,7 @@ class MediaServerAdapterContractTest :
         include(MediaServerAdapterContractSpec.tests("Silo", SiloContractHarness))
         include(MediaServerAdapterContractSpec.tests("OpenSubsonic", OpenSubsonicContractHarness))
         include(MediaServerAdapterContractSpec.tests("Navidrome", NavidromeContractHarness))
+        include(MediaServerAdapterContractSpec.tests("Dispatcharr", DispatcharrContractHarness))
         include(MediaServerAdapterContractSpec.tests("CapabilityRestrictedLiveTv", CapabilityRestrictedLiveTvHarness))
 
         test("built-in providers expose capabilities, sort order, catalog parity, and deep-link URLs") {
@@ -509,7 +513,7 @@ class MediaServerAdapterContractTest :
             val openSubsonic = OpenSubsonicMediaServerProvider()
             openSubsonic.serverType shouldBe MediaServerProviderCatalog.OPENSUBSONIC
             openSubsonic.category shouldBe MediaServerCategory.MUSIC
-            openSubsonic.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            openSubsonic.requiredFeature shouldBe MiruFeature.MUSIC
             openSubsonic.supportedAuthMethods shouldBe setOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
             openSubsonic.capabilities.supportedMediaTypes shouldBe MediaServerCapabilities.MUSIC_MEDIA_TYPES
             openSubsonic.buildMediaItemUrl("https://music.example.com", "mach-1", "album:1").shouldBeNull()
@@ -517,7 +521,7 @@ class MediaServerAdapterContractTest :
             val navidrome = NavidromeMediaServerProvider()
             navidrome.serverType shouldBe MediaServerProviderCatalog.NAVIDROME
             navidrome.category shouldBe MediaServerCategory.MUSIC
-            navidrome.requiredFeature shouldBe MiruFeature.MUSIC_SERVERS
+            navidrome.requiredFeature shouldBe MiruFeature.MUSIC
             navidrome.supportedAuthMethods shouldBe setOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
             navidrome.capabilities.supportsRealtime shouldBe true
             navidrome.capabilities.supportsDeepLinks shouldBe true
@@ -1770,4 +1774,86 @@ private object NavidromeContractHarness : MediaServerAdapterContractSpec.Harness
 
             else -> respond("", status = HttpStatusCode.NotFound)
         }
+}
+
+private const val DISPATCHARR_CONTRACT_URL = "http://dispatcharr.contract.local:9191"
+private val DISPATCHARR_CONTRACT_KEY = TestCredentials.apiKey(seed = "dispatcharr-contract")
+
+private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harness {
+    override val expectedServerType = MediaServerProviderCatalog.DISPATCHARR
+    override val expectedCapabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
+    override val secretToken = DISPATCHARR_CONTRACT_KEY
+    override val moviesSectionKey = ""
+    override val showsSectionKey = ""
+    override val movieRatingKey = "channel:ch-1"
+    override val episodeRatingKey = "channel:ch-1"
+    override val seasonRatingKey = "channel:ch-1"
+    override val showRatingKey = "channel:ch-1"
+    override val terminateSessionId = "disp-sess-1"
+    override val supportsPlatformIdentity: Boolean = false
+    override val supportsSingleRequestHealthCheck: Boolean = false
+
+    override fun assertAuthHeader(request: HttpRequestData) {
+        if (request.url.encodedPath != "/api/core/version/") {
+            request.headers["X-API-Key"] shouldBe DISPATCHARR_CONTRACT_KEY
+        }
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) = Unit
+
+    override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> {
+        val recorded = mutableListOf<HttpRequestData>()
+        val engine =
+            MockEngine { req ->
+                recorded += req
+                when (req.url.encodedPath) {
+                    "/proxy/ts/status" ->
+                        respondJson(
+                            """{"count":1,"channels":[{"channel_id":"ch-1","stream_name":"Channel 4",""" +
+                                """"video_codec":"h264","audio_codec":"aac","resolution":"1920x1080",""" +
+                                """"clients":[{"client_id":"c-1","ip_address":"192.168.1.50","user_agent":"TiviMate/4.7"}]}]}""",
+                        )
+
+                    "/api/core/version/" -> respondJson("""{"version":"0.14.0"}""")
+
+                    "/api/channels/channels/" ->
+                        respondJson("""[{"id":1,"uuid":"ch-1","name":"Channel 4","channel_number":4,"logo_id":12}]""")
+
+                    "/api/epg/current-programs/" ->
+                        respondJson("""[{"channel_uuid":"ch-1","title":"Evening News"}]""")
+
+                    else -> respond("", status = HttpStatusCode.NotFound)
+                }
+            }
+        val adapter =
+            DispatcharrMediaServerAdapter(
+                baseUrl = DISPATCHARR_CONTRACT_URL,
+                credentials = ServerCredentials.Token(DISPATCHARR_CONTRACT_KEY),
+                httpClient = createDispatcharrHttpClient(engine = engine),
+            )
+        return adapter to { recorded.toList() }
+    }
+
+    override fun createEmptySessionsAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { respondJson("""{"count":0,"channels":[]}""") }
+
+    override fun createMissingParentDetailsAdapter(): MediaServerAdapter = createHealthyAdapter().first
+
+    override fun createStatusErrorAdapter(status: HttpStatusCode): MediaServerAdapter =
+        buildSimpleAdapter { respond("", status = status) }
+
+    override fun createMalformedJsonAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { respondJson("{not-valid-json") }
+
+    override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
+        buildSimpleAdapter { throw IOException(messageWithSecret) }
+
+    private fun buildSimpleAdapter(
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ): MediaServerAdapter =
+        DispatcharrMediaServerAdapter(
+            baseUrl = DISPATCHARR_CONTRACT_URL,
+            credentials = ServerCredentials.Token(DISPATCHARR_CONTRACT_KEY),
+            httpClient = createDispatcharrHttpClient(engine = MockEngine { req -> handler(req) }),
+        )
 }

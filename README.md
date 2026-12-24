@@ -6,7 +6,7 @@
 [![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/ "Browse Kover HTML coverage report")
 [![Security](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/security.json)](https://hononeko.github.io/miru/#scans-heading "View static analysis & CVE scan report")
 
-Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo** — with opt-in music server support for **Navidrome** and **OpenSubsonic**.
+Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo** — with opt-in music (**Navidrome**, **OpenSubsonic**) and Live TV (**Plex/Jellyfin Live TV**, **Dispatcharr**) support.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and **SQLite / PostgreSQL** persistence — bundling a **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into an **83.9 MiB** Distroless container.
 
@@ -28,15 +28,16 @@ Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** 
 
 ## Supported Media Servers
 
-Monitor multiple servers concurrently in one instance (`MIRU_MAX_MEDIA_SERVERS`, default `10`, up to `50`). Video servers support live streams, playback history, user & library-section RBAC, library sync, artwork proxying, stream termination, and guardrails; opt-in music servers (`ENABLE_MUSIC_SERVERS=true`) add music telemetry, library sync, artwork proxying, and MusicBrainz (`mbid://`) matching.
+Monitor multiple servers concurrently in one instance (`MIRU_MAX_MEDIA_SERVERS`, default `10`, up to `50`). Video servers support live streams, playback history, user & library-section RBAC, library sync, artwork proxying, stream termination, and guardrails; opt-in music servers (`ENABLE_MUSIC=true`) add music telemetry, library sync, artwork proxying, and MusicBrainz (`mbid://`) matching; opt-in Live TV (`ENABLE_LIVE_TV=true`) adds Plex/Jellyfin Live TV and Dispatcharr channel monitoring and Top Channels analytics.
 
 | Media Server | Onboarding & Config | Real-Time Transport | Native History Import | Extras |
 | :--- | :--- | :--- | :--- | :--- |
-| **Plex** | PIN OAuth, token, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Per-play log | Opt-in `/tautulli/<slug>/api/v2` compat |
-| **Jellyfin** | Quick Connect, API key, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Latest play per item (`UserData`) | No Jellyfin plugin required |
+| **Plex** | PIN OAuth, token, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Per-play log | Opt-in `/tautulli/<slug>/api/v2` compat; Live TV EPG telemetry (`ENABLE_LIVE_TV=true`) |
+| **Jellyfin** | Quick Connect, API key, or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket + poll fallback | Latest play per item (`UserData`) | No Jellyfin plugin required; Live TV EPG telemetry (`ENABLE_LIVE_TV=true`) |
 | **Silo** | API key or `MEDIA_SERVER_<KEY>_*` / Helm | WebSocket (`/api/v2/events/ws`) + poll fallback | Per-play log (full telemetry) | Uses existing `admin:monitor:read` key |
-| **Navidrome** *(opt-in: `ENABLE_MUSIC_SERVERS=true`)* | Username/password, OpenSubsonic API key, or `MEDIA_SERVER_<KEY>_*` / Helm | Native `/api/events` SSE + poll fallback *(password mode)* | — | Native `/api/*` counts & file sizes, JWT rotation, Web UI deep links, `mbid://` GUIDs |
-| **OpenSubsonic** *(opt-in: `ENABLE_MUSIC_SERVERS=true`)* | API key, username/password (salted MD5), or `MEDIA_SERVER_<KEY>_*` / Helm | Polling (`getNowPlaying` + staleness finalizer) | — | Works with Gonic, Airsonic-Advanced, Ampache, LMS, Funkwhale, etc.; `mbid://` GUIDs |
+| **Navidrome** *(opt-in: `ENABLE_MUSIC=true`)* | Username/password, OpenSubsonic API key, or `MEDIA_SERVER_<KEY>_*` / Helm | Native `/api/events` SSE + poll fallback *(password mode)* | — | Native `/api/*` counts & file sizes, JWT rotation, Web UI deep links, `mbid://` GUIDs |
+| **OpenSubsonic** *(opt-in: `ENABLE_MUSIC=true`)* | API key, username/password (salted MD5), or `MEDIA_SERVER_<KEY>_*` / Helm | Polling (`getNowPlaying` + staleness finalizer) | — | Works with Gonic, Airsonic-Advanced, Ampache, LMS, Funkwhale, etc.; `mbid://` GUIDs |
+| **Dispatcharr** *(opt-in: `ENABLE_LIVE_TV=true`)* | API key (`X-API-Key`), username/password (JWT), or `MEDIA_SERVER_<KEY>_*` / Helm | Polling (`/proxy/ts/status` + EPG enrichment) | — | Multi-client IPTV channel monitoring, proxied channel logos, Top Channels analytics *(Admin-only visibility)* |
 
 ## Key Features
 

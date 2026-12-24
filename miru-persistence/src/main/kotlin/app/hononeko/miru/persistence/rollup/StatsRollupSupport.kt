@@ -15,14 +15,12 @@ import app.hononeko.miru.analytics.rollup.utcMonthEndMs
 import app.hononeko.miru.analytics.rollup.utcMonthStartMs
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.EffectiveStreamDecision
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.domain.formatPlatformKey
 import app.hononeko.miru.domain.formatPlayerPlatformKey
 import app.hononeko.miru.domain.normalizeClientKey
-import app.hononeko.miru.domain.normalizeMovieKey
-import app.hononeko.miru.domain.normalizeShowKey
-import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
@@ -63,13 +61,15 @@ import java.sql.ResultSet
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.LocalDate
+import java.util.Locale
 
-const val STATS_ROLLUP_VERSION = 8
+const val STATS_ROLLUP_VERSION = 9
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val ROLLUP_DIM_PLATFORM = "platform"
 internal const val ROLLUP_DIM_CLIENT = "client"
 internal const val ROLLUP_DIM_LIBRARY = "library"
 internal const val ROLLUP_DIM_PLAYER_PLATFORM = "player_platform"
+internal const val ROLLUP_DIM_COMPLETION_EXCLUDED = "completion_excluded"
 private const val ROLLUP_UPSERT_BATCH_SIZE = 1_024
 private const val REBUILD_STREAM_FETCH_SIZE = 5_000
 internal const val REBUILD_FLUSH_THRESHOLD = 250_000
@@ -616,19 +616,25 @@ internal class StatsRollupDeltaBatch {
         decisionDelta.completedPlays += completedDelta
         decisionDelta.completionPercentBp += completionBpDelta
 
-        addDimensionsForRow(utcMonth, serverId, userId, playerPlatform, playerProduct, playerName, librarySectionKey, factor, duration)
+        addDimensionsForRow(
+            utcMonth = utcMonth,
+            serverId = serverId,
+            userId = userId,
+            mediaType = normalizedMediaType,
+            playerPlatform = playerPlatform,
+            playerProduct = playerProduct,
+            playerName = playerName,
+            librarySectionKey = librarySectionKey,
+            factor = factor,
+            duration = duration,
+        )
 
-        if (normalizedMediaType == "movie" || normalizedMediaType == "episode" || normalizedMediaType == "track") {
-            val isTrack = normalizedMediaType == "track"
-            val mediaKey =
-                when (normalizedMediaType) {
-                    "movie" -> normalizeMovieKey(title, year)
-                    "episode" -> normalizeShowKey(grandparentTitle, title)
-                    else -> normalizeTrackKey(grandparentTitle, title)
-                }
-            val mediaDuration = if (isTrack) watchedDurationSec.coerceAtLeast(0).toLong() * factor else duration
-            val mediaCompletedDelta = if (isTrack) 0L else completedDelta
-            val watchRatioBpDelta = if (isTrack) 0L else watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
+        val mediaKey = MediaPlaybackSemantics.rollupGroupKey(normalizedMediaType, title, grandparentTitle, year)
+        if (mediaKey != null) {
+            val isNonVod = !MediaPlaybackSemantics.isVodForPatternsAndRewatches(normalizedMediaType)
+            val mediaDuration = if (isNonVod) watchedDurationSec.coerceAtLeast(0).toLong() * factor else duration
+            val mediaCompletedDelta = if (isNonVod) 0L else completedDelta
+            val watchRatioBpDelta = if (isNonVod) 0L else watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
             addMediaRollupDeltas(
                 utcMonth = utcMonth,
                 utcYear = utcYear,
@@ -650,6 +656,7 @@ internal class StatsRollupDeltaBatch {
         utcMonth: Int,
         serverId: String,
         userId: String,
+        mediaType: String,
         playerPlatform: String?,
         playerProduct: String?,
         playerName: String?,
@@ -666,7 +673,13 @@ internal class StatsRollupDeltaBatch {
         addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLATFORM, platformKey, factor, duration)
         addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_CLIENT, clientKey, factor, duration)
         addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLAYER_PLATFORM, playerPlatformKey, factor, duration)
-        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_LIBRARY, libraryKey, factor, duration)
+        if (!(MediaPlaybackSemantics.isLiveTv(mediaType) && libraryKey.isEmpty())) {
+            addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_LIBRARY, libraryKey, factor, duration)
+        }
+        if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+            val normalizedType = mediaType.trim().lowercase(Locale.ROOT)
+            addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_COMPLETION_EXCLUDED, normalizedType, factor, duration)
+        }
     }
 
     @Suppress("LongParameterList")

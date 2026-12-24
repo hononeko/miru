@@ -199,12 +199,67 @@ class PlexMapperTest :
             val live = PlexMapper.mapSessions(liveResponse.mediaContainer).single()
             live.media.mediaType shouldBe MediaType.LIVE_TV
             live.media.title shouldBe "Evening News"
-            live.media.grandparentTitle shouldBe "NHK-G"
+            live.media.grandparentTitle shouldBe "NHK General"
             live.media.durationMs.shouldBeNull()
             live.player.location shouldBe StreamLocation.LAN
             live.player.isLocal shouldBe true
             live.technical.decision shouldBe StreamDecision.DIRECT_PLAY
             live.technical.videoCodec.shouldBeNull()
+        }
+
+        test("maps Plex Live TV EPG beginsAt/endsAt windows, channel fallbacks, and channelThumb") {
+            val nowMs = 1_750_001_800_000L // 30 minutes after beginsAt (1_750_000_000)
+            val metadata =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{
+                        "ratingKey": "live-prog-1",
+                        "sessionKey": "42",
+                        "type": "episode",
+                        "title": "SportsCenter",
+                        "grandparentTitle": "SportsCenter",
+                        "live": "1",
+                        "channelTitle": "ESPN HD",
+                        "channelCallSign": "ESPN",
+                        "channelVcn": "206",
+                        "channelThumb": "/library/metadata/ch-206/thumb",
+                        "beginsAt": 1750000000,
+                        "endsAt": 1750003600,
+                        "viewOffset": 0,
+                        "User": { "id": "2002", "title": "yuki" },
+                        "Player": { "machineIdentifier": "atv-1", "title": "Living Room", "local": true },
+                        "Session": { "id": "sess-live-1", "location": "lan" }
+                    }""",
+                )
+
+            val mapped = PlexMapper.mapSession(metadata, nowMs = nowMs)
+            mapped.media.mediaType shouldBe MediaType.LIVE_TV
+            mapped.media.grandparentTitle shouldBe "ESPN HD"
+            mapped.media.title shouldBe "SportsCenter"
+            mapped.media.thumbPath shouldBe "/library/metadata/ch-206/thumb"
+            mapped.media.durationMs shouldBe 3_600_000L
+            mapped.viewOffsetMs shouldBe 1_800_000L
+
+            // Fallback to VCN and channelArt when channelTitle/callsign/channelThumb are absent
+            val vcnMetadata =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{
+                        "ratingKey": "live-prog-2",
+                        "sessionKey": "43",
+                        "type": "episode",
+                        "title": "SportsCenter",
+                        "live": "1",
+                        "channelVcn": "7.1",
+                        "channelArt": "/library/metadata/ch-7/art",
+                        "User": { "id": "2002", "title": "yuki" },
+                        "Player": { "machineIdentifier": "atv-1", "title": "Living Room", "local": true },
+                        "Session": { "id": "sess-live-2", "location": "lan" }
+                    }""",
+                )
+            val vcnOnly = PlexMapper.mapSession(vcnMetadata, nowMs = nowMs)
+            vcnOnly.media.grandparentTitle shouldBe "Channel 7.1"
+            vcnOnly.media.thumbPath shouldBe "/library/metadata/ch-7/art"
+            vcnOnly.media.durationMs.shouldBeNull()
+            vcnOnly.viewOffsetMs shouldBe 0L
         }
 
         test("normalizes local owner User.id == 1 consistently with owner metadata") {

@@ -41,6 +41,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -50,6 +51,8 @@
 		cn,
 		formatCount,
 		formatRelativeTime,
+		isLiveTvMedia,
+		isTrackMedia,
 		sortActiveStreams,
 		streamKey
 	} from '$lib/utils';
@@ -57,6 +60,7 @@
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Headphones from '@lucide/svelte/icons/headphones';
 	import Link2 from '@lucide/svelte/icons/link-2';
+	import Radio from '@lucide/svelte/icons/radio';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import Tv from '@lucide/svelte/icons/tv';
@@ -65,7 +69,8 @@
 	import { describeLiveConnection } from '$lib/liveConnection';
 
 	const RECENT_PLAYS_LIMIT = 6;
-	const RECENT_WATCHED_MEDIA_TYPES = ['movie', 'episode', 'clip', 'live_tv'] as const;
+	const RECENT_WATCHED_VOD_MEDIA_TYPES = ['movie', 'episode', 'clip'] as const;
+	const RECENT_WATCHED_WITH_LIVE_TV_MEDIA_TYPES = ['movie', 'episode', 'clip', 'live_tv'] as const;
 
 	let recentArrivals = $state<ReadonlySet<string>>(new Set());
 	let selectedServerId = $state<string | null>(page.url.searchParams.get('serverId')?.trim() || null);
@@ -73,6 +78,7 @@
 	const prevPausedStateByKey = new Map<string, boolean>();
 	let nextTieBreakSeq = 0;
 	let streamsGridEl = $state<HTMLDivElement | null>(null);
+	let liveTvGridEl = $state<HTMLDivElement | null>(null);
 	let musicGridEl = $state<HTMLDivElement | null>(null);
 	let streamsRegionEl = $state<HTMLDivElement | null>(null);
 	let streamsGridPointerOver = $state(false);
@@ -223,8 +229,12 @@
 
 	const recentPlaysQuery = createMiruQuery<HistoryItemDto[]>(() => {
 		const sid = selectedServerId;
+		const includeLiveTv = capabilitiesStore.liveTvEnabled;
+		const mediaTypes = includeLiveTv
+			? RECENT_WATCHED_WITH_LIVE_TV_MEDIA_TYPES
+			: RECENT_WATCHED_VOD_MEDIA_TYPES;
 		return {
-			key: queryKeys.liveRecent(sid),
+			key: `${queryKeys.liveRecent(sid)}:${includeLiveTv ? 'tv' : 'vod'}`,
 			enabled: !authStore.isUnlinkedUser && !scopeIsMusicOnly,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load recent plays',
@@ -238,7 +248,7 @@
 								sortBy: 'stopped_at',
 								sortDir: 'desc',
 								includeTotal: false,
-								mediaType: [...RECENT_WATCHED_MEDIA_TYPES],
+								mediaType: [...mediaTypes],
 								...(sid ? { serverId: sid } : {})
 							}
 						},
@@ -246,7 +256,10 @@
 					})
 					.then(unwrap)
 					.then((res) =>
-						res.items.filter((item) => item.mediaType.trim().toLowerCase() !== 'track')
+						res.items.filter(
+							(item) =>
+								!isTrackMedia(item.mediaType) && (includeLiveTv || !isLiveTvMedia(item.mediaType))
+						)
 					),
 			onSuccess: (nextItems) => {
 				const scopeKey = sid ?? '__all__';
@@ -367,9 +380,10 @@
 		const allKeys = new Set(streamsStore.streams.map((s) => streamKey(s)));
 		terminations.sync(allKeys);
 
+		const includeLiveTv = capabilitiesStore.liveTvEnabled;
 		const videoKeys = new Set(
 			streamsStore.streams
-				.filter((s) => s.media.mediaType.trim().toLowerCase() !== 'track')
+				.filter((s) => !isTrackMedia(s.media.mediaType) && (includeLiveTv || !isLiveTvMedia(s.media.mediaType)))
 				.map((s) => streamKey(s))
 		);
 		const stoppedAnyVideo = Array.from(prevVideoStreamKeys).some((key) => !videoKeys.has(key));
@@ -446,9 +460,12 @@
 	});
 
 	const sortedVisibleStreams = $derived.by(() => {
-		const scoped = selectedServerId
-			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
-			: streamsStore.streams;
+		const includeLiveTv = capabilitiesStore.liveTvEnabled;
+		const scoped = streamsStore.streams.filter(
+			(s) =>
+				(!selectedServerId || s.serverId === selectedServerId) &&
+				(includeLiveTv || !isLiveTvMedia(s.media.mediaType))
+		);
 		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
 	});
 	const visibleStreams = $derived.by(() => {
@@ -470,13 +487,17 @@
 		return ordered;
 	});
 
-	function isMusicTrackStream(s: ActiveStreamDto): boolean {
-		return s.media.mediaType.trim().toLowerCase() === 'track';
-	}
-
-	const videoStreams = $derived(visibleStreams.filter((s) => !isMusicTrackStream(s)));
-	const musicStreams = $derived(visibleStreams.filter(isMusicTrackStream));
+	const videoStreams = $derived(
+		visibleStreams.filter((s) => !isTrackMedia(s.media.mediaType) && !isLiveTvMedia(s.media.mediaType))
+	);
+	const liveTvStreams = $derived(
+		capabilitiesStore.liveTvEnabled
+			? visibleStreams.filter((s) => isLiveTvMedia(s.media.mediaType))
+			: []
+	);
+	const musicStreams = $derived(visibleStreams.filter((s) => isTrackMedia(s.media.mediaType)));
 	const showVideoSection = $derived(visibleStreams.length === 0 || videoStreams.length > 0);
+	const showLiveTvSection = $derived(capabilitiesStore.liveTvEnabled && liveTvStreams.length > 0);
 	const showMusicSection = $derived(musicStreams.length > 0);
 
 	function lockStreamsGridOrder() {
@@ -499,7 +520,9 @@
 	}
 
 	$effect(() => {
-		const grids = [streamsGridEl, musicGridEl].filter((el): el is HTMLDivElement => el !== null);
+		const grids = [streamsGridEl, liveTvGridEl, musicGridEl].filter(
+			(el): el is HTMLDivElement => el !== null
+		);
 		if (grids.length === 0) return;
 		const onEnter = () => {
 			streamsGridPointerOver = true;
@@ -1032,10 +1055,12 @@
 											{stream}
 											stale={!connection.live}
 											offline={streamsStore.status === 'offline'}
-											onTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+											onTerminate={authStore.isAdmin &&
+											serversStore.supportsTermination(stream.serverId, stream.serverType)
 												? openTerminateSheet
 												: undefined}
-											onResendTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+											onResendTerminate={authStore.isAdmin &&
+											serversStore.supportsTermination(stream.serverId, stream.serverType)
 												? openTerminateSheet
 												: undefined}
 											terminating={terminations.isTerminating(streamKey(stream))}
@@ -1046,6 +1071,54 @@
 								{/each}
 							</div>
 						{/if}
+					</div>
+				</section>
+			{/if}
+
+			{#if showLiveTvSection}
+				<section
+					use:smoothResize={{ enabled: detailsTransitionCount === 0 }}
+					data-testid="live-tv-streams-section"
+					in:streamCardIn={{ duration: 220 }}
+					out:streamCardOut={{ duration: 140 }}
+					class="flex flex-col gap-3"
+				>
+					<div class="flex items-center gap-2">
+						<Radio class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+						<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
+							Live TV ({liveTvStreams.length})
+						</h2>
+					</div>
+
+					<div
+						bind:this={liveTvGridEl}
+						data-testid="live-tv-streams-grid"
+						class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
+					>
+						{#each liveTvStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+							<div
+								in:streamCardIn
+								out:streamCardOut
+								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
+							>
+								<StreamCard
+									{stream}
+									stale={!connection.live}
+									offline={streamsStore.status === 'offline'}
+									onTerminate={authStore.isAdmin &&
+									serversStore.supportsTermination(stream.serverId, stream.serverType)
+										? openTerminateSheet
+										: undefined}
+									onResendTerminate={authStore.isAdmin &&
+									serversStore.supportsTermination(stream.serverId, stream.serverType)
+										? openTerminateSheet
+										: undefined}
+									terminating={terminations.isTerminating(streamKey(stream))}
+									terminationNotice={terminations.getNotice(streamKey(stream))}
+									onDetailsTransition={handleStreamDetailsTransition}
+								/>
+							</div>
+						{/each}
 					</div>
 				</section>
 			{/if}

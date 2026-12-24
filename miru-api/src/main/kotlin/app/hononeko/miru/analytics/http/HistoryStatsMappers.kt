@@ -481,6 +481,7 @@ internal fun OverviewStats.toResponse(): OverviewStatsResponse =
         playsPerDay = playsPerDay.map { it.toDto() },
         topMovies = topMovies.map { it.toDto() },
         topShows = topShows.map { it.toDto() },
+        topChannels = topChannels.map { it.toDto() },
         decisionBreakdown = decisionBreakdown.toDto(),
     )
 
@@ -503,6 +504,7 @@ internal fun UserStats.toResponse(): UserStatsResponse =
         playsPerDay = playsPerDay.map { it.toDto() },
         topMovies = topMovies.map { it.toDto() },
         topShows = topShows.map { it.toDto() },
+        topChannels = topChannels.map { it.toDto() },
         mostRewatched = mostRewatched.map { it.toDto() },
         decisionBreakdown = decisionBreakdown.toDto(),
         topPlatforms = topPlatforms.map { it.toDto() },

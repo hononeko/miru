@@ -95,11 +95,27 @@ data class JellyfinBaseItemDto(
     @SerialName("MediaStreams") val mediaStreams: List<JellyfinMediaStreamDto>? = null,
     @SerialName("ChannelName") val channelName: String? = null,
     @SerialName("ChannelNumber") val channelNumber: String? = null,
+    @SerialName("ChannelId") val channelId: String? = null,
+    @SerialName("ChannelPrimaryImageTag") val channelPrimaryImageTag: String? = null,
+    @SerialName("StartDate") val startDate: String? = null,
+    @SerialName("EndDate") val endDate: String? = null,
+    @SerialName("CurrentProgram") val currentProgram: JellyfinCurrentProgramDto? = null,
     @SerialName("ChildCount") val childCount: Int? = null,
     @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
     @SerialName("UserData") val userData: JellyfinUserItemDataDto? = null,
     @SerialName("CollectionType") val collectionType: String? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String>? = null,
+)
+
+@Serializable
+data class JellyfinCurrentProgramDto(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("EpisodeTitle") val episodeTitle: String? = null,
+    @SerialName("StartDate") val startDate: String? = null,
+    @SerialName("EndDate") val endDate: String? = null,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+    @SerialName("ImageTags") val imageTags: Map<String, String>? = null,
 )
 
 @Serializable

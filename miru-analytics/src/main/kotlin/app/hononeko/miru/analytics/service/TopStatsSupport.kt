@@ -5,6 +5,7 @@ import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -140,10 +141,14 @@ internal suspend fun executeTopStatsEncoded(
     libraryRepository: LibraryRepository?,
     transactionRunner: DatabaseTransactionRunner,
     clock: () -> Long,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): Either<MiruError, StatsHttpResponse<TopStatsResult>> =
     either {
         val nowMs = clock()
         val validated = validateTopStatsParams(params, nowMs).bind()
+        if (validated.entity == TopStatsEntity.CHANNELS && !featurePolicy.isLiveTvEnabled) {
+            raise(MiruError.Conflict("Live TV is disabled"))
+        }
         val resolvedServerId = scopeSupport.resolveServerId(params.serverId).bind()
         val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, params.userId).bind()
         val rangeLabel = validated.days?.let { if (it == 0) "all" else "${it}d" } ?: "custom"
@@ -272,6 +277,8 @@ private suspend fun computeTopStats(
                     )
                 TopStatsEntity.ARTISTS ->
                     enrichArtistTopItems(page.items, validated.offset, scopeSupport, libraryRepository)
+                TopStatsEntity.CHANNELS ->
+                    enrichChannelTopItems(page.items, validated.offset)
                 TopStatsEntity.USERS ->
                     enrichUserTopItems(page.items, validated.offset, userRepository, authAccountRepository).bind()
             }
@@ -408,6 +415,28 @@ private suspend fun enrichShowTopItems(
     }
 }
 
+private fun enrichChannelTopItems(
+    rows: List<TopStatRow>,
+    offset: Int,
+): List<TopStatsItem> =
+    rows.mapIndexed { idx, row ->
+        val effectiveKey = row.ratingKey
+        TopStatsItem(
+            rank = offset + idx + 1,
+            entityType = "channel",
+            ratingKey = effectiveKey,
+            title = row.title,
+            serverId = row.serverId,
+            librarySectionKey = row.librarySectionKey,
+            thumbUrl = effectiveKey?.let { buildThumbUrl(it, row.thumbPath, row.serverId) },
+            mediaAvailable = null,
+            playCount = row.playCount,
+            watchDurationSec = row.watchDurationSec,
+            uniqueViewers = row.uniqueViewers,
+            lastWatchedAtMs = row.lastWatchedAtMs,
+        )
+    }
+
 private suspend fun enrichArtistTopItems(
     rows: List<TopStatRow>,
     offset: Int,
@@ -512,9 +541,10 @@ private fun parseTopEntity(
         "movies" -> TopStatsEntity.MOVIES
         "shows" -> TopStatsEntity.SHOWS
         "artists" -> TopStatsEntity.ARTISTS
+        "channels" -> TopStatsEntity.CHANNELS
         "users" -> TopStatsEntity.USERS
         else -> {
-            fieldErrors["entity"] = "Must be one of: movies, shows, artists, users"
+            fieldErrors["entity"] = "Must be one of: movies, shows, artists, channels, users"
             null
         }
     }

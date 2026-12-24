@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
+import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
@@ -157,6 +158,46 @@ class StatsAccumulatorsTest :
             acc.buildAudioCodecs(AnalyticsMetric.PLAYS).map { it.name }.toSet() shouldBe setOf("FLAC", "TRUEHD", "Unknown")
             // Conversions must label music transcodes as Audio, never Video Transcode
             acc.buildTranscodeReasons(AnalyticsMetric.PLAYS).map { it.name }.toSet() shouldBe setOf("Audio FLAC → OPUS", "Audio Transcode")
+        }
+
+        test("summarizeDecisions excludes completionExcludedPlays from averageCompletionPercent and clamps to 0..100") {
+            val decisions =
+                listOf(
+                    DecisionRollupBucket(
+                        streamDecision = "direct_play",
+                        hwTranscode = false,
+                        playCount = 10L, // 2 movies at 90% + 8 live_tv plays at 0%
+                        watchDurationSec = 20_000L,
+                        completedPlays = 10L,
+                        completionPercentBp = 18_000L, // 2 * 9000 bp = 180.00%
+                    ),
+                )
+
+            val summary = summarizeDecisions(decisions, AnalyticsMetric.PLAYS, completionExcludedPlays = 8L)
+            summary.totalPlays shouldBe 10L
+            summary.averageCompletionPercent shouldBe 90.0
+
+            // All plays excluded (Live TV only) -> 0.0%
+            val allExcluded = summarizeDecisions(decisions, AnalyticsMetric.PLAYS, completionExcludedPlays = 10L)
+            allExcluded.averageCompletionPercent shouldBe 0.0
+
+            // Legacy row with stale non-zero completion BP cannot exceed 100.0%
+            val clamped =
+                summarizeDecisions(
+                    listOf(
+                        DecisionRollupBucket(
+                            streamDecision = "direct_play",
+                            hwTranscode = false,
+                            playCount = 3L,
+                            watchDurationSec = 5_000L,
+                            completedPlays = 3L,
+                            completionPercentBp = 25_000L,
+                        ),
+                    ),
+                    AnalyticsMetric.PLAYS,
+                    completionExcludedPlays = 2L,
+                )
+            clamped.averageCompletionPercent shouldBe 100.0
         }
 
         test("buildTopTrackDtos includes listener counts only when requested") {

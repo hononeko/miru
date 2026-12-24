@@ -1,0 +1,380 @@
+package app.hononeko.miru.adapter.dispatcharr
+
+import app.hononeko.miru.adapter.MediaServerCategory
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+private const val DISPATCHARR_URL = "http://dispatcharr.local:9191"
+
+private fun jsonHeaders() = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+class DispatcharrAdapterTest :
+    FunSpec({
+        test("X-API-Key auth checks health, maps multi-client active channels with EPG and app-keyed synthetic users, and fetches logos") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-api-key")
+            val recorded = mutableListOf<HttpRequestData>()
+            val nowMs = AtomicLong(1_750_011_300_000L)
+            val engine =
+                MockEngine { req ->
+                    recorded += req
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":2,"channels":[""" +
+                                    """{"channel_id":"ch-uuid-1","stream_name":"ESPN HD","stream_profile":"Passthrough",""" +
+                                    """"video_codec":"h264","audio_codec":"aac","resolution":"1920x1080",""" +
+                                    """"audio_channels":"5.1","avg_bitrate_kbps":6400.4,"stream_type":"mpegts",""" +
+                                    """"clients":[""" +
+                                    """{"client_id":"c-1","ip_address":"192.168.1.50",""" +
+                                    """"user_agent":"TiviMate/4.7.0 (Android TV)","output_format":"ts"},""" +
+                                    """{"client_id":"c-2","ip_address":"203.0.113.10",""" +
+                                    """"user_agent":"VLC/3.0.20 LibVLC/3.0.20","output_profile_id":7,"output_format":"hls"}""" +
+                                    """]},""" +
+                                    """{"channel_id":"ch-uuid-empty","stream_name":"Idle","clients":[]}""" +
+                                    """]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/core/version/" ->
+                            respond("""{"version":"0.14.2"}""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/channels/channels/" ->
+                            respond(
+                                """{"count":1,"results":[{"id":10,"uuid":"ch-uuid-1","name":"ESPN HD",""" +
+                                    """"channel_number":206,"logo_id":42,"tvg_id":"espn.us"}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/epg/current-programs/" ->
+                            respond(
+                                """[{"channel_uuid":"ch-uuid-1","title":"SportsCenter","sub_title":"Live Edition",""" +
+                                    """"start_time":"2025-06-15T18:00:00Z","end_time":"2025-06-15T19:00:00Z"}]""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/logos/42/cache" ->
+                            respond(byteArrayOf(10, 20, 30, 40), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            val identity = adapter.checkHealth().shouldBeRight()
+            identity.friendlyName shouldBe "Dispatcharr"
+            identity.version shouldBe "0.14.2"
+            identity.machineIdentifier shouldBe DispatcharrMapper.deterministicMachineId(DISPATCHARR_URL)
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 2
+
+            val lanClient = sessions.first { it.player.address == "192.168.1.50" }
+            lanClient.state shouldBe PlaybackState.PLAYING
+            lanClient.viewOffsetMs shouldBe 900_000L
+            lanClient.media.mediaType shouldBe MediaType.LIVE_TV
+            lanClient.media.ratingKey shouldBe "channel:ch-uuid-1"
+            lanClient.media.grandparentTitle shouldBe "ESPN HD"
+            lanClient.media.title shouldBe "SportsCenter"
+            lanClient.media.parentTitle shouldBe "Live Edition"
+            lanClient.media.durationMs shouldBe 3_600_000L
+            lanClient.media.thumbPath shouldBe "/api/channels/logos/42/cache"
+            lanClient.user.externalId shouldBe "client:tivimate"
+            lanClient.user.username shouldBe "TiviMate"
+            lanClient.player.product shouldBe "TiviMate"
+            lanClient.player.location shouldBe StreamLocation.LAN
+            lanClient.player.isLocal shouldBe true
+            lanClient.technical.decision shouldBe StreamDecision.DIRECT_STREAM
+            lanClient.technical.videoResolution shouldBe "1080p"
+            lanClient.technical.videoCodec shouldBe "h264"
+            lanClient.technical.audioCodec shouldBe "aac"
+            lanClient.technical.audioChannels shouldBe 6
+            lanClient.technical.bitrateKbps shouldBe 6400
+
+            val wanTranscodeClient = sessions.first { it.player.address == "203.0.113.10" }
+            wanTranscodeClient.user.externalId shouldBe "client:vlc"
+            wanTranscodeClient.user.username shouldBe "VLC"
+            wanTranscodeClient.player.location shouldBe StreamLocation.WAN
+            wanTranscodeClient.player.isLocal shouldBe false
+            wanTranscodeClient.technical.decision shouldBe StreamDecision.TRANSCODE
+            wanTranscodeClient.technical.container shouldBe "hls"
+
+            // Channel logo lookup and safe artwork fetch
+            adapter.mediaArtworkPath("channel:ch-uuid-1", isBackdrop = false) shouldBe "/api/channels/logos/42/cache"
+            adapter.mediaArtworkPath("channel:ch-uuid-1", isBackdrop = true).shouldBeNull()
+            val art = adapter.fetchArtwork("/api/channels/logos/42/cache").shouldBeRight()
+            art.bytes shouldBe byteArrayOf(10, 20, 30, 40)
+            art.contentType shouldBe "image/png"
+
+            // All authenticated calls carried X-API-Key (never in query string)
+            recorded.filterNot { it.url.encodedPath == "/api/core/version/" }.forEach { req ->
+                req.headers["X-API-Key"] shouldBe apiKey
+                req.url.toString() shouldNotContain apiKey
+            }
+
+            // Second poll within cache TTL reuses channel + EPG caches without extra HTTP calls
+            val countBeforeSecondPoll = recorded.size
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 2
+            recorded.size shouldBe countBeforeSecondPoll + 1
+        }
+
+        test("JWT auth logs in, refreshes on 401, falls back to full re-login when refresh fails, and redacts secrets") {
+            val password = TestCredentials.password(seed = "disp-jwt-pw")
+            val access1 = TestCredentials.jwt(seed = "disp-access-1")
+            val access2 = TestCredentials.jwt(seed = "disp-access-2")
+            val access3 = TestCredentials.jwt(seed = "disp-access-3")
+            val refresh1 = TestCredentials.token(prefix = "ref", seed = "disp-ref-1")
+
+            val statusCalls = AtomicInteger(0)
+            val loginCalls = AtomicInteger(0)
+            val refreshCalls = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/accounts/token/" -> {
+                            val n = loginCalls.incrementAndGet()
+                            val tok = if (n == 1) access1 else access3
+                            respond("""{"access":"$tok","refresh":"$refresh1"}""", HttpStatusCode.OK, jsonHeaders())
+                        }
+
+                        "/api/accounts/token/refresh/" -> {
+                            val n = refreshCalls.incrementAndGet()
+                            if (n == 1) {
+                                respond("""{"access":"$access2"}""", HttpStatusCode.OK, jsonHeaders())
+                            } else {
+                                respond("", HttpStatusCode.Unauthorized)
+                            }
+                        }
+
+                        "/proxy/ts/status" -> {
+                            val auth = req.headers[HttpHeaders.Authorization]
+                            when (statusCalls.incrementAndGet()) {
+                                1 -> {
+                                    auth shouldBe "Bearer $access1"
+                                    respond("", HttpStatusCode.Unauthorized)
+                                }
+
+                                2 -> {
+                                    auth shouldBe "Bearer $access2"
+                                    respond("""{"count":0,"channels":[]}""", HttpStatusCode.OK, jsonHeaders())
+                                }
+
+                                3 -> {
+                                    auth shouldBe "Bearer $access2"
+                                    respond("", HttpStatusCode.Unauthorized)
+                                }
+
+                                else -> {
+                                    auth shouldBe "Bearer $access3"
+                                    respond("""{"count":0,"channels":[]}""", HttpStatusCode.OK, jsonHeaders())
+                                }
+                            }
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            // First call: login -> 401 -> refresh -> access2 succeeds
+            adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
+            loginCalls.get() shouldBe 1
+            refreshCalls.get() shouldBe 1
+
+            // Second call: access2 -> 401 -> refresh fails -> fallback re-login -> access3 succeeds
+            adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
+            loginCalls.get() shouldBe 2
+            refreshCalls.get() shouldBe 2
+
+            // Secret redaction on transport errors
+            val failingEngine =
+                MockEngine {
+                    throw IOException("failed Authorization: Bearer $access3 password=$password")
+                }
+            val failingAdapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createDispatcharrHttpClient(engine = failingEngine),
+                )
+            val err = failingAdapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            err.message shouldNotContain password
+            err.message shouldNotContain access3
+        }
+
+        test("EPG lookup fails open while preserving last known program and fetchArtwork enforces strict SSRF/redirect rules") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-epg-key")
+            val nowMs = AtomicLong(1_000_000L)
+            val epgShouldFail = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":1,"channels":[{"channel_id":"c-9","stream_name":"BBC News",""" +
+                                    """"clients":[{"client_id":"1","ip_address":"10.0.0.5","user_agent":"Kodi/21"}]}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/channels/" ->
+                            respond("""[{"id":9,"uuid":"c-9","name":"BBC News","logo_id":99}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/epg/current-programs/" ->
+                            if (epgShouldFail.get() == 0) {
+                                respond("""[{"channel_uuid":"c-9","title":"World Tonight"}]""", HttpStatusCode.OK, jsonHeaders())
+                            } else {
+                                respond("", HttpStatusCode.ServiceUnavailable)
+                            }
+
+                        "/api/channels/logos/99/cache" ->
+                            respond(
+                                "",
+                                HttpStatusCode.Found,
+                                headersOf(HttpHeaders.Location, "http://169.254.169.254/latest/meta-data"),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            val first = adapter.fetchActiveSessions().shouldBeRight().single()
+            first.media.title shouldBe "World Tonight"
+            first.media.durationMs.shouldBeNull()
+            first.viewOffsetMs shouldBe 0L
+
+            // Advance past 60s EPG TTL and fail EPG upstream -> retains last known program fail-open
+            nowMs.addAndGet(120_000L)
+            epgShouldFail.set(1)
+            val second = adapter.fetchActiveSessions().shouldBeRight().single()
+            second.media.title shouldBe "World Tonight"
+            second.media.grandparentTitle shouldBe "BBC News"
+
+            // Reject external URLs, path traversal, non-numeric logo IDs, and 3xx redirects
+            listOf(
+                "",
+                "http://evil.example/logo.png",
+                "//evil.example/logo.png",
+                "/api/channels/logos/../secret/cache",
+                "/api/channels/logos/abc/cache",
+                "/api/other/1/cache",
+            ).forEach { badPath ->
+                adapter.fetchArtwork(badPath).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            }
+            adapter.fetchArtwork("/api/channels/logos/99/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+            // Unsupported methods return empty/error cleanly
+            adapter.fetchUsers().shouldBeRight().shouldBeEmpty()
+            adapter.fetchUserLibraryAccess().shouldBeRight().shouldBeEmpty()
+            adapter.fetchLibrarySections().shouldBeRight().shouldBeEmpty()
+            adapter.fetchLibraryCount("1", null).shouldBeRight() shouldBe 0
+            adapter.fetchLibraryItems("1", 0, 10, null).shouldBeRight().items.shouldBeEmpty()
+            adapter.fetchMediaDetails("channel:c-9").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            adapter.terminateSession("s-1", "reason").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+        }
+
+        test("DispatcharrMediaServerProvider exposes LIVE_TV feature gate, capabilities, openConnection, and revoke notice") {
+            val provider = DispatcharrMediaServerProvider(httpClientEngineFactory = { MockEngine { respond("", HttpStatusCode.OK) } })
+            provider.serverType shouldBe "dispatcharr"
+            provider.displayName shouldBe "Dispatcharr"
+            provider.category shouldBe MediaServerCategory.LIVE_TV
+            provider.requiredFeature shouldBe MiruFeature.LIVE_TV
+            provider.supportedAuthMethods shouldBe linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
+            provider.capabilities.supportsTermination shouldBe false
+            provider.capabilities.supportsUserIdentity shouldBe false
+            provider.capabilities.supportsMediaDetails shouldBe false
+            provider.capabilities.supportsPlaybackProgress shouldBe false
+            provider.capabilities.supportsLibraries shouldBe false
+            provider.capabilities.supportedMediaTypes shouldBe setOf(MediaType.LIVE_TV)
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val opened =
+                provider.openConnection(
+                    config =
+                        ServerInstanceConnectionConfig(
+                            baseUrl = DISPATCHARR_URL,
+                            credentials = ServerCredentials.Token(TestCredentials.apiKey(seed = "disp-open")),
+                            pollIntervalSeconds = 20,
+                            websocketEnabled = false,
+                        ),
+                    pipelineScope = scope,
+                )
+            opened.notificationSource.shouldBeNull()
+            opened.adapter.serverType shouldBe "dispatcharr"
+            opened.onClose()
+
+            val revocation =
+                provider.revokeCredentials(
+                    MediaServerRecord(
+                        id = "srv-d1",
+                        name = "Dispatcharr",
+                        serverType = "dispatcharr",
+                        machineId = "m-1",
+                        baseUrl = DISPATCHARR_URL,
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                    plainSecret = null,
+                )
+            revocation.revoked shouldBe false
+            revocation.notice.shouldNotBeNull() shouldContain "Dispatcharr"
+        }
+    })

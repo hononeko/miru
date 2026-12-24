@@ -206,7 +206,10 @@ class MediaSectionAccessChecker(
                 raise(forbiddenError(ratingKey))
             }
             if (normalizedServerId != null &&
-                !adapterResolver.capabilitiesForServer(normalizedServerId).supportsLibraryAccess
+                (
+                    normalizedServerId in access.allLibrariesServerIds ||
+                        !adapterResolver.capabilitiesForServer(normalizedServerId).supportsLibraryAccess
+                )
             ) {
                 return@either
             }

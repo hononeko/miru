@@ -79,6 +79,7 @@
 	import FilterFacetPill from './FilterFacetPill.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { useMediaQuery } from '$lib/viewport';
 	import {
@@ -263,6 +264,12 @@
 			.map((id) => ({ value: id, label: id }));
 		return extra.length > 0 ? [...extra, ...list] : list;
 	});
+
+	const mediaTypeOptions = $derived<ReadonlyArray<SelectOption<Exclude<MediaFilter, ''>>>>(
+		capabilitiesStore.liveTvEnabled || mediaTypes.includes('live_tv')
+			? MEDIA_TYPE_OPTIONS
+			: MEDIA_TYPE_OPTIONS.filter((opt) => opt.value !== 'live_tv')
+	);
 
 	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseCode>>>(
 		ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecisions(code, decisions)).map((code) => ({
@@ -917,7 +924,7 @@
 				<FilterFacetPill
 					label="Type"
 					values={mediaTypes}
-					options={MEDIA_TYPE_OPTIONS}
+					options={mediaTypeOptions}
 					onchange={(next) => {
 						if (next.length > 0) pendingFacet = null;
 						onMediaTypesChange(next);

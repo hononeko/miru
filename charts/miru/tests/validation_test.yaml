@@ -393,13 +393,13 @@ tests:
         isKind:
           of: Deployment
 
-  - it: renders ENABLE_MUSIC_SERVERS, ENABLE_LIVE_TV_SERVERS, and username/password server credentials
+  - it: renders ENABLE_MUSIC, ENABLE_LIVE_TV, and username/password server credentials
     set:
       mediaServers:
         features:
-          musicServers:
+          music:
             enabled: true
-          liveTvServers:
+          liveTv:
             enabled: true
         servers:
           - key: music
@@ -410,11 +410,11 @@ tests:
     asserts:
       - template: templates/configmap.yaml
         equal:
-          path: data.ENABLE_MUSIC_SERVERS
+          path: data.ENABLE_MUSIC
           value: "true"
       - template: templates/configmap.yaml
         equal:
-          path: data.ENABLE_LIVE_TV_SERVERS
+          path: data.ENABLE_LIVE_TV
           value: "true"
       - template: templates/configmap.yaml
         equal:
@@ -424,7 +424,7 @@ tests:
         exists:
           path: data.MEDIA_SERVER_MUSIC_PASSWORD
 
-  - it: rejects music server types when mediaServers.features.musicServers.enabled is false
+  - it: rejects music server types when mediaServers.features.music.enabled is false
     set:
       mediaServers:
         servers:
@@ -436,9 +436,9 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate:
-          errorMessage: 'mediaServers.servers["music"] uses music server type "navidrome", which requires mediaServers.features.musicServers.enabled=true.'
+          errorMessage: 'mediaServers.servers["music"] uses music server type "navidrome", which requires mediaServers.features.music.enabled=true.'
 
-  - it: rejects Live TV server types when mediaServers.features.liveTvServers.enabled is false
+  - it: rejects Live TV server types when mediaServers.features.liveTv.enabled is false
     set:
       mediaServers:
         servers:
@@ -449,7 +449,7 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate:
-          errorMessage: 'mediaServers.servers["tv"] uses Live TV server type "dispatcharr", which requires mediaServers.features.liveTvServers.enabled=true.'
+          errorMessage: 'mediaServers.servers["tv"] uses Live TV server type "dispatcharr", which requires mediaServers.features.liveTv.enabled=true.'
 
   - it: rejects username/password on token-only server types
     set:
@@ -469,7 +469,7 @@ tests:
     set:
       mediaServers:
         features:
-          musicServers:
+          music:
             enabled: true
         servers:
           - key: music
@@ -489,7 +489,7 @@ tests:
       auth.sessionSecret: ""
       mediaServers:
         features:
-          musicServers:
+          music:
             enabled: true
         servers:
           - key: music

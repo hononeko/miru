@@ -3,6 +3,7 @@
 package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
@@ -123,6 +124,7 @@ private fun sampleSnapshot(
     ratingKey: String = "movie-1",
     mediaType: MediaType = MediaType.MOVIE,
     title: String = "Spirited Away",
+    grandparentTitle: String? = null,
     durationMs: Long? = DEFAULT_DURATION_MS,
     state: PlaybackState = PlaybackState.PLAYING,
     viewOffsetMs: Long = 0L,
@@ -142,6 +144,7 @@ private fun sampleSnapshot(
                 ratingKey = ratingKey,
                 mediaType = mediaType,
                 title = title,
+                grandparentTitle = grandparentTitle,
                 durationMs = durationMs,
                 librarySectionId = "sec-1",
             ),
@@ -2214,6 +2217,197 @@ class SessionStateEngineTest :
                     toWan.session.player.location shouldBe "wan"
                     toWan.session.player.ipAddress shouldBe "185.32.2.114"
                     env.sessions.findAll().shouldBeRight().single().player.location shouldBe "wan"
+                }
+            }
+        }
+
+        test("Live TV sessions finalize with completionPercent=0.0, duration-based isWatched, and title-aware resume merge") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    watchedThresholdPercent = 85,
+                                ),
+                            missedPollsThreshold = 1,
+                        )
+
+                    // 1. EPG-backed Live TV stream (has non-zero durationMs and viewOffsetMs) still records completionPercent = 0.0
+                    //    and evaluates isWatched purely from watchedDurationSec >= minPlayDurationSeconds.
+                    val epgLiveSnap =
+                        sampleSnapshot(
+                            sessionKey = "live-1",
+                            ratingKey = "channel:espn",
+                            mediaType = MediaType.LIVE_TV,
+                            title = "SportsCenter",
+                            grandparentTitle = "ESPN HD",
+                            durationMs = 3_600_000L,
+                            viewOffsetMs = 1_800_000L,
+                        )
+                    env.nowMs = 10_000L
+                    engine.reconcile(listOf(epgLiveSnap), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+
+                    // Advance 180s and update EPG program in place while session stays active
+                    env.nowMs = 190_000L
+                    engine.reconcile(listOf(epgLiveSnap), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.nowMs = 200_000L
+                    val stopped1 =
+                        engine
+                            .reconcile(
+                                emptyList(),
+                                ReconcileTrigger.NOTIFICATION,
+                                stopped = setOf(StoppedPlayback("live-1", "channel:espn")),
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    val hist1 = stopped1.historyRecord.shouldNotBeNull()
+                    hist1.completionPercent shouldBe 0.0
+                    hist1.isWatched shouldBe true
+                    hist1.media.grandparentTitle shouldBe "ESPN HD"
+                    hist1.media.title shouldBe "SportsCenter"
+
+                    // 2. Reconnect on same channel + same program within resumeMergeWindowSeconds merges cleanly
+                    env.nowMs = 230_000L
+                    engine.reconcile(listOf(epgLiveSnap), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    env.nowMs = 355_000L
+                    engine.reconcile(listOf(epgLiveSnap), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.nowMs = 360_000L
+                    val stopped2 =
+                        engine
+                            .reconcile(
+                                emptyList(),
+                                ReconcileTrigger.NOTIFICATION,
+                                stopped = setOf(StoppedPlayback("live-1", "channel:espn")),
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    stopped2.mergedIntoHistory shouldBe true
+                    stopped2.historyRecord.shouldNotBeNull().completionPercent shouldBe 0.0
+
+                    // 3. Switching to a different EPG program title on the same channel within merge window does NOT merge
+                    val nextProgramSnap =
+                        epgLiveSnap.copy(media = epgLiveSnap.media.copy(title = "NBA Countdown", durationMs = null))
+                    env.nowMs = 400_000L
+                    engine.reconcile(listOf(nextProgramSnap), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    env.nowMs = 535_000L
+                    engine.reconcile(listOf(nextProgramSnap), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.nowMs = 540_000L
+                    val stopped3 =
+                        engine
+                            .reconcile(
+                                emptyList(),
+                                ReconcileTrigger.NOTIFICATION,
+                                stopped = setOf(StoppedPlayback("live-1", "channel:espn")),
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    stopped3.mergedIntoHistory shouldBe false
+                    stopped3.historyRecord.shouldNotBeNull().let { rec ->
+                        rec.media.title shouldBe "NBA Countdown"
+                        rec.completionPercent shouldBe 0.0
+                        rec.isWatched shouldBe true
+                    }
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 2L
+                }
+            }
+        }
+
+        test(
+            "FeatureGatedSessionFilter + SessionStateEngine handles MOVIE -> LIVE_TV, LIVE_TV -> MOVIE, and disable-restart crash recovery",
+        ) {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine =
+                        env.createEngine(
+                            config = SessionConfig(minPlayDurationSeconds = 60),
+                            missedPollsThreshold = 2,
+                        )
+                    val filter = FeatureGatedSessionFilter(delegate = engine, policy = MediaFeaturePolicy(emptySet()))
+
+                    val movieSnap =
+                        sampleSnapshot(
+                            sessionKey = "client-1",
+                            ratingKey = "mov-1",
+                            mediaType = MediaType.MOVIE,
+                            title = "Dune",
+                        )
+                    val liveSnap =
+                        sampleSnapshot(
+                            sessionKey = "client-1",
+                            ratingKey = "ch-1",
+                            mediaType = MediaType.LIVE_TV,
+                            title = "News",
+                            grandparentTitle = "CNN",
+                            durationMs = null,
+                        )
+
+                    // Start MOVIE, watch 90s, then switch same client sessionKey to LIVE_TV while ENABLE_LIVE_TV=false
+                    env.nowMs = 10_000L
+                    filter.onSnapshots(listOf(movieSnap), ReconcileTrigger.NOTIFICATION, emptySet())
+                    engine.currentSessions().map { it.media.ratingKey } shouldBe listOf("mov-1")
+
+                    env.nowMs = 95_000L
+                    filter.onSnapshots(listOf(movieSnap), ReconcileTrigger.PERIODIC, emptySet())
+
+                    env.nowMs = 100_000L
+                    filter.onSnapshots(listOf(liveSnap), ReconcileTrigger.NOTIFICATION, emptySet())
+                    // Movie finalized immediately on single poll (no missed-poll lag); LIVE_TV dropped
+                    engine.currentSessions().shouldBeEmpty()
+                    val afterMovie = env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight()
+                    afterMovie.totalCount shouldBe 1L
+                    afterMovie.items.single().media.ratingKey shouldBe "mov-1"
+
+                    // Switch back LIVE_TV -> MOVIE starts Movie cleanly
+                    val movie2 =
+                        sampleSnapshot(
+                            sessionKey = "client-1",
+                            ratingKey = "mov-2",
+                            mediaType = MediaType.MOVIE,
+                            title = "Arrival",
+                        )
+                    env.nowMs = 120_000L
+                    filter.onSnapshots(listOf(movie2), ReconcileTrigger.NOTIFICATION, emptySet())
+                    engine.currentSessions().map { it.media.ratingKey } shouldBe listOf("mov-2")
+
+                    // Simulate crash recovery after flipping ENABLE_LIVE_TV true -> false with a persisted live_tv active_session
+                    env.sessions.deleteStaleMissing(DEFAULT_SERVER_ID, emptySet()).shouldBeRight()
+                    val user = env.users.findByServer(DEFAULT_SERVER_ID).shouldBeRight().single()
+                    env.sessions
+                        .upsert(
+                            ActiveSessionRecord(
+                                serverId = DEFAULT_SERVER_ID,
+                                sessionKey = "old-live",
+                                sessionId = "old-live-sid",
+                                userId = user.id,
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "ch-old",
+                                        mediaType = "live_tv",
+                                        title = "Match",
+                                        grandparentTitle = "ESPN",
+                                        durationMs = 0L,
+                                    ),
+                                viewOffsetMs = 0L,
+                                state = "playing",
+                                streamTech = StreamTechRecord("direct_stream"),
+                                player = PlayerRecord(playerName = "Apple TV"),
+                                startedAtMs = 10_000L,
+                                lastSeenAtMs = 200_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    val restartedEngine = env.createEngine(config = SessionConfig(minPlayDurationSeconds = 60))
+                    val restartedFilter = FeatureGatedSessionFilter(delegate = restartedEngine, policy = MediaFeaturePolicy(emptySet()))
+                    env.nowMs = 210_000L
+                    restartedFilter.onSnapshots(listOf(liveSnap), ReconcileTrigger.PERIODIC, emptySet())
+                    restartedEngine.currentSessions().shouldBeEmpty()
+                    env.sessions.findAll().shouldBeRight().shouldBeEmpty()
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 2L
                 }
             }
         }

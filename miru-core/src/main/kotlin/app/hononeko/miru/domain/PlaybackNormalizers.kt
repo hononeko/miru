@@ -36,6 +36,16 @@ fun normalizeShowKey(
     title: String,
 ): String = normalizeShowTitle(grandparentTitle, title).lowercase()
 
+fun normalizeLiveTvChannelTitle(
+    grandparentTitle: String?,
+    title: String,
+): String = grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: title.trim()
+
+fun normalizeLiveTvChannelKey(
+    grandparentTitle: String?,
+    title: String,
+): String = normalizeLiveTvChannelTitle(grandparentTitle, title).lowercase()
+
 fun normalizeTrackKey(
     artist: String?,
     title: String,

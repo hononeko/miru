@@ -340,6 +340,14 @@
                 "to": { "type": "array" }
               }
             },
+            "dispatcharr": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "to": { "type": "array" }
+              }
+            },
             "https": {
               "type": "object",
               "properties": {
@@ -495,13 +503,13 @@
         "features": {
           "type": "object",
           "properties": {
-            "musicServers": {
+            "music": {
               "type": "object",
               "properties": {
                 "enabled": { "type": "boolean" }
               }
             },
-            "liveTvServers": {
+            "liveTv": {
               "type": "object",
               "properties": {
                 "enabled": { "type": "boolean" }

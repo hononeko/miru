@@ -179,6 +179,11 @@ class PlexMetadataDto {
     var channelIdentifier: String? = null
     var channelCallSign: String? = null
     var channelTitle: String? = null
+    var channelThumb: String? = null
+    var channelArt: String? = null
+    var channelVcn: FlexibleString? = null
+    var beginsAt: Long? = null
+    var endsAt: Long? = null
 
     @SerialName("Guid")
     var guids: List<PlexGuidDto>? = null

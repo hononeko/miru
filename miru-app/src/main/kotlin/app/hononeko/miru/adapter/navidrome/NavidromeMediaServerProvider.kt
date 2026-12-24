@@ -30,7 +30,7 @@ private val navidromeProviderLogger =
 
 /**
  * Feature-gated [MediaServerProvider] for dedicated Navidrome music servers
- * (`ENABLE_MUSIC_SERVERS=true`), supporting native REST API + `/api/events` SSE in
+ * (`ENABLE_MUSIC=true`), supporting native REST API + `/api/events` SSE in
  * [ServerAuthMethod.USERNAME_PASSWORD] mode and OpenSubsonic API key polling in
  * [ServerAuthMethod.TOKEN] mode.
  */
@@ -42,7 +42,7 @@ class NavidromeMediaServerProvider(
     override val serverType: String = MediaServerProviderCatalog.NAVIDROME
     override val displayName: String = DISPLAY_NAME
     override val category: MediaServerCategory = MediaServerCategory.MUSIC
-    override val requiredFeature: MiruFeature = MiruFeature.MUSIC_SERVERS
+    override val requiredFeature: MiruFeature = MiruFeature.MUSIC
     override val supportedAuthMethods: Set<ServerAuthMethod> =
         linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN)
     override val capabilities: MediaServerCapabilities = CAPABILITIES

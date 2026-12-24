@@ -693,8 +693,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 		serversStore.servers = [
@@ -806,8 +806,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		render(ProfilePage);
 		await waitFor(() => {
@@ -823,8 +823,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		render(ProfilePage);
 		await waitFor(() => {
@@ -846,8 +846,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 
@@ -1181,8 +1181,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 		capabilitiesStore.loading = false;
@@ -1200,8 +1200,8 @@ describe('Profile Personal Hub (/profile)', () => {
 		capabilitiesStore.features = {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
-			musicServers: false,
-			liveTvServers: false
+			music: false,
+			liveTv: false
 		};
 		capabilitiesStore.loaded = true;
 

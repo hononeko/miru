@@ -375,4 +375,64 @@ describe('TopWatchedPanel', () => {
 		expect(status.textContent).toContain('Loading stats…');
 		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
 	});
+
+	it('shows Channels tab only when channels exist, auto-selects it when VOD is empty, and emits kind Channel on select', async () => {
+		const sampleChannels: TopMediaStatDto[] = [
+			{
+				ratingKey: 'channel:espn',
+				title: 'ESPN HD',
+				playCount: 14,
+				watchDurationSec: 21_600,
+				thumbUrl: null
+			},
+			{
+				ratingKey: 'channel:bbc',
+				title: 'BBC News',
+				playCount: 4,
+				watchDurationSec: 5_400,
+				thumbUrl: null
+			}
+		];
+		const onselect = vi.fn();
+
+		const { rerender } = render(TopWatchedPanel, {
+			props: {
+				shows: sampleShows,
+				movies: sampleMovies,
+				channels: [],
+				range: '30d',
+				metric: 'duration',
+				onselect
+			}
+		});
+		expect(screen.queryByRole('tab', { name: 'Channels' })).toBeNull();
+
+		// When only channels have plays, Channels tab appears and auto-selects
+		await rerender({
+			shows: [],
+			movies: [],
+			channels: sampleChannels,
+			range: '30d',
+			metric: 'duration',
+			onselect
+		});
+		const channelsTab = screen.getByRole('tab', { name: 'Channels' });
+		expect(channelsTab.getAttribute('aria-selected')).toBe('true');
+		const espnBtn = screen.getByRole('button', { name: /ESPN HD/ });
+		expect(espnBtn.getAttribute('title')).toBe('Filter playback log for ESPN HD');
+		await fireEvent.click(espnBtn);
+		expect(onselect).toHaveBeenCalledWith({ ...sampleChannels[0], kind: 'Channel' }, espnBtn);
+
+		// When channels clear out, active tab falls back cleanly to Shows
+		await rerender({
+			shows: sampleShows,
+			movies: [],
+			channels: [],
+			range: '30d',
+			metric: 'duration',
+			onselect
+		});
+		expect(screen.queryByRole('tab', { name: 'Channels' })).toBeNull();
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
+	});
 });

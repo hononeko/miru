@@ -731,7 +731,7 @@ class MediaServerOnboardingService(
                 val envFlag = disabledFeature.envVar ?: disabledFeature.name
                 raise(
                     MiruError.Conflict(
-                        "${disabledFeature.displayName} are disabled on this instance. " +
+                        "${disabledFeature.displayName} is disabled on this instance. " +
                             "Set $envFlag=true to connect '$normalized' servers.",
                     ),
                 )

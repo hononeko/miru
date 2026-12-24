@@ -49,14 +49,14 @@ data:
   PLEX_TV_BASE_URL: {{ .Values.mediaServers.plexTvBaseUrl | quote }}
   {{- end }}
   {{- with (.Values.mediaServers).features }}
-  {{- with .musicServers }}
+  {{- with .music }}
   {{- if not (kindIs "invalid" .enabled) }}
-  ENABLE_MUSIC_SERVERS: {{ .enabled | quote }}
+  ENABLE_MUSIC: {{ .enabled | quote }}
   {{- end }}
   {{- end }}
-  {{- with .liveTvServers }}
+  {{- with .liveTv }}
   {{- if not (kindIs "invalid" .enabled) }}
-  ENABLE_LIVE_TV_SERVERS: {{ .enabled | quote }}
+  ENABLE_LIVE_TV: {{ .enabled | quote }}
   {{- end }}
   {{- end }}
   {{- end }}

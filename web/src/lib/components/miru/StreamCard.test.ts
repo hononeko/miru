@@ -939,4 +939,90 @@ describe('StreamCard layout with a long server name', () => {
 		expect(reducedEnter.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
 		delete document.documentElement.dataset.motion;
 	});
+
+	it('renders unbounded Dispatcharr Live TV with LIVE badge, elapsed watching timer, channel-primary title, and capability gates', () => {
+		const liveStream: ActiveStreamDto = {
+			...makeStream('playing'),
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			serverName: 'Dispatcharr',
+			user: { id: 'u-tivimate', username: 'TiviMate', displayName: 'TiviMate', avatarUrl: null },
+			media: {
+				ratingKey: 'channel:espn',
+				mediaType: 'live_tv',
+				title: 'SportsCenter',
+				grandparentTitle: 'ESPN HD',
+				thumbUrl: '/api/v1/media/channel%3Aespn/thumb?serverId=srv-disp',
+				durationMs: 0
+			},
+			player: {
+				name: 'TiviMate',
+				product: 'TiviMate',
+				platform: 'Android TV',
+				location: 'lan',
+				ipAddress: '192.168.1.50'
+			},
+			viewOffsetMs: 0,
+			progressPercent: 0,
+			startedAtMs: Date.now() - 14 * 60_000
+		};
+
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const onTerminate = vi.fn();
+
+		const { container } = render(StreamCard, { props: { stream: liveStream, onTerminate } });
+
+		// Channel-primary heading without interactive MediaDetailsModal button (supportsMediaDetails=false)
+		const channelHeading = screen.getByRole('heading', { name: 'ESPN HD' });
+		expect(channelHeading).toBeTruthy();
+		expect(screen.getByText('SportsCenter')).toBeTruthy();
+		expect(channelHeading.closest('button')).toBeNull();
+
+		// LIVE status badge and elapsed watching footer without progressbar or Terminate button
+		expect(screen.getByTestId('stream-state-badge').textContent?.trim()).toBe('LIVE');
+		expect(screen.queryByRole('progressbar')).toBeNull();
+		expect(screen.getByTestId('stream-elapsed-watching').textContent).toMatch(/Watching \d+m/);
+		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
+
+		// Anonymous synthetic user renders plain label without /users/ link or duplicate "TiviMate · TiviMate"
+		expect(container.querySelector('a[href*="/users/"]')).toBeNull();
+		expect(container.textContent).not.toContain('TiviMate · TiviMate');
+		authStore.principal = null;
+	});
+
+	it('renders EPG-backed Plex Live TV with LIVE badge and EPG progress bar when durationMs > 0', () => {
+		const plexLive: ActiveStreamDto = {
+			...makeStream('playing'),
+			serverId: 'srv-plex',
+			serverType: 'plex',
+			serverName: 'Home Plex',
+			media: {
+				ratingKey: 'live-epg-1',
+				mediaType: 'live_tv',
+				title: 'Evening News',
+				grandparentTitle: 'NHK General',
+				thumbUrl: '/api/v1/media/live-epg-1/thumb?serverId=srv-plex',
+				durationMs: 3_600_000
+			},
+			viewOffsetMs: 1_800_000,
+			progressPercent: 50
+		};
+
+		render(StreamCard, { props: { stream: plexLive } });
+
+		expect(screen.getByTestId('stream-state-badge').textContent?.trim()).toBe('LIVE');
+		expect(screen.getByRole('heading', { name: 'NHK General' })).toBeTruthy();
+		expect(screen.getByText('Evening News')).toBeTruthy();
+		const bar = screen.getByRole('progressbar');
+		expect(bar.getAttribute('aria-valuenow')).toBe('50');
+	});
 });

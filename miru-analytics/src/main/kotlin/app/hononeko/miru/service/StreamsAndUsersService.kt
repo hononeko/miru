@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.StreamTechnicalInfo
@@ -420,12 +421,25 @@ class StreamsAndUsersService(
                 .withReadTransaction("users_list") {
                     val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
                     // Users who lost access to their server are hidden, unless they belong to a Miru account.
-                    val users =
+                    val rawUsers =
                         if (normalizedServerId != null) {
                             userRepository.findByServer(normalizedServerId).bind()
                         } else {
                             userRepository.findAll().bind()
-                        }.filter { user -> !user.isDeactivated || user.id in linksByMediaUser }
+                        }
+                    val identitySupportedByServer = HashMap<String, Boolean>()
+                    val users =
+                        rawUsers.filter { user ->
+                            if (user.id in linksByMediaUser) {
+                                true
+                            } else if (user.isDeactivated) {
+                                false
+                            } else {
+                                identitySupportedByServer.getOrPut(user.serverId) {
+                                    capabilitiesForServer(user.serverId).supportsUserIdentity
+                                }
+                            }
+                        }
 
                     if (users.isEmpty()) {
                         return@withReadTransaction UsersListResult(users = emptyList())
@@ -895,8 +909,11 @@ class StreamsAndUsersService(
         breakdown: List<UserPlaybackBreakdownRow>,
         total: Long,
         sectionTitlesByServerAndKey: Map<Pair<String, String>, String> = emptyMap(),
-    ): List<LibraryBreakdown> =
-        breakdown
+    ): List<LibraryBreakdown> {
+        val libraryRows =
+            breakdown.filterNot { MediaPlaybackSemantics.isLiveTv(it.mediaType) && it.librarySectionKey.isNullOrBlank() }
+        val libraryTotal = libraryRows.sumOf { it.playCount }.takeIf { it > 0L } ?: total
+        return libraryRows
             .groupBy { row -> row.serverId to row.librarySectionKey?.takeIf { it.isNotBlank() } }
             .map { (serverAndSectionKey, rows) ->
                 val (serverId, sectionKey) = serverAndSectionKey
@@ -918,11 +935,12 @@ class StreamsAndUsersService(
                     librarySectionTitle = resolvedTitle,
                     playCount = playCount,
                     watchDurationSec = rows.sumOf { it.watchDurationSec },
-                    percent = computeStatsPercent(playCount, total),
+                    percent = computeStatsPercent(playCount, libraryTotal),
                 )
             }.sortedWith(
                 compareByDescending<LibraryBreakdown> { it.playCount }
                     .thenByDescending { it.watchDurationSec }
                     .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty() },
             )
+    }
 }

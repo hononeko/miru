@@ -77,7 +77,7 @@ Before calling feature-gated endpoints (such as Seerr request analytics), probe 
 
 ```sh
 curl -sS -H "X-Api-Key: $MIRU_API_KEY" "$MIRU_URL/api/v1/system/capabilities"
-# { "features": { "seerrIntegration": true, "tautulliCompatApi": false, "musicServers": false, "liveTvServers": false } }
+# { "features": { "seerrIntegration": true, "tautulliCompatApi": false, "music": false, "liveTv": false } }
 ```
 
 When a feature flag is disabled (`false`), gated endpoints (including probing or connecting feature-gated music/Live TV providers) fail closed with RFC 7807 `409 Conflict` (`https://miru.hononeko.app/errors/conflict`) after auth/RBAC checks.
@@ -101,7 +101,15 @@ Every server entry exposes:
   - `supportsRealtime` — push WebSocket vs. polling
   - `supportsDeepLinks` — external item deep links
   - `supportsMediaChildren` — live upstream `GET /api/v1/media/{ratingKey}/children` (servers with `supportsMediaChildren = false` and `supportsLibraries = true`, such as Silo, still serve complete synced episodes/tracks for shows/artists via `?allLeaves=true` once a deep library sync has completed)
-  - `supportedMediaTypes` — subset of `movie`, `episode`, `season`, `show`, `artist`, `album`, `track`, `clip`, `live_tv`
+  - `supportsMediaDetails` — server supports live item metadata lookups (`GET /api/v1/media/{ratingKey}`)
+  - `supportsPlaybackProgress` — streams report bounded duration and scrubbable playback offset (Live TV proxy servers such as Dispatcharr set this `false`)
+  - `supportsUserIdentity` — streams map to real user accounts rather than synthetic client labels (`false` for Dispatcharr; streams/history are visible to `ADMIN` accounts only, omitted from `/api/v1/users` and `activeUsers`, and exempt from concurrent-stream guardrails and `user.new_device` webhooks)
+  - `supportedMediaTypes` — subset of `movie`, `episode`, `season`, `show`, `artist`, `album`, `track`, `clip`, `live_tv` (`live_tv` is advertised only when `ENABLE_LIVE_TV=true`)
+
+> [!NOTE]
+> **Live TV & Dispatcharr (`ENABLE_LIVE_TV=true`):**
+> - Enabling `ENABLE_LIVE_TV=true` activates Live TV session tracking across Plex/Jellyfin DVR tuners and dedicated Live TV providers (**Dispatcharr**), surfaces channel rankings in `GET /api/v1/stats/overview` (`topChannels`) and `GET /api/v1/stats/top?entity=channels`, and records `live_tv` plays with `completionPercent = 0.0` (excluded from `averageCompletionPercent` denominators so Live TV never skews VOD completion metrics).
+> - **Dispatcharr notes:** Connects via API Key (`X-API-Key` header, recommended) or Username/Password (JWT with automatic refresh). Upstream Dispatcharr `/proxy/ts/status` reports up to **10 connected clients per active channel**; Miru keys synthetic viewers by normalized client app (`client:tivimate`, `client:vlc`, etc.) while keeping the exact client IP on each stream/play record. Because Dispatcharr exposes no user identity (`supportsUserIdentity = false`), its streams and plays are visible to **ADMIN** users only.
 
 ### 3. Resolve Media Across Servers by Canonical External GUID
 

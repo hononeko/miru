@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.RealtimeLifecycle
@@ -75,6 +76,7 @@ class LibraryStatsCollector(
     private val onLibrarySynced: (suspend () -> Unit)? = null,
     private val onDeepSyncCompleted: (suspend () -> Unit)? = null,
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -459,13 +461,20 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(serverId, sectionKeyFilter).fold(
+                resolveTargetSections(
+                    serverId = serverId,
+                    sectionKeyFilter = sectionKeyFilter,
+                    allowSkipDisabledSectionFilter = true,
+                ).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
                     },
                     ifRight = { it },
                 )
+            if (targetSections.isEmpty()) {
+                return@either emptySyncSummary(LibrarySyncMode.FAST)
+            }
 
             var syncedSections = 0
             var failedSections = 0
@@ -846,6 +855,7 @@ class LibraryStatsCollector(
         serverId: String,
         sectionKeyFilter: String?,
         sectionKeysFilter: Set<String>? = null,
+        allowSkipDisabledSectionFilter: Boolean = false,
     ): Either<MiruError, List<LibrarySectionInfo>> =
         either {
             val normalizedFilter = sectionKeyFilter?.trim()?.takeIf { it.isNotEmpty() }
@@ -862,14 +872,26 @@ class LibraryStatsCollector(
                 }
             when {
                 normalizedFilter != null -> {
-                    val filtered = nonExcluded.filter { it.sectionKey == normalizedFilter }
-                    ensure(filtered.isNotEmpty()) {
+                    val matched = nonExcluded.filter { it.sectionKey == normalizedFilter }
+                    ensure(matched.isNotEmpty()) {
                         MiruError.NotFound(resource = "Library section", id = normalizedFilter)
                     }
-                    filtered
+                    val enabled = matched.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
+                    if (enabled.isEmpty()) {
+                        if (allowSkipDisabledSectionFilter) {
+                            return@either emptyList()
+                        }
+                        raise(
+                            MiruError.Conflict(
+                                "Music is disabled (ENABLE_MUSIC=false); library section '$normalizedFilter' cannot be synced",
+                            ),
+                        )
+                    }
+                    enabled
                 }
-                sectionKeysFilter != null -> nonExcluded.filter { it.sectionKey in sectionKeysFilter }
-                else -> nonExcluded
+                sectionKeysFilter != null ->
+                    nonExcluded.filter { it.sectionKey in sectionKeysFilter && featurePolicy.isLibrarySectionEnabled(it.type) }
+                else -> nonExcluded.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
             }
         }
 

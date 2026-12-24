@@ -64,7 +64,7 @@ private class RecordingActiveSessionsSink : ActiveSessionsSink {
 
 class FeatureGatedSessionFilterTest :
     FunSpec({
-        test("drops disabled LIVE_TV snapshots while preserving concurrent VOD and music streams") {
+        test("drops disabled LIVE_TV and TRACK snapshots while preserving concurrent VOD streams") {
             val delegate = RecordingActiveSessionsSink()
             val filter = FeatureGatedSessionFilter(delegate = delegate, policy = MediaFeaturePolicy(emptySet()))
 
@@ -79,8 +79,74 @@ class FeatureGatedSessionFilterTest :
                 stopped = emptySet(),
             )
 
+            delegate.lastSnapshots.map { it.media.ratingKey } shouldContainExactly listOf("m-1")
+            delegate.lastStopped shouldContainExactly
+                setOf(
+                    StoppedPlayback(sessionKey = "sk-2", ratingKey = null),
+                    StoppedPlayback(sessionKey = "sk-3", ratingKey = null),
+                )
+        }
+
+        test("passes TRACK snapshots through when MiruFeature.MUSIC is enabled and suppresses MOVIE -> TRACK when disabled") {
+            val delegate = RecordingActiveSessionsSink()
+            val musicEnabledFilter =
+                FeatureGatedSessionFilter(
+                    delegate = delegate,
+                    policy = MediaFeaturePolicy(setOf(MiruFeature.MUSIC)),
+                )
+
+            musicEnabledFilter.onSnapshots(
+                snapshots =
+                    listOf(
+                        gatedSnapshot("m-1", MediaType.MOVIE, sessionKey = "sk-1"),
+                        gatedSnapshot("tr-1", MediaType.TRACK, sessionKey = "sk-2"),
+                        gatedSnapshot("tv-1", MediaType.LIVE_TV, sessionKey = "sk-3"),
+                    ),
+                trigger = ReconcileTrigger.NOTIFICATION,
+                stopped = emptySet(),
+            )
             delegate.lastSnapshots.map { it.media.ratingKey } shouldContainExactly listOf("m-1", "tr-1")
-            delegate.lastStopped shouldContainExactly setOf(StoppedPlayback(sessionKey = "sk-2", ratingKey = null))
+            delegate.lastStopped shouldContainExactly setOf(StoppedPlayback(sessionKey = "sk-3", ratingKey = null))
+
+            val musicDisabledFilter =
+                FeatureGatedSessionFilter(delegate = delegate, policy = MediaFeaturePolicy(emptySet()))
+
+            // MOVIE -> TRACK on same sessionKey finalizes prior MOVIE immediately and absorbs WebSocket ticks
+            musicDisabledFilter.onSnapshots(
+                snapshots = listOf(gatedSnapshot("tr-2", MediaType.TRACK, sessionKey = "shared-plexamp")),
+                trigger = ReconcileTrigger.NOTIFICATION,
+                stopped = emptySet(),
+            )
+            delegate.lastSnapshots.shouldBeEmpty()
+            delegate.lastStopped shouldContainExactly setOf(StoppedPlayback(sessionKey = "shared-plexamp", ratingKey = null))
+
+            val trackTick =
+                MediaServerEvent.PlayingEvent(
+                    sessionKey = "shared-plexamp",
+                    ratingKey = "tr-2",
+                    state = PlaybackState.PLAYING,
+                    viewOffsetMs = 30_000L,
+                )
+            musicDisabledFilter.tryApplyPlayingEvent(trackTick) shouldBe true
+            delegate.delegatedPlayingEvents.shouldBeEmpty()
+
+            val trackStop =
+                MediaServerEvent.PlayingEvent(
+                    sessionKey = "shared-plexamp",
+                    ratingKey = "tr-2",
+                    state = PlaybackState.STOPPED,
+                )
+            musicDisabledFilter.tryApplyPlayingEvent(trackStop) shouldBe true
+            delegate.delegatedPlayingEvents.shouldBeEmpty()
+
+            // TRACK -> MOVIE on same sessionKey passes through again
+            musicDisabledFilter.onSnapshots(
+                snapshots = listOf(gatedSnapshot("m-2", MediaType.MOVIE, sessionKey = "shared-plexamp")),
+                trigger = ReconcileTrigger.NOTIFICATION,
+                stopped = emptySet(),
+            )
+            delegate.lastSnapshots.map { it.media.ratingKey } shouldContainExactly listOf("m-2")
+            delegate.lastStopped.shouldBeEmpty()
         }
 
         test("passes LIVE_TV snapshots through when MiruFeature.LIVE_TV is enabled") {

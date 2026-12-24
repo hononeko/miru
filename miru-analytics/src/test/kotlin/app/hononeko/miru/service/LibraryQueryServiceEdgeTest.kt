@@ -1,9 +1,11 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
@@ -213,5 +215,69 @@ class LibraryQueryServiceEdgeTest :
             cachedSvc.getSectionStorageRoi(admin, "1", serverId = "srv-1", rangeRaw = "90d").shouldBeRight()
             cachedSvc.getSectionStorageRoiEncoded(admin, "1", serverId = "srv-1", rangeRaw = "90d").shouldBeRight()
             cache.close()
+        }
+
+        test("hides artist sections and music bundles when ENABLE_MUSIC is false and restores them when enabled") {
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val bundleRepo = mockk<LibraryBundleRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+
+            val movies1 = section("srv-1", "1", type = "movie")
+            val music1 = section("srv-1", "3", type = "artist")
+            val music2 = section("srv-2", "4", type = "artist")
+            val musicBundle =
+                LibraryBundleRecord(
+                    id = "b-music",
+                    name = "Music",
+                    sectionType = "artist",
+                    members =
+                        listOf(
+                            LibraryBundleMemberRecord("b-music", "srv-1", "3", 1L),
+                            LibraryBundleMemberRecord("b-music", "srv-2", "4", 1L),
+                        ),
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+
+            coEvery { libRepo.findAllSections() } returns listOf(movies1, music1, music2).right()
+            coEvery { libRepo.findSectionsByServer("srv-1") } returns listOf(movies1, music1).right()
+            coEvery { libRepo.findSection("srv-1", "3") } returns music1.right()
+            coEvery { libRepo.findSectionsByKey("3") } returns listOf(music1).right()
+            coEvery { bundleRepo.findAll() } returns listOf(musicBundle).right()
+            coEvery { bundleRepo.findById("b-music") } returns musicBundle.right()
+            coEvery { serverRepo.findAll() } returns listOf(server("srv-1"), server("srv-2")).right()
+            coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
+            coEvery { libRepo.summarizeBundledCatalog(any()) } returns
+                mapOf("b-music" to BundledLibrarySummaryRecord("b-music", 10, 5, 100, 1_000L, 100L, 0)).right()
+
+            val disabledSvc =
+                LibraryQueryService(
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    libraryBundleRepository = bundleRepo,
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                )
+
+            disabledSvc.listLibraries(admin).shouldBeRight().map { it.sectionKey } shouldBe listOf("1")
+            disabledSvc.listLibraries(admin, serverId = "srv-1").shouldBeRight().map { it.sectionKey } shouldBe listOf("1")
+            val listedDisabled = disabledSvc.listLibrariesWithBundles(admin).shouldBeRight()
+            listedDisabled.sections.map { it.sectionKey } shouldBe listOf("1")
+            listedDisabled.bundles shouldHaveSize 0
+            disabledSvc.getLibrarySection(admin, "3", serverId = "srv-1").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+            disabledSvc.getBundleDetail(admin, "b-music").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+
+            val enabledSvc =
+                LibraryQueryService(
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    libraryBundleRepository = bundleRepo,
+                    featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.MUSIC)),
+                )
+            val listedEnabled = enabledSvc.listLibrariesWithBundles(admin).shouldBeRight()
+            listedEnabled.sections.map { it.sectionKey } shouldBe listOf("1", "3", "4")
+            listedEnabled.bundles.map { it.id } shouldBe listOf("b-music")
+            enabledSvc.getLibrarySection(admin, "3", serverId = "srv-1").shouldBeRight().sectionType shouldBe "artist"
         }
     })

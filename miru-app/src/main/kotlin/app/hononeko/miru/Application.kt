@@ -403,6 +403,14 @@ internal fun createServerRuntime(
     if (!appConfig.leaderElection.enabled) {
         runBlocking { persistenceRuntime.reconcileRollups("startup") }
     }
+    if (!appConfig.mediaServers.features.music) {
+        runBlocking {
+            warnIfLegacyMusicDataPresent(
+                libraryRepository = persistenceRuntime.libraryRepository,
+                historyReadRepository = persistenceRuntime.historyReadRepository,
+            )
+        }
+    }
     val baseAuthRuntime =
         createAuthRuntime(
             appConfig = appConfig,
@@ -848,6 +856,7 @@ internal fun createCoreServiceWiring(
             libraryBundleRepository = libraryBundleRepository,
             historyReadRepository = historyReadRepository,
             sectionAccessChecker = sectionAccessChecker,
+            featurePolicy = mediaServerRegistry.featurePolicy,
         )
     val libraryExclusionService =
         LibraryExclusionService(
@@ -864,6 +873,7 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             libraryExclusionRepository = libraryExclusionRepository,
             mediaServerRepository = mediaServerRepository,
+            featurePolicy = mediaServerRegistry.featurePolicy,
         )
     val mediaDetailsService =
         createMediaDetailsService(
@@ -875,6 +885,7 @@ internal fun createCoreServiceWiring(
             userRepository = userRepository,
             authAccountRepository = accountRepository,
             seerrContextResolver = mediaSeerrContextResolver,
+            featurePolicy = mediaServerRegistry.featurePolicy,
         )
     val tautulliCompatService =
         createTautulliCompatService(
@@ -1195,6 +1206,7 @@ private fun createMediaDetailsService(
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
     seerrContextResolver: MediaSeerrContextResolver? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): MediaDetailsService =
     MediaDetailsService(
         adapterResolver = adapterResolver,
@@ -1205,6 +1217,7 @@ private fun createMediaDetailsService(
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
         seerrContextResolver = seerrContextResolver,
+        featurePolicy = featurePolicy,
     )
 
 private fun createPlexOAuthService(
@@ -1582,6 +1595,7 @@ internal fun createSyncServices(
                     onLibrarySynced = onLibrarySynced,
                     onDeepSyncCompleted = onDeepLibrarySynced,
                     excludedSectionsProvider = excludedSectionsProvider,
+                    featurePolicy = mediaServerRegistry.featurePolicy,
                 )
             } else {
                 null

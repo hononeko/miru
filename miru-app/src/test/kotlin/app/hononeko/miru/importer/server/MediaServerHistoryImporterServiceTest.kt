@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -138,6 +139,7 @@ internal fun createServerHistoryTestService(
     handle: DatabaseHandle,
     adaptersByServerId: Map<String, MediaServerAdapter>,
     clock: () -> Long = { T0 + 100_000L },
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): MediaServerHistoryImporterService {
     val serverRepo = ExposedMediaServerRepository(handle)
     val userRepo = ExposedUserRepository(handle)
@@ -163,6 +165,7 @@ internal fun createServerHistoryTestService(
         activeSessionRepository = ExposedActiveSessionRepository(handle),
         authAccountRepository = accountRepo,
         clock = clock,
+        featurePolicy = featurePolicy,
     )
 }
 
@@ -988,6 +991,105 @@ class MediaServerHistoryImporterServiceTest :
             SharedMediaServerHttpEngine().use { engine ->
                 val providers = createBuiltInMediaServerProviders(engine)
                 providers.keys shouldBe setOf("plex", "jellyfin", "silo")
+            }
+        }
+
+        test("skips MediaType.TRACK entries in native server backfill when ENABLE_MUSIC is false") {
+            val dbHandle =
+                DatabaseFactory
+                    .createAndMigrate(DatabaseConfig.Sqlite("file:server-history-music-gate?mode=memory&cache=shared"))
+                    .shouldBeRight()
+            dbHandle.use { handle ->
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            slug = "plex",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mach-plex",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+
+                val entries =
+                    listOf(
+                        MediaServerHistoryEntry(
+                            sourcePlayId = "plex-mov-1",
+                            userExternalId = "u-ext-1",
+                            userName = "alice",
+                            media =
+                                StreamMedia(
+                                    ratingKey = "mov-1",
+                                    mediaType = MediaType.MOVIE,
+                                    title = "Dune",
+                                    durationMs = 7_200_000L,
+                                ),
+                            startedAtMs = T0,
+                            stoppedAtMs = T0 + 7_200_000L,
+                            watchedDurationSec = 7_200,
+                            reportedWatched = true,
+                        ),
+                        MediaServerHistoryEntry(
+                            sourcePlayId = "plex-trk-1",
+                            userExternalId = "u-ext-1",
+                            userName = "alice",
+                            media =
+                                StreamMedia(
+                                    ratingKey = "trk-1",
+                                    mediaType = MediaType.TRACK,
+                                    title = "Feather",
+                                    parentTitle = "Modal Soul",
+                                    grandparentTitle = "Nujabes",
+                                    durationMs = 175_000L,
+                                ),
+                            startedAtMs = T0 + 8_000_000L,
+                            stoppedAtMs = T0 + 8_175_000L,
+                            watchedDurationSec = 175,
+                            reportedWatched = true,
+                        ),
+                    )
+                val plexAdapter =
+                    StubHistoryAdapter(
+                        serverType = "plex",
+                        capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+                    ) { _, _, _, _ ->
+                        MediaServerHistoryPage(items = entries, nextCursor = null, totalEstimated = entries.size).right()
+                    }
+
+                val disabledSvc =
+                    createServerHistoryTestService(
+                        handle = handle,
+                        adaptersByServerId = mapOf("srv-plex" to plexAdapter),
+                        featurePolicy = MediaFeaturePolicy(emptySet()),
+                    )
+                val reportDisabled =
+                    disabledSvc
+                        .importServerHistory("plex", ServerHistoryImportOptions(dryRun = false))
+                        .shouldBeRight()
+                reportDisabled.playsImported shouldBe 1
+                reportDisabled.playsSkippedUnsupportedMedia shouldBe 1
+                readRepo.query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().items.map { it.media.mediaType } shouldBe
+                    listOf("movie")
+
+                // Enabling ENABLE_MUSIC allows subsequent backfill to import the track
+                val enabledSvc =
+                    createServerHistoryTestService(
+                        handle = handle,
+                        adaptersByServerId = mapOf("srv-plex" to plexAdapter),
+                        featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                    )
+                val reportEnabled =
+                    enabledSvc
+                        .importServerHistory("plex", ServerHistoryImportOptions(dryRun = false))
+                        .shouldBeRight()
+                reportEnabled.playsImported shouldBe 1
+                reportEnabled.playsSkippedExactDuplicate shouldBe 1
+                reportEnabled.playsSkippedUnsupportedMedia shouldBe 0
             }
         }
     })

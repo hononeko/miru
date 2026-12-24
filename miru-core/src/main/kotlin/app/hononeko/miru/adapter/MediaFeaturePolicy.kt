@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.config.MiruFeature
+import java.util.Locale
 
 /**
  * Single source of truth mapping media types, library section types, and [MediaServerCapabilities]
@@ -20,25 +21,41 @@ data class MediaFeaturePolicy(
         provider.requiredFeature == null || provider.requiredFeature in enabledFeatures
 
     /**
-     * Returns `true` when [mediaType] is permitted into live session tracking and active
-     * server capabilities under [enabledFeatures].
-     *
-     * Live TV is gated end-to-end behind [MiruFeature.LIVE_TV] (`ENABLE_LIVE_TV=true`).
-     * Built-in Plex/Jellyfin/Silo music tracking remains permitted until MRU-297 extends
-     * [MiruFeature.MUSIC] gating across libraries, Wrapped, and live ingest.
+     * Returns `true` when [mediaType] is permitted into live session tracking, native history
+     * backfill, live media details, and active server capabilities under [enabledFeatures].
      */
     fun isSessionMediaTypeAllowed(mediaType: MediaType): Boolean =
         when (mediaType) {
             MediaType.LIVE_TV -> isLiveTvEnabled
+            MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK -> isMusicEnabled
+            else -> true
+        }
+
+    /** Returns `true` when a library section of [sectionType] is enabled under [enabledFeatures]. */
+    fun isLibrarySectionEnabled(sectionType: LibrarySectionType): Boolean =
+        when (sectionType) {
+            LibrarySectionType.ARTIST -> isMusicEnabled
+            else -> true
+        }
+
+    /** Returns `true` when a persisted library/bundle `section_type` string is enabled under [enabledFeatures]. */
+    fun isLibrarySectionTypeAllowed(sectionType: String): Boolean =
+        when (sectionType.trim().lowercase(Locale.ROOT)) {
+            "artist", "music" -> isMusicEnabled
             else -> true
         }
 
     /** Projects [raw] capabilities down to the media types currently permitted by [enabledFeatures]. */
     fun effectiveCapabilities(raw: MediaServerCapabilities): MediaServerCapabilities {
-        if (isLiveTvEnabled || MediaType.LIVE_TV !in raw.supportedMediaTypes) {
+        val disabledTypes =
+            buildSet {
+                if (!isLiveTvEnabled) addAll(MediaServerCapabilities.LIVE_TV_MEDIA_TYPES)
+                if (!isMusicEnabled) addAll(MediaServerCapabilities.MUSIC_MEDIA_TYPES)
+            }
+        if (disabledTypes.isEmpty() || raw.supportedMediaTypes.none { it in disabledTypes }) {
             return raw
         }
-        return raw.copy(supportedMediaTypes = raw.supportedMediaTypes - MediaType.LIVE_TV)
+        return raw.copy(supportedMediaTypes = raw.supportedMediaTypes - disabledTypes)
     }
 
     companion object {

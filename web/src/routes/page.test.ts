@@ -635,6 +635,7 @@ describe('Live Activity page', () => {
 	});
 
 	it('renders live music streams and recent music plays without video/watched mislabeling', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const musicStream: ActiveStreamDto = {
 			serverId: 'srv-1',
@@ -734,6 +735,7 @@ describe('Live Activity page', () => {
 	});
 
 	it('leads directly with Music Streams without an empty video box when only music is playing', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const musicOnly: ActiveStreamDto = {
 			serverId: 'srv-navi',
 			serverType: 'navidrome',
@@ -778,6 +780,31 @@ describe('Live Activity page', () => {
 		expect(screen.queryByRole('heading', { name: /^Active Streams/i })).toBeNull();
 		expect(screen.queryByText('No active streams right now')).toBeNull();
 		expect(screen.getByTestId('music-stream-card').textContent).toContain('Aruarian Dance');
+	});
+
+	it('hides Music Streams section and track streams when music feature is disabled', () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: false };
+		const musicStream: ActiveStreamDto = {
+			...makeStream('s-music', 'trk-1', 'Feather'),
+			media: {
+				ratingKey: 'trk-1',
+				mediaType: 'track',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: 'Nujabes',
+				year: 2005,
+				thumbUrl: null,
+				librarySectionKey: '3',
+				durationMs: 175_000
+			}
+		};
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1'), musicStream];
+
+		render(LiveActivityPage);
+
+		expect(screen.getByRole('heading', { name: 'Active Streams (1)' })).toBeTruthy();
+		expect(screen.queryByTestId('music-streams-section')).toBeNull();
+		expect(screen.queryByText('Feather')).toBeNull();
 	});
 
 	it('freezes stream card order while pointer hovers over the grid and applies priority order once pointer leaves', async () => {

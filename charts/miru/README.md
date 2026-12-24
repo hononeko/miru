@@ -68,7 +68,7 @@ When `existingSecret` is set, the chart creates no `Secret` of its own, and it r
 
 #### Declarative multi-server configuration
 
-To declare one or more Plex, Jellyfin, Silo, or opt-in music/Live TV servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens or passwords directly in `token` / `password` (rendered into the chart-managed `Secret`) or omit them and provide `MEDIA_SERVER_<KEY>_TOKEN` / `MEDIA_SERVER_<KEY>_PASSWORD` in `existingSecret`. Enable opt-in categories under `mediaServers.features` (`music.enabled` for music / `navidrome` / `opensubsonic`, `liveTv.enabled` for Live TV / `dispatcharr` / `nodecasttv`):
+To declare one or more Plex, Jellyfin, Silo, or opt-in music/Live TV servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens or passwords directly in `token` / `password` (rendered into the chart-managed `Secret`) or omit them and provide `MEDIA_SERVER_<KEY>_TOKEN` / `MEDIA_SERVER_<KEY>_PASSWORD` in `existingSecret`. Enable opt-in categories under `mediaServers.features` (`music.enabled` for Plex/Jellyfin/Silo music tracking, libraries, stats & `navidrome`/`opensubsonic`, `liveTv.enabled` for Plex/Jellyfin Live TV & `dispatcharr`/`nodecasttv`):
 
 ```yaml
 existingSecret: miru-secrets # provides AUTH_SESSION_SECRET, MEDIA_SERVER_HOME_TOKEN, MEDIA_SERVER_STUDIO_TOKEN, MEDIA_SERVER_MUSIC_PASSWORD

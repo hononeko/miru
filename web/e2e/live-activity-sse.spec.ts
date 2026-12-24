@@ -371,6 +371,25 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'stopped', 2_000_000);
 		await expect(card).toHaveCount(0);
 	});
+});
+
+test.describe('Live Activity SSE music tracking (ENABLE_MUSIC=true)', () => {
+	let mockPlex: MockPlexServer;
+	let miru: MiruServer;
+
+	test.beforeAll(async () => {
+		mockPlex = await startMockPlexServer({ serverName: 'Miru Lab Plex' });
+		miru = await startMiruServer({ mockPlex, extraEnv: { ENABLE_MUSIC: 'true' } });
+		await mockPlex.waitForWsClient();
+
+		const adminCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		await miru.waitForUsers(adminCookie, 2);
+	});
+
+	test.afterAll(async () => {
+		await miru?.stop();
+		await mockPlex?.stop();
+	});
 
 	test('streams a live music track over SSE with Audio Transcode and music-aware Media Details', async ({ page }) => {
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);

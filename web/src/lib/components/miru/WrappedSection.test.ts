@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WrappedStatsResponse } from '$api/types';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import WrappedSection from './WrappedSection.svelte';
 
@@ -45,6 +46,7 @@ function makeWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStat
 describe('WrappedSection', () => {
 	afterEach(() => {
 		vi.useRealTimers();
+		capabilitiesStore.reset();
 		cleanup();
 	});
 
@@ -340,6 +342,7 @@ describe('WrappedSection', () => {
 	});
 
 	it('renders Top Track tile for music-only years and a separate Most Played Music section in the summary sheet', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const wrapped = makeWrapped({
 			totalPlays: 11,
 			uniqueMoviesCount: 0,
@@ -396,6 +399,48 @@ describe('WrappedSection', () => {
 		expect(screen.getByText('2026 Play Time')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
 		expect(screen.getByText('Modal Soul · 2 listeners · 21m · 7 plays')).toBeTruthy();
+	});
+
+	it('hides music recap tiles and Most Played Music summary section when music feature is disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: false };
+		const wrapped = makeWrapped({
+			totalPlays: 11,
+			uniqueMoviesCount: 0,
+			uniqueShowsCount: 0,
+			topMovies: [],
+			topShows: [],
+			mostRewatched: [],
+			uniqueTracksCount: 3,
+			totalMusicPlays: 11,
+			totalListenDurationSec: 2_400,
+			topTracks: [
+				{
+					ratingKey: 'trk-1',
+					title: 'Feather',
+					album: 'Modal Soul',
+					artist: 'Nujabes',
+					playCount: 7,
+					listenDurationSec: 1_260,
+					uniqueListeners: 2
+				}
+			]
+		});
+
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+
+		expect(screen.queryByText('2026 Listening Time')).toBeNull();
+		expect(screen.queryByText('Top Track')).toBeNull();
+		expect(screen.getByText('2026 Watch Time')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.queryByRole('heading', { name: 'Most Played Music (2026)' })).toBeNull();
 	});
 
 	it('renders summary card skeletons with status semantics while loading', () => {

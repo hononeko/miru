@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -14,8 +15,13 @@ import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -187,5 +193,106 @@ class MediaDetailsServiceEdgeTest :
                 )
             bareService.getMediaChildren(admin, "art-1", serverId = "srv-1", allLeaves = true).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
+        }
+
+        test("returns 409 Conflict for live artist/album/track details, children, and GUID resolve when ENABLE_MUSIC is false") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val histRepo = mockk<HistoryReadRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+
+            every { adapter.capabilities } returns MediaServerCapabilities.FULL
+            coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
+            coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
+            coEvery { serverRepo.findAll() } returns listOf(server("srv-1")).right()
+            coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()
+            coEvery { libRepo.findSection(any(), any()) } returns (null as LibrarySectionRecord?).right()
+            coEvery { histRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns MediaPlaySummaryWithRecent.EMPTY.right()
+            coEvery { adapter.fetchMediaDetails("art-1") } returns
+                MediaItemDetails(ratingKey = "art-1", mediaType = MediaType.ARTIST, title = "Nujabes", librarySectionId = "3").right()
+            coEvery { adapter.fetchMediaDetails("alb-1") } returns
+                MediaItemDetails(ratingKey = "alb-1", mediaType = MediaType.ALBUM, title = "Modal Soul", librarySectionId = "3").right()
+            coEvery { adapter.fetchMediaDetails("trk-1") } returns
+                MediaItemDetails(ratingKey = "trk-1", mediaType = MediaType.TRACK, title = "Feather", librarySectionId = "3").right()
+            coEvery { adapter.fetchMediaDetails("mov-1") } returns
+                MediaItemDetails(ratingKey = "mov-1", mediaType = MediaType.MOVIE, title = "Dune", librarySectionId = "1").right()
+            coEvery { histRepo.findLatestByRatingKey("trk-1", any(), any()) } returns
+                PlaybackHistoryRecord(
+                    id = "play-1",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "trk-1",
+                            mediaType = "track",
+                            title = "Feather",
+                            parentTitle = "Modal Soul",
+                            grandparentTitle = "Nujabes",
+                            librarySectionKey = "3",
+                            durationMs = 175_000L,
+                        ),
+                    viewOffsetMs = 175_000L,
+                    player = PlayerRecord(playerName = "Plexamp"),
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 176_000L,
+                    watchedDurationSec = 175,
+                    completionPercent = 100.0,
+                    isWatched = true,
+                ).right()
+            coEvery { libRepo.findMediaByExternalGuid("mbid://11111111-1111-1111-1111-111111111111", any(), any()) } returns
+                listOf(
+                    CanonicalMediaGuidMatchRecord(
+                        entityId = 99L,
+                        mediaType = "track",
+                        title = "Feather",
+                        year = 2005,
+                        isAvailable = true,
+                        guids = listOf("mbid://11111111-1111-1111-1111-111111111111"),
+                        targets = listOf(CanonicalMediaGuidTargetRecord("srv-1", "trk-1", "3", true, null)),
+                    ),
+                ).right()
+
+            val resolver = ServerAdapterResolver.single(adapter, serverId = "srv-1")
+            val disabledService =
+                MediaDetailsService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = histRepo,
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                )
+
+            // Live artist/album/track details return 409 Conflict
+            for (rk in listOf("art-1", "alb-1", "trk-1")) {
+                disabledService
+                    .getMediaDetails(admin, rk, serverId = "srv-1")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.Conflict>()
+            }
+            // Live artist children return 409 Conflict
+            disabledService
+                .getMediaChildren(admin, "art-1", serverId = "srv-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            // Explicit music mediaType GUID resolve returns 409 Conflict; untyped filters out music matches
+            disabledService
+                .resolveMediaByGuid(admin, "mbid://11111111-1111-1111-1111-111111111111", mediaTypeRaw = "track")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            disabledService
+                .resolveMediaByGuid(admin, "mbid://11111111-1111-1111-1111-111111111111")
+                .shouldBeRight()
+                .matches
+                .shouldBeEmpty()
+            // Archived historical track lookup and live movies continue working
+            disabledService
+                .getMediaDetails(admin, "trk-1", serverId = "srv-1", archivedOnly = true)
+                .shouldBeRight()
+                .shouldBeInstanceOf<MediaDetailsResult.Archived>()
+            disabledService
+                .getMediaDetails(admin, "mov-1", serverId = "srv-1")
+                .shouldBeRight()
+                .shouldBeInstanceOf<MediaDetailsResult.Live>()
         }
     })

@@ -2,6 +2,7 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.AdminImportRuntime
 import app.hononeko.miru.NamedShutdownTask
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -204,6 +205,7 @@ internal fun createImportRuntime(
                     authAccountRepository = authAccountRepository,
                     defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
                     defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
+                    featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
                 )
             } else {
                 null

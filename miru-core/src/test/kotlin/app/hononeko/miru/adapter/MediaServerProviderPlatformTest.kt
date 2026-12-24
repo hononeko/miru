@@ -542,7 +542,23 @@ class MediaServerProviderPlatformTest :
             disabledCaps.supportsLibraries shouldBe false
             disabledCaps.supportsLibraryAccess shouldBe true
             disabledCaps.supportsRealtime shouldBe false
-            disabledCaps.supportedMediaTypes shouldBe MediaServerCapabilities.MUSIC_MEDIA_TYPES
+            disabledCaps.supportedMediaTypes shouldBe emptySet()
             statusService.close()
+
+            // When ENABLE_MUSIC=true, fallback capabilities retain MUSIC_MEDIA_TYPES
+            val enabledMusicRegistry =
+                MediaServerRegistry(
+                    mediaServerRepository = repo,
+                    providers = emptyMap(),
+                    runtimeFactory =
+                        ServerRuntimeFactory { _, _, _, _, _ ->
+                            error("should not be called")
+                        },
+                    enabledFeatures = setOf(MiruFeature.MUSIC),
+                )
+            val enabledStatusService = MediaServerStatusService(enabledMusicRegistry, repo)
+            enabledStatusService.listAdminServers().servers.single().capabilities.supportedMediaTypes shouldBe
+                MediaServerCapabilities.MUSIC_MEDIA_TYPES
+            enabledStatusService.close()
         }
     })

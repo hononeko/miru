@@ -14,8 +14,9 @@ import app.hononeko.miru.adapter.MediaFeaturePolicy
  *   `(sessionKey, ratingKey)` pair so disabled playback does not amplify full `/status/sessions`
  *   HTTP polling.
  * - Appends [StoppedPlayback] for a suppressed session's `sessionKey` when no allowed snapshot
- *   shares that `sessionKey`, so `MOVIE -> LIVE_TV` transitions on the same client finalize the
- *   prior VOD session immediately without changing [ActiveSessionsSink] or [SessionStateEngine].
+ *   shares that `sessionKey`, so `MOVIE -> LIVE_TV` or `MOVIE -> TRACK` transitions on the same
+ *   client finalize the prior VOD session immediately without changing [ActiveSessionsSink] or
+ *   [SessionStateEngine].
  */
 class FeatureGatedSessionFilter(
     private val delegate: ActiveSessionsSink,

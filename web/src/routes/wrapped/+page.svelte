@@ -30,6 +30,7 @@
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -372,14 +373,16 @@
 		return parts.length > 0 ? parts.join(' · ') : '—';
 	});
 
+	const musicEnabled = $derived(capabilitiesStore.musicEnabled);
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const visibleTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 5));
 	const visibleTopShows = $derived((wrapped?.topShows ?? []).slice(0, 5));
-	const visibleTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 6));
-	const musicRecapSummary = $derived(wrapped ? formatMusicRecapSummary(wrapped) : null);
+	const visibleTopTracks = $derived(musicEnabled ? (wrapped?.topTracks ?? []).slice(0, 6) : []);
+	const musicRecapSummary = $derived(musicEnabled && wrapped ? formatMusicRecapSummary(wrapped) : null);
 	const isMusicOnlyYear = $derived(
 		Boolean(
-			wrapped &&
+			musicEnabled &&
+				wrapped &&
 				wrapped.totalPlays > 0 &&
 				(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
 				wrapped.uniqueMoviesCount === 0 &&
@@ -388,7 +391,8 @@
 	);
 	const hasMixedMusicAndVideo = $derived(
 		Boolean(
-			wrapped &&
+			musicEnabled &&
+				wrapped &&
 				(wrapped.totalMusicPlays ?? 0) > 0 &&
 				((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
 					wrapped.uniqueMoviesCount > 0 ||

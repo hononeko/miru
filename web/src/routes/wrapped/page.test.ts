@@ -7,6 +7,7 @@ import { clearRouteCache } from '$lib/routeCache';
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -99,6 +100,7 @@ describe('Year in Review (/wrapped)', () => {
 			avatarUrl: null
 		};
 		preferencesStore.prefs = { ...preferencesStore.prefs, analyticsMetric: 'plays' };
+		capabilitiesStore.reset();
 		serversStore.reset();
 	});
 
@@ -910,6 +912,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('renders a separate Most Played Music card when tracks exist, hides it when empty, and adapts KPI labels for music-only years', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		// 1. Mixed year (video + music): shows both Most Rewatched and Most Played Music, uses Playback Time
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
@@ -1036,6 +1039,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('keeps Unique Titles KPI strictly video-only in mixed music+video years while reporting unique tracks in Most Played Music (F2)', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
 			data: makeWrapped(currentYear, 25, {
 				uniqueMoviesCount: 6,
@@ -1153,6 +1157,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('renders valid phrasing markup with concise punctuated aria-labels, poster-led Standout Pick, and 44px mobile SegmentedControl targets (F5, F6, F7)', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
 			data: makeWrapped(currentYear, 18, {
 				highlights: {
@@ -1279,6 +1284,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('shows multi-server header aggregation badge, server provenance badges, and duplicate-title server disambiguation (F10)', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		serversStore.servers = [
 			{
 				id: 'srv-plex',
@@ -1525,6 +1531,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('renders compact 28x42 posters on video ranking rows and 32x32 album art on music rows with icon fallbacks (F21)', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
 			data: makeWrapped(currentYear, 20, {
 				topMovies: [
@@ -1592,6 +1599,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	it('avoids an orphan 5th cell in Most Played Music by spanning #01 full width and supports up to 6 tracks with index-safe keys (F23)', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true };
 		const makeTracks = (count: number) =>
 			Array.from({ length: count }, (_, idx) => ({
 				ratingKey: idx < 2 ? 'dup-key' : `trk-${idx}`,
@@ -1693,5 +1701,38 @@ describe('Year in Review (/wrapped)', () => {
 		expect(writeTextSpy.mock.calls[0]?.[0]).toContain(`${currentYear} Year in Review (Miru)`);
 		expect(await within(footer).findByRole('button', { name: 'Copied' })).toBeTruthy();
 		expect(screen.getByRole('status').textContent).toContain('Recap summary copied to clipboard');
+	});
+
+	it('hides Most Played Music and music KPI wording when music feature is disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: false };
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 25, {
+				uniqueMoviesCount: 6,
+				uniqueShowsCount: 4,
+				uniqueTracksCount: 5,
+				totalMusicPlays: 7,
+				totalListenDurationSec: 1_260,
+				topTracks: [
+					{
+						serverId: 'srv-plex',
+						ratingKey: 'trk-feather',
+						title: 'Feather',
+						album: 'Modal Soul',
+						artist: 'Nujabes',
+						playCount: 7,
+						listenDurationSec: 1_260,
+						uniqueListeners: 2,
+						mediaAvailable: true
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Top Movies' })).toBeTruthy());
+		expect(screen.queryByRole('heading', { name: 'Most Played Music' })).toBeNull();
+		expect(screen.getByText(`${currentYear} Watch Time`)).toBeTruthy();
+		expect(screen.queryByText(`${currentYear} Play Time`)).toBeNull();
 	});
 });

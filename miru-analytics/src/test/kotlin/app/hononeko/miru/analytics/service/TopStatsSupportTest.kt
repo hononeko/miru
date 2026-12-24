@@ -362,5 +362,78 @@ class TopStatsSupportTest :
                     ch.mediaAvailable.shouldBeNull()
                 }
             }
+
+            test("gates entity=artists behind MiruFeature.MUSIC (409 when disabled, allowed when enabled)") {
+                val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+                val userRepo = mockk<UserRepository>(relaxed = true)
+                val libRepo = mockk<LibraryRepository>(relaxed = true)
+                val scopeSupport =
+                    AnalyticsScopeSupport(
+                        userRepository = userRepo,
+                        libraryRepository = libRepo,
+                        clock = { nowMs },
+                    )
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+
+                executeTopStatsEncoded(
+                    principal = admin,
+                    params = TopStatsQueryParams(entityRaw = "artists", sortByRaw = "plays", daysRaw = "30"),
+                    scopeSupport = scopeSupport,
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = null,
+                    libraryRepository = libRepo,
+                    transactionRunner = DatabaseTransactionRunner.Noop,
+                    clock = { nowMs },
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                ).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                coEvery { libRepo.findGrandparentKeysForItems(any()) } returns emptyMap<Pair<String, String>, String>().right()
+                coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()
+                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                    TopStatsPageRecord(
+                        totalCount = 1L,
+                        items =
+                            listOf(
+                                TopStatRow(
+                                    key = "nujabes",
+                                    title = "Nujabes",
+                                    ratingKey = "artist:1",
+                                    year = null,
+                                    serverId = "srv-plex",
+                                    librarySectionKey = "3",
+                                    thumbPath = "/art.jpg",
+                                    userId = null,
+                                    playCount = 24L,
+                                    watchDurationSec = 4_800L,
+                                    uniqueViewers = 1,
+                                    lastWatchedAtMs = nowMs,
+                                ),
+                            ),
+                    ).right()
+
+                val resp =
+                    executeTopStatsEncoded(
+                        principal = admin,
+                        params = TopStatsQueryParams(entityRaw = "artists", sortByRaw = "plays", daysRaw = "30"),
+                        scopeSupport = scopeSupport,
+                        analyticsQueryRepository = analyticsRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = null,
+                        libraryRepository = libRepo,
+                        transactionRunner = DatabaseTransactionRunner.Noop,
+                        clock = { nowMs },
+                        featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.MUSIC)),
+                    ).shouldBeRight() as StatsHttpResponse.Direct<TopStatsResult>
+                resp.value.entity shouldBe "artists"
+                resp.value.items shouldHaveSize 1
+                resp.value.items.single().title shouldBe "Nujabes"
+            }
         }
     })

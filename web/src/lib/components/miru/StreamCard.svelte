@@ -28,6 +28,7 @@
 		formatMediaTitle,
 		formatResolutionLabel,
 		formatStreamDecision,
+		formatViewerPlayerSuffix,
 		getDecisionMeta,
 		isLiveTvMedia,
 		isTrackMedia
@@ -388,19 +389,7 @@
 	const hasUserIdentity = $derived(
 		serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
 	);
-	const viewerPlayerSuffix = $derived.by(() => {
-		const raw = playerLabel?.trim();
-		if (!raw) return null;
-		const normUser = displayUser.trim().toLowerCase();
-		const normPlayer = raw.toLowerCase();
-		if (normPlayer === normUser) return null;
-		const prefix = `${normUser} · `;
-		if (normPlayer.startsWith(prefix)) {
-			const stripped = raw.slice(prefix.length).trim();
-			return stripped.length > 0 ? stripped : null;
-		}
-		return raw;
-	});
+	const viewerPlayerSuffix = $derived(formatViewerPlayerSuffix(displayUser, playerLabel));
 
 	function openMedia() {
 		if (!canOpenMediaDetails) return;

@@ -449,4 +449,48 @@ describe('ProxiedImage', () => {
 		expect(remounted.className).not.toContain('transition-opacity');
 		expect(second.container.querySelector('[data-poster-placeholder]')).toBeNull();
 	});
+
+	it('scales multi-letter initials inside compact (<=24px) avatars without shrinking single-letter or large avatars', () => {
+		const compactMulti = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: '',
+				fallbackLabel: 'Kenji Sato',
+				variant: 'avatar',
+				width: 24,
+				height: 24,
+				class: 'h-6 w-6 text-xs'
+			}
+		});
+		const ksSpan = compactMulti.getByText('KS');
+		expect(ksSpan.className).toContain('scale-[0.84]');
+		compactMulti.unmount();
+
+		const compactSingle = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: '',
+				fallbackLabel: 'Alice',
+				variant: 'avatar',
+				width: 24,
+				height: 24,
+				class: 'h-6 w-6 text-xs'
+			}
+		});
+		expect(compactSingle.getByText('A').className).not.toContain('scale-[0.84]');
+		compactSingle.unmount();
+
+		const largeMulti = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: '',
+				fallbackLabel: 'Kenji Sato',
+				variant: 'avatar',
+				width: 40,
+				height: 40,
+				class: 'h-10 w-10 text-sm'
+			}
+		});
+		expect(largeMulti.getByText('KS').className).not.toContain('scale-[0.84]');
+	});
 });

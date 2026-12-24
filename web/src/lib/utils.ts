@@ -1033,6 +1033,44 @@ export function formatLivePlayerLabel(player: {
 	return `${name} · ${platform}`;
 }
 
+/**
+ * Removes a redundant leading viewer label from a formatted player string (for example when
+ * anonymous IPTV servers derive both the synthetic viewer name and player label from the client
+ * app: `"TiviMate"` + `"TiviMate (192.168.1.42) · Android TV"` -> `"192.168.1.42 · Android TV"`).
+ */
+export function formatViewerPlayerSuffix(
+	displayUser: string | null | undefined,
+	playerLabel: string | null | undefined
+): string | null {
+	const raw = playerLabel?.trim();
+	if (!raw) return null;
+	const normUser = displayUser?.trim().toLowerCase();
+	if (!normUser) return raw;
+	const normPlayer = raw.toLowerCase();
+	if (normPlayer === normUser) return null;
+
+	const dotPrefix = `${normUser} · `;
+	if (normPlayer.startsWith(dotPrefix)) {
+		const stripped = raw.slice(dotPrefix.length).trim();
+		return stripped.length > 0 ? stripped : null;
+	}
+
+	const parenPrefix = `${normUser} (`;
+	if (normPlayer.startsWith(parenPrefix)) {
+		const rest = raw.slice(normUser.length).trim();
+		const closeIdx = rest.indexOf(')');
+		if (rest.startsWith('(') && closeIdx > 1) {
+			const inner = rest.slice(1, closeIdx).trim();
+			const after = rest.slice(closeIdx + 1).trim();
+			const cleanedAfter = after.replace(/^·\s*/, '').trim();
+			const parts = [inner, cleanedAfter].filter(Boolean);
+			return parts.length > 0 ? parts.join(' · ') : null;
+		}
+	}
+
+	return raw;
+}
+
 export function formatAudioChannelFlow(
 	source: number | null | undefined,
 	target: number | null | undefined

@@ -34,6 +34,7 @@ import {
 	formatTimeRangeFull,
 	formatTimeZoneShortLabel,
 	formatTimestamp,
+	formatViewerPlayerSuffix,
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
@@ -930,5 +931,17 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 		expect(formatElapsedWatching(now - 14 * 60_000, now)).toBe('Watching 14m');
 		expect(formatElapsedWatching(now - 120 * 60_000, now)).toBe('Watching 2h');
 		expect(formatElapsedWatching(now - 95 * 60_000, now)).toBe('Watching 1h 35m');
+	});
+
+	it('deduplicates redundant client app prefixes from viewer player suffixes', () => {
+		expect(formatViewerPlayerSuffix('TiviMate', 'TiviMate (192.168.1.42) · Android TV')).toBe(
+			'192.168.1.42 · Android TV'
+		);
+		expect(formatViewerPlayerSuffix('VLC', 'VLC (203.0.113.19)')).toBe('203.0.113.19');
+		expect(formatViewerPlayerSuffix('TiviMate', 'TiviMate · Android TV')).toBe('Android TV');
+		expect(formatViewerPlayerSuffix('TiviMate', 'TiviMate')).toBeNull();
+		expect(formatViewerPlayerSuffix('Alice', "Alice's iPad · iOS")).toBe("Alice's iPad · iOS");
+		expect(formatViewerPlayerSuffix('Alice', 'Apple TV · tvOS')).toBe('Apple TV · tvOS');
+		expect(formatViewerPlayerSuffix(null, 'Infuse (192.168.1.88)')).toBe('Infuse (192.168.1.88)');
 	});
 });

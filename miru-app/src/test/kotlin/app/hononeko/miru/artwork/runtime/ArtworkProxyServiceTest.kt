@@ -42,6 +42,7 @@ import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.BoundedArtworkCache
+import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.TranscodedImage

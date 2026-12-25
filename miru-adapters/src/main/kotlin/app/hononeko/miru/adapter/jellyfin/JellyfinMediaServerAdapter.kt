@@ -71,7 +71,7 @@ fun createJellyfinHttpClient(
         installJsonNegotiation = true,
     )
 
-internal fun buildMediaBrowserAuthHeader(
+fun buildMediaBrowserAuthHeader(
     apiKey: String?,
     deviceId: String,
     version: String = "1.0.0",

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service.http
 
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.service.VersionTelemetryService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec

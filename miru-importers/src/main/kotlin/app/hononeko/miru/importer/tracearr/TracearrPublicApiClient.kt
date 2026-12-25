@@ -705,7 +705,7 @@ class TracearrPublicApiClient internal constructor(
                 )
             }
 
-        internal fun parseRetryAfterMs(
+        fun parseRetryAfterMs(
             headerValue: String?,
             nowMs: Long,
         ): Long {

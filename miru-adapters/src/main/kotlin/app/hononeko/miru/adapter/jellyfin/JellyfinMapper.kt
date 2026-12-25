@@ -338,13 +338,13 @@ object JellyfinMapper {
         }
     }
 
-    internal data class MappedHistoryChunk(
+    data class MappedHistoryChunk(
         val entries: List<MediaServerHistoryEntry>,
         val skippedUnsupportedMedia: Int,
         val hitSinceBoundary: Boolean,
     )
 
-    internal fun mapHistoryItems(
+    fun mapHistoryItems(
         user: MediaUser,
         sectionKey: String,
         items: List<JellyfinBaseItemDto>,

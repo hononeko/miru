@@ -4,6 +4,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.analytics.persistence.getNullableInt
 import app.hononeko.miru.domain.EffectiveStreamDecision
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.classifyStreamDecision
@@ -1455,57 +1456,7 @@ class ExposedHistoryReadRepository(
                     null
                 }
 
-            val uniqueUsers = hashSetOf<String>()
-            val recentIds = ArrayList<String>(safeRecentLimit)
-            var totalPlays = 0L
-            var totalWatchDurationSec = 0L
-            var completionSum = 0.0
-            var directPlayCount = 0L
-            var directStreamCount = 0L
-            var transcodeCount = 0L
-            var hwTranscodeCount = 0L
-            var swTranscodeCount = 0L
-            var audioTranscodeCount = 0L
-            var lastUserId: String? = null
-            var lastWatchedAtMs: Long? = null
-
-            fun recordSummaryRow(
-                id: String,
-                uid: String,
-                watchedSec: Int,
-                completionPct: Double,
-                stoppedMs: Long,
-                decision: EffectiveStreamDecision,
-            ) {
-                if (totalPlays == 0L) {
-                    lastUserId = uid
-                    lastWatchedAtMs = stoppedMs
-                }
-                if (recentIds.size < safeRecentLimit) {
-                    recentIds += id
-                }
-                totalPlays++
-                uniqueUsers += uid
-                totalWatchDurationSec += watchedSec.toLong()
-                completionSum += completionPct
-                when (decision) {
-                    EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
-                    EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
-                    EffectiveStreamDecision.AUDIO_TRANSCODE -> {
-                        transcodeCount++
-                        audioTranscodeCount++
-                    }
-                    EffectiveStreamDecision.HW_TRANSCODE -> {
-                        transcodeCount++
-                        hwTranscodeCount++
-                    }
-                    EffectiveStreamDecision.SW_TRANSCODE -> {
-                        transcodeCount++
-                        swTranscodeCount++
-                    }
-                    EffectiveStreamDecision.UNKNOWN -> Unit
-                }
-            }
+            val acc = MediaSummaryAccumulator(safeRecentLimit)
 
             if (resolvedMediaIds != null) {
                 scanSummaryByMediaDimIdsJdbc(
@@ -1513,7 +1464,7 @@ class ExposedHistoryReadRepository(
                     mediaDimIds = resolvedMediaIds,
                     serverId = serverId,
                     allowedUserIds = allowedUserIds,
-                    onRow = ::recordSummaryRow,
+                    onRow = acc::recordRow,
                 )
             } else {
                 var condition = predicate()
@@ -1545,46 +1496,120 @@ class ExposedHistoryReadRepository(
                     .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
                     .fetchSize(STATS_STREAM_FETCH_SIZE)
                     .forEach { row ->
-                        recordSummaryRow(
+                        acc.recordRow(
                             id = row[PlaybackHistoryTable.id],
                             uid = row[PlaybackHistoryTable.userId],
                             watchedSec = row[PlaybackHistoryTable.watchedDurationSec],
                             completionPct = row[PlaybackHistoryTable.completionPercent],
                             stoppedMs = row[PlaybackHistoryTable.stoppedAtMs],
+                            mediaType = row[HistoryStreamProfileDimTable.mediaType],
                             decision = classifySummaryRowDecision(row),
                         )
                     }
             }
 
-            if (totalPlays == 0L) {
+            if (acc.totalPlays == 0L) {
                 return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
             }
 
-            val recentPlays = loadRecentPlaysByIds(recentIds)
-            val deduplicatedUsersCount = countDeduplicatedUsers(uniqueUsers)
-            val resolvedLastUserId = lastUserId
-            val lastWatchedUsername = resolveLastWatchedUsername(resolvedLastUserId)
-            val avgCompletionPercent =
-                ((completionSum / totalPlays) * COMPLETION_ROUNDING_SCALE).roundToLong() / COMPLETION_ROUNDING_SCALE
+            val recentPlays = loadRecentPlaysByIds(acc.recentIds)
+            val deduplicatedUsersCount = countDeduplicatedUsers(acc.uniqueUsers)
+            val lastWatchedUsername = resolveLastWatchedUsername(acc.lastUserId)
 
             MediaPlaySummaryWithRecent(
-                summary =
-                    MediaPlaySummary(
-                        totalPlays = totalPlays,
-                        uniqueUsers = deduplicatedUsersCount,
-                        lastWatchedAtMs = lastWatchedAtMs,
-                        lastWatchedUserId = resolvedLastUserId,
-                        lastWatchedUsername = lastWatchedUsername,
-                        avgCompletionPercent = avgCompletionPercent,
-                        directPlayCount = directPlayCount,
-                        directStreamCount = directStreamCount,
-                        transcodeCount = transcodeCount,
-                        hwTranscodeCount = hwTranscodeCount,
-                        swTranscodeCount = swTranscodeCount,
-                        audioTranscodeCount = audioTranscodeCount,
-                        totalWatchDurationSec = totalWatchDurationSec,
-                    ),
+                summary = acc.toSummary(deduplicatedUsersCount, lastWatchedUsername),
                 recentPlays = recentPlays,
+            )
+        }
+    }
+
+    private class MediaSummaryAccumulator(
+        private val recentLimit: Int,
+    ) {
+        val uniqueUsers = hashSetOf<String>()
+        val recentIds = ArrayList<String>(recentLimit)
+        var totalPlays: Long = 0L
+            private set
+        var lastUserId: String? = null
+            private set
+        private var totalWatchDurationSec = 0L
+        private var completionEligiblePlays = 0L
+        private var completionSum = 0.0
+        private var directPlayCount = 0L
+        private var directStreamCount = 0L
+        private var transcodeCount = 0L
+        private var hwTranscodeCount = 0L
+        private var swTranscodeCount = 0L
+        private var audioTranscodeCount = 0L
+        private var lastWatchedAtMs: Long? = null
+
+        @Suppress("LongParameterList")
+        fun recordRow(
+            id: String,
+            uid: String,
+            watchedSec: Int,
+            completionPct: Double,
+            stoppedMs: Long,
+            mediaType: String?,
+            decision: EffectiveStreamDecision,
+        ) {
+            if (totalPlays == 0L) {
+                lastUserId = uid
+                lastWatchedAtMs = stoppedMs
+            }
+            if (recentIds.size < recentLimit) {
+                recentIds += id
+            }
+            totalPlays++
+            uniqueUsers += uid
+            totalWatchDurationSec += watchedSec.toLong()
+            if (MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+                completionEligiblePlays++
+                completionSum += completionPct
+            }
+            when (decision) {
+                EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
+                EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
+                EffectiveStreamDecision.AUDIO_TRANSCODE -> {
+                    transcodeCount++
+                    audioTranscodeCount++
+                }
+                EffectiveStreamDecision.HW_TRANSCODE -> {
+                    transcodeCount++
+                    hwTranscodeCount++
+                }
+                EffectiveStreamDecision.SW_TRANSCODE -> {
+                    transcodeCount++
+                    swTranscodeCount++
+                }
+                EffectiveStreamDecision.UNKNOWN -> Unit
+            }
+        }
+
+        fun toSummary(
+            uniqueUsersCount: Int,
+            lastWatchedUsername: String?,
+        ): MediaPlaySummary {
+            val avgCompletionPercent =
+                if (completionEligiblePlays > 0L) {
+                    ((completionSum / completionEligiblePlays) * COMPLETION_ROUNDING_SCALE).roundToLong() / COMPLETION_ROUNDING_SCALE
+                } else {
+                    null
+                }
+            return MediaPlaySummary(
+                totalPlays = totalPlays,
+                uniqueUsers = uniqueUsersCount,
+                lastWatchedAtMs = lastWatchedAtMs,
+                lastWatchedUserId = lastUserId,
+                lastWatchedUsername = lastWatchedUsername,
+                avgCompletionPercent = avgCompletionPercent,
+                directPlayCount = directPlayCount,
+                directStreamCount = directStreamCount,
+                transcodeCount = transcodeCount,
+                hwTranscodeCount = hwTranscodeCount,
+                swTranscodeCount = swTranscodeCount,
+                audioTranscodeCount = audioTranscodeCount,
+                totalWatchDurationSec = totalWatchDurationSec,
             )
         }
     }
@@ -1690,7 +1715,7 @@ class ExposedHistoryReadRepository(
         ).reduceOrNull { acc, next -> acc or next }
     }
 
-    private fun buildAlbumPredicate(criteria: MediaPlayMatchCriteria.Album): Op<Boolean>? {
+    internal fun buildAlbumPredicate(criteria: MediaPlayMatchCriteria.Album): Op<Boolean>? {
         val albumKey = criteria.albumRatingKey.trim().takeIf { it.isNotEmpty() }
         val albumTitle = criteria.albumTitle?.trim()?.takeIf { it.isNotEmpty() }
         val artistKey = criteria.artistRatingKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -1715,9 +1740,13 @@ class ExposedHistoryReadRepository(
 
         val titleTrackMatch =
             albumTitle?.let { album ->
-                val albumCond = HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase()
-                if (artistName != null) {
-                    albumCond and (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())
+                val albumCond =
+                    HistoryMediaDimTable.parentTitle.isNotNull() and
+                        (HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase())
+                if (artistName != null && !isCompilationArtistName(artistName)) {
+                    albumCond and
+                        HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                        (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())
                 } else {
                     albumCond
                 }
@@ -2424,7 +2453,7 @@ private fun scanSummaryByMediaDimIdsJdbc(
     mediaDimIds: List<Long>,
     serverId: String?,
     allowedUserIds: Set<String>?,
-    onRow: (String, String, Int, Double, Long, EffectiveStreamDecision) -> Unit,
+    onRow: (String, String, Int, Double, Long, String?, EffectiveStreamDecision) -> Unit,
 ) {
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
@@ -2456,18 +2485,20 @@ private fun scanSummaryByMediaDimIdsJdbc(
         bindParams(stmt, params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
+                val mediaType = rs.getString(6)
                 onRow(
                     rs.getString(1),
                     rs.getString(2),
                     rs.getInt(3),
                     rs.getDouble(4),
                     rs.getLong(5),
+                    mediaType,
                     classifyStreamDecision(
                         streamDecision = rs.getString(7),
                         videoDecision = rs.getString(8),
                         audioDecision = rs.getString(9),
                         hwTranscode = rs.getBoolean(10),
-                        mediaType = rs.getString(6),
+                        mediaType = mediaType,
                     ),
                 )
             }

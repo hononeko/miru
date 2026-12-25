@@ -5,6 +5,7 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
+import app.hononeko.miru.persistence.repository.isCompilationArtistName
 import app.hononeko.miru.persistence.rollup.RebuildChunkOutcome
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
@@ -14,6 +15,7 @@ import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
 import app.hononeko.miru.analytics.rollup.effectiveCompletionsDivisor
 import app.hononeko.miru.analytics.rollup.hybridSublinearWeight
+import app.hononeko.miru.persistence.rollup.effectiveCompletionPercentBp
 import app.hononeko.miru.persistence.rollup.isCoveredByRebuildCursor
 import app.hononeko.miru.domain.normalizeClientKey
 import app.hononeko.miru.persistence.rollup.normalizeLibrarySectionKey
@@ -64,6 +66,17 @@ class StatsRollupSupportTest :
     FunSpec({
         test("normalizes show titles, platforms, clients, library keys, and completion basis points deterministically") {
             completionPercentToBp(97.225) shouldBe 9723L
+            effectiveCompletionPercentBp("movie", 50.0) shouldBe 5_000L
+            effectiveCompletionPercentBp("episode", 75.5) shouldBe 7_550L
+            effectiveCompletionPercentBp("track", 100.0) shouldBe 10_000L
+            effectiveCompletionPercentBp("live_tv", 50.0) shouldBe 0L
+            effectiveCompletionPercentBp("LIVE_TV", 99.9) shouldBe 0L
+            isCompilationArtistName("Various Artists") shouldBe true
+            isCompilationArtistName("various") shouldBe true
+            isCompilationArtistName(" VA ") shouldBe true
+            isCompilationArtistName("Pink Floyd") shouldBe false
+            isCompilationArtistName(null) shouldBe false
+            isCompilationArtistName("   ") shouldBe false
             averageCompletionPercentFromBp(0L, 0L) shouldBe 0.0
             averageCompletionPercentFromBp(19_445L, 2L) shouldBe 97.23
 

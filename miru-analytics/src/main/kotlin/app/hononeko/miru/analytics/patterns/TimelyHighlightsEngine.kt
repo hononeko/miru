@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 9
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 10
 
 private const val MAX_HIGHLIGHT_CARDS = 3
 private const val EVERGREEN_MAX_PER_FAMILY = 1
@@ -560,13 +560,6 @@ private fun TimelyHighlightsContext.datedPlays(): List<DatedPlay> {
     }
 }
 
-private fun TimelyHighlightsContext.allMediaDatedPlays(): List<DatedPlay> {
-    val zone = effectiveZone
-    return orderedPlays.map { play ->
-        DatedPlay(play = play, localDate = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate())
-    }
-}
-
 private fun displayTitleOf(play: PersonalPatternPlayRow): String =
     if (play.mediaType.equals("episode", ignoreCase = true)) {
         normalizeShowTitle(play.grandparentTitle, play.title)
@@ -837,7 +830,7 @@ private fun detectFestive(ctx: TimelyHighlightsContext): List<WrappedPatternCand
     detectHolidayCozyWeekRecord(dated, ctx.today.year, ctx.effectiveZone)?.let { candidates += it }
     detectFestiveFavorites(ctx, dated)?.let { candidates += it }
     detectDecemberBingeDay(dated, ctx.today, ctx.effectiveZone)?.let { candidates += it }
-    detectFestiveHolidayTravel(ctx, ctx.allMediaDatedPlays())?.let { candidates += it }
+    detectFestiveHolidayTravel(ctx, dated)?.let { candidates += it }
 
     return candidates
 }
@@ -1171,7 +1164,7 @@ private fun detectAstronomicalSeason(
         CalendarHighlightWindow.SUMMER -> {
             detectSummerNightShift(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
             detectSummerBlockbusters(ctx)?.let { candidates += it }
-            detectSummerOnTheRoad(ctx, ctx.allMediaDatedPlays(), mapping, currentInstanceYear)?.let { candidates += it }
+            detectSummerOnTheRoad(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
         }
         CalendarHighlightWindow.AUTUMN -> {
             detectSeriesSeasonReturns(dated, mapping, currentInstanceYear)?.let { candidates += it }
@@ -1617,7 +1610,7 @@ private fun detectSummerOnTheRoad(
     mapping: SeasonMapping,
     currentInstanceYear: Int,
 ): WrappedPatternCandidate? {
-    if (!hasBalancedLanWanTelemetry(ctx.orderedPlays)) return null
+    if (!hasBalancedLanWanTelemetry(ctx.watchedOrderedPlays)) return null
     var wanSec = 0L
     var wanPlays = 0
     for ((play, d) in dated) {
@@ -1938,12 +1931,12 @@ private fun detectHolidayCozyWeekRecord(
 
 private fun detectFestiveHolidayTravel(
     ctx: TimelyHighlightsContext,
-    allMediaDated: List<DatedPlay>,
+    dated: List<DatedPlay>,
 ): WrappedPatternCandidate? {
-    if (!hasBalancedLanWanTelemetry(ctx.orderedPlays)) return null
+    if (!hasBalancedLanWanTelemetry(ctx.watchedOrderedPlays)) return null
     var wanSec = 0L
     var wanPlays = 0
-    for ((play, d) in allMediaDated) {
+    for ((play, d) in dated) {
         if (d.month != Month.DECEMBER || d.dayOfMonth < FESTIVE_TRAVEL_DEC_START || d.isAfter(ctx.today)) continue
         if (play.location.equals("wan", ignoreCase = true)) {
             wanSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)

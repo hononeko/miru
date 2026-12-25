@@ -2,7 +2,6 @@ package app.hononeko.miru.persistence.rollup
 
 import app.hononeko.miru.persistence.model.DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
-import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.SqliteWriteGateRegistry
@@ -366,11 +365,12 @@ private fun accumulateRollupRebuildChunk(
                 val watchedSec = rs.getInt(6)
                 val completionPercent = rs.getDouble(7)
                 val stoppedAtMs = rs.getLong(9)
+                val mediaType = rs.getString(10)
                 addRollupRebuildRow(batch = batch, rs = rs, colOffset = 1)
                 chunkRows++
                 chunkMaxStopped = maxNullableLong(chunkMaxStopped, stoppedAtMs)
                 chunkSumWatched += watchedSec.toLong()
-                chunkSumCompletionBp += completionPercentToBp(completionPercent)
+                chunkSumCompletionBp += effectiveCompletionPercentBp(mediaType, completionPercent)
                 lastStoppedAtMs = stoppedAtMs
                 lastId = id
             }

@@ -63,8 +63,13 @@ import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.LocalDate
 import java.util.Locale
 
-const val STATS_ROLLUP_VERSION = 9
+const val STATS_ROLLUP_VERSION = 10
 internal const val STATS_ROLLUP_STATE_ID = 1
+
+internal fun effectiveCompletionPercentBp(
+    mediaType: String?,
+    completionPercent: Double,
+): Long = if (MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) completionPercentToBp(completionPercent) else 0L
 internal const val ROLLUP_DIM_PLATFORM = "platform"
 internal const val ROLLUP_DIM_CLIENT = "client"
 internal const val ROLLUP_DIM_LIBRARY = "library"
@@ -581,7 +586,7 @@ internal class StatsRollupDeltaBatch {
         val effectiveDecision =
             classifyStreamDecision(streamDecision, videoDecision, audioDecision, hwTranscode, normalizedMediaType)
         val completedDelta = if (isWatched) factor else 0L
-        val completionBpDelta = completionPercentToBp(completionPercent) * factor
+        val completionBpDelta = effectiveCompletionPercentBp(normalizedMediaType, completionPercent) * factor
 
         val playbackDelta = dailyPlayback.getOrPut(DailyPlaybackKey(utcDay, serverId, userId)) { CountDurationDelta() }
         playbackDelta.playCount += factor
@@ -1406,7 +1411,7 @@ internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
         )
         if (record.stoppedAtMs > maxStoppedAtMs) maxStoppedAtMs = record.stoppedAtMs
         sumWatchedSec += record.watchedDurationSec.toLong()
-        sumCompletionBp += completionPercentToBp(record.completionPercent)
+        sumCompletionBp += effectiveCompletionPercentBp(record.media.mediaType, record.completionPercent)
     }
     batch.applyToDatabase()
     if (rebuildInProgress) {
@@ -1505,7 +1510,7 @@ private fun applyRollupMergeDuringRebuild(
         )
         deltaRows -= 1L
         deltaWatched -= previous.watchedDurationSec.toLong()
-        deltaBp -= completionPercentToBp(previous.completionPercent)
+        deltaBp -= effectiveCompletionPercentBp(previous.media.mediaType, previous.completionPercent)
     }
     if (afterCovered) {
         batch.addRecord(
@@ -1517,7 +1522,7 @@ private fun applyRollupMergeDuringRebuild(
         )
         deltaRows += 1L
         deltaWatched += after.watchedDurationSec.toLong()
-        deltaBp += completionPercentToBp(after.completionPercent)
+        deltaBp += effectiveCompletionPercentBp(after.media.mediaType, after.completionPercent)
     }
     batch.applyToDatabase()
 
@@ -1571,7 +1576,9 @@ internal fun applyRollupBatchMerge(entries: List<RollupMergeEntry>) {
             mediaEntityId = after.mediaEntityId,
         )
         deltaWatched += after.record.watchedDurationSec.toLong() - prev.record.watchedDurationSec.toLong()
-        deltaBp += completionPercentToBp(after.record.completionPercent) - completionPercentToBp(prev.record.completionPercent)
+        deltaBp +=
+            effectiveCompletionPercentBp(after.record.media.mediaType, after.record.completionPercent) -
+                effectiveCompletionPercentBp(prev.record.media.mediaType, prev.record.completionPercent)
         if (maxAfterStopped == null || after.record.stoppedAtMs > maxAfterStopped) {
             maxAfterStopped = after.record.stoppedAtMs
         }
@@ -1627,7 +1634,7 @@ private fun applyRollupBatchMergeDuringRebuild(
             )
             deltaRows -= 1L
             deltaWatched -= prev.record.watchedDurationSec.toLong()
-            deltaBp -= completionPercentToBp(prev.record.completionPercent)
+            deltaBp -= effectiveCompletionPercentBp(prev.record.media.mediaType, prev.record.completionPercent)
         }
         if (afterCovered) {
             batch.addRecord(
@@ -1639,7 +1646,7 @@ private fun applyRollupBatchMergeDuringRebuild(
             )
             deltaRows += 1L
             deltaWatched += after.record.watchedDurationSec.toLong()
-            deltaBp += completionPercentToBp(after.record.completionPercent)
+            deltaBp += effectiveCompletionPercentBp(after.record.media.mediaType, after.record.completionPercent)
             if (maxAfterCovered == null || after.record.stoppedAtMs > maxAfterCovered) {
                 maxAfterCovered = after.record.stoppedAtMs
             }
@@ -1708,7 +1715,7 @@ internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
             mediaEntityId = entry.mediaEntityId,
         )
         sumWatchedSec += record.watchedDurationSec.toLong()
-        sumCompletionBp += completionPercentToBp(record.completionPercent)
+        sumCompletionBp += effectiveCompletionPercentBp(record.media.mediaType, record.completionPercent)
         if (currentMax != null && record.stoppedAtMs == currentMax) {
             deletedMatchedMax = true
         }
@@ -1864,7 +1871,9 @@ private fun updateRollupStateOnMerge(
     after: PlaybackHistoryRecord,
 ) {
     val deltaWatched = after.watchedDurationSec.toLong() - previous.watchedDurationSec.toLong()
-    val deltaCompletionBp = completionPercentToBp(after.completionPercent) - completionPercentToBp(previous.completionPercent)
+    val deltaCompletionBp =
+        effectiveCompletionPercentBp(after.media.mediaType, after.completionPercent) -
+            effectiveCompletionPercentBp(previous.media.mediaType, previous.completionPercent)
     val currentMax = current[StatsRollupStateTable.historyMaxStoppedAtMs]
     val newMax =
         when {
@@ -2032,6 +2041,7 @@ fun reconcileStatsRollupsInTransaction(
                 val watchedSec = rs.getInt(5)
                 val completionPercent = rs.getDouble(6)
                 val stoppedAtMs = rs.getLong(8)
+                val mediaType = rs.getString(9)
                 addRollupRebuildRow(batch = batch, rs = rs, colOffset = 0)
                 rebuiltCount++
                 val currentMax = rebuiltMaxStopped
@@ -2039,7 +2049,7 @@ fun reconcileStatsRollupsInTransaction(
                     rebuiltMaxStopped = stoppedAtMs
                 }
                 rebuiltSumWatched += watchedSec.toLong()
-                rebuiltSumCompletionBp += completionPercentToBp(completionPercent)
+                rebuiltSumCompletionBp += effectiveCompletionPercentBp(mediaType, completionPercent)
 
                 if (batch.entryCount >= flushThreshold) {
                     batch.applyToDatabase(insertOnly = !hasFlushed)

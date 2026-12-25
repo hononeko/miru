@@ -64,7 +64,7 @@ class StatsOverviewService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
-    mediaServerRepository: MediaServerRepository? = null,
+    private val mediaServerRepository: MediaServerRepository? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
     private val capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
 ) {
@@ -136,6 +136,8 @@ class StatsOverviewService(
             transactionRunner = transactionRunner,
             clock = clock,
             featurePolicy = featurePolicy,
+            capabilitiesForServer = capabilitiesForServer,
+            mediaServerRepository = mediaServerRepository,
         )
 
     suspend fun getTopStats(
@@ -584,19 +586,25 @@ class StatsOverviewService(
                                     fromMs = range.fromMs,
                                 ).bind()
                         }
-                    val activeUserCount =
-                        countRealActiveUsers(
+                    val excludedAnonymousRawUserIds =
+                        findExcludedAnonymousRawUserIds(
                             rawActiveUserIds = rawActiveUserIds,
                             allLinks = allLinks,
-                            canonicalUserIdFor = canonicalUserIdFor,
                         )
+                    val realRawActiveUserIds =
+                        if (excludedAnonymousRawUserIds.isEmpty()) {
+                            rawActiveUserIds
+                        } else {
+                            rawActiveUserIds - excludedAnonymousRawUserIds
+                        }
+                    val activeUserCount = realRawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
                     val usersById =
                         if (includePerDayUsers) {
                             ViewerIdentityResolver
                                 .resolveOverviewViewerMap(
                                     userRepository = userRepository,
                                     authAccountRepository = authAccountRepository,
-                                    rawUserIds = rawActiveUserIds,
+                                    rawUserIds = realRawActiveUserIds,
                                     serverId = normalizedServerId,
                                     preloadedLinks = allLinks,
                                 ).bind()
@@ -639,6 +647,7 @@ class StatsOverviewService(
                                 dailyMedia = dailyMedia,
                                 mediaAvailability = mediaAvailability,
                                 fallbackServerId = normalizedServerId,
+                                excludedRawUserIds = excludedAnonymousRawUserIds,
                             )
                         } else {
                             buildCoarsePlayStatsFromRollup(
@@ -1191,34 +1200,24 @@ class StatsOverviewService(
         }
     }
 
-    private suspend fun countRealActiveUsers(
+    private suspend fun findExcludedAnonymousRawUserIds(
         rawActiveUserIds: Set<String>,
         allLinks: Map<String, String>,
-        canonicalUserIdFor: (String) -> String,
-    ): Int {
-        if (rawActiveUserIds.isEmpty()) return 0
-        val capLookup = capabilitiesForServer ?: return rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
-        val users = userRepository.findByIds(rawActiveUserIds).getOrNull()
-            ?: return rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
+    ): Set<String> {
+        if (rawActiveUserIds.isEmpty()) return emptySet()
+        val capLookup = capabilitiesForServer ?: return emptySet()
+        val users = userRepository.findByIds(rawActiveUserIds).getOrNull() ?: return emptySet()
         val serverByUserId = users.associate { it.id to it.serverId }
         val identitySupportedByServer = HashMap<String, Boolean>()
-        val realCanonicalIds = HashSet<String>(rawActiveUserIds.size)
+        val excluded = HashSet<String>()
         for (rawId in rawActiveUserIds) {
-            if (rawId in allLinks) {
-                realCanonicalIds += canonicalUserIdFor(rawId)
-                continue
-            }
-            val serverId = serverByUserId[rawId]
-            val supportsIdentity =
-                if (serverId == null) {
-                    true
-                } else {
-                    identitySupportedByServer.getOrPut(serverId) { capLookup(serverId).supportsUserIdentity }
-                }
-            if (supportsIdentity) {
-                realCanonicalIds += canonicalUserIdFor(rawId)
+            if (rawId in allLinks) continue
+            val serverId = serverByUserId[rawId] ?: continue
+            val supportsIdentity = identitySupportedByServer.getOrPut(serverId) { capLookup(serverId).supportsUserIdentity }
+            if (!supportsIdentity) {
+                excluded += rawId
             }
         }
-        return realCanonicalIds.size
+        return excluded
     }
 }

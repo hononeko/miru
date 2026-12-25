@@ -10,7 +10,6 @@ import app.hononeko.miru.analytics.rollup.topTrackCandidateComparator
 import app.hononeko.miru.analytics.rollup.EFFECTIVE_COMPLETIONS_OFFSET_BP
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
-import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
 import app.hononeko.miru.analytics.rollup.effectiveCompletionsDivisor
 import app.hononeko.miru.analytics.rollup.hybridSublinearWeight
@@ -602,7 +601,7 @@ private fun foldPartialDecisionsSql(
                     )
                 val watchSec = rs.getInt(6).toLong()
                 val completed = if (rs.getBoolean(7)) 1L else 0L
-                val bp = completionPercentToBp(rs.getDouble(8))
+                val bp = effectiveCompletionPercentBp(mediaType, rs.getDouble(8))
                 addDecisionCounts(
                     target = decisions,
                     decision = effective.rollupKey,
@@ -2199,31 +2198,36 @@ private fun foldPartialMonthlyMediaSql(
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val mediaType = rs.getString(1)
-                val title = rs.getString(2)
-                val grandparentTitle = rs.getString(3)
-                val year = rs.getObject(4)?.let { (it as Number).toInt() }
-                val durationMs = rs.getLong(5)
-                val watchedSec = rs.getInt(6)
-                val isWatched = rs.getBoolean(7)
-                val completed = if (isWatched) 1L else 0L
-                val ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched)
-                if (mediaType.equals("movie", ignoreCase = true)) {
-                    addMediaCounts4(movieTotals, normalizeMovieKey(title, year), 1L, watchedSec.toLong(), completed, ratioBp)
-                } else if (mediaType.equals("episode", ignoreCase = true)) {
-                    addMediaCounts4(showTotals, normalizeShowKey(grandparentTitle, title), 1L, watchedSec.toLong(), completed, ratioBp)
-                } else if (channelTotals != null && MediaPlaybackSemantics.isLiveTv(mediaType)) {
-                    addMediaCounts4(
-                        channelTotals,
-                        normalizeLiveTvChannelKey(grandparentTitle, title),
-                        1L,
-                        watchedSec.coerceAtLeast(0).toLong(),
-                        0L,
-                        0L,
-                    )
-                }
+                foldPartialMonthlyMediaRow(rs, movieTotals, showTotals, channelTotals)
             }
         }
+    }
+}
+
+private fun foldPartialMonthlyMediaRow(
+    rs: java.sql.ResultSet,
+    movieTotals: MutableMap<String, LongArray>,
+    showTotals: MutableMap<String, LongArray>,
+    channelTotals: MutableMap<String, LongArray>?,
+) {
+    val mediaType = rs.getString(1)
+    val title = rs.getString(2)
+    val grandparentTitle = rs.getString(3)
+    val year = rs.getObject(4)?.let { (it as Number).toInt() }
+    val durationMs = rs.getLong(5)
+    val watchedSec = rs.getInt(6)
+    val isWatched = rs.getBoolean(7)
+    val completed = if (isWatched) 1L else 0L
+    val ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched)
+    when {
+        mediaType.equals("movie", ignoreCase = true) ->
+            addMediaCounts4(movieTotals, normalizeMovieKey(title, year), 1L, watchedSec.toLong(), completed, ratioBp)
+        mediaType.equals("episode", ignoreCase = true) ->
+            addMediaCounts4(showTotals, normalizeShowKey(grandparentTitle, title), 1L, watchedSec.toLong(), completed, ratioBp)
+        channelTotals != null && MediaPlaybackSemantics.isLiveTv(mediaType) ->
+            MediaPlaybackSemantics.rollupGroupKey(mediaType, title, grandparentTitle, year)?.let { channelKey ->
+                addMediaCounts4(channelTotals, channelKey, 1L, watchedSec.coerceAtLeast(0).toLong(), 0L, 0L)
+            }
     }
 }
 
@@ -3907,13 +3911,69 @@ private fun lookupLatestTrackMetadataFromDims(
         }
     }
 
-    val result = HashMap<String, LatestTrackMeta>(bucketsByKey.size)
+    val result = HashMap<String, LatestTrackMeta>(targetKeys.size)
+    resolveTrackMetaBuckets(jdbc, scope, bucketsByKey, result)
+
+    val unresolvedKeys = targetKeys.filterTo(LinkedHashSet()) { it !in result }
+    if (unresolvedKeys.isNotEmpty()) {
+        val fallbackBuckets = HashMap<String, TrackDimIdBuckets>(unresolvedKeys.size)
+        val rollupEntityIds = lookupMediaEntityIdsFromRollups(jdbc, "track", unresolvedKeys) - matchedEntityIds
+        if (rollupEntityIds.isNotEmpty()) {
+            collectTrackDimBucketsByEntityIds(jdbc, rollupEntityIds, unresolvedKeys, fallbackBuckets)
+        }
+        collectUnlinkedTrackDimBuckets(jdbc, unresolvedKeys, fallbackBuckets)
+        if (fallbackBuckets.isNotEmpty()) {
+            resolveTrackMetaBuckets(jdbc, scope, fallbackBuckets, result)
+        }
+        val stillUnresolved = unresolvedKeys.filterTo(LinkedHashSet()) { it !in result }
+        if (stillUnresolved.isNotEmpty()) {
+            val allFallbackBuckets = HashMap<String, TrackDimIdBuckets>(stillUnresolved.size)
+            collectAllTrackDimBuckets(jdbc, scope.serverId, stillUnresolved, allFallbackBuckets)
+            if (allFallbackBuckets.isNotEmpty()) {
+                resolveTrackMetaBuckets(jdbc, scope, allFallbackBuckets, result)
+            }
+        }
+    }
+    return result
+}
+
+private fun resolveTrackMetaBuckets(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    bucketsByKey: Map<String, TrackDimIdBuckets>,
+    result: MutableMap<String, LatestTrackMeta>,
+) {
     if (isPostgresConnection(jdbc)) {
         resolveTrackMetaBatchPg(jdbc, scope, bucketsByKey, result)
     } else {
         resolveTrackMetaPerKey(jdbc, scope, bucketsByKey, result)
     }
-    return result
+}
+
+private fun collectAllTrackDimBuckets(
+    jdbc: Connection,
+    serverId: String?,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    val sql =
+        if (serverId != null) {
+            "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim " +
+                "WHERE server_id = ? AND LOWER(media_type) = 'track'"
+        } else {
+            "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim " +
+                "WHERE LOWER(media_type) = 'track'"
+        }
+    jdbc.prepareStatement(sql).use { stmt ->
+        if (serverId != null) stmt.setString(1, serverId)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeTrackKey(rs.getString(2), rs.getString(3))
+                if (key !in targetKeys) continue
+                addTrackDimBucket(bucketsByKey, key, rs.getLong(1), rs.getString(4), rs.getString(5))
+            }
+        }
+    }
 }
 
 private fun collectTrackDimBucketsByFoldedTitles(

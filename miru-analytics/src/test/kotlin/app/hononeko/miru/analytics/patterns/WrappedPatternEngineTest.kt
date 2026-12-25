@@ -653,8 +653,8 @@ class WrappedPatternEngineTest :
             BusiestSingleDayDetector.detect(ctx).shouldBeEmpty()
             DeviceLoyaltyDetector.detect(ctx).shouldBeEmpty()
 
-            // Telemetry detectors still measure bandwidth and away-from-home streaming across all media
+            // Bandwidth telemetry still measures data streamed across all media, while travel cards stay VOD-only
             DataStreamedDetector.detect(ctx).shouldNotBeEmpty()
-            AwayFromHomeDetector.detect(ctx).shouldNotBeEmpty()
+            AwayFromHomeDetector.detect(ctx).shouldBeEmpty()
         }
     })

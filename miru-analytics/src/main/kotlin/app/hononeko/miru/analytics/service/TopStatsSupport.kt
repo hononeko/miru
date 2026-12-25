@@ -6,6 +6,7 @@ import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -17,6 +18,7 @@ import app.hononeko.miru.persistence.model.TopStatsQuery
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
@@ -142,6 +144,8 @@ internal suspend fun executeTopStatsEncoded(
     transactionRunner: DatabaseTransactionRunner,
     clock: () -> Long,
     featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
+    mediaServerRepository: MediaServerRepository? = null,
 ): Either<MiruError, StatsHttpResponse<TopStatsResult>> =
     either {
         val nowMs = clock()
@@ -168,6 +172,8 @@ internal suspend fun executeTopStatsEncoded(
                 authAccountRepository = authAccountRepository,
                 libraryRepository = libraryRepository,
                 transactionRunner = transactionRunner,
+                capabilitiesForServer = capabilitiesForServer,
+                mediaServerRepository = mediaServerRepository,
             )
         }
 
@@ -224,26 +230,37 @@ private suspend fun computeTopStats(
     authAccountRepository: AuthAccountRepository?,
     libraryRepository: LibraryRepository?,
     transactionRunner: DatabaseTransactionRunner,
+    capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
+    mediaServerRepository: MediaServerRepository? = null,
 ): Either<MiruError, TopStatsResult> =
     either {
         val includeUniqueViewers = principal.isAdmin() && validated.entity != TopStatsEntity.USERS
         val page =
             transactionRunner
                 .withReadTransaction("stats_top") {
+                    val anonymousServerIds =
+                        resolveAnonymousServerIds(
+                            resolvedServerId = resolvedServerId,
+                            capabilitiesForServer = capabilitiesForServer,
+                            mediaServerRepository = mediaServerRepository,
+                            userRepository = userRepository,
+                        )
                     analyticsQueryRepository
                         .queryTopStats(
-                            TopStatsQuery(
-                                entity = validated.entity,
-                                sortBy = validated.sortBy,
-                                serverId = resolvedServerId,
-                                librarySectionKey = validated.librarySectionKey,
-                                userIds = scopedUserIds,
-                                fromMs = validated.fromMs,
-                                toMs = validated.toMs,
-                                limit = validated.limit,
-                                offset = validated.offset,
-                                includeUniqueViewers = includeUniqueViewers,
-                            ),
+                            query =
+                                TopStatsQuery(
+                                    entity = validated.entity,
+                                    sortBy = validated.sortBy,
+                                    serverId = resolvedServerId,
+                                    librarySectionKey = validated.librarySectionKey,
+                                    userIds = scopedUserIds,
+                                    fromMs = validated.fromMs,
+                                    toMs = validated.toMs,
+                                    limit = validated.limit,
+                                    offset = validated.offset,
+                                    includeUniqueViewers = includeUniqueViewers,
+                                ),
+                            anonymousServerIds = anonymousServerIds,
                         ).bind()
                 }.bind()
 
@@ -534,6 +551,39 @@ private suspend fun enrichUserTopItems(
             )
         }
     }
+
+private suspend fun resolveAnonymousServerIds(
+    resolvedServerId: String?,
+    capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)?,
+    mediaServerRepository: MediaServerRepository?,
+    userRepository: UserRepository,
+): Set<String> {
+    val capLookup = capabilitiesForServer ?: return emptySet()
+    val candidateIds =
+        when {
+            resolvedServerId != null -> listOf(resolvedServerId)
+            mediaServerRepository != null ->
+                mediaServerRepository
+                    .findAll()
+                    .getOrNull()
+                    ?.map { it.id }
+                    .orEmpty()
+            else ->
+                userRepository
+                    .findAll()
+                    .getOrNull()
+                    ?.mapTo(HashSet()) { it.serverId }
+                    .orEmpty()
+        }
+    if (candidateIds.isEmpty()) return emptySet()
+    val anonymous = HashSet<String>()
+    for (sid in candidateIds) {
+        if (!capLookup(sid).supportsUserIdentity) {
+            anonymous += sid
+        }
+    }
+    return anonymous
+}
 
 private fun parseTopEntity(
     raw: String?,

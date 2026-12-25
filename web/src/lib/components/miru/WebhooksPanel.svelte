@@ -52,6 +52,7 @@
 	let { servers: propServers }: Props = $props();
 
 	const DELIVERY_PAGE_SIZE = 20;
+	const MAX_VISIBLE_TARGET_EVENTS = 3;
 
 	interface CachedWebhookTargets {
 		targets: WebhookTargetDto[];
@@ -597,6 +598,8 @@
 			<div class={cn('divide-y divide-border transition-opacity duration-150', refreshingTargets && 'opacity-65')}>
 				{#each targets as target (target.id)}
 					{@const lastTest = testResultsByTargetId[target.id]}
+					{@const visibleEvents = target.subscribedEvents.slice(0, MAX_VISIBLE_TARGET_EVENTS)}
+					{@const hiddenEvents = target.subscribedEvents.slice(MAX_VISIBLE_TARGET_EVENTS)}
 					{@const targetThresholds = activeThresholdSummaries({
 						subscribedEvents: target.subscribedEvents.filter((ev) => ev !== 'bandwidth.threshold'),
 						transcode4kOnly: false,
@@ -666,9 +669,19 @@
 								</p>
 
 								<div class="mt-2 flex flex-wrap items-center gap-1.5">
-									{#each target.subscribedEvents as ev (ev)}
-										<Tag tone="neutral" mono>{EVENT_LABELS[ev] ?? ev}</Tag>
+									{#each visibleEvents as ev (ev)}
+										<span title={ev}>
+											<Tag tone="neutral">{EVENT_LABELS[ev] ?? ev}</Tag>
+										</span>
 									{/each}
+									{#if hiddenEvents.length > 0}
+										<span
+											data-testid="webhook-events-overflow"
+											title={hiddenEvents.map((ev) => EVENT_LABELS[ev] ?? ev).join(', ')}
+										>
+											<Tag tone="neutral" mono>+{hiddenEvents.length} more</Tag>
+										</span>
+									{/if}
 								</div>
 
 								<p class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">

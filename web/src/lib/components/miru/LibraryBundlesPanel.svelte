@@ -209,7 +209,7 @@
 			</p>
 		</div>
 		<Button
-			variant="primary"
+			variant="outline"
 			size="sm"
 			class="min-h-11 self-start shrink-0 md:min-h-0"
 			disabled={!canCreate}
@@ -407,6 +407,7 @@
 								confirmLabel="Remove bundle"
 								busyLabel="Removing…"
 								triggerLabel={`Remove ${bundle.name} bundle`}
+								quiet
 								onconfirm={() => handleDeleteBundle(bundle)}
 							>
 								Remove

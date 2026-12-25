@@ -7,10 +7,12 @@
 	import Copy from '@lucide/svelte/icons/copy';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ApiKeyResponse, MiruRole } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
@@ -39,6 +41,15 @@
 		{ value: 'ADMIN', label: 'Admin' }
 	];
 
+	const ROLE_FILTER_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | MiruRole>> = [
+		{ value: 'ALL', label: 'All' },
+		{ value: 'ADMIN', label: 'Admin' },
+		{ value: 'USER', label: 'User' }
+	];
+
+	/** Threshold above which search, role filter, and multi-select bulk revoke appear. */
+	const BULK_TOOLBAR_THRESHOLD = 5;
+
 	/** Grace period before a freshly revoked API key glides down into the revoked group at the bottom. */
 	const API_KEY_REVOKE_SETTLE_MS = 1100;
 
@@ -58,6 +69,11 @@
 	let revokedKeysToggleEl: HTMLButtonElement | undefined = $state();
 	let cancelRevokedRevealScroll: (() => void) | null = null;
 	const revokeSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	// Search, role filter, and multi-select bulk revoke (shown when >5 active/expired keys)
+	let searchQuery = $state('');
+	let roleFilter = $state<'ALL' | MiruRole>('ALL');
+	let selectedKeyIds = $state<Record<string, true>>({});
 
 	// Newly created / rotated API key one-time reveal
 	let createdRawKey = $state<string | null>(null);
@@ -96,6 +112,35 @@
 	);
 	const settledRevokedApiKeys = $derived(
 		apiKeys.filter((k) => k.revokedAtMs != null && !pinnedRevokedKeyIds[k.id])
+	);
+	const showManageToolbar = $derived(primaryApiKeys.length > BULK_TOOLBAR_THRESHOLD);
+	const hasActiveFilters = $derived(searchQuery.trim().length > 0 || roleFilter !== 'ALL');
+	const filteredPrimaryApiKeys = $derived.by(() => {
+		if (!showManageToolbar) return primaryApiKeys;
+		const q = searchQuery.trim().toLowerCase();
+		return primaryApiKeys.filter((key) => {
+			if (roleFilter !== 'ALL' && key.role !== roleFilter) return false;
+			if (!q) return true;
+			return (
+				key.name.toLowerCase().includes(q) ||
+				key.keyPrefix.toLowerCase().includes(q)
+			);
+		});
+	});
+	const selectableVisibleKeys = $derived(
+		filteredPrimaryApiKeys.filter((k) => getApiKeyStatus(k) !== 'REVOKED')
+	);
+	const activeSelectedIds = $derived(
+		primaryApiKeys
+			.filter((k) => getApiKeyStatus(k) !== 'REVOKED' && Boolean(selectedKeyIds[k.id]))
+			.map((k) => k.id)
+	);
+	const allVisibleSelected = $derived(
+		selectableVisibleKeys.length > 0 &&
+			selectableVisibleKeys.every((k) => Boolean(selectedKeyIds[k.id]))
+	);
+	const someVisibleSelected = $derived(
+		selectableVisibleKeys.some((k) => Boolean(selectedKeyIds[k.id])) && !allVisibleSelected
 	);
 
 	const apiKeySummaryParts = $derived.by(() => {
@@ -368,6 +413,11 @@
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
+			if (id in selectedKeyIds) {
+				const next = { ...selectedKeyIds };
+				delete next[id];
+				selectedKeyIds = next;
+			}
 			pinRevokedKey(id);
 			badgePulses.trigger(`api-key:${id}`);
 			await onRefreshKeys();
@@ -376,6 +426,69 @@
 		} catch (err) {
 			return err instanceof MiruApiError ? err.detail : 'Failed to revoke API key';
 		}
+	}
+
+	function toggleKeySelected(id: string, checked: boolean) {
+		if (checked) {
+			selectedKeyIds = { ...selectedKeyIds, [id]: true };
+		} else if (id in selectedKeyIds) {
+			const next = { ...selectedKeyIds };
+			delete next[id];
+			selectedKeyIds = next;
+		}
+	}
+
+	function toggleSelectAllVisible(checked: boolean) {
+		const next = { ...selectedKeyIds };
+		for (const key of selectableVisibleKeys) {
+			if (checked) next[key.id] = true;
+			else delete next[key.id];
+		}
+		selectedKeyIds = next;
+	}
+
+	function clearApiKeyFilters() {
+		searchQuery = '';
+		roleFilter = 'ALL';
+	}
+
+	async function handleBulkRevoke(): Promise<string | null> {
+		const targetIds = [...activeSelectedIds];
+		if (targetIds.length === 0) return null;
+		const succeeded: string[] = [];
+		const errors: string[] = [];
+		const results = await Promise.allSettled(
+			targetIds.map(async (id) => {
+				const res = await api.DELETE('/api/v1/admin/api-keys/{id}', {
+					params: { path: { id } }
+				});
+				if (res.error) throw new MiruApiError(res.response.status, res.error);
+				return id;
+			})
+		);
+		for (const result of results) {
+			if (result.status === 'fulfilled') {
+				succeeded.push(result.value);
+			} else {
+				const reason = result.reason;
+				errors.push(reason instanceof MiruApiError ? reason.detail : 'Failed to revoke API key');
+			}
+		}
+		if (succeeded.length > 0) {
+			const nextSelected = { ...selectedKeyIds };
+			for (const id of succeeded) {
+				delete nextSelected[id];
+				pinRevokedKey(id);
+				badgePulses.trigger(`api-key:${id}`);
+			}
+			selectedKeyIds = nextSelected;
+			await onRefreshKeys();
+			for (const id of succeeded) scheduleRevokedKeySettle(id);
+		}
+		if (errors.length > 0) {
+			return `Revoked ${succeeded.length} of ${targetIds.length} keys: ${errors[0]}`;
+		}
+		return null;
 	}
 
 	function revokeKeyDescription(key: ApiKeyResponse): string {
@@ -514,76 +627,187 @@
 		</div>
 	{:else}
 		{#if primaryApiKeys.length > 0}
-			<div class="divide-y divide-border">
-				{#each primaryApiKeys as key (key.id)}
-					{@const status = getApiKeyStatus(key)}
-					{@const revoked = status === 'REVOKED'}
-					{@const expired = status === 'EXPIRED'}
-					<div
-						animate:flip={{
-							duration: (d) => motionDuration(Math.min(380, Math.max(240, Math.sqrt(d) * 16))),
-							easing: easeOutQuart
-						}}
-						out:modalBanner={{ duration: 220, slideY: 0 }}
-						class="flex flex-col gap-3 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-					>
-						<div class="min-w-0 flex-1">
-							<div class="flex flex-wrap items-center gap-1.5">
-								<p
-									class={cn(
-										'font-heading text-sm font-semibold text-pretty',
-										revoked || expired ? 'text-fg-muted line-through' : 'text-fg-primary'
-									)}
+			{#if showManageToolbar}
+				<div
+					data-testid="api-keys-toolbar"
+					class="flex flex-col gap-2.5 border-b border-border bg-elevated/35 px-4 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+				>
+					<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+						{#if selectableVisibleKeys.length > 0}
+							<label class="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-1 text-xs font-medium text-fg-secondary hover:text-fg-primary">
+								<Checkbox
+									aria-label="Select all visible API keys"
+									checked={allVisibleSelected}
+									indeterminate={someVisibleSelected}
+									onCheckedChange={toggleSelectAllVisible}
+								/>
+								<span class="sr-only sm:not-sr-only">Select all</span>
+							</label>
+						{/if}
+
+						<div class="relative min-w-0 flex-1 sm:max-w-xs">
+							<Search
+								aria-hidden="true"
+								class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+							/>
+							<input
+								type="search"
+								bind:value={searchQuery}
+								placeholder="Filter API keys…"
+								aria-label="Filter API keys"
+								class="h-8 w-full rounded-lg border border-input-border bg-canvas pr-8 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+							{#if searchQuery}
+								<button
+									type="button"
+									aria-label="Clear API key search"
+									onclick={() => (searchQuery = '')}
+									class="absolute top-1/2 right-1 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 								>
-									{key.name}
-								</p>
-								<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
-									{key.role === 'ADMIN' ? 'Admin' : 'User'}
-								</Tag>
-							</div>
-							<p class="mt-1 text-xs text-fg-muted text-pretty">
-								<span class="font-mono">{key.keyPrefix}…</span>{#if revoked} · Revoked <Timestamp at={key.revokedAtMs} />{#if key.lastUsedAtMs} · Last used <Timestamp at={key.lastUsedAtMs} />{/if}{:else} · {#if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}{/if}
-							</p>
-						</div>
-						<div class="flex flex-wrap items-center justify-between gap-2 sm:shrink-0 sm:justify-end">
-							<StatusBadge
-								tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
-								confirmPulse={badgePulses.get(`api-key:${key.id}`)}
-							>
-								{apiKeyStatusLabel(status)}
-							</StatusBadge>
-							{#if !revoked}
-								<div class="flex items-center gap-2">
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										aria-label={`Rotate API key ${key.name}`}
-										onclick={() => openRotateKeyModal(key)}
-										class="min-h-11 md:min-h-8"
-									>
-										<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
-										Rotate
-									</Button>
-									<ConfirmDestructiveButton
-										id={`revoke-key-${key.id}`}
-										title={`Revoke API key '${key.name}'?`}
-										target={`${key.keyPrefix}…`}
-										description={revokeKeyDescription(key)}
-										confirmLabel="Revoke API key"
-										busyLabel="Revoking…"
-										triggerLabel={`Revoke API key ${key.name}`}
-										holdToConfirm
-										onconfirm={() => handleRevokeKey(key.id)}
-									>
-										Revoke
-									</ConfirmDestructiveButton>
-								</div>
+									<X class="h-3.5 w-3.5" aria-hidden="true" />
+								</button>
 							{/if}
 						</div>
+
+						<SegmentedControl
+							options={ROLE_FILTER_OPTIONS}
+							value={roleFilter}
+							onchange={(next) => (roleFilter = next)}
+							label="Filter API keys by role"
+						/>
 					</div>
-				{/each}
-			</div>
+
+					{#if activeSelectedIds.length > 0}
+						<div
+							data-testid="api-keys-bulk-actions"
+							class="flex flex-wrap items-center gap-2"
+						>
+							<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
+								{activeSelectedIds.length} selected
+							</span>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onclick={() => (selectedKeyIds = {})}
+							>
+								Clear
+							</Button>
+							<ConfirmDestructiveButton
+								id="bulk-revoke-api-keys"
+								title={`Revoke ${activeSelectedIds.length} API ${activeSelectedIds.length === 1 ? 'key' : 'keys'}?`}
+								description={`Anything authenticating with these ${activeSelectedIds.length} selected ${activeSelectedIds.length === 1 ? 'key' : 'keys'} will stop working immediately. This can't be undone.`}
+								confirmLabel={`Revoke ${activeSelectedIds.length} ${activeSelectedIds.length === 1 ? 'key' : 'keys'}`}
+								busyLabel="Revoking…"
+								triggerLabel={`Revoke ${activeSelectedIds.length} selected API keys`}
+								holdToConfirm
+								onconfirm={handleBulkRevoke}
+							>
+								Revoke selected
+							</ConfirmDestructiveButton>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			{#if filteredPrimaryApiKeys.length === 0}
+				<div class="p-4">
+					<EmptyState
+						compact
+						title="No API keys match these filters"
+						description={hasActiveFilters
+							? 'Try a different key name, prefix, or role filter.'
+							: undefined}
+						action={hasActiveFilters
+							? { label: 'Clear filters', onclick: clearApiKeyFilters }
+							: undefined}
+					/>
+				</div>
+			{:else}
+				<div class="divide-y divide-border">
+					{#each filteredPrimaryApiKeys as key (key.id)}
+						{@const status = getApiKeyStatus(key)}
+						{@const revoked = status === 'REVOKED'}
+						{@const expired = status === 'EXPIRED'}
+						<div
+							animate:flip={{
+								duration: (d) => motionDuration(Math.min(380, Math.max(240, Math.sqrt(d) * 16))),
+								easing: easeOutQuart
+							}}
+							out:modalBanner={{ duration: 220, slideY: 0 }}
+							class="flex flex-col gap-3 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div class="flex min-w-0 flex-1 items-start gap-3">
+								{#if showManageToolbar}
+									<div class="pt-0.5">
+										<Checkbox
+											aria-label={`Select API key ${key.name}`}
+											checked={Boolean(selectedKeyIds[key.id])}
+											disabled={revoked}
+											onCheckedChange={(checked) => toggleKeySelected(key.id, checked)}
+										/>
+									</div>
+								{/if}
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<p
+											class={cn(
+												'font-heading text-sm font-semibold text-pretty',
+												revoked || expired ? 'text-fg-muted line-through' : 'text-fg-primary'
+											)}
+										>
+											{key.name}
+										</p>
+										<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
+											{key.role === 'ADMIN' ? 'Admin' : 'User'}
+										</Tag>
+									</div>
+									<p class="mt-1 text-xs text-fg-muted text-pretty">
+										<span class="font-mono">{key.keyPrefix}…</span>{#if revoked} · Revoked <Timestamp at={key.revokedAtMs} />{#if key.lastUsedAtMs} · Last used <Timestamp at={key.lastUsedAtMs} />{/if}{:else} · {#if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}{/if}
+									</p>
+								</div>
+							</div>
+							<div class="flex flex-wrap items-center justify-between gap-2 sm:shrink-0 sm:justify-end">
+								<StatusBadge
+									tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
+									confirmPulse={badgePulses.get(`api-key:${key.id}`)}
+								>
+									{apiKeyStatusLabel(status)}
+								</StatusBadge>
+								{#if !revoked}
+									<div class="flex items-center gap-2">
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											aria-label={`Rotate API key ${key.name}`}
+											onclick={() => openRotateKeyModal(key)}
+											class="min-h-11 md:min-h-8"
+										>
+											<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+											Rotate
+										</Button>
+										<ConfirmDestructiveButton
+											id={`revoke-key-${key.id}`}
+											title={`Revoke API key '${key.name}'?`}
+											target={`${key.keyPrefix}…`}
+											description={revokeKeyDescription(key)}
+											confirmLabel="Revoke API key"
+											busyLabel="Revoking…"
+											triggerLabel={`Revoke API key ${key.name}`}
+											quiet
+											holdToConfirm
+											onconfirm={() => handleRevokeKey(key.id)}
+										>
+											Revoke
+										</ConfirmDestructiveButton>
+									</div>
+								{/if}
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		{:else if settledRevokedApiKeys.length > 0}
 			<div class="px-4 py-4 text-xs text-fg-muted">
 				No active API keys. Create a new key above, or inspect previously revoked keys below.

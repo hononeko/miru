@@ -236,8 +236,8 @@ export const ALL_WEBHOOK_EVENTS: ReadonlyArray<EventMeta> = WEBHOOK_EVENT_GROUPS
 );
 
 export const EVENT_LABELS: Record<string, string> = Object.fromEntries([
-	...ALL_WEBHOOK_EVENTS.map((ev) => [ev.key, ev.key]),
-	['webhook.test', 'webhook.test']
+	...ALL_WEBHOOK_EVENTS.map((ev) => [ev.key, ev.label]),
+	['webhook.test', 'Test Event']
 ]);
 
 export const WEBHOOK_PRESETS: ReadonlyArray<WebhookPreset> = [

@@ -25,6 +25,8 @@
 		onconfirm: () => Promise<string | null>;
 		/** Accessible name of the trigger when its visible label is not specific enough */
 		triggerLabel?: string;
+		/** Keep the resting trigger visually neutral (outline) and shift to danger on hover, focus, or when open. */
+		quiet?: boolean;
 		/** Opt-in hold-to-confirm for irreversible Tier-2 destructive actions (default false) */
 		holdToConfirm?: boolean;
 		holdLabel?: string;
@@ -44,6 +46,7 @@
 		busyLabel,
 		onconfirm,
 		triggerLabel,
+		quiet = false,
 		holdToConfirm = false,
 		holdLabel,
 		holdDurationMs,
@@ -103,10 +106,15 @@
 		<Button
 			{...props}
 			bind:ref={triggerEl}
-			variant="destructive"
+			variant={quiet ? 'outline' : 'destructive'}
 			size="sm"
 			disabled={disabled || busy}
-			class={cn('min-h-11 min-w-11 md:min-h-0 md:min-w-0', className)}
+			class={cn(
+				'min-h-11 min-w-11 md:min-h-0 md:min-w-0',
+				quiet &&
+					'text-fg-secondary hover:border-danger/45 hover:bg-danger-soft hover:text-danger focus-visible:border-danger/45 focus-visible:bg-danger-soft focus-visible:text-danger data-[state=open]:border-danger/45 data-[state=open]:bg-danger-soft data-[state=open]:text-danger',
+				className
+			)}
 			aria-label={triggerLabel}
 		>
 			{@render children()}

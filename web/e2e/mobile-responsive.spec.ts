@@ -104,29 +104,25 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(manageDialog).not.toBeVisible();
 		await expect(manageBtn).toHaveAttribute('data-active', 'true');
 		await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
-		// All Admin sections are reachable at phone width with hidden scrollbar and overflow fades/chevrons
-		const adminTabs = page.getByRole('tablist', { name: 'Admin sections' });
-		await expect(adminTabs).toHaveCSS('scrollbar-width', 'none');
-		const adminTabsStrip = adminTabs.locator('..');
-		const leftFade = adminTabsStrip.getByTestId('segmented-scroll-left');
-		const rightFade = adminTabsStrip.getByTestId('segmented-scroll-right');
-		await expect(leftFade).toHaveAttribute('data-visible', 'false');
-		await expect(rightFade).toHaveAttribute('data-visible', 'true');
+		// All Admin sections are reachable cleanly at phone width via the compact mobile section picker
+		const adminSectionPicker = page.getByRole('combobox', { name: 'Admin sections' });
+		await expect(adminSectionPicker).toBeVisible();
+		await expect(adminSectionPicker).toContainText('Servers');
 
+		await adminSectionPicker.click();
 		for (const section of ['Servers', 'API Keys', 'Guardrails', 'Webhooks', 'Tasks', 'Import']) {
-			await expect(page.getByRole('tab', { name: section })).toBeVisible();
+			await expect(page.getByRole('option', { name: section })).toBeVisible();
 		}
 
-		// Tapping the right overflow chevron reveals trailing sections and the left overflow chevron
-		await rightFade.locator('button').tap();
-		await expect(leftFade).toHaveAttribute('data-visible', 'true');
-		await page.getByRole('tab', { name: 'Import' }).tap();
+		// Selecting Import switches cleanly to the Import section
+		await page.getByRole('option', { name: 'Import' }).click();
+		await expect(adminSectionPicker).toContainText('Import');
 		await expect(page.getByRole('heading', { name: /Import/i }).first()).toBeVisible();
 
-		// Tapping the left overflow chevron scrolls back to leading sections
-		await leftFade.locator('button').tap();
-		await expect(rightFade).toHaveAttribute('data-visible', 'true');
-		await page.getByRole('tab', { name: 'API Keys' }).tap();
+		// Selecting API Keys switches cleanly back to API Keys
+		await adminSectionPicker.click();
+		await page.getByRole('option', { name: 'API Keys' }).click();
+		await expect(adminSectionPicker).toContainText('API Keys');
 		await expect(page.getByRole('heading', { name: 'API Keys' })).toBeVisible();
 		const hasHorizontalOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
@@ -374,7 +370,8 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		}
 
 		// 2. New API Key modal (Modal) — verifies shared Modal primitive swipe-dismiss without snap-back or opacity ghosting
-		await page.getByRole('tab', { name: 'API Keys' }).click();
+		await page.getByRole('combobox', { name: 'Admin sections' }).click();
+		await page.getByRole('option', { name: 'API Keys' }).click();
 		await page.getByRole('button', { name: 'New API Key' }).click();
 		const apiKeyDialog = page.getByRole('dialog');
 		await expect(apiKeyDialog.getByRole('heading', { name: 'Create API Key' })).toBeVisible();

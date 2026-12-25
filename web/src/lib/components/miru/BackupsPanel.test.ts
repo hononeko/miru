@@ -376,12 +376,12 @@ describe('BackupsPanel', () => {
 		// Open Run History sheet and load older page
 		await fireEvent.click(screen.getByRole('button', { name: /Run History/i }));
 		await waitFor(() => {
-			expect(screen.getByText(/Created miru-backup-test\.db\.gz/i)).toBeTruthy();
+			expect(screen.getByText(/Created miru-backup-test\.db\.gz \(2\.0 MB, verified\)/i)).toBeTruthy();
 		});
 		const loadMoreBtn = screen.getByRole('button', { name: 'Load more runs' });
 		await fireEvent.click(loadMoreBtn);
 		await waitFor(() => {
-			expect(screen.getByText(/Created miru-backup-older\.db\.gz/i)).toBeTruthy();
+			expect(screen.getByText(/Created miru-backup-older\.db\.gz \(1\.9 MB, verified\)/i)).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: 'Load more runs' })).toBeNull();
 	});

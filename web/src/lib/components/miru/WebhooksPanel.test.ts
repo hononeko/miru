@@ -1431,4 +1431,41 @@ describe('WebhooksPanel', () => {
 			});
 		});
 	});
+
+	it('renders human-readable event labels capped at 3 with a +N more overflow indicator on target rows', async () => {
+		const target = {
+			...makeTargets()[0],
+			subscribedEvents: [
+				'transcode.started',
+				'stream.buffering_spike',
+				'stream.terminated',
+				'server.unreachable',
+				'backup.failed'
+			]
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/webhooks') {
+				return Promise.resolve({
+					data: { targets: [target], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { items: [], totalCount: 0 },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(WebhooksPanel);
+
+		await waitFor(() => expect(screen.getByText('Media Notifier')).toBeTruthy());
+		expect(screen.getByText('Transcode Started')).toBeTruthy();
+		expect(screen.getByText('Buffering Spike')).toBeTruthy();
+		expect(screen.getByText('Stream Terminated')).toBeTruthy();
+		expect(screen.queryByText('Server Unreachable')).toBeNull();
+		const overflow = screen.getByTestId('webhook-events-overflow');
+		expect(overflow.textContent).toContain('+2 more');
+		expect(overflow.getAttribute('title')).toContain('Server Unreachable');
+		expect(overflow.getAttribute('title')).toContain('Backup Failed');
+	});
 });

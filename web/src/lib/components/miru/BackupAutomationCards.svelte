@@ -30,6 +30,7 @@
 		describeBackupCron,
 		formatBackupDurationMs,
 		formatS3RetentionSummary,
+		normalizeBackupUnitLabels,
 		scheduleStatusTone
 	} from './backupsHelpers';
 
@@ -161,7 +162,7 @@ docker compose start miru`;
 					</dl>
 
 					{#if schedule.lastSummary}
-						<p class="text-xs text-fg-secondary break-words">{schedule.lastSummary}</p>
+						<p class="text-xs text-fg-secondary break-words">{normalizeBackupUnitLabels(schedule.lastSummary)}</p>
 					{:else if schedule.lastError}
 						<p class="text-xs text-danger break-words">{schedule.lastError}</p>
 					{/if}

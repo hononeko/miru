@@ -17,6 +17,7 @@
 		ScheduledJobRunsResponse,
 		ScheduledJobRunStatus
 	} from '$api/types';
+	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
@@ -40,6 +41,7 @@
 	let toggleAnnouncement = $state<string | null>(null);
 	let runningIds = $state<Record<string, boolean>>({});
 	let togglingIds = $state<Record<string, boolean>>({});
+	let selectedCategory = $state<string>('ALL');
 
 	// Schedule editor sheet state
 	let scheduleTarget = $state<ScheduledJobDto | null>(null);
@@ -101,6 +103,31 @@
 	const loading = $derived(jobsQuery.loading);
 	const refreshing = $derived(jobsQuery.refreshing);
 	const error = $derived(actionError ?? jobsQuery.error);
+
+	const jobCategories = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const job of jobs) {
+			const key = (job.category || 'system').trim().toLowerCase();
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		return [...counts.entries()]
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([key, count]) => ({ key, label: formatCategory(key), count }));
+	});
+
+	const visibleJobs = $derived(
+		selectedCategory === 'ALL'
+			? jobs
+			: jobs.filter((job) => (job.category || 'system').trim().toLowerCase() === selectedCategory)
+	);
+
+	const CRON_PRESETS = [
+		{ label: 'Every 15m', cron: '*/15 * * * *' },
+		{ label: 'Hourly', cron: '0 * * * *' },
+		{ label: 'Every 6h', cron: '0 */6 * * *' },
+		{ label: 'Daily 03:00', cron: '0 3 * * *' },
+		{ label: 'Weekly Sun 04:00', cron: '0 4 * * 0' }
+	] as const;
 
 	const historyRuns = $derived(historyQuery.items);
 	const historyHasMore = $derived(historyQuery.hasMore);
@@ -208,6 +235,12 @@
 		return category.charAt(0).toUpperCase() + category.slice(1).toLowerCase();
 	}
 
+	function isNoOpSummary(summary: string | null | undefined): boolean {
+		const trimmed = summary?.trim() ?? '';
+		if (!trimmed) return false;
+		return /^(no configured\b|skipped\b|nothing to\b)/i.test(trimmed);
+	}
+
 	function jobStatusBadge(job: ScheduledJobDto): { label: string; tone: BadgeTone; pulse: boolean } {
 		if (job.isRunning || runningIds[job.id]) {
 			return { label: 'Running', tone: 'primary', pulse: true };
@@ -217,6 +250,9 @@
 		}
 		switch (job.lastStatus) {
 			case 'SUCCEEDED':
+				if (isNoOpSummary(job.lastSummary)) {
+					return { label: 'Skipped', tone: 'neutral', pulse: false };
+				}
 				return { label: 'Succeeded', tone: 'success', pulse: false };
 			case 'FAILED':
 				return { label: 'Failed', tone: 'danger', pulse: false };
@@ -229,9 +265,15 @@
 		}
 	}
 
-	function runStatusBadge(status: ScheduledJobRunStatus): { label: string; tone: BadgeTone; pulse: boolean } {
+	function runStatusBadge(
+		status: ScheduledJobRunStatus,
+		summary?: string | null
+	): { label: string; tone: BadgeTone; pulse: boolean } {
 		switch (status) {
 			case 'SUCCEEDED':
+				if (isNoOpSummary(summary)) {
+					return { label: 'Skipped', tone: 'neutral', pulse: false };
+				}
 				return { label: 'Succeeded', tone: 'success', pulse: false };
 			case 'FAILED':
 				return { label: 'Failed', tone: 'danger', pulse: false };
@@ -240,6 +282,25 @@
 			case 'RUNNING':
 				return { label: 'Running', tone: 'primary', pulse: true };
 		}
+	}
+
+	function jobOverflowItems(job: ScheduledJobDto): ActionMenuItem[] {
+		return [
+			{
+				id: 'schedule',
+				label: 'Edit schedule',
+				icon: SlidersHorizontal,
+				opensDialog: true,
+				onselect: () => openScheduleEditor(job)
+			},
+			{
+				id: 'history',
+				label: 'View run history',
+				icon: History,
+				opensDialog: true,
+				onselect: () => openRunHistory(job)
+			}
+		];
 	}
 
 	function triggerLabel(triggerType: ScheduledJobRunDto['triggerType']): string {
@@ -500,11 +561,51 @@
 			/>
 		</div>
 	{:else}
+		{#if jobCategories.length >= 2}
+			<div
+				role="group"
+				aria-label="Filter tasks by category"
+				data-testid="tasks-category-filter"
+				class="flex flex-wrap items-center gap-1.5 border-b border-border bg-elevated/35 px-4 py-2.5"
+			>
+				<button
+					type="button"
+					aria-pressed={selectedCategory === 'ALL'}
+					onclick={() => (selectedCategory = 'ALL')}
+					class={cn(
+						'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+						selectedCategory === 'ALL'
+							? 'border-border-strong bg-surface text-fg-primary shadow-xs dark:shadow-none'
+							: 'border-transparent text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+					)}
+				>
+					<span>All</span>
+					<span class="font-mono text-xs text-fg-muted tabular-nums">{jobs.length}</span>
+				</button>
+				{#each jobCategories as cat (cat.key)}
+					<button
+						type="button"
+						aria-pressed={selectedCategory === cat.key}
+						onclick={() => (selectedCategory = cat.key)}
+						class={cn(
+							'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							selectedCategory === cat.key
+								? 'border-border-strong bg-surface text-fg-primary shadow-xs dark:shadow-none'
+								: 'border-transparent text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+						)}
+					>
+						<span>{cat.label}</span>
+						<span class="font-mono text-xs text-fg-muted tabular-nums">{cat.count}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+
 		<ul
 			class={cn('divide-y divide-border transition-opacity duration-150', refreshing && 'opacity-65')}
 			aria-label="Scheduled tasks list"
 		>
-			{#each jobs as job (job.id)}
+			{#each visibleJobs as job (job.id)}
 				{@const badge = jobStatusBadge(job)}
 				{@const isBusy = job.isRunning || Boolean(runningIds[job.id])}
 				{@const isCustomCron = job.cronExpression !== job.defaultCronExpression}
@@ -645,25 +746,10 @@
 								{/if}
 							</Button>
 
-							<Button
-								variant="outline"
-								size="sm"
-								aria-label={`Edit schedule for ${job.name}`}
-								onclick={() => openScheduleEditor(job)}
-							>
-								<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
-								Schedule
-							</Button>
-
-							<Button
-								variant="outline"
-								size="sm"
-								aria-label={`View run history for ${job.name}`}
-								onclick={() => openRunHistory(job)}
-							>
-								<History aria-hidden="true" class="h-3.5 w-3.5" />
-								History
-							</Button>
+							<ActionMenu
+								label={`More actions for ${job.name}`}
+								items={jobOverflowItems(job)}
+							/>
 						</div>
 					</div>
 				</li>
@@ -719,6 +805,35 @@
 				</p>
 				<p class="text-xs text-fg-muted">
 					Default: <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs tabular-nums text-fg-secondary">{scheduleTarget.defaultCronExpression}</code>
+				</p>
+			</div>
+
+			<div class="space-y-1.5">
+				<span class="block font-heading text-xs font-semibold text-fg-secondary">Quick presets</span>
+				<div class="flex flex-wrap items-center gap-1.5" data-testid="cron-presets">
+					{#each CRON_PRESETS as preset (preset.cron)}
+						{@const active = scheduleCronInput.trim() === preset.cron}
+						<button
+							type="button"
+							disabled={scheduleSubmitting}
+							onclick={() => {
+								scheduleCronInput = preset.cron;
+								scheduleError = null;
+							}}
+							class={cn(
+								'inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+								active
+									? 'border-accent/50 bg-accent-soft font-semibold text-accent-hi'
+									: 'border-border bg-elevated/45 text-fg-secondary hover:border-border-strong hover:bg-elevated hover:text-fg-primary'
+							)}
+						>
+							<span>{preset.label}</span>
+							<code class="font-mono text-xs opacity-80">{preset.cron}</code>
+						</button>
+					{/each}
+				</div>
+				<p class="text-xs text-fg-muted">
+					Fields: <code class="font-mono text-fg-secondary">min (0–59)</code> · <code class="font-mono text-fg-secondary">hour (0–23)</code> · <code class="font-mono text-fg-secondary">day (1–31)</code> · <code class="font-mono text-fg-secondary">month (1–12)</code> · <code class="font-mono text-fg-secondary">weekday (0–6, Sun=0)</code>
 				</p>
 			</div>
 
@@ -830,7 +945,7 @@
 	{:else}
 		<ul class="divide-y divide-border" aria-label="Task run history">
 			{#each historyRuns as run (run.id)}
-				{@const badge = runStatusBadge(run.status)}
+				{@const badge = runStatusBadge(run.status, run.summary)}
 				<li class="py-3 first:pt-0 last:pb-0">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">

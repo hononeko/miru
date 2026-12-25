@@ -30,6 +30,7 @@
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import {
 		getVisibleAdminSections,
@@ -44,6 +45,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 
@@ -99,6 +101,7 @@
 	const integrationsPanel = createLazyComponent(loadIntegrationsPanel);
 	const scheduledTasksPanel = createLazyComponent(loadScheduledTasksPanel);
 	const backupsPanel = createLazyComponent(loadBackupsPanel);
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 
 	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
 		const visible = getVisibleAdminSections({
@@ -113,6 +116,17 @@
 				: {})
 		}));
 	});
+
+	const mobileSectionOptions = $derived<ReadonlyArray<SelectOption<AdminSectionId>>>(
+		adminSections.map((section) => ({
+			value: section.value,
+			label: section.label
+		}))
+	);
+
+	const activeSectionOption = $derived(
+		adminSections.find((section) => section.value === activeSection) ?? adminSections[0]
+	);
 
 	const adminConsoleQuery = createMiruQuery<AdminConsoleSnapshot>(() => ({
 		key: queryKeys.adminConsole(),
@@ -394,21 +408,37 @@
 	{/if}
 
 	<div class="sticky top-14 z-20 -mx-4 bg-canvas px-4 py-2 md:top-0 md:mx-0 md:px-0">
-		<SegmentedControl
-			role="tablist"
-			idPrefix="admin"
-			label="Admin sections"
-			options={adminSections}
-			value={activeSection}
-			onchange={selectSection}
-		/>
+		{#if isMobile.current}
+			<div data-testid="admin-mobile-section-picker" class="flex items-center gap-2">
+				<Select
+					id="admin-mobile-section"
+					ariaLabel="Admin sections"
+					size="md"
+					surface="surface"
+					mobileTouchTarget
+					icon={activeSectionOption?.icon}
+					options={mobileSectionOptions}
+					value={activeSection}
+					onchange={selectSection}
+				/>
+			</div>
+		{:else}
+			<SegmentedControl
+				role="tablist"
+				idPrefix="admin"
+				label="Admin sections"
+				options={adminSections}
+				value={activeSection}
+				onchange={selectSection}
+			/>
+		{/if}
 	</div>
 
 	{#if serversMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-servers"
-			aria-labelledby="admin-tab-servers"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-servers'}
 			hidden={activeSection !== 'servers'}
 			class={activeSection === 'servers'
 				? animateTabPanel
@@ -432,9 +462,9 @@
 
 	{#if apiKeysMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-api-keys"
-			aria-labelledby="admin-tab-api-keys"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-api-keys'}
 			hidden={activeSection !== 'api-keys'}
 			class={activeSection === 'api-keys'
 				? animateTabPanel
@@ -453,9 +483,9 @@
 
 	{#if guardrailsMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-guardrails"
-			aria-labelledby="admin-tab-guardrails"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-guardrails'}
 			hidden={activeSection !== 'guardrails'}
 			class={activeSection === 'guardrails'
 				? animateTabPanel
@@ -477,6 +507,7 @@
 		<AdminImportRouterPanel
 			active={activeSection === 'import'}
 			{animateTabPanel}
+			mobilePicker={isMobile.current}
 			servers={adminServers}
 			{importDefaultResolved}
 			bind:importSource
@@ -490,9 +521,9 @@
 
 	{#if webhooksMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-webhooks"
-			aria-labelledby="admin-tab-webhooks"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-webhooks'}
 			hidden={activeSection !== 'webhooks'}
 			class={activeSection === 'webhooks'
 				? animateTabPanel
@@ -523,9 +554,9 @@
 
 	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-integrations"
-			aria-labelledby="admin-tab-integrations"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-integrations'}
 			hidden={activeSection !== 'integrations'}
 			class={activeSection === 'integrations'
 				? animateTabPanel
@@ -556,9 +587,9 @@
 
 	{#if tasksMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-tasks"
-			aria-labelledby="admin-tab-tasks"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-tasks'}
 			hidden={activeSection !== 'tasks'}
 			class={activeSection === 'tasks'
 				? animateTabPanel
@@ -589,9 +620,9 @@
 
 	{#if backupsMounted}
 		<div
-			role="tabpanel"
+			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-backups"
-			aria-labelledby="admin-tab-backups"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-backups'}
 			hidden={activeSection !== 'backups'}
 			class={activeSection === 'backups'
 				? animateTabPanel

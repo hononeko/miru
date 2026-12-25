@@ -111,7 +111,7 @@
 									</Tag>
 								{/if}
 							</div>
-							<div class="mt-1 max-w-[15rem] font-mono text-xs text-fg-muted xl:max-w-[18rem]">
+							<div class="mt-1 max-w-[17rem] font-mono text-xs text-fg-muted xl:max-w-[22rem]">
 								<MiddleTruncate text={backup.filename} />
 							</div>
 							{#if backup.note}
@@ -224,9 +224,9 @@
 								{/if}
 								{#if backup.location === 'both'}
 									<Button
-										variant="destructive"
+										variant="outline"
 										size="sm"
-										class="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
+										class="min-h-11 min-w-11 text-fg-secondary hover:border-danger/45 hover:bg-danger-soft hover:text-danger focus-visible:border-danger/45 focus-visible:bg-danger-soft focus-visible:text-danger md:min-h-0 md:min-w-0"
 										onclick={() => onOpenDeleteScope(backup)}
 										aria-label={`Delete ${backup.filename}`}
 									>
@@ -242,6 +242,7 @@
 										confirmLabel="Delete backup"
 										busyLabel="Deleting…"
 										triggerLabel={`Delete ${backup.filename}`}
+										quiet
 										holdToConfirm
 										onconfirm={() =>
 											onDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}
@@ -391,9 +392,9 @@
 					{/if}
 					{#if backup.location === 'both'}
 						<Button
-							variant="destructive"
+							variant="outline"
 							size="sm"
-							class="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
+							class="min-h-11 min-w-11 text-fg-secondary hover:border-danger/45 hover:bg-danger-soft hover:text-danger focus-visible:border-danger/45 focus-visible:bg-danger-soft focus-visible:text-danger md:min-h-0 md:min-w-0"
 							onclick={() => onOpenDeleteScope(backup)}
 							aria-label={`Delete ${backup.filename}`}
 						>
@@ -409,6 +410,7 @@
 							confirmLabel="Delete backup"
 							busyLabel="Deleting…"
 							triggerLabel={`Delete ${backup.filename}`}
+							quiet
 							holdToConfirm
 							onconfirm={() =>
 								onDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}

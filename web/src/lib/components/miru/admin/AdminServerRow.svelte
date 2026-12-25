@@ -148,6 +148,9 @@
 
 	const wsBadge = $derived(websocketReadinessBadge(srv));
 	const connBadge = $derived(serverConnectionBadge(srv));
+	const mergeHealthyBadges = $derived(
+		connBadge.tone === 'success' && wsBadge?.tone === 'success'
+	);
 	const connectingState = $derived(serverConnectingState(srv));
 	const envManaged = $derived(isEnvManagedServer(srv));
 	const reconnectable = $derived(canReconnectServer(srv));
@@ -216,28 +219,40 @@
 			<p class="font-heading text-sm font-semibold text-fg-primary">
 				{srv.name}
 			</p>
-			{#if srv.slug}
-				<Tag tone="neutral" mono>
-					<span data-testid="server-slug">{srv.slug}</span>
-				</Tag>
-			{/if}
 			<ServerBadge serverType={srv.serverType} compact />
-			<StatusBadge tone={connBadge.tone}>
-				{connBadge.label}
-			</StatusBadge>
-			{#if wsBadge}
-				<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
+			{#if mergeHealthyBadges && wsBadge}
+				<StatusBadge tone="success">
+					<span>{connBadge.label}</span>
+					<span aria-hidden="true" class="opacity-60">·</span>
+					<span>{wsBadge.label}</span>
+				</StatusBadge>
+			{:else}
+				<StatusBadge tone={connBadge.tone}>
+					{connBadge.label}
+				</StatusBadge>
+				{#if wsBadge}
+					<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
+				{/if}
 			{/if}
 			{#if envManaged}
 				<Tag tone="accent">
 					{srv.envKey ? `Managed by config · ${srv.envKey}` : 'Managed by config'}
 				</Tag>
-			{:else}
-				<Tag tone="neutral">
-					{credentialSourceLabel(srv.credentialSource)}
-				</Tag>
 			{/if}
 		</div>
+		{#if srv.slug || !envManaged}
+			<p class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">
+				{#if srv.slug}
+					<span data-testid="server-slug" class="font-mono text-fg-secondary">{srv.slug}</span>
+				{/if}
+				{#if srv.slug && !envManaged}
+					<span aria-hidden="true">·</span>
+				{/if}
+				{#if !envManaged}
+					<span>{credentialSourceLabel(srv.credentialSource)}</span>
+				{/if}
+			</p>
+		{/if}
 		{#if srv.baseUrl}
 			<p
 				class="mt-1 truncate font-mono text-xs text-fg-muted"

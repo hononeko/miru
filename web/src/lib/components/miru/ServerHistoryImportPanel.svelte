@@ -5,11 +5,11 @@
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
+	import Download from '@lucide/svelte/icons/download';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import History from '@lucide/svelte/icons/history';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
-	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
 	import type {
 		AdminServerStatusDto,
@@ -580,7 +580,7 @@
 						Migrating servers? Import your older server first, then link matching users in <a
 							href="/users"
 							class="rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>People</a>.
+						>Users</a>.
 					</p>
 				{/if}
 			</div>
@@ -711,7 +711,7 @@
 									{#if preflight.serverType.toLowerCase() === 'silo'}
 										Silo sub-profiles don’t carry an email address for automatic linking — link matching profiles before importing to avoid duplicates.
 									{:else}
-										Link matching server users in People before importing so cross-server deduplication matches across servers.
+										Link matching server users in Users before importing so cross-server deduplication matches across servers.
 									{/if}
 								</p>
 							</div>
@@ -719,7 +719,7 @@
 								href="/users"
 								class={buttonVariants({ variant: 'outline', size: 'sm', class: 'shrink-0 self-start sm:self-auto' })}
 							>
-								Open People
+								Open Users
 								<ArrowRight class="h-3.5 w-3.5" />
 							</a>
 						</div>
@@ -922,7 +922,7 @@
 							disabled={!canRunCommit}
 							onclick={() => void runImport(false)}
 						>
-							<Upload class="h-3.5 w-3.5" />
+							<Download class="h-3.5 w-3.5" />
 							Run Import
 						</Button>
 					{/if}

@@ -510,7 +510,7 @@ spec:
 					</dd>
 					<p class={cn('mt-0.5 text-xs', lowDiskSpace ? 'text-warning' : 'text-fg-muted')}>
 						{lowDiskSpace
-							? 'Below 1.5× DB + 32 MiB headroom'
+							? 'Below 1.5× DB + 32 MB headroom'
 							: 'On backup volume'}
 					</p>
 				</div>

@@ -12,7 +12,8 @@
 <script lang="ts">
 	import { Popover } from 'bits-ui';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
-	import { cn, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { formatStatPercent, statBarWidth } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		segments: ShareSegment[];

@@ -45,16 +45,16 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
 	import { TerminationTracker } from '$stores/terminations.svelte';
+	import { formatRelativeTime } from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
 	import {
-		cn,
 		filterStreamsByCapabilities,
-		formatCount,
-		formatRelativeTime,
 		isLiveTvMedia,
 		isTrackMedia,
 		sortActiveStreams,
 		streamKey
-	} from '$lib/utils';
+	} from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Headphones from '@lucide/svelte/icons/headphones';

@@ -12,17 +12,17 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
+	import { fillDailyPlaySeries } from '$lib/analytics/series';
 	import {
-		cn,
-		fillDailyPlaySeries,
 		formatActivityBucketHeading,
 		formatActivityBucketShort,
-		formatCount,
 		formatDurationSec,
 		getActivityBucketAxisParts,
-		mediaUserLabel,
 		zonedDateRangeBoundsMs
-	} from '$lib/utils';
+	} from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
+	import { mediaUserLabel } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		playsPerDay: DailyPlayStatDto[];

@@ -1,6 +1,11 @@
 <script lang="ts">
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import {
+		getProviderBadgeLabel,
+		hasDistinctProviderGlyph,
+		normalizeProviderType
+	} from '$lib/providers/registry';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';
@@ -27,7 +32,7 @@
 	}: Props = $props();
 
 	const resolvedServer = $derived(serversStore.byId(serverId));
-	const resolvedType = $derived((serverType ?? resolvedServer?.serverType ?? '').trim().toLowerCase());
+	const resolvedType = $derived(normalizeProviderType(serverType ?? resolvedServer?.serverType));
 	const resolvedRawName = $derived((serverName ?? resolvedServer?.name ?? '').trim());
 	const resolvedName = $derived.by(() => {
 		if (!resolvedRawName) return '';
@@ -42,16 +47,8 @@
 	});
 	const isDisconnected = $derived(resolvedServer !== null && !resolvedServer.configured);
 
-	const typeLabel = $derived(resolvedType ? resolvedType.toUpperCase() : 'MEDIA');
-	const hasDistinctGlyph = $derived(
-		resolvedType === 'plex' ||
-			resolvedType === 'jellyfin' ||
-			resolvedType === 'silo' ||
-			resolvedType === 'navidrome' ||
-			resolvedType === 'opensubsonic' ||
-			resolvedType === 'dispatcharr' ||
-			resolvedType === 'nodecasttv'
-	);
+	const typeLabel = $derived(getProviderBadgeLabel(resolvedType));
+	const hasDistinctGlyph = $derived(hasDistinctProviderGlyph(resolvedType));
 	const nameIncludesType = $derived.by(() => {
 		if (!resolvedName || !resolvedType) return false;
 		const escaped = resolvedType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

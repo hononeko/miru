@@ -18,18 +18,15 @@
 	import { goto, pushState } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
-	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
-	import DatabaseBackup from '@lucide/svelte/icons/database-backup';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
-	import Plug from '@lucide/svelte/icons/plug';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
@@ -37,8 +34,6 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Unplug from '@lucide/svelte/icons/unplug';
-	import Upload from '@lucide/svelte/icons/upload';
-	import Webhook from '@lucide/svelte/icons/webhook';
 	import X from '@lucide/svelte/icons/x';
 	import {
 		api,
@@ -93,10 +88,24 @@
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
-	import type { AddServerMode, ServerOnboardingMethod, ServerProviderType } from '$components/miru/AddServerModal.svelte';
+	import type { AddServerMode } from '$components/miru/AddServerModal.svelte';
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import {
+		getVisibleAdminSections,
+		parseAdminSection,
+		type AdminSectionId
+	} from '$lib/admin/sections';
+	import {
+		getProviderConnectLabel,
+		getProviderDisconnectNote,
+		getProviderPlaceholders,
+		isBuiltInProvider,
+		normalizeProviderType,
+		type ServerOnboardingMethod,
+		type ServerProviderType
+	} from '$lib/providers/registry';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -105,62 +114,28 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import {
 		API_KEY_EXPIRY_PRESETS,
-		cn,
 		formatApiKeyExpiry,
-		formatCount,
-		formatStreamDecision,
-		formatTimestamp,
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
-		safeHttpUrl,
 		type ApiKeyExpiryPreset
-	} from '$lib/utils';
-
-	type AdminSectionId =
-		| 'servers'
-		| 'api-keys'
-		| 'guardrails'
-		| 'webhooks'
-		| 'integrations'
-		| 'tasks'
-		| 'backups'
-		| 'import';
-
-	const BASE_ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
-		{ value: 'servers', label: 'Servers', icon: Server },
-		{ value: 'api-keys', label: 'API Keys', icon: KeyRound },
-		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
-		{ value: 'webhooks', label: 'Webhooks', icon: Webhook },
-		{ value: 'tasks', label: 'Tasks', icon: CalendarClock },
-		{ value: 'backups', label: 'Backups', icon: DatabaseBackup },
-		{ value: 'import', label: 'Import', icon: Upload }
-	];
-
-	const INTEGRATIONS_SECTION_OPTION: SegmentOption<AdminSectionId> = {
-		value: 'integrations',
-		label: 'Integrations',
-		icon: Plug
-	};
-
-	const VALID_SECTIONS = new Set<AdminSectionId>([
-		...BASE_ADMIN_SECTIONS.map((section) => section.value),
-		'integrations'
-	]);
+	} from '$lib/admin/apiKeys';
+	import { formatTimestamp } from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
+	import { formatStreamDecision } from '$lib/format/streams';
+	import { cn, safeHttpUrl } from '$lib/utils';
 
 	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
-		const base = capabilitiesStore.seerrIntegrationEnabled
-			? [
-					...BASE_ADMIN_SECTIONS.slice(0, 4),
-					INTEGRATIONS_SECTION_OPTION,
-					...BASE_ADMIN_SECTIONS.slice(4)
-				]
-			: BASE_ADMIN_SECTIONS;
-		if (!anyImportActivity) return base;
-		return base.map((section) =>
-			section.value === 'import'
-				? { ...section, dot: true, dotLabel: '(active import or duplicate preview)' }
-				: section
-		);
+		const visible = getVisibleAdminSections({
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled
+		});
+		return visible.map((section) => ({
+			value: section.id,
+			label: section.label,
+			icon: section.icon,
+			...(anyImportActivity && section.id === 'import'
+				? { dot: true, dotLabel: '(active import or duplicate preview)' }
+				: {})
+		}));
 	});
 
 	function isLegacyAccountsUrl(): boolean {
@@ -170,12 +145,6 @@
 		if (fromQuery === 'accounts') return true;
 		const fromHash = window.location.hash.replace(/^#/, '').trim().toLowerCase();
 		return fromHash === 'accounts';
-	}
-
-	function parseAdminSection(raw: string | null | undefined): AdminSectionId | null {
-		if (!raw) return null;
-		const normalized = raw.trim().toLowerCase() as AdminSectionId;
-		return VALID_SECTIONS.has(normalized) ? normalized : null;
 	}
 
 	function readSectionFromUrl(): AdminSectionId {
@@ -1094,35 +1063,19 @@
 		addServerOpen = true;
 	}
 
-	const BUILTIN_SERVER_TYPES = new Set(['plex', 'jellyfin', 'silo']);
 	const availableProviders = $derived(adminServersResponse?.availableProviders ?? []);
 	const hasExtraProviders = $derived(
-		availableProviders.some((p) => !BUILTIN_SERVER_TYPES.has(p.serverType.toLowerCase()))
+		availableProviders.some((p) => !isBuiltInProvider(p.serverType))
 	);
 
 	function canReconnectServer(srv: AdminServerStatusDto): boolean {
-		const type = srv.serverType.toLowerCase();
-		if (BUILTIN_SERVER_TYPES.has(type)) return true;
-		return availableProviders.some((p) => p.serverType.toLowerCase() === type);
+		const type = normalizeProviderType(srv.serverType);
+		if (isBuiltInProvider(type)) return true;
+		return availableProviders.some((p) => normalizeProviderType(p.serverType) === type);
 	}
 
 	function reconnectButtonLabel(srv: AdminServerStatusDto): string {
-		const type = srv.serverType.toLowerCase();
-		if (type === 'plex') return srv.configured ? 'Reconnect Plex' : 'Connect with Plex';
-		if (type === 'jellyfin') return srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin';
-		if (type === 'silo') return srv.configured ? 'Reconnect Silo' : 'Connect Silo';
-		const displayName =
-			availableProviders.find((p) => p.serverType.toLowerCase() === type)?.displayName ??
-			(type === 'navidrome'
-				? 'Navidrome'
-				: type === 'opensubsonic'
-					? 'OpenSubsonic'
-					: type === 'dispatcharr'
-						? 'Dispatcharr'
-						: type === 'nodecasttv'
-							? 'NodeCast TV'
-							: srv.serverType);
-		return srv.configured ? `Reconnect ${displayName}` : `Connect ${displayName}`;
+		return getProviderConnectLabel(srv.serverType, srv.configured, availableProviders);
 	}
 
 	function openReconnectServerModal(srv: AdminServerStatusDto) {
@@ -3612,6 +3565,7 @@
 
 	{#if editServerTarget}
 		{@const previewSlug = normalizeServerSlug(editServerSlugInput)}
+		{@const editPlaceholders = getProviderPlaceholders(editServerTarget.serverType)}
 		<div class="flex flex-col gap-4">
 			{#if editServerTarget.baseUrl}
 				<div class="rounded-xl bg-elevated px-3.5 py-2.5 text-xs">
@@ -3631,13 +3585,7 @@
 					type="text"
 					required
 					maxlength={128}
-					placeholder={editServerTarget.serverType === 'plex'
-						? 'e.g. Living Room Plex'
-						: editServerTarget.serverType === 'silo'
-							? 'e.g. Home Silo'
-							: editServerTarget.serverType === 'jellyfin'
-								? 'e.g. Home Jellyfin'
-								: 'e.g. Home Media Server'}
+					placeholder={editPlaceholders.name}
 					bind:value={editServerNameInput}
 					aria-invalid={editServerNameValidationError ? 'true' : undefined}
 					class={cn(
@@ -3693,26 +3641,12 @@
 				<input
 					id="edit-external-url-input"
 					type="url"
-					placeholder={editServerTarget.serverType === 'plex'
-						? 'https://plex.example.com'
-						: editServerTarget.serverType === 'silo'
-							? 'https://silo.example.com'
-							: editServerTarget.serverType === 'jellyfin'
-								? 'https://jellyfin.example.com'
-								: 'https://media.example.com'}
+					placeholder={editPlaceholders.externalUrl}
 					bind:value={editServerExternalUrlInput}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 				<span class="text-xs text-fg-muted text-pretty">
-					{#if editServerTarget.serverType === 'plex'}
-						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
-					{:else if editServerTarget.serverType === 'silo'}
-						Browser-reachable URL (e.g. <code class="font-mono">https://silo.example.com</code>). Leave blank to clear.
-					{:else if editServerTarget.serverType === 'jellyfin'}
-						Browser-reachable URL (e.g. <code class="font-mono">https://jellyfin.example.com</code>). Leave blank to clear.
-					{:else}
-						Browser-reachable URL (e.g. <code class="font-mono">https://media.example.com</code>). Leave blank to clear.
-					{/if}
+					Browser-reachable URL (e.g. {#each editPlaceholders.externalUrlExamples as exampleUrl, idx}{#if idx > 0} or {/if}<code class="font-mono">{exampleUrl}</code>{/each}). Leave blank to clear.
 				</span>
 			</label>
 		</div>
@@ -3791,15 +3725,7 @@
 					<strong class="text-fg-primary">Playback history, users, and libraries are kept</strong> and remain visible as disconnected. Reconnecting this server later continues its history.
 				</li>
 				<li>
-					{#if disconnectTarget.serverType === 'jellyfin'}
-						Miru will also revoke its API key on Jellyfin (or show manual cleanup instructions if unreachable).
-					{:else if disconnectTarget.serverType === 'silo'}
-						Stored credentials are deleted from Miru; to revoke the API key on Silo, delete it under Admin → API Keys in Silo.
-					{:else if disconnectTarget.serverType === 'plex'}
-						Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.
-					{:else}
-						Stored credentials are deleted from Miru.
-					{/if}
+					{getProviderDisconnectNote(disconnectTarget.serverType)}
 				</li>
 			</ul>
 		</div>

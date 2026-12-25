@@ -18,7 +18,9 @@
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { useMediaQuery } from '$lib/viewport';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	export type TranscodeCauseDrilldown = {
 		transcodeCause: TranscodeCauseCode;

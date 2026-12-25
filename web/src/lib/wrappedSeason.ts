@@ -1,4 +1,4 @@
-import { getZonedDateTimeParts } from '$lib/utils';
+import { getZonedDateTimeParts } from '$lib/format/datetime';
 
 /**
  * Returns true during Miru's annual Year in Review spotlight window:

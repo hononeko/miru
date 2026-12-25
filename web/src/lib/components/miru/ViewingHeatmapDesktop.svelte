@@ -32,13 +32,13 @@
 		heatmapLegendScale
 	} from '$lib/heatmap';
 	import {
-		cn,
 		formatCalendarDate,
 		formatCalendarMonthDay,
 		formatDurationSec,
-		formatHourOfDay,
-		formatMediaTitle
-	} from '$lib/utils';
+		formatHourOfDay
+	} from '$lib/format/datetime';
+	import { formatMediaTitle } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		heatmap: HeatmapStatsResponse | null;

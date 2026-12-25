@@ -37,110 +37,28 @@
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { modalBanner } from '$lib/motion';
+	import {
+		AUTH_METHOD_LABELS,
+		DEFAULT_AVAILABLE_PROVIDERS,
+		PROVIDER_CATEGORY_ORDER,
+		getProviderAuthTip,
+		getProviderDescription,
+		getProviderDisplayName,
+		getProviderManualDescription,
+		getProviderOnboardingMethods,
+		getProviderPlaceholders,
+		getProviderTokenFieldCopy,
+		isKnownProviderType,
+		normalizeProviderType,
+		resolveAvailableProviders
+	} from '$lib/providers/registry';
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
-	import { cn, pluralize, safeHttpUrl } from '$lib/utils';
+	import { pluralize } from '$lib/format/numbers';
+	import { cn, safeHttpUrl } from '$lib/utils';
 
 	export type ServerProviderType = MediaServerProviderDescriptorDto['serverType'];
 	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual' | 'credentials';
 	export type ServerProviderCategory = MediaServerProviderDescriptorDto['category'];
-
-	const DEFAULT_CAPABILITIES: MediaServerProviderDescriptorDto['capabilities'] = {
-		supportsLibraries: true,
-		supportsLibraryAccess: true,
-		supportsUserRoster: true,
-		supportsTermination: true,
-		supportsRealtime: true,
-		supportsDeepLinks: true,
-		supportsMediaChildren: true,
-		supportsMediaDetails: true,
-		supportsPlaybackProgress: true,
-		supportsUserIdentity: true,
-		supportedMediaTypes: ['movie', 'episode', 'season', 'show', 'artist', 'album', 'track', 'clip', 'live_tv'],
-		historyExportMode: 'NONE'
-	};
-
-	const DEFAULT_AVAILABLE_PROVIDERS: ReadonlyArray<MediaServerProviderDescriptorDto> = [
-		{
-			serverType: 'plex',
-			displayName: 'Plex',
-			category: 'VIDEO',
-			sortOrder: 0,
-			authMethods: ['TOKEN'],
-			capabilities: { ...DEFAULT_CAPABILITIES, historyExportMode: 'PER_PLAY_LOG' }
-		},
-		{
-			serverType: 'jellyfin',
-			displayName: 'Jellyfin',
-			category: 'VIDEO',
-			sortOrder: 1,
-			authMethods: ['TOKEN'],
-			capabilities: { ...DEFAULT_CAPABILITIES, historyExportMode: 'LAST_PLAYED_ONLY' }
-		},
-		{
-			serverType: 'silo',
-			displayName: 'Silo',
-			category: 'VIDEO',
-			sortOrder: 2,
-			authMethods: ['TOKEN'],
-			capabilities: { ...DEFAULT_CAPABILITIES, supportsMediaChildren: false, historyExportMode: 'PER_PLAY_LOG' }
-		}
-	];
-
-	const CATEGORY_ORDER: ReadonlyArray<{ category: ServerProviderCategory; label: string }> = [
-		{ category: 'VIDEO', label: 'Video' },
-		{ category: 'MUSIC', label: 'Music' },
-		{ category: 'LIVE_TV', label: 'Live TV' }
-	];
-
-	type ProviderPlaceholders = {
-		url: string;
-		slug: string;
-		externalUrl: string;
-	};
-
-	const PROVIDER_PLACEHOLDERS: Record<string, ProviderPlaceholders> = {
-		plex: {
-			url: 'http://192.168.1.50:32400',
-			slug: 'e.g. plex-4k',
-			externalUrl: 'https://plex.example.com'
-		},
-		jellyfin: {
-			url: 'http://192.168.1.50:8096',
-			slug: 'e.g. jellyfin-studio',
-			externalUrl: 'https://jellyfin.example.com'
-		},
-		silo: {
-			url: 'http://192.168.1.50:8080',
-			slug: 'e.g. silo-home',
-			externalUrl: 'https://silo.example.com'
-		},
-		navidrome: {
-			url: 'http://192.168.1.50:4533',
-			slug: 'e.g. navidrome-home',
-			externalUrl: 'https://navidrome.example.com'
-		},
-		opensubsonic: {
-			url: 'http://192.168.1.50:4747',
-			slug: 'e.g. opensubsonic-home',
-			externalUrl: 'https://opensubsonic.example.com'
-		},
-		dispatcharr: {
-			url: 'http://192.168.1.50:9191',
-			slug: 'e.g. dispatcharr-tv',
-			externalUrl: 'https://dispatcharr.example.com'
-		},
-		nodecasttv: {
-			url: 'http://192.168.1.50:3000',
-			slug: 'e.g. nodecasttv-home',
-			externalUrl: 'https://nodecasttv.example.com'
-		}
-	};
-
-	const DEFAULT_PROVIDER_PLACEHOLDERS: ProviderPlaceholders = {
-		url: 'http://192.168.1.50:8080',
-		slug: 'e.g. my-server',
-		externalUrl: 'https://server.example.com'
-	};
 
 	export type AddServerMode =
 		| {
@@ -430,12 +348,10 @@
 			(activeFlow === 'manual' && manualStep === 'probing')
 	);
 
-	const effectiveProviders = $derived<ReadonlyArray<MediaServerProviderDescriptorDto>>(
-		availableProviders.length > 0 ? availableProviders : DEFAULT_AVAILABLE_PROVIDERS
-	);
+	const effectiveProviders = $derived(resolveAvailableProviders(availableProviders));
 
 	const groupedProviders = $derived.by(() =>
-		CATEGORY_ORDER.map((cat) => ({
+		PROVIDER_CATEGORY_ORDER.map((cat) => ({
 			category: cat.category,
 			label: cat.label,
 			providers: effectiveProviders
@@ -449,7 +365,7 @@
 	);
 
 	const selectedProviderDescriptor = $derived(
-		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0] ?? DEFAULT_AVAILABLE_PROVIDERS[0]
+		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0]
 	);
 
 	const manualSupportsLibraries = $derived(selectedProviderDescriptor.capabilities.supportsLibraries);
@@ -467,54 +383,19 @@
 	);
 
 	const manualAuthOptions = $derived<ReadonlyArray<SegmentOption<'TOKEN' | 'USERNAME_PASSWORD'>>>(
-		selectedProviderDescriptor.authMethods.map((method) =>
-			method === 'USERNAME_PASSWORD'
-				? { value: 'USERNAME_PASSWORD', label: 'Username & Password', icon: UserRound }
-				: { value: 'TOKEN', label: 'API Key / Token', icon: KeyRound }
-		)
+		selectedProviderDescriptor.authMethods.map((method) => ({
+			value: method,
+			label: AUTH_METHOD_LABELS[method],
+			icon: method === 'USERNAME_PASSWORD' ? UserRound : KeyRound
+		}))
 	);
 
-	const manualAuthTip = $derived.by<{ recommended: boolean; text: string } | null>(() => {
-		if (selectedProviderDescriptor.authMethods.length <= 1) return null;
-		if (selectedProvider === 'navidrome') {
-			return manualAuthMethod === 'USERNAME_PASSWORD'
-				? {
-						recommended: true,
-						text: 'Native Navidrome API with real-time SSE updates and full metadata.'
-					}
-				: {
-						recommended: false,
-						text: 'Uses a Navidrome Subsonic API key with periodic polling (no real-time SSE).'
-					};
-		}
-		if (selectedProvider === 'opensubsonic') {
-			return manualAuthMethod === 'TOKEN'
-				? {
-						recommended: true,
-						text: 'Uses OpenSubsonic API key auth without storing an account password.'
-					}
-				: {
-						recommended: false,
-						text: 'Fallback for Subsonic servers without API key support (salted MD5).'
-					};
-		}
-		if (selectedProvider === 'dispatcharr') {
-			return manualAuthMethod === 'TOKEN'
-				? {
-						recommended: true,
-						text: 'Uses a Dispatcharr Personal API Key (X-API-Key) without storing an account password. Dispatcharr streams and history are visible to admins only.'
-					}
-				: {
-						recommended: false,
-						text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh). Dispatcharr streams and history are visible to admins only.'
-					};
-		}
-		return null;
-	});
-
-	const manualPlaceholders = $derived(
-		PROVIDER_PLACEHOLDERS[selectedProvider] ?? DEFAULT_PROVIDER_PLACEHOLDERS
+	const manualAuthTip = $derived(
+		getProviderAuthTip(selectedProvider, manualAuthMethod, selectedProviderDescriptor.authMethods.length)
 	);
+
+	const manualPlaceholders = $derived(getProviderPlaceholders(selectedProvider));
+	const manualTokenFieldCopy = $derived(getProviderTokenFieldCopy(selectedProvider, effectiveProviders));
 
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
@@ -532,22 +413,7 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
 		}
-		if (selectedProviderDescriptor.authMethods.length > 1) {
-			return `Connect directly using your ${providerLabel(selectedProvider)} server URL and credentials`;
-		}
-		if (manualAuthMethod === 'USERNAME_PASSWORD') {
-			return `Connect directly using your ${providerLabel(selectedProvider)} server URL, username, and password`;
-		}
-		if (selectedProvider === 'plex') {
-			return 'Connect directly using your Plex server URL and X-Plex-Token';
-		}
-		if (selectedProvider === 'silo') {
-			return 'Connect directly using your Silo server URL and an administrator or monitoring API key';
-		}
-		if (selectedProvider === 'jellyfin') {
-			return 'Connect directly using your Jellyfin server URL and an administrator API key';
-		}
-		return `Connect directly using your ${providerLabel(selectedProvider)} server URL and API key or token`;
+		return getProviderManualDescription(selectedProvider, manualAuthMethod, selectedProviderDescriptor);
 	});
 
 	const activeBannerError = $derived.by(() => {
@@ -600,46 +466,16 @@
 	});
 
 	function providerLabel(provider: string): string {
-		const normalized = provider.toLowerCase();
-		const descriptor = effectiveProviders.find((p) => p.serverType === normalized);
-		if (descriptor) return descriptor.displayName;
-		if (normalized === 'plex') return 'Plex';
-		if (normalized === 'silo') return 'Silo';
-		if (normalized === 'navidrome') return 'Navidrome';
-		if (normalized === 'opensubsonic') return 'OpenSubsonic';
-		if (normalized === 'dispatcharr') return 'Dispatcharr';
-		if (normalized === 'nodecasttv') return 'NodeCast TV';
-		return 'Jellyfin';
+		return getProviderDisplayName(provider, effectiveProviders);
 	}
 
 	function providerDescription(provider: MediaServerProviderDescriptorDto): string {
-		switch (provider.serverType) {
-			case 'plex':
-				return 'Plex Media Server for movies, shows, and music.';
-			case 'jellyfin':
-				return 'Self-hosted Jellyfin media server.';
-			case 'silo':
-				return 'Silo media server with real-time WebSocket updates.';
-			case 'navidrome':
-				return 'Navidrome music server with live playback tracking.';
-			case 'opensubsonic':
-				return 'Subsonic & OpenSubsonic-compatible music servers.';
-			case 'dispatcharr':
-				return 'Dispatcharr IPTV proxy and live TV server.';
-			default:
-				return `${provider.displayName} media server.`;
-		}
+		return getProviderDescription(provider.serverType, provider.displayName);
 	}
 
 	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
-		if (provider === 'plex') return ['oauth', 'manual'];
-		if (provider === 'jellyfin') return ['quick-connect', 'manual'];
-		// Direct-credential providers have a single onboarding flow; when a provider
-		// supports multiple credential types (e.g. Navidrome, OpenSubsonic, Dispatcharr),
-		// the authentication method is chosen once on the credentials step.
 		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
-		const defaultAuth = descriptor?.authMethods[0] ?? 'TOKEN';
-		return [defaultAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual'];
+		return getProviderOnboardingMethods(provider, descriptor);
 	}
 
 	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
@@ -797,13 +633,13 @@
 		resetManualState(nextMode.kind === 'reconnect' ? nextMode.server : null);
 
 		if (nextMode.kind === 'reconnect') {
-			const rawType = nextMode.server.serverType.toLowerCase() as ServerProviderType;
-			const provider: ServerProviderType =
-				effectiveProviders.some((p) => p.serverType === rawType)
+			const rawType = normalizeProviderType(nextMode.server.serverType);
+			const matchedProvider = effectiveProviders.find((p) => p.serverType === rawType);
+			const provider: ServerProviderType = matchedProvider
+				? matchedProvider.serverType
+				: isKnownProviderType(rawType)
 					? rawType
-					: rawType === 'jellyfin' || rawType === 'silo' || rawType === 'navidrome' || rawType === 'opensubsonic' || rawType === 'dispatcharr'
-						? rawType
-						: 'plex';
+					: 'plex';
 			selectedProvider = provider;
 			if (provider === 'plex') {
 				selectedMethod = 'oauth';
@@ -2645,17 +2481,7 @@
 				{:else}
 					<div class="flex flex-col gap-1">
 						<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
-							{selectedProvider === 'plex'
-								? 'Plex Token (X-Plex-Token)'
-								: selectedProvider === 'silo'
-									? 'Silo API Key'
-									: selectedProvider === 'jellyfin'
-										? 'Jellyfin API Key'
-										: selectedProvider === 'navidrome'
-											? 'Navidrome API Key'
-											: selectedProvider === 'opensubsonic'
-												? 'OpenSubsonic API Key'
-												: `${providerLabel(selectedProvider)} API Key / Token`}
+							{manualTokenFieldCopy.label}
 						</label>
 						<div class="relative">
 							<input
@@ -2668,17 +2494,7 @@
 								data-1p-ignore
 								data-lpignore="true"
 								data-bwignore="true"
-								placeholder={selectedProvider === 'plex'
-									? 'Paste X-Plex-Token'
-									: selectedProvider === 'silo'
-										? 'Paste Silo API key (sa_…)'
-										: selectedProvider === 'jellyfin'
-											? 'Paste Jellyfin administrator API key'
-											: selectedProvider === 'navidrome'
-												? 'Paste Navidrome API key'
-												: selectedProvider === 'opensubsonic'
-													? 'Paste OpenSubsonic API key'
-													: `Paste ${providerLabel(selectedProvider)} API key or token`}
+								placeholder={manualTokenFieldCopy.placeholder}
 								bind:value={manualTokenInput}
 								aria-invalid={manualAttemptedSubmit && !manualTokenInput.trim() ? 'true' : undefined}
 								class={cn(

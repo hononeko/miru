@@ -1,0 +1,36 @@
+import { clearRouteCache } from '$lib/routeCache';
+import { settingsDirty } from '$lib/settingsDirty.svelte';
+import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
+import { authStore } from './auth.svelte';
+import { capabilitiesStore } from './capabilities.svelte';
+import { mediaDetailsModal } from './mediaDetails.svelte';
+import { preferencesStore } from './preferences.svelte';
+import { serversStore } from './servers.svelte';
+import { streamsStore } from './streams.svelte';
+
+export interface ResetSessionStoresOptions {
+	/**
+	 * Also resets `authStore` back to its initial unauthenticated defaults (used by Vitest global
+	 * cleanup; runtime session teardown in `+layout.svelte` keeps `authStore` state intact).
+	 */
+	includeAuth?: boolean;
+}
+
+/**
+ * Tears down all authenticated session-scoped singleton stores, query/route caches, SSE streams,
+ * and client preferences in one place. Used by `+layout.svelte` on unauthenticated/setup transitions
+ * and by `test-setup.ts` (`includeAuth: true`) so Vitest suites never leak singleton store state.
+ */
+export function resetSessionStores(options: ResetSessionStoresOptions = {}): void {
+	clearRouteCache();
+	capabilitiesStore.reset();
+	mediaDetailsModal.reset();
+	preferencesStore.clearLoadedAccount();
+	clearDismissedHighlightsWindowKey();
+	serversStore.reset();
+	streamsStore.disconnect();
+	settingsDirty.clear();
+	if (options.includeAuth) {
+		authStore.reset();
+	}
+}

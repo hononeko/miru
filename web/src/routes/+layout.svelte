@@ -8,13 +8,11 @@
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import PageScrollbar from '$components/ui/PageScrollbar.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
-	import { clearRouteCache } from '$lib/routeCache';
-	import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
-	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { resetSessionStores } from '$stores/sessionReset';
 	import { streamsStore } from '$stores/streams.svelte';
 
 	type Props = {
@@ -54,13 +52,7 @@
 		const pathname = page.url.pathname;
 
 		if (authStore.setupRequired && authStore.localEnabled) {
-			clearRouteCache();
-			capabilitiesStore.reset();
-			mediaDetailsModal.reset();
-			preferencesStore.clearLoadedAccount();
-			clearDismissedHighlightsWindowKey();
-			serversStore.reset();
-			streamsStore.disconnect();
+			resetSessionStores();
 			if (pathname !== '/setup') {
 				void goto('/setup');
 			}
@@ -68,13 +60,7 @@
 		}
 
 		if (!authStore.authenticated) {
-			clearRouteCache();
-			capabilitiesStore.reset();
-			mediaDetailsModal.reset();
-			preferencesStore.clearLoadedAccount();
-			clearDismissedHighlightsWindowKey();
-			serversStore.reset();
-			streamsStore.disconnect();
+			resetSessionStores();
 			if (pathname !== '/login') {
 				const target = validateAuthRedirect(`${pathname}${page.url.search}`);
 				const loginHref =

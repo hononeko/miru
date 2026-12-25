@@ -6,7 +6,8 @@
 		formatRoiWatchTime,
 		formatWatchHoursPerTiB
 	} from '$lib/storageRoi';
-	import { cn, formatBytes, formatCount, formatStatPercent, statBarScale } from '$lib/utils';
+	import { formatBytes, formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		tiers: ReadonlyArray<StorageRoiQualityTierResponse>;

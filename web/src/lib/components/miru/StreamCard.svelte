@@ -19,11 +19,9 @@
 		prefersReducedMotion,
 		staggeredDisclosure
 	} from '$lib/motion';
+	import { formatClockMs, formatElapsedWatching } from '$lib/format/datetime';
+	import { formatBandwidthKbps } from '$lib/format/numbers';
 	import {
-		cn,
-		formatBandwidthKbps,
-		formatClockMs,
-		formatElapsedWatching,
 		formatLivePlayerLabel,
 		formatMediaTitle,
 		formatResolutionLabel,
@@ -32,7 +30,8 @@
 		getDecisionMeta,
 		isLiveTvMedia,
 		isTrackMedia
-	} from '$lib/utils';
+	} from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		stream: ActiveStreamDto;

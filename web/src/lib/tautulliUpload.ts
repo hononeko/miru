@@ -1,7 +1,6 @@
 import { api, MiruApiError, unwrap } from './api/client';
 import type {
 	CreateTautulliUploadRequest,
-	CreateTautulliUploadResponse,
 	FinalizeTautulliUploadResponse,
 	ProblemDetails,
 	RunTautulliImportRequest,
@@ -11,6 +10,11 @@ import type {
 	TautulliUploadChunkResponse,
 	TautulliUploadEncoding
 } from './api/types';
+import {
+	DEFAULT_MAX_TRANSIENT_POLL_RETRIES,
+	pollAsyncJob,
+	throwIfAborted
+} from './asyncJobPoller';
 
 export type TautulliUploadPhase = 'compressing' | 'uploading' | 'finalizing';
 
@@ -43,29 +47,6 @@ export interface PollTautulliImportJobOptions {
 
 const GZIP_MAGIC_BYTE_1 = 0x1f;
 const GZIP_MAGIC_BYTE_2 = 0x8b;
-const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
-const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
-
-function isTransientPollError(err: unknown): boolean {
-	if (err instanceof Error && err.name === 'AbortError') return false;
-	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
-	return true;
-}
-
-function createAbortError(): Error {
-	if (typeof DOMException !== 'undefined') {
-		return new DOMException('The operation was aborted.', 'AbortError');
-	}
-	const err = new Error('The operation was aborted.');
-	err.name = 'AbortError';
-	return err;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-	if (signal?.aborted) {
-		throw createAbortError();
-	}
-}
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 	const payload = await res.json().catch(() => null);
@@ -90,9 +71,8 @@ export async function isGzipFile(file: File): Promise<boolean> {
 /** Best-effort deletes a staged upload on the server, ignoring cleanup failures. */
 export async function deleteStagedTautulliUpload(uploadId: string): Promise<void> {
 	try {
-		await fetch(`/api/v1/admin/imports/tautulli/uploads/${encodeURIComponent(uploadId)}`, {
-			method: 'DELETE',
-			credentials: 'include'
+		await api.DELETE('/api/v1/admin/imports/tautulli/uploads/{uploadId}', {
+			params: { path: { uploadId } }
 		});
 	} catch {
 		// Best-effort cleanup
@@ -146,16 +126,12 @@ export async function uploadTautulliInChunks({
 		totalSizeBytes: alreadyGzipped ? null : file.size
 	};
 
-	const createRes = await fetch('/api/v1/admin/imports/tautulli/uploads', {
-		method: 'POST',
-		credentials: 'include',
-		headers: {
-			'Content-Type': 'application/json'
-		},
-		body: JSON.stringify(createBody),
-		signal
-	});
-	const session = await parseJsonOrThrow<CreateTautulliUploadResponse>(createRes);
+	const session = unwrap(
+		await api.POST('/api/v1/admin/imports/tautulli/uploads', {
+			body: createBody,
+			signal
+		})
+	);
 	const { uploadId, maxChunkBytes } = session;
 
 	let uploadedBytes = 0;
@@ -215,15 +191,12 @@ export async function uploadTautulliInChunks({
 			compressed: contentEncoding === 'gzip'
 		});
 
-		const finalizeRes = await fetch(
-			`/api/v1/admin/imports/tautulli/uploads/${encodeURIComponent(uploadId)}/finalize`,
-			{
-				method: 'POST',
-				credentials: 'include',
+		const finalized = unwrap(
+			await api.POST('/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize', {
+				params: { path: { uploadId } },
 				signal
-			}
+			})
 		);
-		const finalized = await parseJsonOrThrow<FinalizeTautulliUploadResponse>(finalizeRes);
 		throwIfAborted(signal);
 		return {
 			...finalized,
@@ -365,19 +338,13 @@ export async function startTautulliImportJob(options: {
 			? { deduplicateExistingPlays: options.deduplicateExistingPlays }
 			: {})
 	};
-	const res = await fetch(
-		`/api/v1/admin/imports/tautulli/uploads/${encodeURIComponent(options.uploadId)}/run`,
-		{
-			method: 'POST',
-			credentials: 'include',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify(body),
+	return unwrap(
+		await api.POST('/api/v1/admin/imports/tautulli/uploads/{uploadId}/run', {
+			params: { path: { uploadId: options.uploadId } },
+			body,
 			signal: options.signal
-		}
+		})
 	);
-	return parseJsonOrThrow<TautulliImportJobResponse>(res);
 }
 
 /** Starts an async import job directly against a live Tautulli HTTP API v2 instance. */
@@ -404,28 +371,6 @@ export async function cancelTautulliImportJob(jobId: string): Promise<void> {
 	}
 }
 
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-	if (ms <= 0) {
-		throwIfAborted(signal);
-		return Promise.resolve();
-	}
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(createAbortError());
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener('abort', onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(createAbortError());
-		};
-		signal?.addEventListener('abort', onAbort, { once: true });
-	});
-}
-
 /** Polls `GET /api/v1/admin/imports/tautulli/jobs/{jobId}` until `COMPLETED` or `FAILED`. */
 export async function pollTautulliImportJob({
 	jobId,
@@ -434,36 +379,18 @@ export async function pollTautulliImportJob({
 	intervalMs = 1000,
 	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollTautulliImportJobOptions): Promise<TautulliImportJobResponse> {
-	let consecutiveTransientErrors = 0;
-	while (true) {
-		throwIfAborted(signal);
-		let job: TautulliImportJobResponse;
-		try {
-			const res = await fetch(`/api/v1/admin/imports/tautulli/jobs/${encodeURIComponent(jobId)}`, {
-				method: 'GET',
-				credentials: 'include',
-				signal
-			});
-			job = await parseJsonOrThrow<TautulliImportJobResponse>(res);
-			consecutiveTransientErrors = 0;
-		} catch (err) {
-			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
-				consecutiveTransientErrors += 1;
-				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
-				continue;
-			}
-			throw err;
-		}
-		onProgress?.(job);
-		if (job.status === 'COMPLETED') {
-			return job;
-		}
-		if (job.status === 'FAILED') {
-			throw new MiruApiError(
-				job.error?.status ?? 500,
-				job.error ?? { title: 'Import Failed', detail: 'Tautulli import failed.' }
-			);
-		}
-		await abortableDelay(intervalMs, signal);
-	}
+	return pollAsyncJob({
+		fetchJob: (pollSignal) =>
+			api
+				.GET('/api/v1/admin/imports/tautulli/jobs/{jobId}', {
+					params: { path: { jobId } },
+					signal: pollSignal
+				})
+				.then(unwrap),
+		onProgress,
+		signal,
+		intervalMs,
+		maxTransientRetries,
+		fallbackError: { title: 'Import Failed', detail: 'Tautulli import failed.' }
+	});
 }

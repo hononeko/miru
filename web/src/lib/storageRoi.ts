@@ -6,7 +6,8 @@ import type {
 	StorageRoiRange
 } from '$api/types';
 import type { SegmentOption } from '$components/ui/SegmentedControl.svelte';
-import { formatBytes, formatDurationSec, formatStatPercent } from '$lib/utils';
+import { formatDurationSec } from '$lib/format/datetime';
+import { formatBytes, formatStatPercent } from '$lib/format/numbers';
 
 export type StorageRoiSortField = 'title' | 'size' | 'watch' | 'roi' | 'active' | 'neverPlayed';
 export type StorageRoiSortDirection = 'asc' | 'desc';

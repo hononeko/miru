@@ -28,7 +28,9 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { formatSectionItemCount } from '$lib/mediaTypes';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import { escapeCsvCell } from '$lib/staleMediaCsv';
 	import {
@@ -42,16 +44,15 @@
 	} from '$lib/storageRoi';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { formatCatalogDuration, formatDurationSec } from '$lib/format/datetime';
 	import {
-		cn,
 		formatBytes,
-		formatCatalogDuration,
 		formatCount,
-		formatDurationSec,
 		formatStatPercent,
 		pluralize,
 		statBarWidth
-	} from '$lib/utils';
+	} from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type DetailTab = 'overview' | 'hygiene';
 	type StaleViewMode = 'table' | 'cards';
@@ -98,8 +99,6 @@
 	let unwatchedDays = $state<number>(180);
 	let staleSort = $state<StaleMediaSort>('size_desc');
 	let staleView = $state<StaleViewMode>('table');
-	let extraStaleItems = $state.raw<BundledStaleMediaItemResponse[]>([]);
-	let loadingMoreStale = $state(false);
 	let exportingCsv = $state(false);
 	let lastInitializedTab: DetailTab | null = null;
 
@@ -132,7 +131,11 @@
 		};
 	});
 
-	const staleQuery = createMiruQuery<BundleStaleMediaListResponse>(() => {
+	const staleQuery = createMiruPaginatedQuery<
+		BundleStaleMediaListResponse,
+		BundledStaleMediaItemResponse,
+		number
+	>(() => {
 		const id = bundle.id;
 		const days = unwatchedDays;
 		const sort = staleSort;
@@ -141,7 +144,8 @@
 			enabled: authStore.isAdmin && activeTab === 'hygiene' && Boolean(id),
 			keepPreviousData: true,
 			fallbackError: 'Failed to load stale media report',
-			fetcher: (signal) =>
+			loadMoreFallbackError: 'Failed to load more stale media',
+			fetchPage: (offset, signal) =>
 				api
 					.GET('/api/v1/libraries/bundles/{id}/stale', {
 						params: {
@@ -150,20 +154,16 @@
 								unwatchedDays: days,
 								sort,
 								limit: STALE_PAGE_SIZE,
-								offset: 0
+								offset: offset ?? 0
 							}
 						},
 						signal
 					})
-					.then(unwrap)
+					.then(unwrap),
+			getItems: (page) => page.items,
+			getItemKey: (item) => `${item.serverId ?? item.serverIds.join(',')}:${item.sectionKey}:${item.ratingKey}`,
+			getNextCursor: (page, count) => (count < page.totalStaleCount ? count : null)
 		};
-	});
-
-	$effect(() => {
-		void bundle.id;
-		void unwatchedDays;
-		void staleSort;
-		extraStaleItems = [];
 	});
 
 	const roi = $derived(authStore.isAdmin ? roiQuery.data : null);
@@ -180,30 +180,16 @@
 		}));
 	});
 
-	const staleReport = $derived(authStore.isAdmin ? staleQuery.data : null);
-	const allStaleItems = $derived(
-		staleReport ? [...staleReport.items, ...extraStaleItems] : []
-	);
-	const hasMoreStale = $derived(
-		staleReport != null && allStaleItems.length < staleReport.totalStaleCount
-	);
+	const staleReport = $derived(authStore.isAdmin ? (staleQuery.latestPage ?? staleQuery.data) : null);
+	const allStaleItems = $derived(authStore.isAdmin ? staleQuery.items : []);
+	const hasMoreStale = $derived(authStore.isAdmin && staleQuery.hasMore);
+	const loadingMoreStale = $derived(staleQuery.loadingMore);
 
 	const recentDisplayCards = $derived(groupRecentMediaItems(recentItems));
 	const totalDurationSec = $derived(Math.floor(bundle.totalDurationMs / 1000));
 
 	function catalogPrimaryText(): string {
-		switch (bundle.sectionType.toLowerCase()) {
-			case 'movie':
-				return formatCount(bundle.itemCount, 'movie', 'movies');
-			case 'show':
-				return formatCount(bundle.itemCount, 'show', 'shows');
-			case 'artist':
-				return formatCount(bundle.itemCount, 'artist', 'artists');
-			case 'photo':
-				return formatCount(bundle.itemCount, 'photo', 'photos');
-			default:
-				return formatCount(bundle.itemCount, 'item', 'items');
-		}
+		return formatSectionItemCount(bundle.sectionType, bundle.itemCount);
 	}
 
 	function catalogSecondaryText(): string {
@@ -218,26 +204,7 @@
 	}
 
 	async function loadMoreStale() {
-		if (loadingMoreStale || !staleReport || !hasMoreStale) return;
-		loadingMoreStale = true;
-		try {
-			const page = unwrap(
-				await api.GET('/api/v1/libraries/bundles/{id}/stale', {
-					params: {
-						path: { id: bundle.id },
-						query: {
-							unwatchedDays,
-							sort: staleSort,
-							limit: STALE_PAGE_SIZE,
-							offset: allStaleItems.length
-						}
-					}
-				})
-			);
-			extraStaleItems = [...extraStaleItems, ...page.items];
-		} finally {
-			loadingMoreStale = false;
-		}
+		await staleQuery.loadMore();
 	}
 
 	function exportStaleCsv() {

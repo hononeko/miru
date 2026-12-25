@@ -38,7 +38,11 @@ const clientChunkConsolidation: Plugin = {
 								},
 								{
 									name: 'app-core',
-									test: /\/src\/lib\//,
+									test: (id) =>
+										id.includes('/src/lib/') &&
+										!/\/src\/lib\/(admin\/|analytics\/|format\/|providers\/|mediaTypes\.ts|asyncJobPoller\.ts|tautulliUpload\.ts|tracearrImport\.ts|serverHistoryImport\.ts|duplicateReconciliation\.ts|staleMediaCsv\.ts|zombieRequestsCsv\.ts|requestFunnel\.ts|storageRoi\.ts|heatmap\.ts|avatarUpload\.ts|historySearchShorthand\.ts|releaseNotes\.ts|query\/createMiruPaginatedQuery\.svelte\.ts)/.test(
+											id
+										),
 									minShareCount: 2,
 									maxModuleSize: 8_000,
 									priority: 10

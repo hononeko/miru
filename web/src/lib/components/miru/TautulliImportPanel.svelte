@@ -39,7 +39,7 @@
 		uploadTautulliInChunks,
 		type TautulliUploadProgress
 	} from '$lib/tautulliUpload';
-	import { formatBytes } from '$lib/utils';
+	import { formatBytes } from '$lib/format/numbers';
 
 	interface Props {
 		servers: ReadonlyArray<AdminServerStatusDto>;

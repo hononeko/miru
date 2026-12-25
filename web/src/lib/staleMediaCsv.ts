@@ -1,5 +1,5 @@
 import type { StaleMediaItemResponse } from '$api/types';
-import { formatBytes } from '$lib/utils';
+import { formatBytes } from '$lib/format/numbers';
 
 export type StaleTableSortField = 'title' | 'server' | 'size' | 'added' | 'last_played';
 export type StaleSortDirection = 'asc' | 'desc';

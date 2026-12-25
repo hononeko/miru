@@ -8,11 +8,11 @@ import type {
 } from '$api/types';
 import {
 	formatCalendarDate,
-	formatCount,
 	formatDurationSec,
 	formatHourRange,
 	formatTimeZoneShortLabel
-} from '$lib/utils';
+} from '$lib/format/datetime';
+import { formatCount } from '$lib/format/numbers';
 
 export const HEATMAP_CELL_PLAYS_LIMIT = 5;
 export const HEATMAP_MIN_PEAK_PLAYS = 4;

@@ -44,7 +44,12 @@
 	} from '$lib/duplicateReconciliation';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import { formatDurationSec, formatTimeRange, formatTimeRangeFull, formatTimestamp } from '$lib/utils';
+	import {
+		formatDurationSec,
+		formatTimeRange,
+		formatTimeRangeFull,
+		formatTimestamp
+	} from '$lib/format/datetime';
 	import { preferencesStore } from '$stores/preferences.svelte';
 
 	const AUTO_PREFERRED_SERVER = '__auto__';

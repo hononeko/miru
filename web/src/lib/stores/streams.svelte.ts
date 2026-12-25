@@ -8,7 +8,7 @@ import type {
 	SessionStoppedEventDto,
 	SessionUpdatedEventDto
 } from '$api/types';
-import { streamKey } from '$lib/utils';
+import { streamKey } from '$lib/format/streams';
 
 export type SseStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 

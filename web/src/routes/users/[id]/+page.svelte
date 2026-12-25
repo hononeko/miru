@@ -64,15 +64,10 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
-	import {
-		cn,
-		formatActiveStreamBadge,
-		formatCount,
-		formatDurationSec,
-		formatStatPercent,
-		getZonedDateTimeParts,
-		statBarScale
-	} from '$lib/utils';
+	import { formatDurationSec, getZonedDateTimeParts } from '$lib/format/datetime';
+	import { formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
+	import { formatActiveStreamBadge } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 	import {

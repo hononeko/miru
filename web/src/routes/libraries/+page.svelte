@@ -11,11 +11,7 @@
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Clock from '@lucide/svelte/icons/clock';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import Film from '@lucide/svelte/icons/film';
-	import Folder from '@lucide/svelte/icons/folder';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
-	import Image from '@lucide/svelte/icons/image';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -23,7 +19,6 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import TrendingUp from '@lucide/svelte/icons/trending-up';
-	import Tv from '@lucide/svelte/icons/tv';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -80,16 +75,17 @@
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { formatCatalogDuration } from '$lib/format/datetime';
 	import {
-		cn,
 		formatBytes,
-		formatCatalogDuration,
 		formatCount,
 		formatStatPercent,
 		pluralize,
 		statBarScale,
 		statBarWidth
-	} from '$lib/utils';
+	} from '$lib/format/numbers';
+	import { isMusicMediaType, sectionIcon, sectionUnit } from '$lib/mediaTypes';
+	import { cn } from '$lib/utils';
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
 	type LibraryViewMode = 'unified' | 'by-server';
@@ -481,36 +477,6 @@
 		const idx = formatted.indexOf(' ');
 		if (idx === -1) return { value: formatted, unit: '' };
 		return { value: formatted.slice(0, idx), unit: formatted.slice(idx + 1) };
-	}
-
-	function sectionUnit(sectionType: string, count: number): string {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return pluralize(count, 'movie', 'movies');
-			case 'show':
-				return pluralize(count, 'show', 'shows');
-			case 'artist':
-				return pluralize(count, 'artist', 'artists');
-			case 'photo':
-				return pluralize(count, 'photo', 'photos');
-			default:
-				return pluralize(count, 'item', 'items');
-		}
-	}
-
-	function sectionIcon(sectionType: string) {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return Film;
-			case 'show':
-				return Tv;
-			case 'artist':
-				return Disc3;
-			case 'photo':
-				return Image;
-			default:
-				return Folder;
-		}
 	}
 
 	async function triggerSync() {
@@ -1977,7 +1943,7 @@
 							{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
 							{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
 							{@const normalizedType = item.mediaType.toLowerCase()}
-							{@const isMusicItem = normalizedType === 'track' || normalizedType === 'album' || normalizedType === 'artist'}
+							{@const isMusicItem = isMusicMediaType(item.mediaType)}
 							<button
 								type="button"
 								onclick={() => {

@@ -1,4 +1,4 @@
-import { api, MiruApiError, unwrap } from './api/client';
+import { api, unwrap } from './api/client';
 import type {
 	ReconcileApplyJobResponse,
 	ReconcilePairsPageResponse,
@@ -7,6 +7,7 @@ import type {
 	StartReconcileApplyRequest,
 	StartReconcilePreviewRequest
 } from './api/types';
+import { DEFAULT_MAX_TRANSIENT_POLL_RETRIES, pollAsyncJob } from './asyncJobPoller';
 
 export interface PollReconcilePreviewOptions {
 	previewId: string;
@@ -22,52 +23,6 @@ export interface PollReconcileApplyJobOptions {
 	signal?: AbortSignal;
 	intervalMs?: number;
 	maxTransientRetries?: number;
-}
-
-const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
-const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
-
-function isTransientPollError(err: unknown): boolean {
-	if (err instanceof Error && err.name === 'AbortError') return false;
-	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
-	return true;
-}
-
-function createAbortError(): Error {
-	if (typeof DOMException !== 'undefined') {
-		return new DOMException('The operation was aborted.', 'AbortError');
-	}
-	const err = new Error('The operation was aborted.');
-	err.name = 'AbortError';
-	return err;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-	if (signal?.aborted) {
-		throw createAbortError();
-	}
-}
-
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-	if (ms <= 0) {
-		throwIfAborted(signal);
-		return Promise.resolve();
-	}
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(createAbortError());
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener('abort', onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(createAbortError());
-		};
-		signal?.addEventListener('abort', onAbort, { once: true });
-	});
 }
 
 /** Starts an asynchronous post-hoc duplicate reconciliation preview scan. */
@@ -91,38 +46,20 @@ export async function pollReconcilePreview({
 	intervalMs = 600,
 	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollReconcilePreviewOptions): Promise<ReconcilePreviewResponse> {
-	let consecutiveTransientErrors = 0;
-	while (true) {
-		throwIfAborted(signal);
-		let preview: ReconcilePreviewResponse;
-		try {
-			preview = unwrap(
-				await api.GET('/api/v1/admin/imports/reconcile/previews/{previewId}', {
+	return pollAsyncJob({
+		fetchJob: (pollSignal) =>
+			api
+				.GET('/api/v1/admin/imports/reconcile/previews/{previewId}', {
 					params: { path: { previewId } },
-					signal
+					signal: pollSignal
 				})
-			);
-			consecutiveTransientErrors = 0;
-		} catch (err) {
-			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
-				consecutiveTransientErrors += 1;
-				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
-				continue;
-			}
-			throw err;
-		}
-		onProgress?.(preview);
-		if (preview.status === 'COMPLETED') {
-			return preview;
-		}
-		if (preview.status === 'FAILED') {
-			throw new MiruApiError(
-				preview.error?.status ?? 500,
-				preview.error ?? { title: 'Scan Failed', detail: 'Duplicate reconciliation preview failed.' }
-			);
-		}
-		await abortableDelay(intervalMs, signal);
-	}
+				.then(unwrap),
+		onProgress,
+		signal,
+		intervalMs,
+		maxTransientRetries,
+		fallbackError: { title: 'Scan Failed', detail: 'Duplicate reconciliation preview failed.' }
+	});
 }
 
 /** Hydrates one paginated page of Keep-vs-Remove clusters for a completed preview. */
@@ -172,38 +109,20 @@ export async function pollReconcileApplyJob({
 	intervalMs = 600,
 	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollReconcileApplyJobOptions): Promise<ReconcileApplyJobResponse> {
-	let consecutiveTransientErrors = 0;
-	while (true) {
-		throwIfAborted(signal);
-		let job: ReconcileApplyJobResponse;
-		try {
-			job = unwrap(
-				await api.GET('/api/v1/admin/imports/reconcile/jobs/{jobId}', {
+	return pollAsyncJob({
+		fetchJob: (pollSignal) =>
+			api
+				.GET('/api/v1/admin/imports/reconcile/jobs/{jobId}', {
 					params: { path: { jobId } },
-					signal
+					signal: pollSignal
 				})
-			);
-			consecutiveTransientErrors = 0;
-		} catch (err) {
-			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
-				consecutiveTransientErrors += 1;
-				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
-				continue;
-			}
-			throw err;
-		}
-		onProgress?.(job);
-		if (job.status === 'COMPLETED') {
-			return job;
-		}
-		if (job.status === 'FAILED') {
-			throw new MiruApiError(
-				job.error?.status ?? 500,
-				job.error ?? { title: 'Apply Failed', detail: 'Duplicate removal failed.' }
-			);
-		}
-		await abortableDelay(intervalMs, signal);
-	}
+				.then(unwrap),
+		onProgress,
+		signal,
+		intervalMs,
+		maxTransientRetries,
+		fallbackError: { title: 'Apply Failed', detail: 'Duplicate removal failed.' }
+	});
 }
 
 /** Best-effort cancels a running apply job or removes a completed job snapshot. */

@@ -583,44 +583,37 @@ describe('Admin multi-server management (MRU-62)', () => {
 	it('renders a Target Plex Server selector on the Import tab when multiple Plex servers exist and passes serverId', async () => {
 		const plex1 = makeServer({ id: 'srv-plex-1', slug: 'plex-living', name: 'Media Server' });
 		const plex2 = makeServer({ id: 'srv-plex-2', slug: 'plex-studio', name: 'Media Server' });
-		setupAdminHarness({ servers: [plex1, plex2] });
+		const harness = setupAdminHarness({ servers: [plex1, plex2] });
+		const baseGet = harness.getSpy.getMockImplementation()!;
 
 		let runRequestBody: Record<string, unknown> | null = null;
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = typeof input === 'string' ? input : input.toString();
-			if (url === '/api/v1/admin/imports/tautulli/uploads' && init?.method === 'POST') {
-				return new Response(
-					JSON.stringify({
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string, opts?: { body?: Record<string, unknown> }) => {
+			if (path === '/api/v1/admin/imports/tautulli/uploads') {
+				return {
+					data: {
 						uploadId: 'up-multi',
 						maxChunkBytes: 8 * 1024 * 1024,
 						maxUncompressedBytes: 1024 * 1024 * 1024,
 						expiresAtMs: Date.now() + 60_000
-					}),
-					{ status: 201, headers: { 'Content-Type': 'application/json' } }
-				);
+					},
+					response: new Response(null, { status: 201 })
+				};
 			}
-			if (url.includes('/chunks/') && init?.method === 'PUT') {
-				return new Response(
-					JSON.stringify({ uploadId: 'up-multi', chunkIndex: 0, bytesReceived: 16 }),
-					{ status: 200, headers: { 'Content-Type': 'application/json' } }
-				);
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize') {
+				return {
+					data: { uploadId: 'up-multi', ready: true, uncompressedBytes: 16 },
+					response: new Response(null, { status: 200 })
+				};
 			}
-			if (url.endsWith('/finalize') && init?.method === 'POST') {
-				return new Response(
-					JSON.stringify({ uploadId: 'up-multi', uncompressedSizeBytes: 16, finalized: true }),
-					{ status: 200, headers: { 'Content-Type': 'application/json' } }
-				);
-			}
-			if (url.endsWith('/run') && init?.method === 'POST') {
-				runRequestBody = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
-				return new Response(
-					JSON.stringify({
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/run') {
+				runRequestBody = (opts?.body ?? {}) as Record<string, unknown>;
+				return {
+					data: {
 						jobId: 'job-multi',
 						status: 'RUNNING',
 						dryRun: true,
 						serverId: runRequestBody.serverId,
-						createdAtMs: Date.now(),
-						updatedAtMs: Date.now(),
+						startedAtMs: Date.now(),
 						progress: {
 							phase: 'OPENING',
 							rowsRead: 0,
@@ -630,19 +623,23 @@ describe('Admin multi-server management (MRU-62)', () => {
 						},
 						report: null,
 						error: null
-					}),
-					{ status: 202, headers: { 'Content-Type': 'application/json' } }
-				);
+					},
+					response: new Response(null, { status: 202 })
+				};
 			}
-			if (url.includes('/jobs/job-multi')) {
-				return new Response(
-					JSON.stringify({
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		harness.getSpy.mockImplementation((async (path: string, ...rest: unknown[]) => {
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+				return {
+					data: {
 						jobId: 'job-multi',
 						status: 'COMPLETED',
 						dryRun: true,
 						serverId: runRequestBody?.serverId,
-						createdAtMs: Date.now(),
-						updatedAtMs: Date.now(),
+						startedAtMs: Date.now(),
+						finishedAtMs: Date.now(),
 						progress: {
 							phase: 'DONE',
 							rowsRead: 10,
@@ -662,7 +659,18 @@ describe('Admin multi-server management (MRU-62)', () => {
 							warnings: []
 						},
 						error: null
-					}),
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return (baseGet as (...args: unknown[]) => unknown)(path, ...rest);
+		}) as never);
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url.includes('/chunks/') && init?.method === 'PUT') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-multi', chunkIndex: 0, receivedBytes: 16 }),
 					{ status: 200, headers: { 'Content-Type': 'application/json' } }
 				);
 			}

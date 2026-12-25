@@ -37,35 +37,40 @@
 		buildProxiedImageUrl
 	} from '$lib/artwork';
 	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
+	import { formatMediaTypeLabel, isContainerMediaType, isMusicMediaType } from '$lib/mediaTypes';
+	import { getProviderOpenInLabel } from '$lib/providers/registry';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
-		cn,
-		formatAudioStreamSummary,
-		formatBandwidthKbps,
-		formatBytes,
 		formatCalendarDate,
 		formatClockMs,
-		formatCodecFlow,
-		formatCount,
 		formatDateTime,
 		formatDurationSec,
-		formatIsoDateInTimeZone,
+		formatIsoDateInTimeZone
+	} from '$lib/format/datetime';
+	import {
+		formatBandwidthKbps,
+		formatBytes,
+		formatCount,
+		formatStatPercent,
+		statBarScale
+	} from '$lib/format/numbers';
+	import {
+		formatAudioStreamSummary,
+		formatCodecFlow,
 		formatPlayerNetwork,
 		formatPlayerPlatformApp,
 		formatResolutionLabel,
-		formatStatPercent,
 		formatSubtitleDecision,
 		formatVideoStreamSummary,
 		getDecisionMeta,
 		hasHistoricalCompletion,
-		mediaUserLabel,
-		safeHttpUrl,
-		statBarScale
-	} from '$lib/utils';
+		mediaUserLabel
+	} from '$lib/format/streams';
+	import { cn, safeHttpUrl } from '$lib/utils';
 
 	const titleId = 'media-details-modal-title';
 	const SUBTITLE_PREVIEW_LIMIT = 6;
@@ -166,15 +171,8 @@
 	const data = $derived(mediaDetailsModal.data);
 	const normalizedMediaType = $derived(data?.mediaType?.trim().toLowerCase() ?? '');
 	const isTrack = $derived(normalizedMediaType === 'track');
-	const isMusicMedia = $derived(
-		normalizedMediaType === 'track' || normalizedMediaType === 'album' || normalizedMediaType === 'artist'
-	);
-	const isContainerMedia = $derived(
-		normalizedMediaType === 'show' ||
-			normalizedMediaType === 'season' ||
-			normalizedMediaType === 'album' ||
-			normalizedMediaType === 'artist'
-	);
+	const isMusicMedia = $derived(isMusicMediaType(data?.mediaType));
+	const isContainerMedia = $derived(isContainerMediaType(data?.mediaType));
 	const recentPlays = $derived(data?.recentPlays ?? []);
 	const hasMoreRecentPlays = $derived(
 		Boolean(data && data.playSummary.totalPlays > recentPlays.length)
@@ -275,23 +273,6 @@
 		anim.oncancel = () => {
 			dismissAnimating = false;
 		};
-	}
-
-	function formatMediaTypeLabel(rawType: string): string {
-		const normalized = rawType.trim().toLowerCase();
-		if (normalized === 'live_tv') return 'Live TV';
-		if (normalized === 'show') return 'Show';
-		if (normalized === 'season') return 'Season';
-		if (normalized === 'episode') return 'Episode';
-		if (normalized === 'movie') return 'Movie';
-		if (normalized === 'track') return 'Track';
-		if (normalized === 'album') return 'Album';
-		if (normalized === 'artist') return 'Artist';
-		return normalized
-			.split('_')
-			.filter(Boolean)
-			.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-			.join(' ');
 	}
 
 	// First backdrop that has not failed: the item's art, then its poster, then the season/series poster.
@@ -481,17 +462,7 @@
 		return target ? `/users/${encodeURIComponent(target)}` : null;
 	}
 
-	const openExternalLabel = $derived.by(() => {
-		const type = data?.serverType?.trim().toLowerCase();
-		if (type === 'plex') return 'Open in Plex';
-		if (type === 'jellyfin') return 'Open in Jellyfin';
-		if (type === 'silo') return 'Open in Silo';
-		if (type === 'navidrome') return 'Open in Navidrome';
-		if (type === 'opensubsonic') return 'Open in OpenSubsonic';
-		if (type === 'dispatcharr') return 'Open in Dispatcharr';
-		if (type === 'nodecasttv') return 'Open in NodeCast TV';
-		return 'Open on server';
-	});
+	const openExternalLabel = $derived(getProviderOpenInLabel(data?.serverType));
 
 	const isSeriesHistoryQuery = $derived(
 		Boolean(

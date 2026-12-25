@@ -10,15 +10,15 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { formatClockMs } from '$lib/format/datetime';
+	import { formatBandwidthKbps } from '$lib/format/numbers';
 	import {
-		cn,
-		formatBandwidthKbps,
-		formatClockMs,
 		formatLivePlayerLabel,
 		formatMediaTitle,
 		formatResolutionLabel,
 		getDecisionMeta
-	} from '$lib/utils';
+	} from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		stream: ActiveStreamDto | null;

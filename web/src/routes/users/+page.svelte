@@ -66,7 +66,10 @@
 		streamCardIn,
 		streamCardOut
 	} from '$lib/motion';
-	import { cn, formatCount, formatDurationSec, summarizeUserStreamsBadge } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
+	import { summarizeUserStreamsBadge } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
 	type UserSortKey = 'plays' | 'recent' | 'duration' | 'name';

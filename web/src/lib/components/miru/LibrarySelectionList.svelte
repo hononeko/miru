@@ -1,20 +1,24 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import Film from '@lucide/svelte/icons/film';
-	import Folder from '@lucide/svelte/icons/folder';
-	import Image from '@lucide/svelte/icons/image';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Radio from '@lucide/svelte/icons/radio';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Search from '@lucide/svelte/icons/search';
-	import Tv from '@lucide/svelte/icons/tv';
 	import X from '@lucide/svelte/icons/x';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { cn, formatBytes, formatCount, pluralize } from '$lib/utils';
+	import { formatBytes, formatCount } from '$lib/format/numbers';
+	import {
+		LIBRARY_SECTION_GROUPS,
+		getSectionGroupMeta,
+		normalizeSectionGroupKey,
+		sectionIcon,
+		sectionUnit,
+		type LibrarySectionGroupKey
+	} from '$lib/mediaTypes';
+	import { cn } from '$lib/utils';
 
 	export type SelectableLibraryItem = {
 		sectionKey: string;
@@ -27,15 +31,7 @@
 		bundleName?: string | null;
 	};
 
-	type LibraryGroupKey = 'movie' | 'show' | 'artist' | 'photo' | 'other';
-
-	const GROUP_ORDER: ReadonlyArray<{ key: LibraryGroupKey; label: string }> = [
-		{ key: 'movie', label: 'Movies' },
-		{ key: 'show', label: 'TV Shows' },
-		{ key: 'artist', label: 'Music' },
-		{ key: 'photo', label: 'Photos' },
-		{ key: 'other', label: 'Other' }
-	];
+	const GROUP_ORDER = LIBRARY_SECTION_GROUPS;
 
 	const SEARCH_THRESHOLD = 6;
 
@@ -69,47 +65,8 @@
 
 	let searchQuery = $state('');
 
-	function normalizeGroupKey(sectionType: string): LibraryGroupKey {
-		const normalized = sectionType.toLowerCase();
-		if (normalized === 'movie') return 'movie';
-		if (normalized === 'show') return 'show';
-		if (normalized === 'artist') return 'artist';
-		if (normalized === 'photo') return 'photo';
-		return 'other';
-	}
-
-	function groupLabelFor(key: LibraryGroupKey): string {
-		return GROUP_ORDER.find((entry) => entry.key === key)?.label ?? 'Other';
-	}
-
-	function sectionIcon(sectionType: string) {
-		switch (normalizeGroupKey(sectionType)) {
-			case 'movie':
-				return Film;
-			case 'show':
-				return Tv;
-			case 'artist':
-				return Disc3;
-			case 'photo':
-				return Image;
-			default:
-				return Folder;
-		}
-	}
-
-	function sectionUnit(sectionType: string, count: number): string {
-		switch (normalizeGroupKey(sectionType)) {
-			case 'movie':
-				return pluralize(count, 'movie', 'movies');
-			case 'show':
-				return pluralize(count, 'show', 'shows');
-			case 'artist':
-				return pluralize(count, 'artist', 'artists');
-			case 'photo':
-				return pluralize(count, 'photo', 'photos');
-			default:
-				return pluralize(count, 'item', 'items');
-		}
+	function groupLabelFor(key: LibrarySectionGroupKey): string {
+		return getSectionGroupMeta(key).label;
 	}
 
 	function libraryMetaSummary(lib: SelectableLibraryItem): string {
@@ -118,7 +75,7 @@
 				const countLabel = `${lib.itemCount.toLocaleString()} ${sectionUnit(lib.sectionType, lib.itemCount)}`;
 				return lib.itemCount === 0 ? `Empty · ${countLabel}` : countLabel;
 			}
-			return groupLabelFor(normalizeGroupKey(lib.sectionType));
+			return groupLabelFor(normalizeSectionGroupKey(lib.sectionType));
 		}
 
 		const parts: string[] = [];
@@ -145,9 +102,9 @@
 	const normalizedQuery = $derived(searchQuery.trim().toLowerCase());
 
 	const totalGroupCount = $derived.by(() => {
-		const present = new Set<LibraryGroupKey>();
+		const present = new Set<LibrarySectionGroupKey>();
 		for (const lib of libraries) {
-			present.add(normalizeGroupKey(lib.sectionType));
+			present.add(normalizeSectionGroupKey(lib.sectionType));
 		}
 		return present.size;
 	});
@@ -155,7 +112,7 @@
 	const filteredLibraries = $derived.by(() => {
 		if (!showSearch || !normalizedQuery) return libraries;
 		return libraries.filter((lib) => {
-			const groupLabel = groupLabelFor(normalizeGroupKey(lib.sectionType)).toLowerCase();
+			const groupLabel = groupLabelFor(normalizeSectionGroupKey(lib.sectionType)).toLowerCase();
 			return (
 				lib.title.toLowerCase().includes(normalizedQuery) ||
 				lib.sectionType.toLowerCase().includes(normalizedQuery) ||
@@ -165,9 +122,9 @@
 	});
 
 	const groupedLibraries = $derived.by(() => {
-		const buckets = new Map<LibraryGroupKey, SelectableLibraryItem[]>();
+		const buckets = new Map<LibrarySectionGroupKey, SelectableLibraryItem[]>();
 		for (const lib of filteredLibraries) {
-			const key = normalizeGroupKey(lib.sectionType);
+			const key = normalizeSectionGroupKey(lib.sectionType);
 			const list = buckets.get(key);
 			if (list) {
 				list.push(lib);

@@ -27,11 +27,17 @@ describe('Importer polling helpers transient retry resilience (B-17)', () => {
 			});
 		};
 
+		let tautulliCalls = 0;
 		let tracearrCalls = 0;
 		let serverCalls = 0;
 		let previewCalls = 0;
 		let applyCalls = 0;
 		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+				tautulliCalls += 1;
+				if (tautulliCalls === 1) return failOnce();
+				return { data: { jobId: 'tau-1', status: 'COMPLETED' }, response: new Response(null, { status: 200 }) };
+			}
 			if (path === '/api/v1/admin/imports/tracearr/jobs/{jobId}') {
 				tracearrCalls += 1;
 				if (tracearrCalls === 1) return failOnce();
@@ -50,16 +56,6 @@ describe('Importer polling helpers transient retry resilience (B-17)', () => {
 			applyCalls += 1;
 			if (applyCalls === 1) return failOnce();
 			return { data: { jobId: 'ap-1', status: 'COMPLETED' }, response: new Response(null, { status: 200 }) };
-		}) as never);
-
-		let tautulliCalls = 0;
-		vi.spyOn(globalThis, 'fetch').mockImplementation((async () => {
-			tautulliCalls += 1;
-			if (tautulliCalls === 1) {
-				if (status === null) throw new TypeError('Network lost');
-				return new Response(JSON.stringify({ title: 'Transient', status, detail: 'Hiccup' }), { status });
-			}
-			return new Response(JSON.stringify({ jobId: 'tau-1', status: 'COMPLETED' }), { status: 200 });
 		}) as never);
 
 		const [t1, t2, t3, t4, t5] = await Promise.all([

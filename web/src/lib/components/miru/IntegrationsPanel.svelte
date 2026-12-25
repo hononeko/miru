@@ -22,7 +22,8 @@
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
-	import { cn, formatCount } from '$lib/utils';
+	import { formatCount } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	interface Props {
 		onOpenTasks?: () => void;

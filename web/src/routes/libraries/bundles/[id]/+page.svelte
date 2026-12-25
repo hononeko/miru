@@ -13,7 +13,9 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
-	import { cn, formatBytes, formatCount } from '$lib/utils';
+	import { formatBytes, formatCount } from '$lib/format/numbers';
+	import { formatSectionCatalogParts } from '$lib/mediaTypes';
+	import { cn } from '$lib/utils';
 
 	interface BundleDetailSnapshot {
 		bundle: LibraryBundleDetailResponse;
@@ -67,27 +69,11 @@
 
 	const bundleSubtitle = $derived.by(() => {
 		if (!bundle) return '';
-		const parts: string[] = [];
-		switch (bundle.sectionType.toLowerCase()) {
-			case 'movie':
-				parts.push(formatCount(bundle.itemCount, 'movie', 'movies'));
-				break;
-			case 'show':
-				parts.push(formatCount(bundle.itemCount, 'show', 'shows'));
-				if (bundle.leafCount > 0) parts.push(formatCount(bundle.leafCount, 'episode', 'episodes'));
-				break;
-			case 'artist':
-				parts.push(formatCount(bundle.itemCount, 'artist', 'artists'));
-				if (bundle.childCount > 0) parts.push(formatCount(bundle.childCount, 'album', 'albums'));
-				if (bundle.leafCount > 0) parts.push(formatCount(bundle.leafCount, 'track', 'tracks'));
-				break;
-			default:
-				parts.push(formatCount(bundle.itemCount, 'item', 'items'));
-				break;
-		}
-		parts.push(`${formatBytes(bundle.totalSizeBytes)} deduplicated`);
-		parts.push(`across ${formatCount(bundle.members.length, 'server', 'servers')}`);
-		return parts.join(' · ');
+		return [
+			...formatSectionCatalogParts(bundle),
+			`${formatBytes(bundle.totalSizeBytes)} deduplicated`,
+			`across ${formatCount(bundle.members.length, 'server', 'servers')}`
+		].join(' · ');
 	});
 
 	function memberHref(serverId: string, sectionKey: string): string {

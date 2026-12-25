@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -31,7 +30,9 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import StorageRoiQualityTiers from '$components/miru/StorageRoiQualityTiers.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { isMusicMediaType, sectionGrowthUnit } from '$lib/mediaTypes';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
 		buildStorageActivitySlices,
@@ -57,15 +58,12 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
-		cn,
-		formatBytes,
 		formatCalendarDate,
 		formatCatalogDuration,
-		formatCount,
-		formatStatPercent,
-		getCalendarDateAxisParts,
-		statBarWidth
-	} from '$lib/utils';
+		getCalendarDateAxisParts
+	} from '$lib/format/datetime';
+	import { formatBytes, formatCount, formatStatPercent, statBarWidth } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type SectionTab = 'overview' | 'hygiene';
 
@@ -103,9 +101,7 @@
 	let staleView = $state<StaleViewMode>('table');
 	let tableSortField = $state<StaleTableSortField>('size');
 	let tableSortDir = $state<StaleSortDirection>('desc');
-	let loadingMoreStale = $state(false);
 	let exportingCsv = $state(false);
-	let staleLoadMoreError = $state<string | null>(null);
 	let staleExportError = $state<string | null>(null);
 
 	const VIEW_OPTIONS: ReadonlyArray<SegmentOption<SectionTab>> = [
@@ -237,12 +233,7 @@
 	const videoDist = $derived(mapToDist(stats.byVideoCodec));
 	const audioDist = $derived(mapToDist(stats.byAudioCodec));
 
-	const GROWTH_UNITS: Record<string, { one: string; many: string }> = {
-		movie: { one: 'movie', many: 'movies' },
-		show: { one: 'episode', many: 'episodes' },
-		artist: { one: 'track', many: 'tracks' }
-	};
-	const growthUnit = $derived(GROWTH_UNITS[stats.section.sectionType] ?? { one: 'item', many: 'items' });
+	const growthUnit = $derived(sectionGrowthUnit(stats.section.sectionType));
 
 	const growthBars = $derived.by<BarPoint[]>(() =>
 		stats.growth.map((day, idx) => {
@@ -319,7 +310,11 @@
 	const sectionRoiError = $derived(sectionRoiQuery.error);
 	const sectionActivitySlices = $derived(sectionRoi ? buildStorageActivitySlices(sectionRoi) : []);
 
-	const staleQuery = createMiruQuery<StaleMediaListResponse>(() => {
+	const staleQuery = createMiruPaginatedQuery<
+		StaleMediaListResponse,
+		StaleMediaItemResponse,
+		number
+	>(() => {
 		const sectionKey = stats.section.sectionKey;
 		const normalizedServerId = stats.section.serverId?.trim() || null;
 		const days = unwatchedDays;
@@ -330,7 +325,8 @@
 			cache: false,
 			keepPreviousData: sameStaleSection,
 			fallbackError: 'Failed to load stale media report',
-			fetcher: (signal) =>
+			loadMoreFallbackError: 'Failed to load more stale media',
+			fetchPage: (offset, signal) =>
 				api
 					.GET('/api/v1/libraries/{id}/stale', {
 						params: {
@@ -340,28 +336,27 @@
 								unwatchedDays: days,
 								sort,
 								limit: STALE_PAGE_SIZE,
-								offset: 0
+								offset: offset ?? 0
 							}
 						},
 						signal
 					})
-					.then(unwrap)
+					.then(unwrap),
+			getItems: (page) => page.items,
+			getItemKey: (item) => `${item.serverId ?? ''}:${item.ratingKey}`,
+			getNextCursor: (page, count) => (count < page.totalStaleCount ? count : null)
 		};
 	});
 
-	const staleReport = $derived(staleQuery.data);
+	const staleReport = $derived<StaleMediaListResponse | null>(
+		staleQuery.latestPage
+			? { ...staleQuery.latestPage, items: [...staleQuery.items] }
+			: null
+	);
 	const loadingStale = $derived(staleQuery.fetching);
 	const staleError = $derived(staleQuery.error);
-
-	let loadMoreAbort: AbortController | null = null;
-	function abortLoadMore() {
-		if (loadMoreAbort) {
-			loadMoreAbort.abort();
-			loadMoreAbort = null;
-		}
-	}
-
-	onDestroy(abortLoadMore);
+	const loadingMoreStale = $derived(staleQuery.loadingMore);
+	const staleLoadMoreError = $derived(staleQuery.loadMoreError);
 
 	$effect(() => {
 		void stats.section.sectionKey;
@@ -369,60 +364,11 @@
 		void unwatchedDays;
 		void staleSort;
 		void showHygiene;
-		abortLoadMore();
-		loadingMoreStale = false;
-		staleLoadMoreError = null;
 		staleExportError = null;
 	});
 
 	async function loadMoreStaleMedia() {
-		if (loadingStale || loadingMoreStale || !staleReport) return;
-		if (staleReport.items.length >= staleReport.totalStaleCount) return;
-
-		const sectionKey = stats.section.sectionKey;
-		const normalizedServerId = stats.section.serverId?.trim() || undefined;
-		const expectedKey = queryKeys.libraryStale(sectionKey, normalizedServerId ?? null, unwatchedDays, staleSort);
-		const offset = staleReport.items.length;
-
-		abortLoadMore();
-		const controller = new AbortController();
-		loadMoreAbort = controller;
-		loadingMoreStale = true;
-		staleLoadMoreError = null;
-		try {
-			const page = unwrap(
-				await api.GET('/api/v1/libraries/{id}/stale', {
-					params: {
-						path: { id: sectionKey },
-						query: {
-							...(normalizedServerId ? { serverId: normalizedServerId } : {}),
-							unwatchedDays,
-							sort: staleSort,
-							limit: STALE_PAGE_SIZE,
-							offset
-						}
-					},
-					signal: controller.signal
-				})
-			);
-			if (loadMoreAbort !== controller || controller.signal.aborted || staleQuery.dataKey !== expectedKey || !staleReport) {
-				return;
-			}
-			const existingKeys = new Set(staleReport.items.map((item) => `${item.serverId ?? ''}:${item.ratingKey}`));
-			const appended = page.items.filter((item) => !existingKeys.has(`${item.serverId ?? ''}:${item.ratingKey}`));
-			staleQuery.setData({
-				...page,
-				items: [...staleReport.items, ...appended]
-			});
-		} catch (e) {
-			if (loadMoreAbort !== controller || controller.signal.aborted) return;
-			staleLoadMoreError = e instanceof MiruApiError ? e.detail : 'Failed to load more stale media';
-		} finally {
-			if (loadMoreAbort === controller) {
-				loadMoreAbort = null;
-				loadingMoreStale = false;
-			}
-		}
+		await staleQuery.loadMore();
 	}
 
 	async function exportStaleCsv() {
@@ -639,7 +585,7 @@
 					{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
 					{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
 					{@const normalizedType = item.mediaType.toLowerCase()}
-					{@const isMusicItem = normalizedType === 'track' || normalizedType === 'album' || normalizedType === 'artist'}
+					{@const isMusicItem = isMusicMediaType(item.mediaType)}
 					<button
 						type="button"
 						onclick={() => {

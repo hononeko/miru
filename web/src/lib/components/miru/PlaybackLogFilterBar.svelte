@@ -82,12 +82,9 @@
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { useMediaQuery } from '$lib/viewport';
-	import {
-		cn,
-		formatIsoDateInTimeZone,
-		formatTranscodeCauseLabel,
-		zonedDateBoundsMs
-	} from '$lib/utils';
+	import { formatIsoDateInTimeZone, zonedDateBoundsMs } from '$lib/format/datetime';
+	import { formatTranscodeCauseLabel } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type FacetKey = 'user' | 'mediaType' | 'decision' | 'transcodeCause' | 'player' | 'platform';
 

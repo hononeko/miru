@@ -904,6 +904,7 @@ describe('AppShell mobile Manage sheet', () => {
 			'/admin#guardrails',
 			'/admin#webhooks',
 			'/admin#tasks',
+			'/admin#backups',
 			'/admin#import'
 		]);
 
@@ -916,6 +917,48 @@ describe('AppShell mobile Manage sheet', () => {
 		await waitFor(() => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 		});
+	});
+
+	it('includes Integrations and Backups in the Manage hub sheet shortcuts when Seerr integration is enabled', async () => {
+		window.history.replaceState(null, '', '/');
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false
+		};
+		capabilitiesStore.loaded = true;
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		(page as unknown as { url: URL }).url = new URL('http://localhost/admin#integrations');
+
+		render(AppShell);
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		await fireEvent.click(within(mobileNav).getByRole('button', { name: 'Manage' }));
+
+		const dialog = await screen.findByRole('dialog');
+		const shortcuts = within(dialog).getByTestId('manage-sheet-admin-shortcuts');
+		expect(within(shortcuts).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/admin#servers',
+			'/admin#api-keys',
+			'/admin#guardrails',
+			'/admin#webhooks',
+			'/admin#integrations',
+			'/admin#tasks',
+			'/admin#backups',
+			'/admin#import'
+		]);
+		expect(within(shortcuts).getByRole('link', { name: 'Integrations' }).getAttribute('aria-current')).toBe(
+			'location'
+		);
+		expect(within(shortcuts).getByRole('link', { name: 'Backups' }).getAttribute('aria-current')).toBeNull();
 	});
 
 	it('keeps the mobile Profile fallback avatar neutral while inactive and switches to active styling on /profile', () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getProviderGlyph } from '$lib/providers/registry';
 	import { cn } from '$lib/utils';
 
 	type Props = {
@@ -8,18 +9,7 @@
 
 	let { serverType = null, class: className = 'h-4 w-4 shrink-0' }: Props = $props();
 
-	const resolvedType = $derived((serverType ?? '').trim().toLowerCase());
-	const glyphName = $derived(
-		resolvedType === 'plex' ||
-			resolvedType === 'jellyfin' ||
-			resolvedType === 'silo' ||
-			resolvedType === 'navidrome' ||
-			resolvedType === 'opensubsonic' ||
-			resolvedType === 'dispatcharr' ||
-			resolvedType === 'nodecasttv'
-			? resolvedType
-			: 'generic'
-	);
+	const glyphName = $derived(getProviderGlyph(serverType));
 </script>
 
 {#if glyphName === 'plex'}
@@ -65,17 +55,6 @@
 			stroke-linejoin="round"
 		/>
 		<path d="M6.6 8.1 10 9.5l-3.4 1.4V8.1Z" fill="currentColor" />
-	</svg>
-{:else if glyphName === 'nodecasttv'}
-	<svg viewBox="0 0 16 16" aria-hidden="true" data-server-glyph="nodecasttv" class={cn(className)}>
-		<path
-			d="M3.2 12.8a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Zm0-4.4a4.4 4.4 0 0 1 4.4 4.4M3.2 4.8a8 8 0 0 1 8 8"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.5"
-			stroke-linecap="round"
-		/>
-		<circle cx="3.2" cy="11.6" r="1.1" fill="currentColor" />
 	</svg>
 {:else}
 	<svg viewBox="0 0 16 16" aria-hidden="true" data-server-glyph="generic" class={cn(className)}>

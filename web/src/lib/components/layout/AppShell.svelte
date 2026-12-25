@@ -26,12 +26,6 @@
 	import Moon from '@lucide/svelte/icons/moon';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import Server from '@lucide/svelte/icons/server';
-	import KeyRound from '@lucide/svelte/icons/key-round';
-	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
-	import Webhook from '@lucide/svelte/icons/webhook';
-	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
-	import Upload from '@lucide/svelte/icons/upload';
 	import MiruLogo from './MiruLogo.svelte';
 	import BackToTop from '$components/ui/BackToTop.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
@@ -48,7 +42,9 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 	import { accountLabel } from '$lib/accounts';
-	import { cn, filterStreamsByCapabilities } from '$lib/utils';
+	import { getVisibleAdminSections, resolveActiveAdminSection } from '$lib/admin/sections';
+	import { filterStreamsByCapabilities } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { describeLiveConnection } from '$lib/liveConnection';
@@ -305,25 +301,20 @@
 		}
 	] as const;
 
-	const adminSectionShortcuts = [
-		{ id: 'servers', href: '/admin#servers', label: 'Servers', icon: Server },
-		{ id: 'api-keys', href: '/admin#api-keys', label: 'API Keys', icon: KeyRound },
-		{ id: 'guardrails', href: '/admin#guardrails', label: 'Guardrails', icon: ShieldAlert },
-		{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
-		{ id: 'tasks', href: '/admin#tasks', label: 'Tasks', icon: CalendarClock },
-		{ id: 'import', href: '/admin#import', label: 'Import', icon: Upload }
-	] as const;
+	const adminSectionShortcuts = $derived(
+		getVisibleAdminSections({ seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled })
+	);
 
 	const activeAdminSectionId = $derived.by(() => {
 		if (!isActive('/admin', page.url.pathname)) return null;
-		const fromQuery = page.url.searchParams.get('section')?.trim().toLowerCase();
 		const liveHash =
 			manageSheetOpen && typeof window !== 'undefined' && window.location.pathname === page.url.pathname
 				? window.location.hash
 				: '';
-		const fromHash = (liveHash || page.url.hash).replace(/^#/, '').trim().toLowerCase();
-		const candidate = fromQuery || fromHash || 'servers';
-		return adminSectionShortcuts.some((section) => section.id === candidate) ? candidate : 'servers';
+		return resolveActiveAdminSection(page.url, {
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			liveHash
+		});
 	});
 
 	function isActive(href: string, pathname: string): boolean {

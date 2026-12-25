@@ -26,6 +26,8 @@ import io.ktor.http.isSecure
 import io.ktor.utils.io.InternalAPI
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 
@@ -89,32 +91,61 @@ internal suspend fun readBoundedBodyBytes(
         channel.closedCause?.let { throw it }
         output.toByteArray().right()
     } catch (e: CancellationException) {
-        throw e
-    } catch (e: java.net.SocketTimeoutException) {
-        MiruError
-            .UpstreamUnavailable(
-                provider = provider,
-                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
-                cause = if (attachCause) e else null,
-                reason = UpstreamFailureReason.TIMEOUT,
-            ).left()
-    } catch (e: java.net.http.HttpTimeoutException) {
-        MiruError
-            .UpstreamUnavailable(
-                provider = provider,
-                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
-                cause = if (attachCause) e else null,
-                reason = UpstreamFailureReason.TIMEOUT,
-            ).left()
+        // Always propagate structured cancellation of the caller's coroutine. Ktor 3's
+        // DefaultTransform cancels the response job with CancellationException("Receive failed",
+        // cause = IOException/ClosedByteChannelException) on upstream read failure; when the caller
+        // is still active, unwrap the underlying I/O cause and map it cleanly instead of leaking it.
+        currentCoroutineContext().ensureActive()
+        val unwrapped = unwrapNonCancellationCauseOrNull(e) ?: throw e
+        mapBoundedReadFailure(
+            cause = unwrapped,
+            provider = provider,
+            payloadLabel = payloadLabel,
+            sanitizeMessage = sanitizeMessage,
+            attachCause = attachCause,
+        ).left()
     } catch (e: Exception) {
-        MiruError
-            .UpstreamUnavailable(
-                provider = provider,
-                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
-                cause = if (attachCause) e else null,
-                reason = UpstreamFailureReason.NETWORK_ERROR,
-            ).left()
+        mapBoundedReadFailure(
+            cause = e,
+            provider = provider,
+            payloadLabel = payloadLabel,
+            sanitizeMessage = sanitizeMessage,
+            attachCause = attachCause,
+        ).left()
     }
+}
+
+private fun unwrapNonCancellationCauseOrNull(exception: CancellationException): Throwable? {
+    var current: Throwable = exception
+    while (current is CancellationException) {
+        val next = current.cause ?: return null
+        if (next === current) return null
+        current = next
+    }
+    return current
+}
+
+private fun mapBoundedReadFailure(
+    cause: Throwable,
+    provider: String,
+    payloadLabel: String,
+    sanitizeMessage: (String?) -> String,
+    attachCause: Boolean,
+): MiruError.UpstreamUnavailable {
+    val reason =
+        when (cause) {
+            is java.net.SocketTimeoutException,
+            is java.net.http.HttpTimeoutException,
+            -> UpstreamFailureReason.TIMEOUT
+
+            else -> UpstreamFailureReason.NETWORK_ERROR
+        }
+    return MiruError.UpstreamUnavailable(
+        provider = provider,
+        message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(cause.message)}",
+        cause = if (attachCause) cause else null,
+        reason = reason,
+    )
 }
 
 /**

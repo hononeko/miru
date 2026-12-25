@@ -64,17 +64,18 @@ object PlexMapper {
         ownerUser: MediaUser? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): ActiveStreamSnapshot {
-        val mediaType = mapMediaType(metadata)
         val selectedMedia = selectPrimaryMedia(metadata.media)
+        val mediaType = mapPlexMediaType(metadata, selectedMedia)
         val selectedPart = selectPrimaryPart(selectedMedia?.part)
         val videoStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_VIDEO)
         val audioStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_AUDIO)
         val subtitleStream = selectSelectedSubtitleStream(selectedPart?.stream)
         val location = mapStreamLocation(metadata.player?.local, metadata.session?.location)
-        val liveTvWindow = if (mediaType == MediaType.LIVE_TV) resolvePlexLiveTvWindow(metadata, nowMs) else null
+        val liveTvWindow =
+            if (mediaType == MediaType.LIVE_TV) resolvePlexLiveTvWindow(metadata, selectedMedia, nowMs) else null
         val viewOffsetMs =
             if (mediaType == MediaType.LIVE_TV) {
-                metadata.viewOffset?.takeIf { it > 0L } ?: liveTvWindow?.second ?: 0L
+                liveTvWindow?.second ?: metadata.viewOffset?.takeIf { it > 0L } ?: 0L
             } else {
                 metadata.viewOffset ?: 0L
             }
@@ -249,7 +250,7 @@ object PlexMapper {
                 ?.takeIf { it.isNotEmpty() }
                 ?.sum()
 
-        val mediaType = mapMediaType(metadata)
+        val mediaType = mapPlexMediaType(metadata, primaryMedia)
         val externalGuids = MediaProviderGuid.fromPlexGuids(metadata.guid, metadata.guids?.map { it.id })
         val grandparentProviderGuid =
             if (mediaType == MediaType.EPISODE || mediaType == MediaType.TRACK) {
@@ -286,7 +287,8 @@ object PlexMapper {
         )
     }
 
-    fun mapMediaType(metadata: PlexMetadataDto): MediaType = mapPlexMediaType(metadata)
+    fun mapMediaType(metadata: PlexMetadataDto): MediaType =
+        mapPlexMediaType(metadata, selectPrimaryMedia(metadata.media))
 
     /**
      * Maps a `/status/sessions/history/all` page into [MediaServerHistoryPage], filtering unsupported
@@ -462,8 +464,8 @@ object PlexMapper {
         parentSeason: PlexMetadataDto? = null,
         grandparentSeries: PlexMetadataDto? = null,
     ): MediaItemDetails {
-        val mediaType = mapPlexMediaType(metadata)
         val primaryMedia = selectPrimaryMedia(metadata.media)
+        val mediaType = mapPlexMediaType(metadata, primaryMedia)
         val primaryPart = selectPrimaryPart(primaryMedia?.part)
 
         val series =
@@ -632,10 +634,11 @@ private const val PLEX_MILLIS_PER_SECOND = 1_000L
 
 private fun resolvePlexLiveTvWindow(
     metadata: PlexMetadataDto,
+    selectedMedia: PlexMediaDto?,
     nowMs: Long,
 ): Pair<Long?, Long?> {
-    val beginsAtSec = metadata.beginsAt
-    val endsAtSec = metadata.endsAt
+    val beginsAtSec = metadata.beginsAt ?: selectedMedia?.beginsAt
+    val endsAtSec = metadata.endsAt ?: selectedMedia?.endsAt
     val epgDurationMs =
         if (beginsAtSec != null && endsAtSec != null && endsAtSec > beginsAtSec) {
             (endsAtSec - beginsAtSec) * PLEX_MILLIS_PER_SECOND
@@ -651,11 +654,18 @@ private fun resolvePlexLiveTvWindow(
     return epgDurationMs to epgOffsetMs
 }
 
-private fun resolvePlexChannelName(metadata: PlexMetadataDto): String? =
+private fun resolvePlexChannelName(
+    metadata: PlexMetadataDto,
+    selectedMedia: PlexMediaDto?,
+): String? =
     metadata.channelTitle?.trim()?.takeIf { it.isNotEmpty() }
+        ?: selectedMedia?.channelTitle?.trim()?.takeIf { it.isNotEmpty() }
         ?: metadata.channelCallSign?.trim()?.takeIf { it.isNotEmpty() }
+        ?: selectedMedia?.channelCallSign?.trim()?.takeIf { it.isNotEmpty() }
         ?: metadata.channelIdentifier?.trim()?.takeIf { it.isNotEmpty() }
+        ?: selectedMedia?.channelIdentifier?.trim()?.takeIf { it.isNotEmpty() }
         ?: metadata.channelVcn?.trim()?.takeIf { it.isNotEmpty() }?.let { "Channel $it" }
+        ?: selectedMedia?.channelVcn?.trim()?.takeIf { it.isNotEmpty() }?.let { "Channel $it" }
 
 private fun mapStreamMedia(
     metadata: PlexMetadataDto,
@@ -710,27 +720,46 @@ private fun mapLiveTvStreamMedia(
     selectedPart: PlexPartDto?,
     epgDurationMs: Long?,
 ): StreamMedia {
-    val channelName = resolvePlexChannelName(metadata)
+    val channelName = resolvePlexChannelName(metadata, selectedMedia)
     val rawGrandparent = metadata.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() }
     val rawTitle = metadata.title?.trim()?.takeIf { it.isNotEmpty() }
-    val title = rawTitle ?: rawGrandparent ?: channelName ?: "Live TV"
+    val rawParent = metadata.parentTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val isEpisodeShowWithDistinctTitle =
+        metadata.type.equals("episode", ignoreCase = true) &&
+            rawGrandparent != null &&
+            rawTitle != null &&
+            !rawGrandparent.equals(rawTitle, ignoreCase = true) &&
+            !rawGrandparent.equals(channelName, ignoreCase = true)
+    val title =
+        if (isEpisodeShowWithDistinctTitle) {
+            rawGrandparent
+        } else {
+            rawTitle ?: rawGrandparent ?: channelName ?: "Live TV"
+        }
     val grandparentTitle = channelName ?: rawGrandparent
     val parentTitle =
-        metadata.parentTitle?.trim()?.takeIf { it.isNotEmpty() }
-            ?: rawGrandparent?.takeIf {
+        if (isEpisodeShowWithDistinctTitle) {
+            rawTitle
+        } else {
+            rawGrandparent?.takeIf {
+                !it.equals(grandparentTitle, ignoreCase = true) && !it.equals(title, ignoreCase = true)
+            } ?: rawParent?.takeIf {
                 !it.equals(grandparentTitle, ignoreCase = true) && !it.equals(title, ignoreCase = true)
             }
+        }
     val durationMs =
         (metadata.duration ?: selectedMedia?.duration ?: selectedPart?.duration)?.takeIf { it > 0L }
             ?: epgDurationMs
     val thumbPath =
         metadata.thumb?.trim()?.takeIf { it.isNotEmpty() }
             ?: metadata.channelThumb?.trim()?.takeIf { it.isNotEmpty() }
+            ?: selectedMedia?.channelThumb?.trim()?.takeIf { it.isNotEmpty() }
             ?: metadata.grandparentThumb?.trim()?.takeIf { it.isNotEmpty() }
-            ?: metadata.channelArt?.trim()?.takeIf { it.isNotEmpty() }
+            ?: metadata.parentThumb?.trim()?.takeIf { it.isNotEmpty() }
     val artPath =
         metadata.art?.trim()?.takeIf { it.isNotEmpty() }
             ?: metadata.channelArt?.trim()?.takeIf { it.isNotEmpty() }
+            ?: selectedMedia?.channelArt?.trim()?.takeIf { it.isNotEmpty() }
     val externalGuids = MediaProviderGuid.fromPlexGuids(metadata.guid, metadata.guids?.map { it.id })
 
     return StreamMedia(
@@ -982,17 +1011,30 @@ private fun mergeFriendAccount(
     )
 }
 
-private fun mapMediaType(metadata: PlexMetadataDto): MediaType = mapPlexMediaType(metadata)
+private fun mapPlexMediaType(
+    metadata: PlexMetadataDto,
+    selectedMedia: PlexMediaDto? = selectPrimaryMedia(metadata.media),
+): MediaType {
+    val rawType = metadata.type?.trim()?.lowercase()
+    val isLiveType = rawType == "live" || rawType == "channel"
+    if (metadata.live == true || selectedMedia?.protocol.equals("livetv", ignoreCase = true) || isLiveType) {
+        return MediaType.LIVE_TV
+    }
 
-private fun mapPlexMediaType(metadata: PlexMetadataDto): MediaType {
-    val isLive =
-        metadata.live == true ||
-            !metadata.channelIdentifier.isNullOrBlank() ||
+    val hasChannelMetadata =
+        !metadata.channelIdentifier.isNullOrBlank() ||
             !metadata.channelCallSign.isNullOrBlank() ||
-            !metadata.channelTitle.isNullOrBlank()
-    if (isLive) return MediaType.LIVE_TV
+            !metadata.channelTitle.isNullOrBlank() ||
+            !metadata.channelVcn.isNullOrBlank() ||
+            !selectedMedia?.channelIdentifier.isNullOrBlank() ||
+            !selectedMedia?.channelCallSign.isNullOrBlank() ||
+            !selectedMedia?.channelTitle.isNullOrBlank() ||
+            !selectedMedia?.channelVcn.isNullOrBlank()
+    if (metadata.live != false && metadata.librarySectionID.isNullOrBlank() && hasChannelMetadata) {
+        return MediaType.LIVE_TV
+    }
 
-    return when (metadata.type?.trim()?.lowercase()) {
+    return when (rawType) {
         "movie" -> MediaType.MOVIE
         "episode" -> MediaType.EPISODE
         "season" -> MediaType.SEASON
@@ -1001,7 +1043,6 @@ private fun mapPlexMediaType(metadata: PlexMetadataDto): MediaType {
         "album" -> MediaType.ALBUM
         "track" -> MediaType.TRACK
         "clip" -> MediaType.CLIP
-        "live", "channel" -> MediaType.LIVE_TV
         else -> MediaType.UNKNOWN
     }
 }

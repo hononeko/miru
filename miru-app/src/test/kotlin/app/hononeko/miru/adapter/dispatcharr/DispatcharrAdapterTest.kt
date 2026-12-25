@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.http.MAX_UPSTREAM_ARTWORK_BYTES
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
@@ -376,5 +377,349 @@ class DispatcharrAdapterTest :
                 )
             revocation.revoked shouldBe false
             revocation.notice.shouldNotBeNull() shouldContain "Dispatcharr"
+        }
+
+        test("resolves channel logos on cold-start via marker, status-only logo_id, and multi-page DRF next pagination") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-cold-logo")
+            val channelRequests = AtomicInteger(0)
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/channels/channels/" -> {
+                            channelRequests.incrementAndGet()
+                            when (req.url.parameters["page"]) {
+                                null ->
+                                    respond(
+                                        """{"count":2,"next":"$DISPATCHARR_URL/api/channels/channels/?page=2",""" +
+                                            """"results":[{"id":1,"uuid":"ch-p1","name":"Page 1",""" +
+                                            """"channel_number":"101.0","logo_id":11}]}""",
+                                        HttpStatusCode.OK,
+                                        jsonHeaders(),
+                                    )
+
+                                "2" ->
+                                    respond(
+                                        """{"count":2,"next":"http://evil.example/api/channels/channels/?page=3",""" +
+                                            """"results":[{"id":2,"uuid":"ch-p2","name":"Page 2",""" +
+                                            """"channel_number":"206.5","logo_id":22}]}""",
+                                        HttpStatusCode.OK,
+                                        jsonHeaders(),
+                                    )
+
+                                else -> respond("", HttpStatusCode.NotFound)
+                            }
+                        }
+
+                        "/api/channels/logos/22/cache" ->
+                            respond(byteArrayOf(1, 2, 3), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+
+                        "/api/channels/logos/88/cache" ->
+                            respond(byteArrayOf(4, 5, 6), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/webp"))
+
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":1,"channels":[{"channel_id":"ch-status-only","logo_id":88,""" +
+                                    """"stream_name":"Status Logo TV","clients":[{"client_id":"c1","ip_address":"10.0.0.2"}]}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/epg/current-programs/" -> respond("""[]""", HttpStatusCode.OK, jsonHeaders())
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            // Cold-start (before any active stream): returns resolvable channel marker and fetches page 2 lazily
+            val coldPath = adapter.mediaArtworkPath("channel:ch-p2", isBackdrop = false).shouldNotBeNull()
+            coldPath shouldBe "dispatcharr-channel-logo:ch-p2"
+            val coldArt = adapter.fetchArtwork(coldPath).shouldBeRight()
+            coldArt.bytes shouldBe byteArrayOf(1, 2, 3)
+            coldArt.contentType shouldBe "image/png"
+            channelRequests.get() shouldBe 2
+
+            // Subsequent call resolves directly to the canonical logo path from populated cache
+            adapter.mediaArtworkPath("channel:ch-p2", isBackdrop = false) shouldBe "/api/channels/logos/22/cache"
+
+            // Unknown channel after successful catalog load returns NotFound; traversal marker returns ValidationError
+            adapter.fetchArtwork("dispatcharr-channel-logo:ch-missing").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            adapter.fetchArtwork("dispatcharr-channel-logo:../etc").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Status-only logo_id (absent from /api/channels/channels/) is remembered during fetchActiveSessions
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 1
+            adapter.mediaArtworkPath("channel:ch-status-only", isBackdrop = false) shouldBe "/api/channels/logos/88/cache"
+            val statusLogo = adapter.fetchArtwork("/api/channels/logos/88/cache").shouldBeRight()
+            statusLogo.bytes shouldBe byteArrayOf(4, 5, 6)
+            statusLogo.contentType shouldBe "image/webp"
+
+            // Cold-start upstream outage returns UpstreamUnavailable (not NotFound, avoiding negative-cache poisoning)
+            val downEngine = MockEngine { respond("", HttpStatusCode.ServiceUnavailable) }
+            val downAdapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = downEngine),
+                )
+            downAdapter
+                .fetchArtwork("dispatcharr-channel-logo:ch-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+        }
+
+        test("getBytes streams bounded artwork, validates Content-Type, avoids NotFound on empty/oversized, and retries JWT 401") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-bytes-key")
+            val oversizedEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/channels/logos/1/cache" ->
+                            respond(
+                                ByteArray(MAX_UPSTREAM_ARTWORK_BYTES + 1),
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+
+                        "/api/channels/logos/2/cache" ->
+                            respond(byteArrayOf(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+
+                        "/api/channels/logos/3/cache" ->
+                            respond("<html><body>Login</body></html>", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/html"))
+
+                        "/api/channels/logos/4/cache" ->
+                            respond(
+                                byteArrayOf(7, 8, 9),
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.OctetStream.toString()),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = oversizedEngine),
+                )
+
+            adapter.fetchArtwork("/api/channels/logos/1/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.fetchArtwork("/api/channels/logos/2/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.fetchArtwork("/api/channels/logos/3/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            val octetArt = adapter.fetchArtwork("/api/channels/logos/4/cache").shouldBeRight()
+            octetArt.bytes shouldBe byteArrayOf(7, 8, 9)
+            octetArt.contentType shouldBe "image/png"
+
+            // JWT 401 retry on streaming getBytes
+            val password = TestCredentials.password(seed = "disp-art-jwt-pw")
+            val tok1 = TestCredentials.jwt(seed = "disp-art-tok-1")
+            val tok2 = TestCredentials.jwt(seed = "disp-art-tok-2")
+            val refTok = TestCredentials.token(prefix = "ref", seed = "disp-art-ref")
+            val logoCalls = AtomicInteger(0)
+            val jwtEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/accounts/token/" ->
+                            respond("""{"access":"$tok1","refresh":"$refTok"}""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/accounts/token/refresh/" ->
+                            respond("""{"access":"$tok2"}""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/channels/logos/55/cache" ->
+                            if (logoCalls.incrementAndGet() == 1) {
+                                req.headers[HttpHeaders.Authorization] shouldBe "Bearer $tok1"
+                                respond("", HttpStatusCode.Unauthorized)
+                            } else {
+                                req.headers[HttpHeaders.Authorization] shouldBe "Bearer $tok2"
+                                respond(byteArrayOf(9, 8, 7), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                            }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val jwtAdapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createDispatcharrHttpClient(engine = jwtEngine),
+                )
+            val jwtArt = jwtAdapter.fetchArtwork("/api/channels/logos/55/cache").shouldBeRight()
+            jwtArt.bytes shouldBe byteArrayOf(9, 8, 7)
+            jwtArt.contentType shouldBe "image/jpeg"
+            logoCalls.get() shouldBe 2
+        }
+
+        test("decodes DRF stringified numbers, null clients, ffprobe audio layouts, and retains channel cache on malformed JSON") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-lenient-key")
+            val nowMs = AtomicLong(1_750_011_300_000L)
+            val corruptChannels = AtomicInteger(0)
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":2,"channels":[""" +
+                                    """{"channel_id":"ch-1","stream_name":"FOX HD","stream_profile":"Transcode-H264",""" +
+                                    """"video_codec":"h264","audio_codec":"ac3","resolution":"1280x720",""" +
+                                    """"audio_channels":6,"avg_bitrate_kbps":"4500.6","ffmpeg_speed":"1.05x",""" +
+                                    """"uptime":"00:12:30","source_fps":"30000/1001",""" +
+                                    """"clients":[{"client_id":"c-1","ip_address":"192.168.1.50:54321, 203.0.113.1",""" +
+                                    """"user_agent":"TiviMate/4.7","user_id":12,"connected_at":"2025-06-15T18:00:00Z"}]},""" +
+                                    """{"channel_id":"ch-null-clients","clients":null}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/channels/" ->
+                            if (corruptChannels.get() == 0) {
+                                respond(
+                                    """{"results":[{"id":1,"uuid":"ch-1","name":"FOX HD",""" +
+                                        """"channel_number":"206.0","effective_channel_number":"206-1","logo_id":33}]}""",
+                                    HttpStatusCode.OK,
+                                    jsonHeaders(),
+                                )
+                            } else {
+                                respond("{corrupt-json", HttpStatusCode.OK, jsonHeaders())
+                            }
+
+                        "/api/epg/current-programs/" -> respond("""[]""", HttpStatusCode.OK, jsonHeaders())
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            val first = adapter.fetchActiveSessions().shouldBeRight().single()
+            first.media.grandparentTitle shouldBe "FOX HD"
+            first.media.thumbPath shouldBe "/api/channels/logos/33/cache"
+            first.player.location shouldBe StreamLocation.LAN
+            first.player.isLocal shouldBe true
+            first.technical.decision shouldBe StreamDecision.TRANSCODE
+            first.technical.audioChannels shouldBe 6
+            first.technical.bitrateKbps shouldBe 4501
+            first.technical.transcodeSpeed shouldBe 1.05
+
+            // Expire 5m channel cache and return malformed JSON -> prior channel cache is retained, not poisoned with emptyMap
+            nowMs.addAndGet(6L * 60L * 1_000L)
+            corruptChannels.set(1)
+            val second = adapter.fetchActiveSessions().shouldBeRight().single()
+            second.media.thumbPath shouldBe "/api/channels/logos/33/cache"
+            adapter.mediaArtworkPath("channel:ch-1", isBackdrop = false) shouldBe "/api/channels/logos/33/cache"
+        }
+
+        test("EPG cache invalidates ended programs, refuses expired fail-open, and preserves cache on malformed JSON") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-epg-expiry")
+            val startMs = 1_750_010_400_000L // 2025-06-15T18:00:00Z
+            val nowMs = AtomicLong(startMs + 59L * 60L * 1_000L + 40_000L) // 18:59:40Z (20s before end)
+            val epgMode = AtomicInteger(0) // 0=ok, 1=malformed, 2=503
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":1,"channels":[{"channel_id":"ch-epg","stream_name":"ESPN HD",""" +
+                                    """"clients":[{"client_id":"1","ip_address":"10.0.0.5","user_agent":"VLC/3.0"}]}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/channels/" ->
+                            respond("""[{"uuid":"ch-epg","name":"ESPN HD","logo_id":5}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/epg/current-programs/" ->
+                            when (epgMode.get()) {
+                                0 ->
+                                    respond(
+                                        """[{"channel_uuid":"ch-epg","title":"SportsCenter",""" +
+                                            """"start_time":"2025-06-15T18:00:00Z","end_time":"2025-06-15T19:00:00Z"}]""",
+                                        HttpStatusCode.OK,
+                                        jsonHeaders(),
+                                    )
+
+                                1 -> respond("{bad-epg-json", HttpStatusCode.OK, jsonHeaders())
+                                else -> respond("", HttpStatusCode.ServiceUnavailable)
+                            }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            // 18:59:40Z -> caches SportsCenter (ends 19:00:00Z)
+            val beforeEnd = adapter.fetchActiveSessions().shouldBeRight().single()
+            beforeEnd.media.title shouldBe "SportsCenter"
+
+            // 19:00:05Z (only 25s later, still inside 60s TTL, but past end_time!) + EPG 503 -> must NOT serve ended program
+            nowMs.addAndGet(25_000L)
+            epgMode.set(2)
+            val afterEnd = adapter.fetchActiveSessions().shouldBeRight().single()
+            afterEnd.media.title shouldBe "ESPN HD"
+
+            // Re-seed unexpired program at 18:30:00Z, advance 65s to 18:31:05Z, return malformed JSON -> retains unexpired cache
+            nowMs.set(startMs + 30L * 60L * 1_000L)
+            epgMode.set(0)
+            adapter.fetchActiveSessions().shouldBeRight().single().media.title shouldBe "SportsCenter"
+
+            nowMs.addAndGet(65_000L)
+            epgMode.set(1)
+            val onMalformed = adapter.fetchActiveSessions().shouldBeRight().single()
+            onMalformed.media.title shouldBe "SportsCenter"
+        }
+
+        test("DispatcharrMapper.isLocalAddress parses literals without DNS and parseAudioChannels strips ffprobe layout suffixes") {
+            listOf(
+                "localhost",
+                "127.0.0.1:9191",
+                "192.168.1.50:54321",
+                "192.168.1.50, 203.0.113.10",
+                "10.0.0.5",
+                "100.64.0.1",
+                "::1",
+                "[::1]:8080",
+                "fe80::1%eth0",
+                "[fe80::1%eth0]:9191",
+                "[fd12:3456::1]:443",
+                "::ffff:10.0.0.5",
+                "[::ffff:192.168.1.10]:443",
+            ).forEach { addr ->
+                DispatcharrMapper.isLocalAddress(addr) shouldBe true
+            }
+
+            listOf(
+                null,
+                "",
+                "203.0.113.10",
+                "203.0.113.10:50000, 192.168.1.50",
+                "8.8.8.8",
+                "2001:db8::1",
+                "nonexistent.invalid",
+            ).forEach { addr ->
+                DispatcharrMapper.isLocalAddress(addr) shouldBe false
+            }
+
+            DispatcharrMapper.parseAudioChannels("5.1(side)") shouldBe 6
+            DispatcharrMapper.parseAudioChannels("7.1(wide)") shouldBe 8
+            DispatcharrMapper.parseAudioChannels("quad(side)") shouldBe 4
+            DispatcharrMapper.parseAudioChannels("5.0(side)") shouldBe 5
+            DispatcharrMapper.parseAudioChannels("6") shouldBe 6
+            DispatcharrMapper.parseAudioChannels("5.-1").shouldBeNull()
         }
     })

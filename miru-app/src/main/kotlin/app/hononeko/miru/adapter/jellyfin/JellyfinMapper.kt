@@ -80,8 +80,13 @@ object JellyfinMapper {
         item: JellyfinBaseItemDto,
         nowMs: Long = System.currentTimeMillis(),
     ): ActiveStreamSnapshot {
-        val mediaType = mapMediaType(item)
         val playState = session.playState
+        val mediaType =
+            if (!playState?.liveStreamId.isNullOrBlank()) {
+                MediaType.LIVE_TV
+            } else {
+                mapMediaType(item)
+            }
         val selectedSource = selectMediaSource(item, playState?.mediaSourceId)
         val streams = selectedSource?.mediaStreams ?: item.mediaStreams.orEmpty()
         val videoStream = selectStream(streams, "Video", preferredIndex = null)
@@ -93,7 +98,7 @@ object JellyfinMapper {
         val liveTvWindow = if (mediaType == MediaType.LIVE_TV) resolveJellyfinLiveTvWindow(item, nowMs) else null
         val viewOffsetMs =
             if (mediaType == MediaType.LIVE_TV) {
-                ticksToMs(playState?.positionTicks)?.takeIf { it > 0L } ?: liveTvWindow?.second ?: 0L
+                liveTvWindow?.second ?: ticksToMs(playState?.positionTicks)?.takeIf { it > 0L } ?: 0L
             } else {
                 ticksToMs(playState?.positionTicks) ?: 0L
             }
@@ -224,7 +229,13 @@ object JellyfinMapper {
                 else -> item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
             }
 
-        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds, mediaType = mediaType.name.lowercase())
+        val grandparentExternalGuids =
+            if (mediaType == MediaType.TRACK) {
+                MediaProviderGuid.extractJellyfinArtistGuids(item.providerIds)
+            } else {
+                emptyList()
+            }
 
         return LibraryItemInfo(
             ratingKey = item.id?.trim().orEmpty(),
@@ -246,8 +257,10 @@ object JellyfinMapper {
             directors = extractDirectors(item),
             cast = extractCast(item),
             studio = firstNonBlankStudio(item),
-            providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+            providerGuid = MediaProviderGuid.selectPrimaryOrdered(externalGuids),
             externalGuids = externalGuids,
+            grandparentProviderGuid = MediaProviderGuid.selectPrimaryOrdered(grandparentExternalGuids),
+            grandparentExternalGuids = grandparentExternalGuids,
             parentIndex = item.parentIndexNumber,
             index = item.indexNumber,
         )
@@ -301,11 +314,12 @@ object JellyfinMapper {
             technical = mapTechnicalSpecs(primarySource, streams, videoStream, audioStream),
             series = resolveSeriesOverview(mediaType, item, grandparentSeries),
             season = resolveSeasonDetails(mediaType, item, parentSeason),
-            externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds),
+            externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds, mediaType = mediaType.name.lowercase()),
         )
     }
 
     fun mapMediaType(item: JellyfinBaseItemDto): MediaType {
+        if (item.isLive == true) return MediaType.LIVE_TV
         val rawType = item.type?.trim()?.lowercase()
         return when (rawType) {
             "movie" -> MediaType.MOVIE
@@ -316,7 +330,7 @@ object JellyfinMapper {
             "musicalbum" -> MediaType.ALBUM
             "audio" -> MediaType.TRACK
             "video", "musicvideo", "trailer" -> MediaType.CLIP
-            "tvchannel", "livetvchannel", "program" -> MediaType.LIVE_TV
+            "tvchannel", "livetvchannel", "program", "livetvprogram", "channel" -> MediaType.LIVE_TV
             else ->
                 if (!item.channelName.isNullOrBlank() || !item.channelNumber.isNullOrBlank()) {
                     MediaType.LIVE_TV
@@ -382,8 +396,14 @@ object JellyfinMapper {
         lastPlayedMs: Long?,
     ): MediaServerHistoryEntry {
         val durationMs = ticksToMs(item.runTimeTicks) ?: 0L
-        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
-        val primaryGuid = MediaProviderGuid.selectPrimary(externalGuids)
+        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds, mediaType = mediaType.name.lowercase())
+        val primaryGuid = MediaProviderGuid.selectPrimaryOrdered(externalGuids)
+        val grandparentExternalGuids =
+            if (mediaType == MediaType.TRACK) {
+                MediaProviderGuid.extractJellyfinArtistGuids(item.providerIds)
+            } else {
+                emptyList()
+            }
         val missingTimestamp = lastPlayedMs == null
         val startedAtMs =
             when {
@@ -417,6 +437,8 @@ object JellyfinMapper {
                     librarySectionId = sectionKey,
                     providerGuid = primaryGuid,
                     externalGuids = externalGuids,
+                    grandparentProviderGuid = MediaProviderGuid.selectPrimaryOrdered(grandparentExternalGuids),
+                    grandparentExternalGuids = grandparentExternalGuids,
                 ),
             startedAtMs = startedAtMs,
             stoppedAtMs = lastPlayedMs,
@@ -635,7 +657,7 @@ private fun mapSeriesOverview(series: JellyfinBaseItemDto): SeriesOverviewInfo =
         seasonCount = series.childCount,
         episodeCount = series.recursiveItemCount,
         hasThumb = series.imageTags?.containsKey("Primary") == true,
-        externalGuids = MediaProviderGuid.fromJellyfinProviderIds(series.providerIds),
+        externalGuids = MediaProviderGuid.fromJellyfinProviderIds(series.providerIds, mediaType = MediaType.SHOW.name.lowercase()),
     )
 
 private fun mapSeasonDetails(
@@ -699,7 +721,7 @@ private fun mapTechnicalSpecs(
     )
 }
 
-private fun resolveJellyfinLiveTvWindow(
+internal fun resolveJellyfinLiveTvWindow(
     item: JellyfinBaseItemDto,
     nowMs: Long,
 ): Pair<Long?, Long?> {
@@ -709,7 +731,7 @@ private fun resolveJellyfinLiveTvWindow(
         if (startMs != null && endMs != null && endMs > startMs) {
             endMs - startMs
         } else {
-            null
+            JellyfinMapper.ticksToMs(item.currentProgram?.runTimeTicks ?: item.runTimeTicks)?.takeIf { it > 0L }
         }
     val epgOffsetMs =
         if (startMs != null && epgDurationMs != null) {
@@ -727,7 +749,8 @@ private fun mapLiveTvStreamMedia(
 ): StreamMedia {
     val isChannelItem =
         item.type.equals("TvChannel", ignoreCase = true) ||
-            item.type.equals("LiveTvChannel", ignoreCase = true)
+            item.type.equals("LiveTvChannel", ignoreCase = true) ||
+            item.type.equals("Channel", ignoreCase = true)
     val channelName =
         item.channelName?.trim()?.takeIf { it.isNotEmpty() }
             ?: (if (isChannelItem) item.name?.trim()?.takeIf { it.isNotEmpty() } else null)
@@ -742,6 +765,8 @@ private fun mapLiveTvStreamMedia(
         }
     val parentTitle =
         item.currentProgram?.episodeTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(title, ignoreCase = true)
+        } ?: item.episodeTitle?.trim()?.takeIf {
             it.isNotEmpty() && !it.equals(title, ignoreCase = true)
         } ?: item.seasonName?.trim()?.takeIf { it.isNotEmpty() }
     val durationMs =
@@ -761,7 +786,7 @@ private fun mapLiveTvStreamMedia(
             buildJellyfinImagePath(itemId = channelId, imageType = "Primary", tag = tag)
         }
     val thumbPath = resolvePrimaryImagePath(item) ?: programThumb ?: channelThumb
-    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds, mediaType = MediaType.LIVE_TV.name.lowercase())
 
     return StreamMedia(
         ratingKey = item.id?.trim().orEmpty(),
@@ -777,7 +802,7 @@ private fun mapLiveTvStreamMedia(
         grandparentThumbPath = null,
         artPath = resolveBackdropImagePath(item),
         librarySectionId = null,
-        providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+        providerGuid = MediaProviderGuid.selectPrimaryOrdered(externalGuids),
         externalGuids = externalGuids,
     )
 }
@@ -830,7 +855,13 @@ private fun mapStreamMedia(
             else -> null
         }
 
-    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds, mediaType = mediaType.name.lowercase())
+    val grandparentExternalGuids =
+        if (mediaType == MediaType.TRACK) {
+            MediaProviderGuid.extractJellyfinArtistGuids(item.providerIds)
+        } else {
+            emptyList()
+        }
 
     return StreamMedia(
         ratingKey = item.id?.trim().orEmpty(),
@@ -846,8 +877,10 @@ private fun mapStreamMedia(
         grandparentThumbPath = grandparentThumbPath,
         artPath = resolveBackdropImagePath(item),
         librarySectionId = null,
-        providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+        providerGuid = MediaProviderGuid.selectPrimaryOrdered(externalGuids),
         externalGuids = externalGuids,
+        grandparentProviderGuid = MediaProviderGuid.selectPrimaryOrdered(grandparentExternalGuids),
+        grandparentExternalGuids = grandparentExternalGuids,
     )
 }
 

@@ -61,6 +61,32 @@ class UrlRedactorTest :
                 "http://***@navidrome.local:4533/api/events?jwt=***&stream=1"
         }
 
+        test("redactUrl and redactQuerySecrets scrub X-Plex-Token, X-Emby-Token, X-MediaBrowser-Token, X-Api-Key, and ws(s) userinfo") {
+            val user = TestCredentials.username(seed = "ws-user")
+            val password = TestCredentials.password(seed = "ws-pass")
+            val plexToken = TestCredentials.plexToken(seed = "url-plex")
+            val embyToken = TestCredentials.jellyfinApiKey(seed = "url-emby")
+            val mbToken = TestCredentials.token(prefix = "mb", seed = "url-mb")
+            val apiKey = TestCredentials.apiKey(seed = "url-x-api-key")
+
+            val wsPlexUrl = "wss://$user:$password@plex.local:32400/:/websockets/notifications?X-Plex-Token=$plexToken&foo=1"
+            UrlRedactor.redactUrl(wsPlexUrl) shouldBe "wss://***@plex.local:32400/:/websockets/notifications?***"
+            val redactedPlex = UrlRedactor.redactQuerySecrets(wsPlexUrl)
+            redactedPlex shouldBe "wss://***@plex.local:32400/:/websockets/notifications?X-Plex-Token=***&foo=1"
+            redactedPlex shouldNotContain password
+            redactedPlex shouldNotContain plexToken
+
+            val wsJellyfinUrl =
+                "ws://$user:$password@jf.local:8096/socket?x-emby-token=$embyToken&X-MediaBrowser-Token=$mbToken&x-api-key=$apiKey&v=1"
+            UrlRedactor.redactUrl(wsJellyfinUrl) shouldBe "ws://***@jf.local:8096/socket?***"
+            val redactedJf = UrlRedactor.redactQuerySecrets(wsJellyfinUrl)
+            redactedJf shouldBe "ws://***@jf.local:8096/socket?x-emby-token=***&X-MediaBrowser-Token=***&x-api-key=***&v=1"
+            redactedJf shouldNotContain password
+            redactedJf shouldNotContain embyToken
+            redactedJf shouldNotContain mbToken
+            redactedJf shouldNotContain apiKey
+        }
+
         test("redactQuerySecrets does not corrupt unrelated parameter names, emails, or prose") {
             val message = "Request failed for status=ok&timeout=5&port=4533&sort=asc&page=2"
             UrlRedactor.redactQuerySecrets(message) shouldBe message

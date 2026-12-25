@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.silo
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
@@ -1528,5 +1529,32 @@ class SiloMediaServerAdapterTest :
             recent.items.map { it.ratingKey }.toSet() shouldBe setOf("ep-a", "ep-b", "ep-old")
             batchContentIdParams shouldHaveSize 1
             batchContentIdParams.single().toSet() shouldBe setOf("ep-a", "ep-b")
+        }
+
+        test("SiloMediaServerProvider omits unsupported ARTIST/ALBUM catalog types and preserves insight counts for audio sections") {
+            SiloMediaServerProvider.CAPABILITIES.supportedMediaTypes shouldBe
+                (MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV)
+
+            val (scopedAdapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/libraries" -> respond("", status = HttpStatusCode.Forbidden)
+                        "/api/v2/admin/insights/library" ->
+                            respondJson(
+                                """{"libraries":[{"library_id":"lib-audio","name":"Audiobooks","titles":27}]}""",
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val sections = scopedAdapter.fetchLibrarySections().shouldBeRight()
+            sections shouldHaveSize 1
+            sections.single().type shouldBe LibrarySectionType.ARTIST
+            sections.single().count shouldBe 27
+
+            scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.TRACK).shouldBeRight() shouldBe 27
+            scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.ARTIST).shouldBeRight() shouldBe 0
+            scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.ALBUM).shouldBeRight() shouldBe 0
         }
     })

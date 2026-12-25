@@ -227,6 +227,15 @@ data class PlexMediaDto(
     val audioCodec: String? = null,
     val audioChannels: Int? = null,
     val selected: FlexibleBoolean? = null,
+    val protocol: String? = null,
+    val channelIdentifier: String? = null,
+    val channelCallSign: String? = null,
+    val channelTitle: String? = null,
+    val channelThumb: String? = null,
+    val channelArt: String? = null,
+    val channelVcn: FlexibleString? = null,
+    val beginsAt: Long? = null,
+    val endsAt: Long? = null,
     @SerialName("Part")
     val part: List<PlexPartDto>? = null,
 )

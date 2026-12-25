@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
@@ -118,6 +119,7 @@ class SiloMediaServerProvider(
             MediaServerCapabilities.FULL.copy(
                 supportsMediaChildren = false,
                 historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+                supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
             )
         private const val MILLIS_PER_SECOND = 1_000L
     }

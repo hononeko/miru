@@ -85,7 +85,9 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.sql.Connection
 import java.sql.ResultSet
 import kotlin.math.roundToLong
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 
 private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val QUERY_KEY_CHUNK_SIZE = 500
@@ -104,7 +106,8 @@ private val DEFAULT_DIRECT_PLAY_VALUES = setOf("direct_play", "directplay")
 class ExposedHistoryReadRepository(
     private val readDatabase: Database,
     private val dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
-) : HistoryReadRepository {
+) : HistoryReadRepository,
+    ImportHistoryQueryRepository {
     constructor(
         handle: DatabaseHandle,
         dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
@@ -1066,7 +1069,7 @@ class ExposedHistoryReadRepository(
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_user") {
             val jdbc = connection.connection as Connection
-            val cast = if (jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) "::bigint" else ""
+            val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
             val summaries = linkedMapOf<String, UserPlaybackSummary>()
 
             fun accumulate(chunk: Collection<String>?) {
@@ -1860,7 +1863,7 @@ class ExposedHistoryReadRepository(
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_summarize_user_breakdown") {
             val jdbc = connection.connection as Connection
-            val cast = if (jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) "::bigint" else ""
+            val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
             val clauses = mutableListOf<String>()
             val params = mutableListOf<Any>()
             appendInClause(clauses, params, "ph.user_id", userIds)

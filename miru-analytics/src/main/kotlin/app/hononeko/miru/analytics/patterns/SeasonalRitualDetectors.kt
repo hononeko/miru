@@ -7,13 +7,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val DAYS_PER_YEAR_APPROX = 365
 private const val RITUAL_STANDARD_WINDOW_DAYS = 21
 private const val RITUAL_HOLIDAY_WINDOW_DAYS = 5
 private const val RITUAL_MIN_PRIOR_YEARS_STANDARD = 2
@@ -52,81 +47,10 @@ private const val SCORE_HALLOWEEN_WEEK = 77.0
 private const val SCORE_VALENTINES_DOUBLE = 76.0
 private const val SCORE_NYE_MIDNIGHT = 75.0
 
-private const val FESTIVE_START_DAY = 15
-private const val FESTIVE_END_DAY = 26
-private const val HALLOWEEN_START_DAY = 18
 private const val HALLOWEEN_WEEK_START_DAY = 25
-private const val VALENTINES_START_DAY = 13
 private const val VALENTINES_DAY = 14
-private const val VALENTINES_END_DAY = 15
 private const val HOLIDAY_COZY_DEC_START = 23
 private const val NYE_DEC_DAY = 31
-private const val NYE_JAN_END_DAY = 2
-
-private val SHORT_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-
-private enum class MeteorologicalQuarter(
-    val monthRangeLabel: String,
-) {
-    DJF("Dec–Feb"),
-    MAM("Mar–May"),
-    JJA("Jun–Aug"),
-    SON("Sep–Nov"),
-}
-
-private data class SeasonDescriptor(
-    val label: String,
-    val theme: SeasonTheme?,
-)
-
-private fun quarterOf(month: Month): MeteorologicalQuarter =
-    when (month) {
-        Month.DECEMBER, Month.JANUARY, Month.FEBRUARY -> MeteorologicalQuarter.DJF
-        Month.MARCH, Month.APRIL, Month.MAY -> MeteorologicalQuarter.MAM
-        Month.JUNE, Month.JULY, Month.AUGUST -> MeteorologicalQuarter.JJA
-        Month.SEPTEMBER, Month.OCTOBER, Month.NOVEMBER -> MeteorologicalQuarter.SON
-    }
-
-private fun describeQuarter(
-    quarter: MeteorologicalQuarter,
-    hemisphere: Hemisphere,
-): SeasonDescriptor =
-    when (hemisphere) {
-        Hemisphere.NORTHERN ->
-            when (quarter) {
-                MeteorologicalQuarter.DJF -> SeasonDescriptor("Winter", SeasonTheme.WINTER)
-                MeteorologicalQuarter.MAM -> SeasonDescriptor("Spring", SeasonTheme.SPRING)
-                MeteorologicalQuarter.JJA -> SeasonDescriptor("Summer", SeasonTheme.SUMMER)
-                MeteorologicalQuarter.SON -> SeasonDescriptor("Autumn", SeasonTheme.AUTUMN)
-            }
-        Hemisphere.SOUTHERN ->
-            when (quarter) {
-                MeteorologicalQuarter.DJF -> SeasonDescriptor("Summer", SeasonTheme.SUMMER)
-                MeteorologicalQuarter.MAM -> SeasonDescriptor("Autumn", SeasonTheme.AUTUMN)
-                MeteorologicalQuarter.JJA -> SeasonDescriptor("Winter", SeasonTheme.WINTER)
-                MeteorologicalQuarter.SON -> SeasonDescriptor("Spring", SeasonTheme.SPRING)
-            }
-        Hemisphere.UNKNOWN -> SeasonDescriptor(quarter.monthRangeLabel, null)
-    }
-
-private fun circularDayDistance(
-    dayA: Int,
-    dayB: Int,
-): Int {
-    val raw = abs(dayA - dayB)
-    return min(raw, DAYS_PER_YEAR_APPROX - raw)
-}
-
-private fun classifyHolidayTheme(date: LocalDate): SeasonTheme? =
-    when {
-        date.month == Month.DECEMBER && date.dayOfMonth in FESTIVE_START_DAY..FESTIVE_END_DAY -> SeasonTheme.FESTIVE
-        (date.month == Month.OCTOBER && date.dayOfMonth >= HALLOWEEN_START_DAY) ||
-            (date.month == Month.NOVEMBER && date.dayOfMonth == 1) -> SeasonTheme.HALLOWEEN
-        date.month == Month.FEBRUARY && date.dayOfMonth in VALENTINES_START_DAY..VALENTINES_END_DAY -> SeasonTheme.VALENTINES
-        (date.month == Month.DECEMBER && date.dayOfMonth == NYE_DEC_DAY) ||
-            (date.month == Month.JANUARY && date.dayOfMonth <= NYE_JAN_END_DAY) -> SeasonTheme.NEW_YEAR
-        else -> null
-    }
 
 private data class RitualMatch(
     val title: CompletedTitleAggregate,
@@ -163,7 +87,7 @@ object AnnualRitualDetector : WrappedPatternDetector {
                 ) ?: return emptyList()
 
         val yearsCount = bestMatch.matchedYears.size
-        val formattedDate = bestMatch.currentDate.format(SHORT_DATE_FORMATTER)
+        val formattedDate = bestMatch.currentDate.format(PATTERN_SHORT_DATE_FORMATTER)
         val ritualLabel =
             when (bestMatch.theme) {
                 SeasonTheme.FESTIVE -> "Festive Tradition"
@@ -266,7 +190,7 @@ object PeakSeasonDetector : WrappedPatternDetector {
             val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val month = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month
-            val quarter = quarterOf(month)
+            val quarter = quarterOfMonth(month)
             quarterSec[quarter] = (quarterSec[quarter] ?: 0L) + sec
             totalSec += sec
         }
@@ -344,7 +268,7 @@ object SeasonalFormatShiftDetector : WrappedPatternDetector {
         for (play in ctx.orderedPlays) {
             val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
-            val quarter = quarterOf(Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month)
+            val quarter = quarterOfMonth(Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month)
             if (play.mediaType.equals("movie", ignoreCase = true)) {
                 movieByQ[quarter] = (movieByQ[quarter] ?: 0L) + sec
                 totalMovieSec += sec

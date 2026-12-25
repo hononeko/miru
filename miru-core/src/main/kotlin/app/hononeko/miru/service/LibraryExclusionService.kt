@@ -7,7 +7,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibraryBundleRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -62,12 +64,31 @@ data class UpdateExcludedLibrariesResult(
 class LibraryExclusionService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
-    private val libraryRepository: LibraryRepository,
+    private val libraryCatalogRepository: LibraryCatalogRepository,
+    private val libraryAccessRepository: LibraryAccessRepository,
     private val libraryExclusionRepository: LibraryExclusionRepository,
     private val libraryBundleRepository: LibraryBundleRepository? = null,
     private val onExclusionsChanged: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    constructor(
+        mediaServerRegistry: MediaServerRegistry,
+        mediaServerRepository: MediaServerRepository,
+        libraryRepository: LibraryRepository,
+        libraryExclusionRepository: LibraryExclusionRepository,
+        libraryBundleRepository: LibraryBundleRepository? = null,
+        onExclusionsChanged: suspend (String) -> Unit = {},
+        clock: () -> Long = System::currentTimeMillis,
+    ) : this(
+        mediaServerRegistry = mediaServerRegistry,
+        mediaServerRepository = mediaServerRepository,
+        libraryCatalogRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        libraryExclusionRepository = libraryExclusionRepository,
+        libraryBundleRepository = libraryBundleRepository,
+        onExclusionsChanged = onExclusionsChanged,
+        clock = clock,
+    )
     private val logger = LoggerFactory.getLogger(LibraryExclusionService::class.java)
 
     suspend fun listServerLibraries(serverId: String): Either<MiruError, AdminServerLibrariesResult> =
@@ -75,7 +96,7 @@ class LibraryExclusionService(
             val record = loadServer(serverId).bind()
             val featurePolicy = mediaServerRegistry.featurePolicy
             val (rawLiveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
-            val allCachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val allCachedSections = libraryCatalogRepository.findSectionsByServerIncludingExcluded(record.id).bind()
             val disabledSectionKeys = collectDisabledSectionKeys(rawLiveSections, allCachedSections)
             val liveSections = rawLiveSections.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
             val cachedSections = allCachedSections.filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
@@ -111,7 +132,7 @@ class LibraryExclusionService(
             val normalizedRequested = validateExcludedSectionKeys(excludedSectionKeys).bind()
             val featurePolicy = mediaServerRegistry.featurePolicy
             val (rawLiveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
-            val allCachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val allCachedSections = libraryCatalogRepository.findSectionsByServerIncludingExcluded(record.id).bind()
             val disabledSectionKeys = collectDisabledSectionKeys(rawLiveSections, allCachedSections)
             val previousExcluded = libraryExclusionRepository.findByServer(record.id).bind()
             val preservedDisabledExcluded = previousExcluded.filterTo(LinkedHashSet()) { it in disabledSectionKeys }
@@ -233,7 +254,7 @@ class LibraryExclusionService(
         for (session in sessions) {
             val sectionKey =
                 session.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: libraryRepository
+                    ?: libraryAccessRepository
                         .findSectionKeyForRatingKey(serverId, session.media.ratingKey)
                         .getOrNull()
                         ?.trim()

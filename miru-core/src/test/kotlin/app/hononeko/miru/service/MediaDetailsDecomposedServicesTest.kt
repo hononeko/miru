@@ -1,0 +1,349 @@
+package app.hononeko.miru.service
+
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemDetailedStatsRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
+import app.hononeko.miru.persistence.model.MediaUserWatchStatRecord
+import app.hononeko.miru.persistence.model.MediaWatchWindowStatRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.StubLibraryRepository
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.assertSoftly
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+
+class MediaDetailsDecomposedServicesTest :
+    FunSpec({
+        val admin =
+            MiruPrincipal(
+                accountId = "admin-1",
+                username = "admin",
+                role = MiruRole.ADMIN,
+                linkedMediaUserIds = emptySet(),
+            )
+
+        test("MediaDetailsQueryService serves live details and falls back to archived history when upstream returns NotFound") {
+            val adapter = mockk<MediaServerAdapter>()
+            every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            coEvery { adapter.fetchMediaDetails("rk-live") } returns
+                MediaItemDetails(
+                    ratingKey = "rk-live",
+                    mediaType = MediaType.MOVIE,
+                    title = "Arrival",
+                    year = 2016,
+                    librarySectionId = "1",
+                ).right()
+            coEvery { adapter.fetchMediaDetails("rk-gone") } returns
+                MiruError.NotFound(resource = "Media item", id = "rk-gone").left()
+
+            val historyRepo = mockk<HistoryReadRepository>()
+            coEvery { historyRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns
+                MediaPlaySummaryWithRecent(
+                    summary = MediaPlaySummary.EMPTY.copy(totalPlays = 2L, totalWatchDurationSec = 7_000L),
+                    recentPlays = emptyList(),
+                ).right()
+            coEvery { historyRepo.findLatestByRatingKey("rk-gone", any(), any()) } returns
+                PlaybackHistoryRecord(
+                    id = "h-1",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "rk-gone",
+                            mediaType = "movie",
+                            title = "Removed Film",
+                            year = 1999,
+                            durationMs = 5_400_000L,
+                        ),
+                    viewOffsetMs = 5_000_000L,
+                    watchedDurationSec = 5_000,
+                    completionPercent = 98.0,
+                    isWatched = true,
+                    streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                    player = PlayerRecord(playerName = "Web"),
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 6_000L,
+                ).right()
+
+            val libRepo =
+                object : StubLibraryRepository() {
+                    override suspend fun findMediaAvailability(
+                        keys: Set<Pair<String?, String>>,
+                    ): Either<MiruError.PersistenceError, Map<Pair<String?, String>, Boolean>> =
+                        emptyMap<Pair<String?, String>, Boolean>().right()
+                }
+            val resolver = ServerAdapterResolver.single(adapter)
+            val accessChecker =
+                MediaSectionAccessChecker(
+                    libraryAccessRepository = libRepo,
+                    libraryCatalogRepository = libRepo,
+                    adapterResolver = resolver,
+                )
+            val queryService =
+                MediaDetailsQueryService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = historyRepo,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                )
+
+            val live = queryService.getMediaDetails(admin, "rk-live").shouldBeRight().shouldBeInstanceOf<MediaDetailsResult.Live>()
+            live.title shouldBe "Arrival"
+            live.playSummary.totalPlays shouldBe 2L
+
+            val archived = queryService.getMediaDetails(admin, "rk-gone").shouldBeRight().shouldBeInstanceOf<MediaDetailsResult.Archived>()
+            archived.title shouldBe "Removed Film"
+            archived.removedFromServer shouldBe true
+        }
+
+        test("MediaChildrenService uses synced leaf fallback when adapter does not support direct child listing") {
+            val adapter = mockk<MediaServerAdapter>()
+            every { adapter.capabilities } returns
+                MediaServerCapabilities(
+                    supportsMediaDetails = true,
+                    supportsMediaChildren = false,
+                    supportsLibraries = true,
+                )
+            coEvery { adapter.fetchMediaDetails("show-1") } returns
+                MediaItemDetails(
+                    ratingKey = "show-1",
+                    mediaType = MediaType.SHOW,
+                    title = "Andor",
+                    librarySectionId = "sec-tv",
+                ).right()
+
+            val resolver =
+                object : ServerAdapterResolver {
+                    override suspend fun adapterForServer(serverId: String?): MediaServerAdapter? =
+                        if (serverId == "srv-1") adapter else null
+
+                    override suspend fun activeServerAdapters(): List<Pair<String?, MediaServerAdapter>> = listOf("srv-1" to adapter)
+
+                    override suspend fun capabilitiesForServer(serverId: String?): MediaServerCapabilities = adapter.capabilities
+                }
+
+            val libRepo =
+                object : StubLibraryRepository() {
+                    override suspend fun findSection(
+                        serverId: String,
+                        sectionKey: String,
+                    ): Either<MiruError.PersistenceError, LibrarySectionRecord?> =
+                        LibrarySectionRecord(
+                            serverId = serverId,
+                            sectionKey = sectionKey,
+                            title = "TV",
+                            sectionType = "show",
+                            itemCount = 10,
+                            totalSizeBytes = 100L,
+                            updatedAtMs = 1_000L,
+                        ).right()
+
+                    override suspend fun findSnapshots(
+                        serverId: String,
+                        sectionKey: String,
+                        limit: Int,
+                        fromMs: Long?,
+                        toMs: Long?,
+                    ): Either<MiruError.PersistenceError, List<LibrarySnapshotRecord>> =
+                        listOf(
+                            LibrarySnapshotRecord(
+                                id = "snap-1",
+                                serverId = serverId,
+                                sectionKey = sectionKey,
+                                capturedAtMs = 1_000L,
+                                itemCount = 10,
+                                childCount = 0,
+                                leafCount = 0,
+                                totalSizeBytes = 100L,
+                                totalDurationMs = 0L,
+                            ),
+                        ).right()
+
+                    override suspend fun findCachedChildrenByGrandparent(
+                        serverId: String,
+                        grandparentRatingKey: String,
+                        mediaType: String,
+                        allowedSectionKeys: Set<String>?,
+                        limit: Int,
+                    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> =
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = serverId,
+                                ratingKey = "ep-1",
+                                sectionKey = "sec-tv",
+                                mediaType = "episode",
+                                title = "Kassa",
+                                grandparentRatingKey = grandparentRatingKey,
+                                grandparentTitle = "Andor",
+                                parentIndex = 1,
+                                mediaIndex = 1,
+                                addedAtMs = 1_000_000L,
+                                updatedAtMs = 2_000_000L,
+                            ),
+                        ).right()
+                }
+            val accessChecker =
+                MediaSectionAccessChecker(
+                    libraryAccessRepository = libRepo,
+                    libraryCatalogRepository = libRepo,
+                    adapterResolver = resolver,
+                )
+            val childrenService =
+                MediaChildrenService(
+                    adapterResolver = resolver,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                )
+
+            // Direct children (allLeaves = false) returns 409 Conflict instructing caller to pass allLeaves=true.
+            childrenService
+                .getMediaChildren(admin, "show-1", serverId = "srv-1", allLeaves = false)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Synced leaf fallback returns cached episodes.
+            val result = childrenService.getMediaChildren(admin, "show-1", serverId = "srv-1", allLeaves = true).shouldBeRight()
+            assertSoftly(result) {
+                parentRatingKey shouldBe "show-1"
+                allLeaves shouldBe true
+                children.shouldHaveSize(1)
+                children.first().title shouldBe "Kassa"
+            }
+        }
+
+        test("MediaGuidResolveService and MediaItemStatsService validate inputs and resolve via narrow ports") {
+            val adapter = mockk<MediaServerAdapter>()
+            every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            coEvery { adapter.fetchMediaDetails("rk-1") } returns
+                MediaItemDetails(
+                    ratingKey = "rk-1",
+                    mediaType = MediaType.MOVIE,
+                    title = "Interstellar",
+                    librarySectionId = "1",
+                ).right()
+
+            val libRepo =
+                object : StubLibraryRepository() {
+                    override suspend fun findMediaByExternalGuid(
+                        providerGuid: String,
+                        mediaType: String?,
+                        serverId: String?,
+                    ): Either<MiruError.PersistenceError, List<CanonicalMediaGuidMatchRecord>> =
+                        listOf(
+                            CanonicalMediaGuidMatchRecord(
+                                entityId = 1L,
+                                mediaType = "movie",
+                                title = "Interstellar",
+                                year = 2014,
+                                isAvailable = true,
+                                guids = listOf(providerGuid),
+                                targets =
+                                    listOf(
+                                        CanonicalMediaGuidTargetRecord(
+                                            serverId = "srv-1",
+                                            ratingKey = "rk-1",
+                                            sectionKey = "1",
+                                            isLive = true,
+                                            thumbPath = "/thumb/1",
+                                        ),
+                                    ),
+                            ),
+                        ).right()
+                }
+            val resolver = ServerAdapterResolver.single(adapter)
+            val accessChecker =
+                MediaSectionAccessChecker(
+                    libraryAccessRepository = libRepo,
+                    libraryCatalogRepository = libRepo,
+                    adapterResolver = resolver,
+                )
+
+            val guidService =
+                MediaGuidResolveService(
+                    adapterResolver = resolver,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                )
+            guidService.resolveMediaByGuid(admin, "invalid-guid").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            val resolved = guidService.resolveMediaByGuid(admin, "tmdb://157336", mediaTypeRaw = "movie").shouldBeRight()
+            resolved.matches.shouldHaveSize(1)
+            resolved.matches.first().title shouldBe "Interstellar"
+
+            val historyRepo = mockk<HistoryReadRepository>()
+            coEvery { historyRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns
+                MediaPlaySummaryWithRecent(
+                    MediaPlaySummary.EMPTY.copy(totalPlays = 3L, totalWatchDurationSec = 9_000L),
+                    emptyList(),
+                ).right()
+            coEvery { historyRepo.summarizeMediaDetailedStats(any(), any(), any(), any(), any()) } returns
+                MediaItemDetailedStatsRecord(
+                    windows = listOf(MediaWatchWindowStatRecord(days = 7, totalPlays = 2L, totalWatchDurationSec = 6_000L)),
+                    users =
+                        listOf(
+                            MediaUserWatchStatRecord(
+                                userId = "u-1",
+                                totalPlays = 2L,
+                                totalWatchDurationSec = 6_000L,
+                                lastWatchedAtMs = 5_000L,
+                            ),
+                        ),
+                ).right()
+
+            val queryService =
+                MediaDetailsQueryService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = historyRepo,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                )
+            val statsService =
+                MediaItemStatsService(
+                    mediaDetailsQueryService = queryService,
+                    playbackHistoryRepository = historyRepo,
+                )
+
+            statsService
+                .getMediaStats(admin, "rk-1", daysRaw = "not-a-number")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            val stats = statsService.getMediaStats(admin, "rk-1", daysRaw = "7").shouldBeRight()
+            assertSoftly(stats) {
+                title shouldBe "Interstellar"
+                windows.shouldHaveSize(1)
+                windows.first().totalPlays shouldBe 2L
+                users.shouldHaveSize(1)
+            }
+        }
+    })

@@ -46,6 +46,7 @@ import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -190,10 +191,12 @@ class StatsInvalidatingPlaybackWriteRepository(
 class StatsInvalidatingPlaybackHistoryRepository private constructor(
     private val writeDelegate: PlaybackWriteRepository,
     private val readDelegate: HistoryReadRepository,
+    private val importReadDelegate: ImportHistoryQueryRepository,
     private val analyticsDelegate: AnalyticsQueryRepository,
 ) : PlaybackHistoryRepository,
     PlaybackWriteRepository by writeDelegate,
     HistoryReadRepository by readDelegate,
+    ImportHistoryQueryRepository by importReadDelegate,
     AnalyticsQueryRepository by analyticsDelegate {
     constructor(
         delegate: PlaybackHistoryRepository,
@@ -201,6 +204,7 @@ class StatsInvalidatingPlaybackHistoryRepository private constructor(
     ) : this(
         writeDelegate = StatsInvalidatingPlaybackWriteRepository(delegate, invalidate),
         readDelegate = delegate,
+        importReadDelegate = delegate,
         analyticsDelegate = delegate,
     )
 
@@ -215,6 +219,7 @@ class StatsInvalidatingPlaybackHistoryRepository private constructor(
                 invalidatePlayback = { serverId, userId -> cache.invalidatePlayback(serverId, userId) },
             ),
         readDelegate = delegate,
+        importReadDelegate = delegate,
         analyticsDelegate = delegate,
     )
 }
@@ -903,10 +908,18 @@ class StatsInvalidatingLibraryRepository(
     ): Either<MiruError.PersistenceError, Map<String, Long>> =
         delegate.resolveMediaEntityIdsByRatingKeys(mediaType, ratingKeys)
 
+    override suspend fun forEachHistoryHydrationByServer(
+        serverId: String,
+        chunkSize: Int,
+        onChunk: (List<MediaItemHistoryHydrationRecord>) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        delegate.forEachHistoryHydrationByServer(serverId, chunkSize, onChunk)
+
     override suspend fun findHistoryHydrationByServer(
         serverId: String,
+        chunkSize: Int,
     ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> =
-        delegate.findHistoryHydrationByServer(serverId)
+        delegate.findHistoryHydrationByServer(serverId, chunkSize)
 
     override suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long> =
         delegate.countCachedItemsByServer(serverId)

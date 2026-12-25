@@ -149,6 +149,23 @@ private class InMemoryRoutesS3Client : S3BackupClient {
             },
         )
 
+    override suspend fun headBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3BackupObject?> {
+        val bytes = objects[key] ?: return Either.Right(null)
+        val rel = if (target.prefix.isNotEmpty()) key.removePrefix(target.prefix) else key.substringAfterLast('/')
+        return Either.Right(
+            S3BackupObject(
+                key = key,
+                filename = rel,
+                sizeBytes = bytes.size.toLong(),
+                lastModifiedMs = System.currentTimeMillis(),
+                encrypted = rel.endsWith(".db.gz.enc"),
+            ),
+        )
+    }
+
     override suspend fun openDownloadStream(
         target: S3TargetSettings,
         key: String,

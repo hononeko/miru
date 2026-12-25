@@ -6,7 +6,7 @@ import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import java.util.Locale
@@ -15,14 +15,14 @@ private const val DRY_RUN_USER_PREFIX = "dry-run-user-"
 
 /**
  * Session-scoped [BatchSemanticDeduplicator] backed by [SemanticDedupIndex] and read-only
- * [HistoryReadRepository] queries.
+ * [ImportHistoryQueryRepository] queries.
  *
  * Lazily preloads existing play windows for every canonical viewer scope (`auth_account_id`
  * across all linked media servers, or individual `media_user_id` when unlinked) and resolves
  * canonical `media_entity_id` references in batches without writing to the database.
  */
 internal class SessionSemanticDeduplicator(
-    private val historyReadRepository: HistoryReadRepository,
+    private val historyReadRepository: ImportHistoryQueryRepository,
     private val mediaUserToAccount: Map<String, String>,
     private val pendingExternalGuids: Map<String, List<String>>,
     toleranceMs: Long,

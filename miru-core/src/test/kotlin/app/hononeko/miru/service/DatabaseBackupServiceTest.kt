@@ -194,6 +194,8 @@ private class FakeS3BackupClient(
     val objects = linkedMapOf<String, Pair<ByteArray, Long>>()
     var failUploadError: MiruError? = null
     var failListError: MiruError? = null
+    var listBackupsCalls: Int = 0
+    var headBackupCalls: Int = 0
     var testResult: S3ConnectionTestResult = S3ConnectionTestResult(ok = true, latencyMs = 12L, message = "Connected")
 
     override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
@@ -227,6 +229,7 @@ private class FakeS3BackupClient(
     ): Either<MiruError, ByteArray?> = objects[key]?.first?.copyOf().right()
 
     override suspend fun listBackups(target: S3TargetSettings): Either<MiruError, List<S3BackupObject>> {
+        listBackupsCalls++
         failListError?.let { return it.left() }
         return objects.entries
             .mapNotNull { (key, entry) ->
@@ -246,6 +249,23 @@ private class FakeS3BackupClient(
                 )
             }.sortedByDescending { it.lastModifiedMs }
             .right()
+    }
+
+    override suspend fun headBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3BackupObject?> {
+        headBackupCalls++
+        val entry = objects[key] ?: return null.right()
+        val rel = if (target.prefix.isNotEmpty()) key.removePrefix(target.prefix) else key.substringAfterLast('/')
+        return S3BackupObject(
+            key = key,
+            filename = rel,
+            sizeBytes = entry.first.size.toLong(),
+            lastModifiedMs = entry.second,
+            etag = "etag",
+            encrypted = rel.endsWith(".db.gz.enc"),
+        ).right()
     }
 
     override suspend fun openDownloadStream(

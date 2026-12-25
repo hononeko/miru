@@ -3,10 +3,10 @@ package app.hononeko.miru.metrics
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.RealtimeLifecycle
-import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
-import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
+import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
 import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
@@ -18,24 +18,16 @@ import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MetricsScraper
 import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.port.CoreWriteOperation
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
 import app.hononeko.miru.persistence.port.WritePriority
-import app.hononeko.miru.persistence.model.ActiveSessionKey
-import app.hononeko.miru.persistence.model.ActiveSessionRecord
-import app.hononeko.miru.domain.EffectiveStreamDecision
-import app.hononeko.miru.persistence.model.LibrarySectionRecord
-import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
-import io.micrometer.core.instrument.Counter
-import io.micrometer.core.instrument.Gauge
-import io.micrometer.core.instrument.MultiGauge
-import io.micrometer.core.instrument.Tags
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -55,8 +47,10 @@ import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 
 /**
- * Exposes bounded-cardinality Prometheus telemetry for Miru sessions, libraries, playback completions,
- * and media server real-time WebSocket health using Micrometer's [PrometheusMeterRegistry].
+ * Thin coordinator exposing bounded-cardinality Prometheus telemetry for Miru by wiring reactive
+ * session/library/WebSocket streams to dedicated domain meter binders ([LiveStreamMetricsBinder],
+ * [LibraryMetricsBinder], and [MiruMetricsTelemetry]'s cache/analytics, database/job, and
+ * system/backup binders).
  */
 @Suppress("LongParameterList", "TooManyFunctions")
 class MiruMetricsService(
@@ -67,102 +61,47 @@ class MiruMetricsService(
     private val librarySyncEvents: Flow<LibrarySyncSummary> = emptyFlow(),
     private val websocketConnected: StateFlow<Boolean> = MutableStateFlow(false),
     private val websocketReconnected: Flow<Unit> = emptyFlow(),
-    private val serverNameByIdProvider: suspend (String) -> String? = { null },
-    private val activeWebsocketServerLabelProvider: suspend () -> String? = { null },
-    private val allServerNamesProvider: (suspend () -> Map<String, String>)? = null,
+    serverNameByIdProvider: suspend (String) -> String? = { null },
+    activeWebsocketServerLabelProvider: suspend () -> String? = { null },
+    allServerNamesProvider: (suspend () -> Map<String, String>)? = null,
     private val websocketStateEvents: Flow<ServerWebsocketStateEvent>? = null,
     private val websocketReconnectEvents: Flow<ServerWebsocketReconnectEvent>? = null,
     private val currentWebsocketStatesProvider: (suspend () -> List<ServerWebsocketStateEvent>)? = null,
-    private val artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
-    private val statsCacheBytesProvider: (() -> Long)? = null,
-    private val statsCacheEntriesProvider: (() -> Int)? = null,
+    artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
+    statsCacheBytesProvider: (() -> Long)? = null,
+    statsCacheEntriesProvider: (() -> Int)? = null,
     private val scope: CoroutineScope? = null,
     val telemetry: MiruMetricsTelemetry = MiruMetricsTelemetry(registry),
 ) : RealtimeLifecycle,
     MetricsScraper,
     AutoCloseable {
-    private data class ActiveStreamSeriesKey(
-        val server: String,
-        val decision: String,
-        val location: String,
-        val mediaType: String,
-        val hwTranscode: String,
-    )
-
-    private data class BandwidthSeriesKey(
-        val server: String,
-        val location: String,
-    )
-
-    private data class LibrarySeriesKey(
-        val server: String,
-        val library: String,
-        val mediaType: String,
-    )
-
-    private data class LibraryTotals(
-        val items: Long,
-        val sizeBytes: Long,
-    )
-
     private val logger = LoggerFactory.getLogger(MiruMetricsService::class.java)
     private val lifecycleLock = Any()
     private val gaugePublishLock = Any()
     private val stateMutex = Mutex()
-    private val trackedSessions = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
-    private val serverNameCache = linkedMapOf<String, String>()
-    private val trackedWebsocketStates = linkedMapOf<String, ServerWebsocketStateEvent>()
-    private val statsCacheGaugesRegistered = AtomicBoolean(false)
     private var collectorJob: Job? = null
-    private var lastWebsocketConnected: Boolean = websocketConnected.value
     private val useMultiServerWebsocket: Boolean =
         websocketStateEvents != null || currentWebsocketStatesProvider != null || websocketReconnectEvents != null
 
-    private val activeStreamsGauge: MultiGauge =
-        MultiGauge
-            .builder(METRIC_ACTIVE_STREAMS)
-            .description("Current number of active media playback streams")
-            .register(registry)
+    val liveStreamBinder =
+        LiveStreamMetricsBinder(
+            registry = registry,
+            gaugePublishLock = gaugePublishLock,
+            serverNameByIdProvider = serverNameByIdProvider,
+            activeWebsocketServerLabelProvider = activeWebsocketServerLabelProvider,
+            allServerNamesProvider = allServerNamesProvider,
+            useMultiServerWebsocket = useMultiServerWebsocket,
+            initialWebsocketConnected = websocketConnected.value,
+        )
 
-    private val activeBandwidthGauge: MultiGauge =
-        MultiGauge
-            .builder(METRIC_ACTIVE_BANDWIDTH_KBPS)
-            .description("Current aggregate bandwidth of active streams in kbps")
-            .register(registry)
-
-    private val libraryItemsGauge: MultiGauge =
-        MultiGauge
-            .builder(METRIC_LIBRARY_ITEMS)
-            .description("Total items tracked in each media library section")
-            .register(registry)
-
-    private val librarySizeBytesGauge: MultiGauge =
-        MultiGauge
-            .builder(METRIC_LIBRARY_SIZE_BYTES)
-            .description("Total storage size in bytes for each media library section")
-            .register(registry)
-
-    private val websocketConnectedGauge: MultiGauge =
-        MultiGauge
-            .builder(METRIC_WEBSOCKET_CONNECTED)
-            .description("Media server real-time WebSocket connection status (1=connected, 0=disconnected)")
-            .register(registry)
+    val libraryBinder =
+        LibraryMetricsBinder(
+            registry = registry,
+            gaugePublishLock = gaugePublishLock,
+        )
 
     init {
-        artworkCacheStatsProvider?.let { provider ->
-            ArtworkCacheTier.entries.forEach { tier ->
-                Gauge
-                    .builder(METRIC_ARTWORK_CACHE_BYTES) { provider(tier).bytes.toDouble() }
-                    .description("Current stored size in bytes for each artwork cache tier")
-                    .tag(TAG_TIER, tier.label)
-                    .register(registry)
-                Gauge
-                    .builder(METRIC_ARTWORK_CACHE_ENTRIES) { provider(tier).entries.toDouble() }
-                    .description("Current stored entry count for each artwork cache tier")
-                    .tag(TAG_TIER, tier.label)
-                    .register(registry)
-            }
-        }
+        artworkCacheStatsProvider?.let { telemetry.cacheAndAnalyticsBinder.registerArtworkCacheGauges(it) }
         if (statsCacheBytesProvider != null && statsCacheEntriesProvider != null) {
             registerStatsCacheGauges(statsCacheBytesProvider, statsCacheEntriesProvider)
         }
@@ -172,17 +111,7 @@ class MiruMetricsService(
     fun registerStatsCacheGauges(
         bytesProvider: () -> Long,
         entriesProvider: () -> Int,
-    ) {
-        if (!statsCacheGaugesRegistered.compareAndSet(false, true)) return
-        Gauge
-            .builder(METRIC_STATS_CACHE_BYTES) { bytesProvider().toDouble() }
-            .description("Current retained byte size of cached pre-serialized stats payloads")
-            .register(registry)
-        Gauge
-            .builder(METRIC_STATS_CACHE_ENTRIES) { entriesProvider().toDouble() }
-            .description("Current number of entries stored in StatsResultCache")
-            .register(registry)
-    }
+    ) = telemetry.cacheAndAnalyticsBinder.registerStatsCacheGauges(bytesProvider, entriesProvider)
 
     /** Returns a [DatabaseTelemetryListener] wired directly to this registry's core write & rollup metrics. */
     fun databaseTelemetryListener(): DatabaseTelemetryListener = telemetry.databaseTelemetryListener()
@@ -303,61 +232,13 @@ class MiruMetricsService(
     suspend fun refreshActiveSessions() {
         val sessions = activeSessionsProvider()
         stateMutex.withLock {
-            refreshServerNameCacheLocked()
-            trackedSessions.clear()
-            for (session in sessions) {
-                trackedSessions[session.key] = session
-            }
-            updateActiveSessionGaugesLocked()
-            publishWebsocketGaugesLocked()
+            liveStreamBinder.replaceActiveSessions(sessions)
         }
     }
 
     suspend fun handleSessionEvent(event: SessionEvent) {
         stateMutex.withLock {
-            refreshServerNameCacheLocked()
-            when (event) {
-                is SessionEvent.SessionStarted -> {
-                    trackedSessions[event.key] = event.session
-                    updateActiveSessionGaugesLocked()
-                    publishWebsocketGaugesLocked()
-                }
-
-                is SessionEvent.SessionUpdated -> {
-                    trackedSessions[event.key] = event.session
-                    updateActiveSessionGaugesLocked()
-                }
-
-                is SessionEvent.SessionStopped -> {
-                    trackedSessions.remove(event.key)
-                    updateActiveSessionGaugesLocked()
-                    val history = event.historyRecord
-                    if (history != null && !event.mergedIntoHistory) {
-                        val server = resolveServerLabelLocked(history.serverId)
-                        val decision =
-                            classifyStreamDecision(
-                                streamDecision = history.streamTech.streamDecision,
-                                videoDecision = history.streamTech.videoDecision,
-                                audioDecision = history.streamTech.audioDecision,
-                                hwTranscode = history.streamTech.hwTranscode,
-                                mediaType = history.media.mediaType,
-                            ).metricDecision
-                        val mediaType = normalizeMediaType(history.media.mediaType)
-                        Counter
-                            .builder(METRIC_PLAYS_COMPLETED_TOTAL)
-                            .description("Total completed playback sessions persisted to history")
-                            .tags(
-                                TAG_SERVER,
-                                server,
-                                TAG_DECISION,
-                                decision,
-                                TAG_MEDIA_TYPE,
-                                mediaType,
-                            ).register(registry)
-                            .increment()
-                    }
-                }
-            }
+            liveStreamBinder.onSessionEvent(event)
         }
     }
 
@@ -371,56 +252,35 @@ class MiruMetricsService(
                 ifRight = { it },
             )
         stateMutex.withLock {
-            serverNameCache.clear()
-            refreshServerNameCacheLocked()
-            updateLibraryGaugesLocked(sections)
-            publishWebsocketGaugesLocked()
+            liveStreamBinder.clearServerNameCache()
+            liveStreamBinder.refreshServerNameCache()
+            libraryBinder.publish(sections) { serverId -> liveStreamBinder.resolveServerLabel(serverId) }
+            liveStreamBinder.publishWebsocketGauges()
         }
     }
 
     suspend fun refreshWebsocketState(connected: Boolean) {
         stateMutex.withLock {
-            lastWebsocketConnected = connected
-            publishWebsocketGaugesLocked()
+            liveStreamBinder.updateSingleWebsocketState(connected)
         }
     }
 
     suspend fun refreshAllWebsocketStates() {
         val snapshot = currentWebsocketStatesProvider?.invoke().orEmpty()
         stateMutex.withLock {
-            refreshServerNameCacheLocked()
-            trackedWebsocketStates.clear()
-            for (entry in snapshot) {
-                if (!entry.removed) {
-                    trackedWebsocketStates[entry.runtimeKey] = entry
-                }
-            }
-            publishMultiServerWebsocketGaugeLocked()
+            liveStreamBinder.replaceWebsocketStates(snapshot)
         }
     }
 
     suspend fun handleWebsocketStateEvent(event: ServerWebsocketStateEvent) {
         stateMutex.withLock {
-            if (event.removed) {
-                trackedWebsocketStates.remove(event.runtimeKey)
-            } else {
-                trackedWebsocketStates[event.runtimeKey] = event
-            }
-            refreshServerNameCacheLocked()
-            publishMultiServerWebsocketGaugeLocked()
+            liveStreamBinder.onWebsocketStateEvent(event)
         }
     }
 
     suspend fun recordServerWebsocketReconnect(event: ServerWebsocketReconnectEvent) {
         stateMutex.withLock {
-            refreshServerNameCacheLocked()
-            val server = resolveWebsocketEventLabelLocked(event.serverId, event.serverName, event.runtimeKey)
-            Counter
-                .builder(METRIC_WEBSOCKET_RECONNECTS_TOTAL)
-                .description("Total media server real-time WebSocket reconnections")
-                .tag(TAG_SERVER, server)
-                .register(registry)
-                .increment()
+            liveStreamBinder.recordServerWebsocketReconnect(event)
         }
     }
 
@@ -428,10 +288,7 @@ class MiruMetricsService(
         if (useMultiServerWebsocket) {
             stateMutex.withLock {
                 if (!serverId.isNullOrBlank()) {
-                    val trimmed = serverId.trim()
-                    trackedWebsocketStates.entries.removeAll { (key, state) ->
-                        key == trimmed || state.serverId == trimmed
-                    }
+                    liveStreamBinder.removeWebsocketServer(serverId)
                 }
             }
             refreshAllWebsocketStates()
@@ -442,12 +299,9 @@ class MiruMetricsService(
     }
 
     suspend fun onServerRemoved(serverId: String) {
-        val trimmed = serverId.trim()
         stateMutex.withLock {
-            serverNameCache.remove(trimmed)
-            trackedWebsocketStates.entries.removeAll { (key, state) ->
-                key == trimmed || state.serverId == trimmed
-            }
+            liveStreamBinder.removeServerFromCache(serverId)
+            liveStreamBinder.removeWebsocketServer(serverId)
         }
         if (useMultiServerWebsocket) {
             refreshAllWebsocketStates()
@@ -458,13 +312,7 @@ class MiruMetricsService(
 
     suspend fun recordWebsocketReconnect() {
         stateMutex.withLock {
-            val server = resolveActiveWebsocketServerLabelLocked()
-            Counter
-                .builder(METRIC_WEBSOCKET_RECONNECTS_TOTAL)
-                .description("Total media server real-time WebSocket reconnections")
-                .tag(TAG_SERVER, server)
-                .register(registry)
-                .increment()
+            liveStreamBinder.recordSingleWebsocketReconnect()
         }
     }
 
@@ -553,239 +401,6 @@ class MiruMetricsService(
         tier: ArtworkCacheTier,
         result: ArtworkCacheLookupResult,
     ) = telemetry.recordArtworkCacheLookup(tier, result)
-
-    private suspend fun updateActiveSessionGaugesLocked() {
-        if (trackedSessions.isEmpty()) {
-            synchronized(gaugePublishLock) {
-                activeStreamsGauge.register(emptyList(), true)
-                activeBandwidthGauge.register(emptyList(), true)
-            }
-            return
-        }
-
-        val streamCounts = linkedMapOf<ActiveStreamSeriesKey, Int>()
-        val bandwidthSums = linkedMapOf<BandwidthSeriesKey, Long>()
-
-        for (session in trackedSessions.values) {
-            val server = resolveServerLabelLocked(session.serverId)
-            val effective =
-                classifyStreamDecision(
-                    streamDecision = session.streamTech.streamDecision,
-                    videoDecision = session.streamTech.videoDecision,
-                    audioDecision = session.streamTech.audioDecision,
-                    hwTranscode = session.streamTech.hwTranscode,
-                    mediaType = session.media.mediaType,
-                )
-            val decision = effective.metricDecision
-            val location = normalizeLocation(session.player.location)
-            val mediaType = normalizeMediaType(session.media.mediaType)
-            val hwTranscode = (effective == EffectiveStreamDecision.HW_TRANSCODE).toString()
-
-            val streamKey =
-                ActiveStreamSeriesKey(
-                    server = server,
-                    decision = decision,
-                    location = location,
-                    mediaType = mediaType,
-                    hwTranscode = hwTranscode,
-                )
-            streamCounts[streamKey] = (streamCounts[streamKey] ?: 0) + 1
-
-            val bwKey = BandwidthSeriesKey(server = server, location = location)
-            val kbps = (session.streamTech.bandwidthKbps ?: 0).coerceAtLeast(0).toLong()
-            bandwidthSums[bwKey] = (bandwidthSums[bwKey] ?: 0L) + kbps
-        }
-
-        val streamRows =
-            streamCounts.map { (key, count) ->
-                MultiGauge.Row.of(
-                    Tags.of(
-                        TAG_SERVER,
-                        key.server,
-                        TAG_DECISION,
-                        key.decision,
-                        TAG_LOCATION,
-                        key.location,
-                        TAG_MEDIA_TYPE,
-                        key.mediaType,
-                        TAG_HW_TRANSCODE,
-                        key.hwTranscode,
-                    ),
-                    count,
-                )
-            }
-        val bandwidthRows =
-            bandwidthSums.map { (key, totalKbps) ->
-                MultiGauge.Row.of(
-                    Tags.of(
-                        TAG_SERVER,
-                        key.server,
-                        TAG_LOCATION,
-                        key.location,
-                    ),
-                    totalKbps,
-                )
-            }
-
-        synchronized(gaugePublishLock) {
-            activeStreamsGauge.register(streamRows, true)
-            activeBandwidthGauge.register(bandwidthRows, true)
-        }
-    }
-
-    private suspend fun updateLibraryGaugesLocked(sections: List<LibrarySectionRecord>) {
-        if (sections.isEmpty()) {
-            synchronized(gaugePublishLock) {
-                libraryItemsGauge.register(emptyList(), true)
-                librarySizeBytesGauge.register(emptyList(), true)
-            }
-            return
-        }
-
-        val aggregated = linkedMapOf<LibrarySeriesKey, LibraryTotals>()
-        for (section in sections) {
-            val server = resolveServerLabelLocked(section.serverId)
-            val library = normalizeLibraryLabel(section.title, section.sectionKey)
-            val mediaType = normalizeSectionType(section.sectionType)
-            val key = LibrarySeriesKey(server = server, library = library, mediaType = mediaType)
-            val previous = aggregated[key]
-            val items = section.itemCount.coerceAtLeast(0).toLong()
-            val sizeBytes = section.totalSizeBytes.coerceAtLeast(0L)
-            aggregated[key] =
-                LibraryTotals(
-                    items = (previous?.items ?: 0L) + items,
-                    sizeBytes = (previous?.sizeBytes ?: 0L) + sizeBytes,
-                )
-        }
-
-        val itemRows =
-            aggregated.map { (key, totals) ->
-                MultiGauge.Row.of(
-                    Tags.of(
-                        TAG_SERVER,
-                        key.server,
-                        TAG_LIBRARY,
-                        key.library,
-                        TAG_MEDIA_TYPE,
-                        key.mediaType,
-                    ),
-                    totals.items,
-                )
-            }
-        val sizeRows =
-            aggregated.map { (key, totals) ->
-                MultiGauge.Row.of(
-                    Tags.of(
-                        TAG_SERVER,
-                        key.server,
-                        TAG_LIBRARY,
-                        key.library,
-                        TAG_MEDIA_TYPE,
-                        key.mediaType,
-                    ),
-                    totals.sizeBytes,
-                )
-            }
-
-        synchronized(gaugePublishLock) {
-            libraryItemsGauge.register(itemRows, true)
-            librarySizeBytesGauge.register(sizeRows, true)
-        }
-    }
-
-    private suspend fun publishWebsocketGaugesLocked() {
-        if (useMultiServerWebsocket) {
-            publishMultiServerWebsocketGaugeLocked()
-        } else {
-            updateWebsocketGaugeLocked(lastWebsocketConnected)
-        }
-    }
-
-    private suspend fun publishMultiServerWebsocketGaugeLocked() {
-        if (trackedWebsocketStates.isEmpty()) {
-            synchronized(gaugePublishLock) {
-                websocketConnectedGauge.register(emptyList(), true)
-            }
-            return
-        }
-        val states = trackedWebsocketStates.values.toList()
-        val rawLabelsByKey = linkedMapOf<String, String>()
-        val keyByRuntimeKey = linkedMapOf<String, String>()
-        for (state in states) {
-            val disambigKey =
-                state.serverId?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: state.runtimeKey.removePrefix("env:").trim().ifEmpty { state.runtimeKey }
-            val uniqueKey = if (disambigKey in rawLabelsByKey) state.runtimeKey else disambigKey
-            keyByRuntimeKey[state.runtimeKey] = uniqueKey
-            rawLabelsByKey[uniqueKey] = resolveWebsocketEventLabelLocked(state.serverId, state.serverName, state.runtimeKey)
-        }
-        val finalLabels = disambiguateServerLabels(rawLabelsByKey)
-        val rows =
-            states.map { state ->
-                val uniqueKey = keyByRuntimeKey[state.runtimeKey] ?: state.runtimeKey
-                val label = finalLabels[uniqueKey] ?: DEFAULT_SERVER_LABEL
-                val value = if (state.connected) 1.0 else 0.0
-                MultiGauge.Row.of(Tags.of(TAG_SERVER, label), value)
-            }
-        synchronized(gaugePublishLock) {
-            websocketConnectedGauge.register(rows, true)
-        }
-    }
-
-    private suspend fun resolveWebsocketEventLabelLocked(
-        serverId: String?,
-        serverName: String?,
-        runtimeKey: String,
-    ): String {
-        val trimmedId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-        if (trimmedId != null) {
-            return resolveServerLabelLocked(trimmedId)
-        }
-        return serverName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: runtimeKey.trim().takeIf { it.isNotEmpty() }
-            ?: DEFAULT_SERVER_LABEL
-    }
-
-    private suspend fun updateWebsocketGaugeLocked(connected: Boolean) {
-        val server = resolveActiveWebsocketServerLabelLocked()
-        val value = if (connected) 1.0 else 0.0
-        synchronized(gaugePublishLock) {
-            websocketConnectedGauge.register(
-                listOf(MultiGauge.Row.of(Tags.of(TAG_SERVER, server), value)),
-                true,
-            )
-        }
-    }
-
-    private suspend fun refreshServerNameCacheLocked() {
-        val provider = allServerNamesProvider ?: return
-        val disambiguated = disambiguateServerLabels(provider())
-        serverNameCache.clear()
-        serverNameCache.putAll(disambiguated)
-    }
-
-    private suspend fun resolveServerLabelLocked(serverId: String): String {
-        val normalizedId = serverId.trim().ifEmpty { DEFAULT_SERVER_LABEL }
-        serverNameCache[normalizedId]?.let { return it }
-        if (allServerNamesProvider != null) {
-            refreshServerNameCacheLocked()
-            serverNameCache[normalizedId]?.let { return it }
-        }
-        val resolved =
-            serverNameByIdProvider(normalizedId)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: return normalizedId
-        serverNameCache[normalizedId] = resolved
-        return resolved
-    }
-
-    private suspend fun resolveActiveWebsocketServerLabelLocked(): String =
-        activeWebsocketServerLabelProvider()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: serverNameCache.values.firstOrNull()
-            ?: DEFAULT_SERVER_LABEL
 
     companion object {
         const val METRIC_ACTIVE_STREAMS = "miru_active_streams"

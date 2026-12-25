@@ -27,7 +27,7 @@ import app.hononeko.miru.importer.tracearr.TracearrPublicApiClient
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -104,7 +104,7 @@ internal fun createImportRuntime(
         personalHighlightsSnapshotRepository = persistenceRuntime.personalHighlightsSnapshotRepository,
         webhookEmitter = webhookEmitter,
         onAccountProfileChanged = onAccountProfileChanged,
-        historyReadRepository = persistenceRuntime.historyReadRepository,
+        historyReadRepository = persistenceRuntime.importHistoryQueryRepository,
         adapterResolver = adapterResolver,
         libraryRepository = persistenceRuntime.libraryRepository,
         libraryExclusionRepository = persistenceRuntime.libraryExclusionRepository,
@@ -124,7 +124,7 @@ internal fun createImportRuntime(
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
     webhookEmitter: WebhookEmitter,
     onAccountProfileChanged: (String) -> Unit,
-    historyReadRepository: HistoryReadRepository? = null,
+    historyReadRepository: ImportHistoryQueryRepository? = null,
     adapterResolver: ServerAdapterResolver? = null,
     libraryRepository: LibraryRepository? = null,
     libraryExclusionRepository: LibraryExclusionRepository? = null,

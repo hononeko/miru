@@ -115,8 +115,9 @@ class DefaultWebhookContextResolver(
  * Dedicated outbound webhook rail.
  *
  * Accepts typed [WebhookEvent]s via [emit] on a bounded FIFO channel, matches subscribed enabled targets,
- * enforces per-target cooldowns and concurrency watermarks, lazily resolves server/user context only
- * when at least one target matches, builds v1 [WebhookPayload]s, and enqueues them onto [deliverySink].
+ * enforces per-target cooldowns and watermarks (via [WebhookWatermarkTracker]), lazily resolves server/user
+ * context only when at least one target matches, builds v1 [WebhookPayload]s, and enqueues them onto
+ * [deliverySink].
  *
  * Tests can invoke [process] directly for deterministic, synchronous evaluation without background workers.
  */
@@ -127,6 +128,7 @@ class WebhookRail(
     private val scope: CoroutineScope,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val cooldownTracker: WebhookCooldownTracker = WebhookCooldownTracker(),
+    private val watermarkTracker: WebhookWatermarkTracker = WebhookWatermarkTracker(),
     queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
 ) : WebhookEmitter {
     private sealed interface RailCommand {
@@ -147,16 +149,6 @@ class WebhookRail(
         ) : RailCommand
     }
 
-    private data class ConcurrentAlertWatermark(
-        val alertedCount: Int,
-        val threshold: Int,
-    )
-
-    private data class BandwidthAlertWatermark(
-        val thresholdMbps: Int,
-        val wanOnly: Boolean,
-    )
-
     private data class PendingMatch(
         val target: WebhookTargetRecord,
         val details: JsonObject,
@@ -166,8 +158,6 @@ class WebhookRail(
     private val lifecycleLock = Any()
     private val evalMutex = Mutex()
     private val channel = Channel<RailCommand>(capacity = queueCapacity.coerceAtLeast(1))
-    private val concurrentWatermarks = linkedMapOf<Pair<String, String>, ConcurrentAlertWatermark>()
-    private val bandwidthWatermarks = linkedMapOf<Pair<String, String>, BandwidthAlertWatermark>()
     private var workerJob: Job? = null
 
     fun start(): Job =
@@ -263,7 +253,7 @@ class WebhookRail(
         isStop: Boolean,
     ) {
         evalMutex.withLock {
-            syncConcurrentStreamsLocked(userId = userId, streamCount = streamCount, isStop = isStop)
+            watermarkTracker.syncConcurrentStreams(userId = userId, streamCount = streamCount, isStop = isStop)
         }
     }
 
@@ -274,7 +264,7 @@ class WebhookRail(
         totalBandwidthKbps: Int,
     ) {
         evalMutex.withLock {
-            syncBandwidthLocked(
+            watermarkTracker.syncBandwidth(
                 serverId = serverId,
                 wanBandwidthKbps = wanBandwidthKbps,
                 totalBandwidthKbps = totalBandwidthKbps,
@@ -351,15 +341,17 @@ class WebhookRail(
     ): List<PendingMatch> {
         val matches = mutableListOf<PendingMatch>()
         for (target in subscribed) {
-            val pairKey = target.id to event.serverId
-            val details = event.detailsFor(target)
-            if (details == null) {
-                bandwidthWatermarks.remove(pairKey)
-                continue
-            }
-            if (pairKey in bandwidthWatermarks) {
-                continue
-            }
+            val filter = target.eventFilterFor<WebhookEventFilter.Bandwidth>(event.eventType) ?: continue
+            val allowed =
+                watermarkTracker.shouldAlertBandwidth(
+                    targetId = target.id,
+                    serverId = event.serverId,
+                    filter = filter,
+                    wanBandwidthKbps = event.wanBandwidthKbps,
+                    totalBandwidthKbps = event.totalBandwidthKbps,
+                )
+            if (!allowed) continue
+            val details = event.detailsFor(target) ?: continue
             val acquired =
                 cooldownTracker.tryAcquire(
                     targetId = target.id,
@@ -370,30 +362,10 @@ class WebhookRail(
                 )
             if (!acquired) continue
 
-            bandwidthWatermarks[pairKey] =
-                BandwidthAlertWatermark(
-                    thresholdMbps = target.bandwidthThresholdMbps,
-                    wanOnly = target.bandwidthWanOnly,
-                )
+            watermarkTracker.recordBandwidthAlert(target.id, event.serverId, filter)
             matches += PendingMatch(target = target, details = details)
         }
         return matches
-    }
-
-    private fun syncBandwidthLocked(
-        serverId: String,
-        wanBandwidthKbps: Int,
-        totalBandwidthKbps: Int,
-    ) {
-        val iterator = bandwidthWatermarks.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.key.second != serverId) continue
-            val effectiveKbps = if (entry.value.wanOnly) wanBandwidthKbps else totalBandwidthKbps
-            if (effectiveKbps <= entry.value.thresholdMbps * KBPS_PER_MBPS) {
-                iterator.remove()
-            }
-        }
     }
 
     private fun matchConcurrentLimitLocked(
@@ -402,22 +374,17 @@ class WebhookRail(
     ): List<PendingMatch> {
         val matches = mutableListOf<PendingMatch>()
         for (target in subscribed) {
-            val pairKey = target.id to event.userId
-            val details = event.detailsFor(target)
-            if (details == null) {
-                // Only reset once tracked (non-stopped) streams also fall at/below threshold, so a single
-                // missed-poll hiccup does not cause a duplicate alert when the stream reappears.
-                if (event.trackedStreamCount <= target.concurrentStreamThreshold) {
-                    concurrentWatermarks.remove(pairKey)
-                }
-                continue
-            }
-
-            val previous = concurrentWatermarks[pairKey]
-            if (previous != null && event.activeStreamCount <= previous.alertedCount) {
-                continue
-            }
-
+            val filter = target.eventFilterFor<WebhookEventFilter.ConcurrentStream>(event.eventType) ?: continue
+            val allowed =
+                watermarkTracker.shouldAlertConcurrentLimit(
+                    targetId = target.id,
+                    userId = event.userId,
+                    filter = filter,
+                    activeStreamCount = event.activeStreamCount,
+                    trackedStreamCount = event.trackedStreamCount,
+                )
+            if (!allowed) continue
+            val details = event.detailsFor(target) ?: continue
             val acquired =
                 cooldownTracker.tryAcquire(
                     targetId = target.id,
@@ -428,39 +395,13 @@ class WebhookRail(
                 )
             if (!acquired) continue
 
-            concurrentWatermarks[pairKey] =
-                ConcurrentAlertWatermark(
-                    alertedCount = event.activeStreamCount,
-                    threshold = target.concurrentStreamThreshold,
-                )
+            watermarkTracker.recordConcurrentLimitAlert(target.id, event.userId, event.activeStreamCount, filter)
             matches += PendingMatch(target = target, details = details)
         }
         return matches
     }
 
-    private fun syncConcurrentStreamsLocked(
-        userId: String,
-        streamCount: Int,
-        isStop: Boolean,
-    ) {
-        val iterator = concurrentWatermarks.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.key.second != userId) continue
-            val shouldClear =
-                if (isStop) {
-                    streamCount == 0 || streamCount < entry.value.alertedCount
-                } else {
-                    streamCount <= entry.value.threshold
-                }
-            if (shouldClear) {
-                iterator.remove()
-            }
-        }
-    }
-
     companion object {
         const val DEFAULT_QUEUE_CAPACITY = 256
-        private const val KBPS_PER_MBPS = 1_000
     }
 }

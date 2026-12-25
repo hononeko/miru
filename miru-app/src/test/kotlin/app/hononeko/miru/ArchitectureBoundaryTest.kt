@@ -440,6 +440,10 @@ class ArchitectureBoundaryTest :
                         setOf(
                             "StreamsAndUsersService.kt",
                             "MediaDetailsService.kt",
+                            "MediaDetailsQueryService.kt",
+                            "MediaChildrenService.kt",
+                            "MediaGuidResolveService.kt",
+                            "MediaItemStatsService.kt",
                             "TautulliCompatService.kt",
                         )
                 }

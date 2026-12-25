@@ -9,6 +9,7 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -500,6 +501,58 @@ class JdkHttpS3BackupClientTest :
             } finally {
                 server.stop(0)
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("headBackup resolves existing object metadata via HTTP HEAD and returns null on 404") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/") { ex ->
+                val expectedSuffix = "/miru/miru-backup-20261225T000000Z-manual-abcd1234.db.gz.enc"
+                if (ex.requestMethod == "HEAD" && ex.requestURI.path.endsWith(expectedSuffix)) {
+                    ex.responseHeaders.add("Content-Length", "4096")
+                    ex.responseHeaders.add("Last-Modified", "Fri, 25 Dec 2026 00:00:00 GMT")
+                    ex.responseHeaders.add("ETag", "\"etag-head-1\"")
+                    ex.sendResponseHeaders(200, -1)
+                    ex.close()
+                    return@createContext
+                }
+                if (ex.requestMethod == "HEAD") {
+                    ex.sendResponseHeaders(404, -1)
+                    ex.close()
+                    return@createContext
+                }
+                sendResponse(ex, 405, "unexpected method")
+            }
+            server.start()
+            try {
+                val target =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:${server.address.port}",
+                        region = "us-east-1",
+                        bucket = "head-bkt",
+                        prefix = "miru/",
+                        accessKeyId = "AKIA1234",
+                        secretAccessKey = "secret-key",
+                        forcePathStyle = true,
+                    )
+                val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+
+                val found =
+                    client
+                        .headBackup(target, "miru/miru-backup-20261225T000000Z-manual-abcd1234.db.gz.enc")
+                        .shouldBeRight()
+                        .shouldNotBeNull()
+                found.filename shouldBe "miru-backup-20261225T000000Z-manual-abcd1234.db.gz.enc"
+                found.sizeBytes shouldBe 4096L
+                found.etag shouldBe "etag-head-1"
+                found.encrypted shouldBe true
+                found.lastModifiedMs shouldBe 1_798_156_800_000L
+
+                client.headBackup(target, "miru/miru-backup-missing.db.gz").shouldBeRight() shouldBe null
+            } finally {
+                server.stop(0)
             }
         }
     })

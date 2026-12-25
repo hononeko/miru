@@ -94,6 +94,15 @@ interface S3BackupClient {
 
     suspend fun listBackups(target: S3TargetSettings): Either<MiruError, List<S3BackupObject>>
 
+    /**
+     * Direct `HEAD` lookup for a single S3 object key without listing the bucket.
+     * Returns `null` when the object does not exist (HTTP 404).
+     */
+    suspend fun headBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3BackupObject?>
+
     suspend fun openDownloadStream(
         target: S3TargetSettings,
         key: String,

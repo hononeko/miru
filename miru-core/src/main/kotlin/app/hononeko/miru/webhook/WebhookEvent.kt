@@ -15,7 +15,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private const val MILLIS_PER_SECOND = 1_000L
 private const val KBPS_PER_MBPS = 1_000
 
 /**
@@ -101,8 +100,8 @@ sealed interface WebhookEvent {
         override val cooldownScope: String = "$serverId:$sessionKey:$ratingKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
-            if (target.transcode4kOnly && !is4k) return null
-            if (target.transcodeSwOnly && session.hwTranscode) return null
+            val filter = target.eventFilterFor<WebhookEventFilter.Transcode>(eventType) ?: return null
+            if (!filter.matches(is4k = is4k, hwTranscode = session.hwTranscode)) return null
             return buildJsonObject {
                 put("hwTranscode", session.hwTranscode)
                 put("is4k", is4k)
@@ -169,10 +168,11 @@ sealed interface WebhookEvent {
         override val cooldownScope: String = userId
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
-            if (activeStreamCount <= target.concurrentStreamThreshold) return null
+            val filter = target.eventFilterFor<WebhookEventFilter.ConcurrentStream>(eventType) ?: return null
+            if (!filter.exceeds(activeStreamCount)) return null
             return buildJsonObject {
                 put("activeStreamCount", activeStreamCount)
-                put("threshold", target.concurrentStreamThreshold)
+                put("threshold", filter.threshold)
             }
         }
     }
@@ -190,13 +190,13 @@ sealed interface WebhookEvent {
         override val cooldownScope: String = "$serverId:$sessionKey:$ratingKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
-            val windowCutoff = timestampMs - target.bufferingWindowSeconds.toLong() * MILLIS_PER_SECOND
-            val recentCount = recentBufferingTimestampsMs.count { it >= windowCutoff }
-            if (recentCount < target.bufferingSpikeThreshold) return null
+            val filter = target.eventFilterFor<WebhookEventFilter.BufferingSpike>(eventType) ?: return null
+            val recentCount = filter.countWithinWindow(recentBufferingTimestampsMs, timestampMs)
+            if (!filter.matchesCount(recentCount)) return null
             return buildJsonObject {
                 put("bufferingCount", recentCount)
-                put("threshold", target.bufferingSpikeThreshold)
-                put("windowSeconds", target.bufferingWindowSeconds)
+                put("threshold", filter.spikeThreshold)
+                put("windowSeconds", filter.windowSeconds)
             }
         }
     }
@@ -215,15 +215,15 @@ sealed interface WebhookEvent {
         override val cooldownScope: String = serverId
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
-            val effectiveKbps = if (target.bandwidthWanOnly) wanBandwidthKbps else totalBandwidthKbps
-            val thresholdKbps = target.bandwidthThresholdMbps * KBPS_PER_MBPS
-            if (effectiveKbps <= thresholdKbps) return null
-            val streamCount = if (target.bandwidthWanOnly) wanStreamCount else activeStreamCount
+            val filter = target.eventFilterFor<WebhookEventFilter.Bandwidth>(eventType) ?: return null
+            if (!filter.exceeds(wanBandwidthKbps, totalBandwidthKbps)) return null
+            val effectiveKbps = filter.effectiveKbps(wanBandwidthKbps, totalBandwidthKbps)
+            val streamCount = if (filter.wanOnly) wanStreamCount else activeStreamCount
             return buildJsonObject {
                 put("bandwidthKbps", effectiveKbps)
                 put("bandwidthMbps", roundWebhookNumber(effectiveKbps.toDouble() / KBPS_PER_MBPS))
-                put("thresholdMbps", target.bandwidthThresholdMbps)
-                put("wanOnly", target.bandwidthWanOnly)
+                put("thresholdMbps", filter.thresholdMbps)
+                put("wanOnly", filter.wanOnly)
                 put("streamCount", streamCount)
             }
         }
@@ -647,7 +647,8 @@ sealed interface WebhookEvent {
         override val cooldownScope: String = "$serverId:$sectionKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
-            if (target.staleMediaUnwatchedDays != unwatchedDays) return null
+            val filter = target.eventFilterFor<WebhookEventFilter.StaleMedia>(eventType) ?: return null
+            if (!filter.matches(unwatchedDays)) return null
             return buildJsonObject {
                 put("sectionKey", sectionKey)
                 put("sectionTitle", sectionTitle)

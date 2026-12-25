@@ -1,0 +1,102 @@
+package app.hononeko.miru.persistence.repository
+
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import arrow.core.Either
+
+/**
+ * Narrow CQRS catalog port for library section metadata, growth snapshots, cached media item writes/pruning,
+ * and metadata-enrichment backfill tracking.
+ */
+interface LibraryCatalogRepository {
+    suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit>
+
+    suspend fun findAllSections(): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
+
+    suspend fun findSection(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, LibrarySectionRecord?>
+
+    suspend fun findSectionsByKey(sectionKey: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
+
+    suspend fun findSectionsByServer(serverId: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
+
+    /** Returns every synced section for [serverId], including sections marked excluded in `server_excluded_libraries`. */
+    suspend fun findSectionsByServerIncludingExcluded(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
+
+    suspend fun insertSnapshot(snapshot: LibrarySnapshotRecord): Either<MiruError.PersistenceError, Unit>
+
+    suspend fun findSnapshots(
+        serverId: String,
+        sectionKey: String,
+        limit: Int = 100,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<LibrarySnapshotRecord>>
+
+    /**
+     * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
+     * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
+     */
+    suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int>
+
+    suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int>
+
+    suspend fun deleteItemsNotIn(
+        serverId: String,
+        sectionKey: String,
+        activeRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Int>
+
+    /** Cached rating keys already recorded for ([serverId], [sectionKey]), used to detect newly added items. */
+    suspend fun findCachedRatingKeys(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Set<String>>
+
+    /** Subset of [ratingKeys] already cached for ([serverId], [sectionKey]), avoiding full section key scans. */
+    suspend fun findExistingRatingKeys(
+        serverId: String,
+        sectionKey: String,
+        ratingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>>
+
+    /** Aggregate `(totalSizeBytes, totalDurationMs)` across cached items for ([serverId], [sectionKey]). */
+    suspend fun summarizeCachedSectionMedia(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Pair<Long, Long>>
+
+    /** Whether episodes or tracks are cached, but none of them with its show or artist. */
+    suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean>
+
+    /** Whether non-excluded episodes are cached for [serverId], but none carry season or episode numbers yet. */
+    suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean>
+
+    /**
+     * Counts cached media items whose enriched metadata has not yet been synced (`metadata_synced_at_ms IS NULL`),
+     * optionally scoped to a single [serverId].
+     */
+    suspend fun countItemsNeedingMetadataEnrichment(serverId: String? = null): Either<MiruError.PersistenceError, Long>
+
+    /**
+     * Returns distinct `server_id` values that have at least one cached media item with `metadata_synced_at_ms IS NULL`.
+     */
+    suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>>
+
+    /**
+     * Returns distinct non-excluded `section_key` values for [serverId] that have at least one
+     * cached media item with `metadata_synced_at_ms IS NULL`.
+     */
+    suspend fun findSectionKeysNeedingMetadataEnrichment(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>>
+
+    /** Counts cached media items in `media_items_cache` for [serverId]. */
+    suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long>
+}

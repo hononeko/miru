@@ -474,6 +474,7 @@ class RuntimeBundlesTest :
                         userRepository = base.userRepository,
                         playbackWriteRepository = slowWriteRepo,
                         historyReadRepository = base.historyReadRepository,
+                        importHistoryQueryRepository = base.importHistoryQueryRepository,
                         analyticsQueryRepository = base.analyticsQueryRepository,
                         libraryRepository = base.libraryRepository,
                         libraryExclusionRepository = base.libraryExclusionRepository,

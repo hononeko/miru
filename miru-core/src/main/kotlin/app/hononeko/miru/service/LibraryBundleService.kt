@@ -8,7 +8,9 @@ import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryBundleRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -81,13 +83,32 @@ data class LibraryBundleSuggestion(
  */
 class LibraryBundleService(
     private val libraryBundleRepository: LibraryBundleRepository,
-    private val libraryRepository: LibraryRepository,
+    private val libraryCatalogRepository: LibraryCatalogRepository,
+    private val libraryAnalyticsRepository: LibraryAnalyticsRepository,
     private val libraryExclusionRepository: LibraryExclusionRepository,
     private val mediaServerRepository: MediaServerRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
+    constructor(
+        libraryBundleRepository: LibraryBundleRepository,
+        libraryRepository: LibraryRepository,
+        libraryExclusionRepository: LibraryExclusionRepository,
+        mediaServerRepository: MediaServerRepository,
+        clock: () -> Long = System::currentTimeMillis,
+        idGenerator: () -> String = { UUID.randomUUID().toString() },
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    ) : this(
+        libraryBundleRepository = libraryBundleRepository,
+        libraryCatalogRepository = libraryRepository,
+        libraryAnalyticsRepository = libraryRepository,
+        libraryExclusionRepository = libraryExclusionRepository,
+        mediaServerRepository = mediaServerRepository,
+        clock = clock,
+        idGenerator = idGenerator,
+        featurePolicy = featurePolicy,
+    )
     private val logger = LoggerFactory.getLogger(LibraryBundleService::class.java)
 
     suspend fun listBundles(): Either<MiruError, List<AdminLibraryBundleDetail>> =
@@ -265,7 +286,7 @@ class LibraryBundleService(
 
             // findAllSections() already excludes admin-excluded libraries.
             val activeSections =
-                libraryRepository
+                libraryCatalogRepository
                     .findAllSections()
                     .bind()
                     .filter {
@@ -276,7 +297,7 @@ class LibraryBundleService(
 
             val sectionsByKey = activeSections.associateBy { it.serverId to it.sectionKey }
             val candidates = activeSections.map { Triple(it.serverId, it.sectionKey, it.sectionType.lowercase()) }
-            val rawPairs = libraryRepository.findBundleOverlapPairs(candidates).bind()
+            val rawPairs = libraryAnalyticsRepository.findBundleOverlapPairs(candidates).bind()
             val qualifyingEdges = rawPairs.filter(::qualifiesForSuggestion)
             if (qualifyingEdges.isEmpty()) return@either emptyList()
 
@@ -442,7 +463,7 @@ class LibraryBundleService(
         either {
             val map = LinkedHashMap<Pair<String, String>, LibrarySectionRecord>()
             for (serverId in serverIds) {
-                val sections = libraryRepository.findSectionsByServerIncludingExcluded(serverId).bind()
+                val sections = libraryCatalogRepository.findSectionsByServerIncludingExcluded(serverId).bind()
                 for (section in sections) {
                     map[section.serverId to section.sectionKey] = section
                 }

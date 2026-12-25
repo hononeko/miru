@@ -6,6 +6,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.port.CoreWriteOperation
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
+import app.hononeko.miru.persistence.PreparedQuery
+import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.port.runAfterTransactionCommit
@@ -260,61 +263,54 @@ class ExposedLibraryRepository(
             val safeLimit = limit.coerceAtLeast(0)
             if (safeLimit == 0) return@exposedReadQuery emptyList()
 
-            val args =
-                mutableListOf<Pair<IColumnType<*>, Any?>>(
-                    TextColumnType() to serverId,
-                    TextColumnType() to sectionKey,
-                )
-            // A window still reads the snapshot before it, which its first delta is relative to
-            val scanPredicates =
-                buildString {
-                    toMs?.let {
-                        append(" AND captured_at_ms <= ?")
-                        args += LongColumnType() to it
-                    }
-                    fromMs?.let {
-                        append(
-                            " AND captured_at_ms >= COALESCE((SELECT MAX(captured_at_ms) FROM library_snapshots" +
-                                " WHERE server_id = ? AND section_key = ? AND captured_at_ms < ?), ?)",
-                        )
-                        args += TextColumnType() to serverId
-                        args += TextColumnType() to sectionKey
-                        args += LongColumnType() to it
-                        args += LongColumnType() to it
-                    }
+            val query =
+                buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+                    bind("serverId", serverId)
+                    bind("sectionKey", sectionKey)
+                    bind("limit", safeLimit)
+                    // A window still reads the snapshot before it, which its first delta is relative to
+                    val scanPredicates =
+                        buildString {
+                            toMs?.let {
+                                bind("toMs", it)
+                                append(" AND captured_at_ms <= :toMs")
+                            }
+                            fromMs?.let {
+                                bind("fromMs", it)
+                                append(
+                                    " AND captured_at_ms >= COALESCE((SELECT MAX(captured_at_ms) FROM library_snapshots" +
+                                        " WHERE server_id = :serverId AND section_key = :sectionKey" +
+                                        " AND captured_at_ms < :fromMs), :fromMs)",
+                                )
+                            }
+                        }
+                    val windowPredicate = if (fromMs != null) " AND captured_at_ms >= :fromMs" else ""
+                    append(
+                        """
+                        SELECT
+                            epoch_day,
+                            SUM(CASE WHEN leaf_delta > 0 THEN leaf_delta ELSE 0 END) AS added,
+                            SUM(CASE WHEN leaf_delta < 0 THEN -leaf_delta ELSE 0 END) AS removed,
+                            SUM(size_delta) AS size_delta_bytes
+                        FROM (
+                            SELECT
+                                captured_at_ms,
+                                captured_at_ms / $MILLIS_PER_DAY AS epoch_day,
+                                leaf_count - LAG(leaf_count) OVER (ORDER BY captured_at_ms, id) AS leaf_delta,
+                                total_size_bytes - LAG(total_size_bytes) OVER (ORDER BY captured_at_ms, id) AS size_delta
+                            FROM library_snapshots
+                            WHERE server_id = :serverId AND section_key = :sectionKey$scanPredicates
+                        ) deltas
+                        WHERE leaf_delta IS NOT NULL$windowPredicate
+                        GROUP BY epoch_day
+                        HAVING SUM(ABS(leaf_delta)) > 0
+                        ORDER BY epoch_day DESC
+                        LIMIT :limit
+                        """.trimIndent(),
+                    )
                 }
-            val windowPredicate =
-                fromMs
-                    ?.let {
-                        args += LongColumnType() to it
-                        " AND captured_at_ms >= ?"
-                    }.orEmpty()
-            args += IntegerColumnType() to safeLimit
 
-            val sql =
-                """
-                SELECT
-                    epoch_day,
-                    SUM(CASE WHEN leaf_delta > 0 THEN leaf_delta ELSE 0 END) AS added,
-                    SUM(CASE WHEN leaf_delta < 0 THEN -leaf_delta ELSE 0 END) AS removed,
-                    SUM(size_delta) AS size_delta_bytes
-                FROM (
-                    SELECT
-                        captured_at_ms,
-                        captured_at_ms / $MILLIS_PER_DAY AS epoch_day,
-                        leaf_count - LAG(leaf_count) OVER (ORDER BY captured_at_ms, id) AS leaf_delta,
-                        total_size_bytes - LAG(total_size_bytes) OVER (ORDER BY captured_at_ms, id) AS size_delta
-                    FROM library_snapshots
-                    WHERE server_id = ? AND section_key = ?$scanPredicates
-                ) deltas
-                WHERE leaf_delta IS NOT NULL$windowPredicate
-                GROUP BY epoch_day
-                HAVING SUM(ABS(leaf_delta)) > 0
-                ORDER BY epoch_day DESC
-                LIMIT ?
-                """.trimIndent()
-
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
                 val days = mutableListOf<LibraryGrowthDayRecord>()
                 while (rs.next()) {
                     days +=
@@ -879,57 +875,49 @@ class ExposedLibraryRepository(
         neverPlayedOnly: Boolean,
     ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> =
         readDatabase.exposedReadQuery("library_summarize_stale_by_section") {
-            val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            val historyWhere =
-                if (normalizedServerId != null) {
-                    args += TextColumnType() to normalizedServerId
-                    "WHERE server_id = ?"
-                } else {
-                    ""
+            val query =
+                buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+                    if (normalizedServerId != null) bind("serverId", normalizedServerId)
+                    val historyWhere = if (normalizedServerId != null) "WHERE server_id = :serverId" else ""
+                    val mediaServerPredicate = if (normalizedServerId != null) "m.server_id = :serverId AND " else ""
+                    val stalePredicate =
+                        when {
+                            neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
+                            unwatchedCutoffMs != null -> {
+                                bind("cutoffMs", unwatchedCutoffMs)
+                                "(p.last_played_at_ms IS NULL OR p.last_played_at_ms <= :cutoffMs)"
+                            }
+                            else -> "(p.last_played_at_ms IS NULL)"
+                        }
+                    append(
+                        """
+                        SELECT
+                            m.server_id,
+                            m.section_key,
+                            COUNT(*) AS stale_count,
+                            SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS reclaimable_bytes,
+                            SUM(
+                                CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END
+                            ) AS never_played_count
+                        FROM media_items_cache m
+                        LEFT JOIN (
+                            SELECT server_id, rating_key, COUNT(*) AS play_count, MAX(stopped_at_ms) AS last_played_at_ms
+                            FROM playback_history
+                            $historyWhere
+                            GROUP BY server_id, rating_key
+                        ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
+                        WHERE $mediaServerPredicate$stalePredicate
+                          AND NOT EXISTS (
+                              SELECT 1 FROM server_excluded_libraries ex
+                              WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
+                          )
+                        GROUP BY m.server_id, m.section_key
+                        ORDER BY reclaimable_bytes DESC, stale_count DESC, m.server_id ASC, m.section_key ASC
+                        """.trimIndent(),
+                    )
                 }
-            val mediaServerPredicate =
-                if (normalizedServerId != null) {
-                    args += TextColumnType() to normalizedServerId
-                    "m.server_id = ? AND "
-                } else {
-                    ""
-                }
-            val stalePredicate =
-                when {
-                    neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
-                    unwatchedCutoffMs != null -> {
-                        args += LongColumnType() to unwatchedCutoffMs
-                        "(p.last_played_at_ms IS NULL OR p.last_played_at_ms <= ?)"
-                    }
-                    else -> "(p.last_played_at_ms IS NULL)"
-                }
-            val sql =
-                """
-                SELECT
-                    m.server_id,
-                    m.section_key,
-                    COUNT(*) AS stale_count,
-                    SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS reclaimable_bytes,
-                    SUM(
-                        CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END
-                    ) AS never_played_count
-                FROM media_items_cache m
-                LEFT JOIN (
-                    SELECT server_id, rating_key, COUNT(*) AS play_count, MAX(stopped_at_ms) AS last_played_at_ms
-                    FROM playback_history
-                    $historyWhere
-                    GROUP BY server_id, rating_key
-                ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
-                WHERE $mediaServerPredicate$stalePredicate
-                  AND NOT EXISTS (
-                      SELECT 1 FROM server_excluded_libraries ex
-                      WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-                  )
-                GROUP BY m.server_id, m.section_key
-                ORDER BY reclaimable_bytes DESC, stale_count DESC, m.server_id ASC, m.section_key ASC
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
                 val summaries = mutableListOf<SectionStaleSummaryRecord>()
                 while (rs.next()) {
                     summaries +=
@@ -951,8 +939,8 @@ class ExposedLibraryRepository(
         fromMs: Long?,
     ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> =
         readDatabase.exposedReadQuery("library_summarize_storage_roi") {
-            val (sql, args) = buildStorageRoiQuery(serverId, sectionKey, fromMs)
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            val query = buildStorageRoiQuery(serverId, sectionKey, fromMs)
+            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
                 val buckets = mutableListOf<StorageRoiBucketRecord>()
                 while (rs.next()) {
                     val archiveBytes = rs.getLong("archive_size_bytes")
@@ -978,110 +966,134 @@ class ExposedLibraryRepository(
             }.orEmpty()
         }
 
-    private fun buildStorageRoiQuery(
+    internal fun buildStorageRoiQuery(
         serverId: String?,
         sectionKey: String?,
         fromMs: Long?,
-    ): Pair<String, List<Pair<IColumnType<*>, Any?>>> {
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+    ): PreparedQuery {
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedSectionKey = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
-
         val videoTranscodeExpr = "LOWER(COALESCE(NULLIF(TRIM(sp.video_decision), ''), sp.stream_decision, '')) = 'transcode'"
         val downscaledExpr =
             "$videoTranscodeExpr AND (${resolutionRankSql("sp.video_resolution")}) > (${resolutionRankSql("sp.transcode_video_resolution")})"
 
-        val windowFilter = if (fromMs != null) "ph.stopped_at_ms >= ? AND " else ""
-        val windowPlayExpr =
-            if (fromMs != null) {
-                args += LongColumnType() to fromMs
-                args += LongColumnType() to fromMs
-                args += LongColumnType() to fromMs
-                args += LongColumnType() to fromMs
-                "SUM(CASE WHEN ph.stopped_at_ms >= ? THEN 1 ELSE 0 END)"
-            } else {
-                "COUNT(*)"
+        return buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+            val windowFilter =
+                if (fromMs != null) {
+                    bind("fromMs", fromMs)
+                    "ph.stopped_at_ms >= :fromMs AND "
+                } else {
+                    ""
+                }
+            val windowPlayExpr = if (fromMs != null) "SUM(CASE WHEN ph.stopped_at_ms >= :fromMs THEN 1 ELSE 0 END)" else "COUNT(*)"
+            val watchDurationExpr =
+                "COALESCE(SUM(CASE WHEN ${windowFilter}ph.watched_duration_sec > 0 THEN ph.watched_duration_sec ELSE 0 END), 0)"
+            val transcodePlayExpr = "SUM(CASE WHEN ${windowFilter}$videoTranscodeExpr THEN 1 ELSE 0 END)"
+            val downscaledPlayExpr = "SUM(CASE WHEN ${windowFilter}$downscaledExpr THEN 1 ELSE 0 END)"
+            val streamProfileJoin =
+                if (fromMs != null) {
+                    "LEFT JOIN history_stream_profile_dim sp ON sp.id = ph.stream_profile_dim_id AND ph.stopped_at_ms >= :fromMs"
+                } else {
+                    "JOIN history_stream_profile_dim sp ON sp.id = ph.stream_profile_dim_id"
+                }
+            val mediaPredicates =
+                mutableListOf(
+                    "NOT EXISTS (SELECT 1 FROM server_excluded_libraries ex " +
+                        "WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key)",
+                )
+            val historyWhere =
+                if (normalizedServerId != null) {
+                    bind("serverId", normalizedServerId)
+                    mediaPredicates += "m.server_id = :serverId"
+                    "WHERE ph.server_id = :serverId"
+                } else {
+                    ""
+                }
+            if (normalizedSectionKey != null) {
+                bind("sectionKey", normalizedSectionKey)
+                mediaPredicates += "m.section_key = :sectionKey"
             }
-        val watchDurationExpr =
-            "COALESCE(SUM(CASE WHEN ${windowFilter}ph.watched_duration_sec > 0 THEN ph.watched_duration_sec ELSE 0 END), 0)"
-        val transcodePlayExpr = "SUM(CASE WHEN ${windowFilter}$videoTranscodeExpr THEN 1 ELSE 0 END)"
-        val downscaledPlayExpr = "SUM(CASE WHEN ${windowFilter}$downscaledExpr THEN 1 ELSE 0 END)"
+            val mediaWhere = "WHERE ${mediaPredicates.joinToString(" AND ")}"
 
-        val historyWhere =
-            if (normalizedServerId != null) {
-                args += TextColumnType() to normalizedServerId
-                "WHERE ph.server_id = ?"
-            } else {
-                ""
-            }
-        val mediaPredicates =
-            mutableListOf(
-                "NOT EXISTS (SELECT 1 FROM server_excluded_libraries ex " +
-                    "WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key)",
+            append(
+                storageRoiSelectSql(
+                    mediaWhere = mediaWhere,
+                    historyWhere = historyWhere,
+                    streamProfileJoin = streamProfileJoin,
+                    windowPlayExpr = windowPlayExpr,
+                    watchDurationExpr = watchDurationExpr,
+                    transcodePlayExpr = transcodePlayExpr,
+                    downscaledPlayExpr = downscaledPlayExpr,
+                ),
             )
-        if (normalizedServerId != null) {
-            args += TextColumnType() to normalizedServerId
-            mediaPredicates += "m.server_id = ?"
         }
-        if (normalizedSectionKey != null) {
-            args += TextColumnType() to normalizedSectionKey
-            mediaPredicates += "m.section_key = ?"
-        }
-        val mediaWhere = "WHERE ${mediaPredicates.joinToString(" AND ")}"
-
-        val sql =
-            """
-            SELECT
-                m.server_id,
-                m.section_key,
-                m.video_resolution,
-                COUNT(*) AS item_count,
-                COALESCE(SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
-                COALESCE(
-                    SUM(CASE WHEN COALESCE(p.window_play_count, 0) > 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
-                    0
-                ) AS active_size_bytes,
-                COALESCE(
-                    SUM(
-                        CASE
-                            WHEN COALESCE(p.window_play_count, 0) = 0
-                                AND COALESCE(p.all_time_play_count, 0) > 0
-                                AND m.file_size_bytes > 0
-                            THEN m.file_size_bytes
-                            ELSE 0
-                        END
-                    ),
-                    0
-                ) AS archive_size_bytes,
-                COALESCE(
-                    SUM(CASE WHEN COALESCE(p.all_time_play_count, 0) = 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
-                    0
-                ) AS never_played_size_bytes,
-                COALESCE(SUM(COALESCE(p.window_play_count, 0)), 0) AS play_count,
-                COALESCE(SUM(COALESCE(p.watch_duration_sec, 0)), 0) AS watch_duration_sec,
-                COALESCE(SUM(COALESCE(p.video_transcode_play_count, 0)), 0) AS video_transcode_play_count,
-                COALESCE(SUM(COALESCE(p.downscaled_play_count, 0)), 0) AS downscaled_play_count
-            FROM media_items_cache m
-            LEFT JOIN (
-                SELECT
-                    ph.server_id,
-                    ph.rating_key,
-                    COUNT(*) AS all_time_play_count,
-                    $windowPlayExpr AS window_play_count,
-                    $watchDurationExpr AS watch_duration_sec,
-                    $transcodePlayExpr AS video_transcode_play_count,
-                    $downscaledPlayExpr AS downscaled_play_count
-                FROM playback_history ph
-                JOIN history_stream_profile_dim sp ON sp.id = ph.stream_profile_dim_id
-                $historyWhere
-                GROUP BY ph.server_id, ph.rating_key
-            ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
-            $mediaWhere
-            GROUP BY m.server_id, m.section_key, m.video_resolution
-            ORDER BY m.server_id ASC, m.section_key ASC, COALESCE(m.video_resolution, '') ASC
-            """.trimIndent()
-        return sql to args
     }
+
+    private fun storageRoiSelectSql(
+        mediaWhere: String,
+        historyWhere: String,
+        streamProfileJoin: String,
+        windowPlayExpr: String,
+        watchDurationExpr: String,
+        transcodePlayExpr: String,
+        downscaledPlayExpr: String,
+    ): String =
+        """
+        WITH scoped_media AS (
+            SELECT m.server_id, m.section_key, m.rating_key, m.video_resolution, m.file_size_bytes
+            FROM media_items_cache m
+            $mediaWhere
+        ),
+        scoped_plays AS (
+            SELECT
+                ph.server_id,
+                ph.rating_key,
+                COUNT(*) AS all_time_play_count,
+                $windowPlayExpr AS window_play_count,
+                $watchDurationExpr AS watch_duration_sec,
+                $transcodePlayExpr AS video_transcode_play_count,
+                $downscaledPlayExpr AS downscaled_play_count
+            FROM playback_history ph
+            JOIN scoped_media sm ON sm.server_id = ph.server_id AND sm.rating_key = ph.rating_key
+            $streamProfileJoin
+            $historyWhere
+            GROUP BY ph.server_id, ph.rating_key
+        )
+        SELECT
+            sm.server_id,
+            sm.section_key,
+            sm.video_resolution,
+            COUNT(*) AS item_count,
+            COALESCE(SUM(CASE WHEN sm.file_size_bytes > 0 THEN sm.file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+            COALESCE(
+                SUM(CASE WHEN COALESCE(p.window_play_count, 0) > 0 AND sm.file_size_bytes > 0 THEN sm.file_size_bytes ELSE 0 END),
+                0
+            ) AS active_size_bytes,
+            COALESCE(
+                SUM(
+                    CASE
+                        WHEN COALESCE(p.window_play_count, 0) = 0
+                            AND COALESCE(p.all_time_play_count, 0) > 0
+                            AND sm.file_size_bytes > 0
+                        THEN sm.file_size_bytes
+                        ELSE 0
+                    END
+                ),
+                0
+            ) AS archive_size_bytes,
+            COALESCE(
+                SUM(CASE WHEN COALESCE(p.all_time_play_count, 0) = 0 AND sm.file_size_bytes > 0 THEN sm.file_size_bytes ELSE 0 END),
+                0
+            ) AS never_played_size_bytes,
+            COALESCE(SUM(COALESCE(p.window_play_count, 0)), 0) AS play_count,
+            COALESCE(SUM(COALESCE(p.watch_duration_sec, 0)), 0) AS watch_duration_sec,
+            COALESCE(SUM(COALESCE(p.video_transcode_play_count, 0)), 0) AS video_transcode_play_count,
+            COALESCE(SUM(COALESCE(p.downscaled_play_count, 0)), 0) AS downscaled_play_count
+        FROM scoped_media sm
+        LEFT JOIN scoped_plays p ON p.server_id = sm.server_id AND p.rating_key = sm.rating_key
+        GROUP BY sm.server_id, sm.section_key, sm.video_resolution
+        ORDER BY sm.server_id ASC, sm.section_key ASC, COALESCE(sm.video_resolution, '') ASC
+        """.trimIndent()
 
     private fun resolutionRankSql(column: String): String =
         """
@@ -2099,48 +2111,101 @@ class ExposedLibraryRepository(
         }
     }
 
+    override suspend fun forEachHistoryHydrationByServer(
+        serverId: String,
+        chunkSize: Int,
+        onChunk: (List<MediaItemHistoryHydrationRecord>) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> {
+        val normalizedServerId = serverId.trim()
+        if (normalizedServerId.isEmpty()) return Either.Right(Unit)
+        val effectiveChunkSize = chunkSize.coerceAtLeast(1)
+        var afterRatingKey: String? = null
+        while (true) {
+            val chunkResult =
+                readDatabase.exposedReadQuery("library_find_history_hydration_by_server_chunk") {
+                    val query =
+                        buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+                            bind("serverId", normalizedServerId)
+                            bind("limit", effectiveChunkSize)
+                            val cursorPredicate =
+                                afterRatingKey?.let { cursor ->
+                                    bind("afterRatingKey", cursor)
+                                    " AND rating_key > :afterRatingKey"
+                                }.orEmpty()
+                            append(
+                                """
+                                SELECT
+                                    rating_key,
+                                    section_key,
+                                    duration_ms,
+                                    year,
+                                    thumb_path,
+                                    provider_guid,
+                                    external_guids_json,
+                                    grandparent_provider_guid,
+                                    grandparent_external_guids_json,
+                                    parent_index,
+                                    media_index
+                                FROM media_items_cache
+                                WHERE server_id = :serverId$cursorPredicate
+                                ORDER BY rating_key ASC
+                                LIMIT :limit
+                                """.trimIndent(),
+                            )
+                        }
+                    exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+                        val rows = ArrayList<MediaItemHistoryHydrationRecord>(minOf(effectiveChunkSize, BATCH_SIZE))
+                        while (rs.next()) {
+                            rows += rs.toHistoryHydrationRecord()
+                        }
+                        rows
+                    }.orEmpty()
+                }
+            val chunk =
+                when (chunkResult) {
+                    is Either.Left -> return chunkResult
+                    is Either.Right -> chunkResult.value
+                }
+            if (chunk.isEmpty()) break
+            onChunk(chunk)
+            if (chunk.size < effectiveChunkSize) break
+            afterRatingKey = chunk.last().ratingKey
+        }
+        return Either.Right(Unit)
+    }
+
     override suspend fun findHistoryHydrationByServer(
         serverId: String,
+        chunkSize: Int,
     ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> {
         val normalizedServerId = serverId.trim()
         if (normalizedServerId.isEmpty()) return Either.Right(emptyMap())
-        return readDatabase.exposedReadQuery("library_find_history_hydration_by_server") {
-            val result = LinkedHashMap<String, MediaItemHistoryHydrationRecord>()
-            MediaItemsCacheTable
-                .select(
-                    MediaItemsCacheTable.ratingKey,
-                    MediaItemsCacheTable.sectionKey,
-                    MediaItemsCacheTable.durationMs,
-                    MediaItemsCacheTable.year,
-                    MediaItemsCacheTable.thumbPath,
-                    MediaItemsCacheTable.providerGuid,
-                    MediaItemsCacheTable.externalGuidsJson,
-                    MediaItemsCacheTable.grandparentProviderGuid,
-                    MediaItemsCacheTable.grandparentExternalGuidsJson,
-                    MediaItemsCacheTable.parentIndex,
-                    MediaItemsCacheTable.mediaIndex,
-                ).where { MediaItemsCacheTable.serverId eq normalizedServerId }
-                .forEach { row ->
-                    val ratingKey = row[MediaItemsCacheTable.ratingKey]
-                    val externalGuids = decodeStringListJson(row[MediaItemsCacheTable.externalGuidsJson])
-                    val grandparentExternalGuids = decodeStringListJson(row[MediaItemsCacheTable.grandparentExternalGuidsJson])
-                    result[ratingKey] =
-                        MediaItemHistoryHydrationRecord(
-                            ratingKey = ratingKey,
-                            sectionKey = row[MediaItemsCacheTable.sectionKey],
-                            durationMs = row[MediaItemsCacheTable.durationMs],
-                            year = row[MediaItemsCacheTable.year],
-                            thumbPath = row[MediaItemsCacheTable.thumbPath],
-                            providerGuid = row[MediaItemsCacheTable.providerGuid],
-                            externalGuids = externalGuids,
-                            grandparentProviderGuid = row[MediaItemsCacheTable.grandparentProviderGuid],
-                            grandparentExternalGuids = grandparentExternalGuids,
-                            parentIndex = row[MediaItemsCacheTable.parentIndex],
-                            mediaIndex = row[MediaItemsCacheTable.mediaIndex],
-                        )
-                }
-            result
-        }
+        val result = LinkedHashMap<String, MediaItemHistoryHydrationRecord>()
+        return forEachHistoryHydrationByServer(normalizedServerId, chunkSize) { chunk ->
+            for (record in chunk) {
+                result[record.ratingKey] = record
+            }
+        }.map { result }
+    }
+
+    private fun ResultSet.toHistoryHydrationRecord(): MediaItemHistoryHydrationRecord {
+        val durationVal = getLong("duration_ms").takeUnless { wasNull() }
+        val yearVal = getInt("year").takeUnless { wasNull() }
+        val parentIdx = getInt("parent_index").takeUnless { wasNull() }
+        val mediaIdx = getInt("media_index").takeUnless { wasNull() }
+        return MediaItemHistoryHydrationRecord(
+            ratingKey = getString("rating_key"),
+            sectionKey = getString("section_key"),
+            durationMs = durationVal,
+            year = yearVal,
+            thumbPath = getString("thumb_path"),
+            providerGuid = getString("provider_guid"),
+            externalGuids = decodeStringListJson(getString("external_guids_json")),
+            grandparentProviderGuid = getString("grandparent_provider_guid"),
+            grandparentExternalGuids = decodeStringListJson(getString("grandparent_external_guids_json")),
+            parentIndex = parentIdx,
+            mediaIndex = mediaIdx,
+        )
     }
 
     override suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long> {

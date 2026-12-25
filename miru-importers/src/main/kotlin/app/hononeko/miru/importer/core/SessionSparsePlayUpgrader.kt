@@ -5,7 +5,7 @@ import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.model.SparseUpgradeCandidateRecord
-import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlin.math.abs
@@ -32,7 +32,7 @@ private const val UNAMBIGUOUS_SECOND_DELTA_MS = 60_000L
 @Suppress("LongParameterList")
 internal class SessionSparsePlayUpgrader(
     private val serverId: String,
-    private val historyReadRepository: HistoryReadRepository,
+    private val historyReadRepository: ImportHistoryQueryRepository,
     private val pendingExternalGuids: Map<String, List<String>>,
     toleranceMs: Long,
     sinceMs: Long?,

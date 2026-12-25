@@ -415,7 +415,7 @@ describe('Libraries page', () => {
 
 		// Admin Storage ROI overview section shows KPIs, sortable library table linking to Hygiene tab, and video tiers
 		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
-		expect(roiSection.textContent).toContain('19.2 hrs/TiB');
+		expect(roiSection.textContent).toContain('19.2 hrs/TB');
 		expect(roiSection.textContent).toContain('40%');
 		expect(roiSection.textContent).toContain('160 GB archive');
 		expect(roiSection.textContent).toContain('320 GB never played');

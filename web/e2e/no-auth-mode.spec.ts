@@ -140,7 +140,7 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await page.goto(`${miru.baseUrl}/users`);
 		await expect(page.getByRole('heading', { name: 'Home Owner' })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Create Account' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Create Unclaimed Profile' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Create Viewer Profile' })).toBeVisible();
 		await expect(page.locator('body')).not.toContainText('__miru_noauth_admin__');
 	});
 });

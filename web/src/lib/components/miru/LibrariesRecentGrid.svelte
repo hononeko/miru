@@ -5,6 +5,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { formatCount } from '$lib/format/numbers';
+	import { formatResolutionLabel } from '$lib/format/streams';
 	import { isMusicMediaType } from '$lib/mediaTypes';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import { cn } from '$lib/utils';
@@ -32,7 +33,9 @@
 		showAllRecent = $bindable(false)
 	}: Props = $props();
 
-	const recentDisplayCards = $derived(groupRecentMediaItems([...items]));
+	const recentDisplayCards = $derived(
+		groupRecentMediaItems([...items], { dedupeAcrossServers: isUnifiedBundled })
+	);
 	const visibleRecentCards = $derived(
 		showAllRecent ? recentDisplayCards : recentDisplayCards.slice(0, RECENT_COLLAPSED_COUNT)
 	);
@@ -61,7 +64,7 @@
 				<button
 					type="button"
 					onclick={() => (showAllRecent = !showAllRecent)}
-					class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-accent-hi hover:underline"
+					class="-my-2.5 inline-flex min-h-11 cursor-pointer items-center py-2 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6 sm:py-0"
 				>
 					{showAllRecent ? 'Show less' : `Show all (${recentDisplayCards.length})`}
 				</button>
@@ -74,6 +77,7 @@
 				{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
 				{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
 				{@const isMusicItem = isMusicMediaType(item.mediaType)}
+				{@const resolutionLabel = formatResolutionLabel(item.videoResolution)}
 				<button
 					type="button"
 					onclick={() => {
@@ -85,7 +89,7 @@
 					<ProxiedImage
 						src={item.thumbUrl}
 						serverId={item.serverId}
-						alt={displayTitle}
+						alt=""
 						fallbackLabel={displayTitle}
 						variant="poster"
 						width={320}
@@ -97,12 +101,15 @@
 						)}
 					/>
 					<div class="flex w-full items-center justify-between gap-1">
-						<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi group-hover:underline">
+						<p
+							title={displayTitle}
+							class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi group-hover:underline"
+						>
 							{displayTitle}
 						</p>
-						{#if item.videoResolution}
+						{#if resolutionLabel}
 							<Tag tone="neutral" mono class="px-1.5 py-0.5">
-								{item.videoResolution.toUpperCase()}
+								{resolutionLabel}
 							</Tag>
 						{:else if isMusicItem && item.audioCodec}
 							<Tag tone="neutral" mono class="px-1.5 py-0.5">

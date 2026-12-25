@@ -253,10 +253,10 @@ describe('Users page', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · admin' })).toBeNull());
 
-		// Filter to No Login and open Connect sheet
+		// Filter to No Login and open Link profile sheet
 		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'No Login' }));
 		const guestCard = screen.getByRole('heading', { name: 'Guest Plex' }).closest('article')!;
-		await fireEvent.click(within(guestCard).getByRole('button', { name: /Connect/ }));
+		await fireEvent.click(within(guestCard).getByRole('button', { name: /Link profile/ }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Account · Guest Plex' })).toBeTruthy());
 	});
 
@@ -284,8 +284,8 @@ describe('Users page', () => {
 
 		expect(screen.queryByRole('button', { name: 'Create Account' })).toBeNull();
 		expect(screen.getByRole('radiogroup', { name: 'Filter by account status' })).toBeTruthy();
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Create Unclaimed Profile' })).toBeTruthy());
-		expect(screen.getByRole('button', { name: /Connect account for alice/ })).toBeTruthy();
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Create Viewer Profile' })).toBeTruthy());
+		expect(screen.getByRole('button', { name: /Link profile for alice/ })).toBeTruthy();
 		expect(screen.queryByText(/__miru_noauth_admin__/)).toBeNull();
 		expect(screen.getByText('No-auth admin')).toBeTruthy();
 
@@ -564,17 +564,17 @@ describe('Users page', () => {
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain('Database busy');
 		const aliceCard = screen.getByRole('heading', { name: 'Alice' }).closest('article')!;
-		expect(within(aliceCard).queryByRole('button', { name: /Connect/ })).toBeNull();
+		expect(within(aliceCard).queryByRole('button', { name: /Link profile/ })).toBeNull();
 		expect(within(aliceCard).queryByRole('button', { name: /Manage/ })).toBeNull();
 
-		// Clicking Retry recovers and restores Manage / Connect buttons
+		// Clicking Retry recovers and restores Manage / Link profile buttons
 		failAccounts = false;
 		await fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
 		await waitFor(() => {
 			expect(within(aliceCard).getByRole('button', { name: /Manage/ })).toBeTruthy();
 		});
 		const bobCard = screen.getByRole('heading', { name: 'Bob' }).closest('article')!;
-		expect(within(bobCard).getByRole('button', { name: /Connect/ })).toBeTruthy();
+		expect(within(bobCard).getByRole('button', { name: /Link profile/ })).toBeTruthy();
 	});
 
 	it('renders a persistent warning banner with Finish linking CTA when post-creation linking fails (F4)', async () => {
@@ -606,7 +606,7 @@ describe('Users page', () => {
 
 		render(UsersPage);
 		const guestCard = (await screen.findByRole('heading', { name: 'Guest Plex' })).closest('article')!;
-		await fireEvent.click(within(guestCard).getByRole('button', { name: /Connect/ }));
+		await fireEvent.click(within(guestCard).getByRole('button', { name: /Link profile/ }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Create Local Account' }));
 
 		const createDialog = await screen.findByRole('dialog', { name: 'Create Local Account' });

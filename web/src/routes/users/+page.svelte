@@ -30,6 +30,7 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -70,6 +71,7 @@
 	import { formatCount } from '$lib/format/numbers';
 	import { summarizeUserStreamsBadge } from '$lib/format/streams';
 	import { cn } from '$lib/utils';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
 	type UserSortKey = 'plays' | 'recent' | 'duration' | 'name';
@@ -81,6 +83,9 @@
 		{ value: 'duration', label: 'Watch time' },
 		{ value: 'name', label: 'Name' }
 	];
+
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+	let mobileFiltersOpen = $state(false);
 
 	function parseAccessParam(raw: string | null): AccessFilter {
 		if (raw === 'accounts' || raw === 'media-only' || raw === 'unlinked') return raw;
@@ -713,11 +718,12 @@
 							<Button
 								variant={authStore.localEnabled ? 'outline' : 'primary'}
 								size="sm"
+								title="Group media-server profiles under one viewer without creating a Miru sign-in"
 								onclick={() => openCreateUnclaimedProfile(null)}
 								class="min-h-11 sm:min-h-8"
 							>
 								<Users class="h-3.5 w-3.5" />
-								Create Unclaimed Profile
+								Create Viewer Profile
 							</Button>
 						{/if}
 						{#if authStore.localEnabled}
@@ -808,22 +814,142 @@
 			{/if}
 		</div>
 
-		<ServerFilterBar
-			{selectedServerId}
-			servers={serversStore.userIdentityServers}
-			onchange={(serverId) => {
-				selectedServerId = serverId;
-				if (serverId && accessFilter === 'unlinked') {
-					accessFilter = 'all';
-				}
-				syncUsersUrl();
-			}}
-		/>
+		{#if isMobile.current}
+			{@const activeMobileFilterCount =
+				(selectedServerId ? 1 : 0) +
+				(accessFilter !== 'all' ? 1 : 0) +
+				(sortBy !== 'plays' ? 1 : 0)}
+			<div class="flex flex-col">
+				<div class="flex items-center gap-2">
+					<div class="relative min-w-0 flex-1">
+						<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
+						<input
+							type="search"
+							use:searchShortcut
+							bind:value={query}
+							oninput={() => syncUsersUrl()}
+							placeholder="Filter users…"
+							aria-label="Filter users"
+							aria-keyshortcuts="/"
+							title="Press / to focus search"
+							class={cn(
+								'h-11 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
+								query ? 'pr-11' : 'pr-3'
+							)}
+						/>
+						{#if query}
+							<button
+								type="button"
+								onclick={() => {
+									query = '';
+									syncUsersUrl();
+								}}
+								aria-label="Clear search"
+								title="Clear search"
+								class="absolute right-0 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							>
+								<X class="h-3.5 w-3.5" />
+							</button>
+						{/if}
+					</div>
+					<button
+						type="button"
+						data-testid="users-mobile-filters-trigger"
+						onclick={() => (mobileFiltersOpen = true)}
+						class={cn(
+							'inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-3 font-heading text-xs font-semibold shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none',
+							activeMobileFilterCount > 0
+								? 'border-accent/60 bg-accent-soft/75 text-accent-hi'
+								: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+						)}
+					>
+						<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
+						<span>Filters</span>
+						{#if activeMobileFilterCount > 0}
+							<span class="rounded-full bg-accent px-1.5 py-0.5 font-mono text-xs leading-none font-bold text-accent-fg tabular-nums">
+								{activeMobileFilterCount}
+							</span>
+						{/if}
+					</button>
+				</div>
 
-		<div class="flex flex-col">
-			<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-				<div class="flex flex-col gap-2 sm:flex-row sm:items-center lg:flex-1">
-					<div class="relative w-full sm:max-w-sm">
+				<Sheet
+					open={mobileFiltersOpen}
+					onOpenChange={(next) => (mobileFiltersOpen = next)}
+					title="Filter & Sort Users"
+					description="Narrow by server or account status and choose sort order"
+				>
+					<div class="flex flex-col gap-4">
+						{#if serversStore.userIdentityServers.length > 1}
+							<div class="flex flex-col gap-1.5">
+								<span class="font-heading text-xs font-semibold text-fg-secondary">Server</span>
+								<ServerFilterBar
+									{selectedServerId}
+									servers={serversStore.userIdentityServers}
+									onchange={(serverId) => {
+										selectedServerId = serverId;
+										if (serverId && accessFilter === 'unlinked') {
+											accessFilter = 'all';
+										}
+										syncUsersUrl();
+									}}
+								/>
+							</div>
+						{/if}
+						<div class="flex flex-col gap-1.5">
+							<label for="users-sort" class="font-heading text-xs font-semibold text-fg-secondary">
+								Sort by
+							</label>
+							<Select
+								id="users-sort"
+								ariaLabel="Sort users"
+								icon={ArrowUpDown}
+								size="md"
+								surface="surface"
+								fullWidth
+								options={SORT_OPTIONS}
+								bind:value={sortBy}
+								onchange={() => syncUsersUrl()}
+								class="h-11 w-full text-xs"
+							/>
+						</div>
+						{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
+							<div class="flex flex-col gap-1.5">
+								<span class="font-heading text-xs font-semibold text-fg-secondary">Account status</span>
+								<SegmentedControl
+									options={accessFilterOptions}
+									value={accessFilter}
+									onchange={(next) => {
+										accessFilter = next;
+										if (next === 'unlinked' && selectedServerId) {
+											selectedServerId = null;
+										}
+										syncUsersUrl();
+									}}
+									label="Filter by account status"
+									mobileTouchTarget
+								/>
+							</div>
+						{/if}
+					</div>
+				</Sheet>
+			</div>
+		{:else}
+			<ServerFilterBar
+				{selectedServerId}
+				servers={serversStore.userIdentityServers}
+				onchange={(serverId) => {
+					selectedServerId = serverId;
+					if (serverId && accessFilter === 'unlinked') {
+						accessFilter = 'all';
+					}
+					syncUsersUrl();
+				}}
+			/>
+
+			<div class="flex flex-col">
+				<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between xl:grid xl:grid-cols-3 xl:items-center xl:gap-3.5">
+					<div class="relative w-full md:max-w-sm xl:col-span-1 xl:max-w-none">
 						<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
 						<input
 							type="search"
@@ -862,49 +988,53 @@
 						{/if}
 					</div>
 
-					<Select
-						id="users-sort"
-						ariaLabel="Sort users"
-						icon={ArrowUpDown}
-						size="md"
-						surface="surface"
-						fullWidth={false}
-						options={SORT_OPTIONS}
-						bind:value={sortBy}
-						onchange={() => syncUsersUrl()}
-						class="h-11 w-full text-xs sm:h-9 sm:w-auto sm:min-w-40"
-					/>
+					<div class="flex flex-wrap items-center gap-2 xl:col-span-2 xl:grid xl:grid-cols-2 xl:items-center xl:gap-3.5">
+						<Select
+							id="users-sort"
+							ariaLabel="Sort users"
+							icon={ArrowUpDown}
+							size="md"
+							surface="surface"
+							fullWidth={false}
+							options={SORT_OPTIONS}
+							bind:value={sortBy}
+							onchange={() => syncUsersUrl()}
+							class="h-11 w-full text-xs sm:h-9 sm:w-auto sm:min-w-40 xl:justify-self-start"
+						/>
+
+						{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
+							<div class="xl:justify-self-end">
+								<SegmentedControl
+									options={accessFilterOptions}
+									value={accessFilter}
+									onchange={(next) => {
+										accessFilter = next;
+										if (next === 'unlinked' && selectedServerId) {
+											selectedServerId = null;
+										}
+										syncUsersUrl();
+									}}
+									label="Filter by account status"
+								/>
+							</div>
+						{/if}
+					</div>
 				</div>
 
-				{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
-					<SegmentedControl
-						options={accessFilterOptions}
-						value={accessFilter}
-						onchange={(next) => {
-							accessFilter = next;
-							if (next === 'unlinked' && selectedServerId) {
-								selectedServerId = null;
-							}
-							syncUsersUrl();
-						}}
-						label="Filter by account status"
-					/>
+				{#if accessFilter === 'unlinked'}
+					<p
+						in:modalBanner={{ duration: 180, slideY: 4 }}
+						out:modalBanner={{ duration: 150, slideY: 4 }}
+						class="mt-3 flex items-center gap-2 text-xs text-fg-secondary"
+					>
+						<Info class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+						<span>
+							Showing Miru accounts that don’t have a linked media-server profile yet (applies across all servers).
+						</span>
+					</p>
 				{/if}
 			</div>
-
-			{#if accessFilter === 'unlinked'}
-				<p
-					in:modalBanner={{ duration: 180, slideY: 4 }}
-					out:modalBanner={{ duration: 150, slideY: 4 }}
-					class="mt-3 flex items-center gap-2 text-xs text-fg-secondary"
-				>
-					<Info class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-					<span>
-						Showing Miru accounts that don’t have a linked media-server profile yet (applies across all servers).
-					</span>
-				</p>
-			{/if}
-		</div>
+		{/if}
 
 		<div use:smoothResize={{ clip: false }} data-testid="users-directory" class="flex flex-col">
 			{#if error}
@@ -1143,14 +1273,14 @@
 													{:else if accountsMetaReady && !account && !user.accountId && (authStore.localEnabled || accounts.length > 0 || unmergedMediaUsers.length > 0)}
 														<Button
 															type="button"
-															variant="ghost"
+															variant="outline"
 															size="sm"
-															aria-label={`Connect account for ${displayName}`}
+															aria-label={`Link profile for ${displayName}`}
 															onclick={() => openLinkMediaUser(user)}
 															class="min-h-11 sm:min-h-8"
 														>
 															<Link2 class="h-3.5 w-3.5" />
-															Connect
+															Link profile
 														</Button>
 													{:else}
 														<span class="pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-accent-hi">

@@ -31,6 +31,7 @@
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -50,6 +51,7 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { filterLibraryStorageRoi } from '$lib/storageRoi';
 	import { cn } from '$lib/utils';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -85,6 +87,8 @@
 		return params.get('requester')?.trim() || null;
 	}
 
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+	let mobileOptionsOpen = $state(false);
 	let activeTab = $state<LibrariesTab>(readLibrariesTabFromUrl());
 	let zombieRequesterKey = $state<string | null>(readZombieRequesterFromUrl());
 	let zombieRequesterName = $state<string | null>(null);
@@ -576,7 +580,90 @@
 		</div>
 	{/snippet}
 
-	{#if showZombieRequestsTab && !authStore.isUnlinkedUser && libraryCapableServers.length <= 1}
+	{#if isMobile.current && !authStore.isUnlinkedUser}
+		{@const hasOverviewOptions =
+			effectiveTab === 'overview' &&
+			(hasActiveBundles || (hasLoaded && libraries.length > 0))}
+		{#if showZombieRequestsTab}
+			<div class="flex items-center gap-2">
+				<SegmentedControl
+					options={LIBRARIES_TAB_OPTIONS}
+					value={effectiveTab}
+					onchange={selectLibrariesTab}
+					label="Libraries section view"
+					role="tablist"
+					idPrefix="libraries-view"
+					class="min-w-0 flex-1"
+				/>
+				{#if libraryCapableServers.length <= 1 && hasOverviewOptions}
+					<button
+						type="button"
+						data-testid="libraries-mobile-options-trigger"
+						onclick={() => (mobileOptionsOpen = true)}
+						class="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary shadow-xs transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none"
+					>
+						<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5 text-fg-secondary" />
+						<span>Options</span>
+					</button>
+				{/if}
+			</div>
+		{/if}
+
+		{#if libraryCapableServers.length > 1 || (!showZombieRequestsTab && hasOverviewOptions)}
+			<div class="flex items-center gap-2">
+				{#if libraryCapableServers.length > 1}
+					<ServerFilterBar
+						{selectedServerId}
+						servers={libraryCapableServers}
+						class="min-w-0 flex-1"
+						onchange={(serverId) => {
+							if (serverId === selectedServerId) return;
+							selectedServerId = serverId;
+							showAllRecent = false;
+							syncError = null;
+						}}
+					/>
+				{/if}
+				{#if hasOverviewOptions}
+					<button
+						type="button"
+						data-testid="libraries-mobile-options-trigger"
+						onclick={() => (mobileOptionsOpen = true)}
+						class="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary shadow-xs transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none"
+					>
+						<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5 text-fg-secondary" />
+						<span>Options</span>
+					</button>
+				{/if}
+			</div>
+		{/if}
+
+		<Sheet
+			open={mobileOptionsOpen}
+			onOpenChange={(next) => (mobileOptionsOpen = next)}
+			title="Library View Options"
+			description="Adjust catalog grouping and empty-library visibility"
+		>
+			<div class="flex flex-col gap-4">
+				{#if hasActiveBundles}
+					<div class="flex flex-col gap-1.5">
+						<span class="font-heading text-xs font-semibold text-fg-secondary">Catalog view</span>
+						<SegmentedControl
+							options={VIEW_MODE_OPTIONS}
+							value={viewMode}
+							onchange={handleViewModeChange}
+							label="Library totals view mode"
+							fullWidth
+							mobileTouchTarget
+						/>
+					</div>
+				{/if}
+				{#if hasLoaded && libraries.length > 0}
+					{@render hideZeroSizeToggle()}
+				{/if}
+			</div>
+		</Sheet>
+	{:else if showZombieRequestsTab && !authStore.isUnlinkedUser && libraryCapableServers.length <= 1}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<SegmentedControl
 				options={LIBRARIES_TAB_OPTIONS}

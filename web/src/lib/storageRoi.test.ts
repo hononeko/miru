@@ -43,15 +43,15 @@ function makeRow(
 }
 
 describe('storageRoi helpers', () => {
-	it('formats watch hours per TiB truthfully for null, zero, sub-0.1, decimal, and large values', () => {
+	it('formats watch hours per TB truthfully for null, zero, sub-0.1, decimal, and large values', () => {
 		expect(formatWatchHoursPerTiB(null)).toBe('—');
 		expect(formatWatchHoursPerTiB(undefined)).toBe('—');
 		expect(formatWatchHoursPerTiB(Number.NaN)).toBe('—');
 		expect(formatWatchHoursPerTiB(-1)).toBe('—');
-		expect(formatWatchHoursPerTiB(0)).toBe('0 hrs/TiB');
-		expect(formatWatchHoursPerTiB(0.04)).toBe('<0.1 hrs/TiB');
-		expect(formatWatchHoursPerTiB(12.34)).toBe('12.3 hrs/TiB');
-		expect(formatWatchHoursPerTiB(1245.6)).toBe('1,246 hrs/TiB');
+		expect(formatWatchHoursPerTiB(0)).toBe('0 hrs/TB');
+		expect(formatWatchHoursPerTiB(0.04)).toBe('<0.1 hrs/TB');
+		expect(formatWatchHoursPerTiB(12.34)).toBe('12.3 hrs/TB');
+		expect(formatWatchHoursPerTiB(1245.6)).toBe('1,246 hrs/TB');
 	});
 
 	it('formats active percent, watch time, and window labels', () => {

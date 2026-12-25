@@ -52,6 +52,9 @@
 
 		<div class="flex flex-col divide-y divide-border/80 rounded-lg bg-elevated/45">
 			{#each tiers as tier (tier.tier)}
+				{@const isUnknownTier = tier.tier.trim().toLowerCase() === 'unknown'}
+				{@const highDownscaleShare = (tier.downscaledPercent ?? 0) >= 10}
+				{@const highTranscodeShare = (tier.videoTranscodePercent ?? 0) >= 10}
 				<div class={cn('flex flex-col gap-2', compact ? 'px-3 py-2.5' : 'px-3.5 py-3')}>
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-2">
@@ -82,6 +85,11 @@
 							</span>
 						</div>
 					</div>
+					{#if isUnknownTier}
+						<p data-testid="unknown-tier-hint" class="text-xs text-fg-muted text-pretty">
+							Items without resolution metadata — run a deep library sync to classify them.
+						</p>
+					{/if}
 
 					<div class="flex flex-col gap-1.5">
 						<div class="flex items-center gap-2.5">
@@ -117,14 +125,14 @@
 								{#if tier.playCount === 0}
 									<span class="text-fg-muted">No plays in this window</span>
 								{:else if tier.downscaledPlayCount > 0}
-									<Tag tone="warning" mono class="px-1.5 py-0.5">
+									<Tag tone={highDownscaleShare ? 'warning' : 'neutral'} mono class="px-1.5 py-0.5">
 										{formatStatPercent(tier.downscaledPercent, 0)} downscaled
 									</Tag>
 									<span class="text-fg-muted">
 										{formatStatPercent(tier.videoTranscodePercent, 0)} video transcoded · {formatCount(tier.directVideoPlayCount, 'native play', 'native plays')}
 									</span>
 								{:else if tier.videoTranscodePlayCount > 0}
-									<Tag tone="warning" mono class="px-1.5 py-0.5">
+									<Tag tone={highTranscodeShare ? 'warning' : 'neutral'} mono class="px-1.5 py-0.5">
 										{formatStatPercent(tier.videoTranscodePercent, 0)} video transcoded
 									</Tag>
 									<span class="text-fg-muted">

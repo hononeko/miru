@@ -237,9 +237,9 @@
 	onBeforeClose={handleBeforeClose}
 	busy={submitting}
 	desktopLayout="center"
-	title="Create Unclaimed Profile"
+	title="Create Viewer Profile"
 	titleClass="truncate"
-	description="Link media-server users across servers under one shared name and avatar without creating a Miru sign-in"
+	description="Merge media-server profiles under one shared viewer name and avatar without creating a Miru sign-in"
 	contentClass="md:w-[min(760px,calc(100vw-2rem))]"
 	footerClass="flex-col sm:flex-row sm:items-center sm:justify-between"
 	onsubmit={handleSubmit}
@@ -266,7 +266,7 @@
 				class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
 			>
 				<span class="font-heading font-semibold text-warning">
-					Discard this unclaimed profile draft?
+					Discard this viewer profile draft?
 				</span>
 				<div class="flex items-center gap-2">
 					<Button
@@ -382,7 +382,7 @@
 				disabled={submitting}
 				class="min-h-11 sm:min-h-8"
 			>
-				{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
+				{submitting ? 'Creating…' : 'Create Viewer Profile'}
 			</Button>
 		</div>
 	{/snippet}

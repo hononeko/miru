@@ -206,7 +206,7 @@ describe('LibrarySectionDetail', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		expect(screen.getByText('Reclaimable Storage')).toBeTruthy();
 		const roiCard = await screen.findByRole('region', { name: 'Section storage ROI' });
-		expect(roiCard.textContent).toContain('20.5 hrs/TiB');
+		expect(roiCard.textContent).toContain('20.5 hrs/TB');
 		expect(roiCard.textContent).toContain('50%');
 		expect(roiCard.textContent).toContain('100 GB archive');
 		expect(roiCard.textContent).toContain('150 GB never played');
@@ -741,7 +741,7 @@ describe('LibrarySectionDetail', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		await screen.findByRole('button', { name: 'Nujabes · Aruarian Dance' });
 		const musicRoiCard = screen.getByRole('region', { name: 'Section storage ROI' });
-		expect(musicRoiCard.textContent).toContain('14.2 hrs/TiB');
+		expect(musicRoiCard.textContent).toContain('14.2 hrs/TB');
 		expect(musicRoiCard.textContent).not.toContain('Video Quality Tiers');
 		expect(screen.getByText('Unplayed Items')).toBeTruthy();
 		expect(screen.getByText('Threshold: Unplayed ≥ 180 days')).toBeTruthy();

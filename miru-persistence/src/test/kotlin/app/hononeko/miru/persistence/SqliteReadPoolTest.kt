@@ -95,7 +95,7 @@ class SqliteReadPoolTest :
                             }
                         }
                     } finally {
-                        connections.forEach { runCatching { it.close() } }
+                        connections.forEach { runCatching { it.close() }.fold(onSuccess = {}, onFailure = {}) }
                     }
                 }
             } finally {
@@ -387,7 +387,8 @@ class SqliteReadPoolTest :
                                             createdAtMs = 1_000L,
                                             updatedAtMs = 1_000L,
                                         ),
-                                    ).bind()
+                                    ).map {}
+                                    .bind()
                                 // Read inside write tx reuses writer tx and sees uncommitted row
                                 servers.findById("srv-wal-tx").bind()?.name shouldBe "WAL Plex"
                                 handle.database

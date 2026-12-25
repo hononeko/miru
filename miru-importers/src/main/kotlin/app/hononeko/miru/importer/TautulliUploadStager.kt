@@ -571,9 +571,10 @@ class TautulliUploadStager(
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: IOException) {
-                Either.catch {
-                    FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
-                }
+                Either
+                    .catch {
+                        FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
+                    }.fold(ifLeft = {}, ifRight = {})
                 ChunkWriteOutcome.Error(
                     error = MiruError.InternalError("Failed to write Tautulli upload chunk: ${ex.message ?: "I/O error"}", ex),
                     deleteUpload = false,

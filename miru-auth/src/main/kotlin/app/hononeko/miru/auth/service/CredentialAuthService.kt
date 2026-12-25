@@ -143,7 +143,7 @@ class CredentialAuthService(
                 TokenCrypto.verifySignedSessionToken(signedToken, authConfig.sessionSecret)
                     ?: return@either
             val tokenHash = TokenCrypto.sha256Hex(rawToken)
-            sessionRepository.deleteByTokenHash(tokenHash).bind()
+            sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
             invalidateCredential(CachedCredentialKind.SESSION, tokenHash)
         }
 
@@ -230,7 +230,7 @@ class CredentialAuthService(
                 }
 
                 is PrincipalCacheLookup.ExpiredCredential -> {
-                    sessionRepository.deleteByTokenHash(tokenHash).bind()
+                    sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
                     raise(MiruError.Unauthorized("Session expired"))
                 }
 
@@ -299,7 +299,7 @@ class CredentialAuthService(
                     ?: raise(MiruError.Unauthorized("Session not found"))
 
             if (context.session.expiresAtMs <= now) {
-                sessionRepository.deleteByTokenHash(tokenHash).bind()
+                sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
                 raise(MiruError.Unauthorized("Session expired"))
             }
             if (!context.account.isLoginAccount()) {

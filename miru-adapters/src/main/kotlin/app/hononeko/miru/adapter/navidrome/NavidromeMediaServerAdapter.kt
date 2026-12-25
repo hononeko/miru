@@ -139,7 +139,7 @@ class NavidromeMediaServerAdapter(
                 // Navidrome registers r.Get("/keepalive/*", ...) for React-Admin getOne('keepalive', { id });
                 // bare /api/keepalive returns 404, and an explicit segment avoids reverse-proxy slash stripping.
                 val keepAlive = authSession.getNativeJson(KEEPALIVE_PATH, resourceHint = "keepalive").bind()
-                decodeJson<NavidromeKeepAliveDto>(keepAlive.body, "keepalive").bind()
+                decodeJson<NavidromeKeepAliveDto>(keepAlive.body, "keepalive").map {}.bind()
             }
             subsonicOps.checkHealth().bind()
         }

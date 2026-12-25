@@ -247,10 +247,12 @@ internal fun createAuthRuntime(
             )
 
         val bootstrapResult = runBlocking { composed.authService.bootstrapAdminIfConfigured() }
-        bootstrapResult.onLeft { error ->
-            authRuntimeLogger.error("Initial admin bootstrap failed: {}", error.message)
-            authActivityScope.cancel()
-        }.bind()
+        bootstrapResult
+            .onLeft { error ->
+                authRuntimeLogger.error("Initial admin bootstrap failed: {}", error.message)
+                authActivityScope.cancel()
+            }.map {}
+            .bind()
 
         val (oidcClient, oidcAuthService) =
             initOidcServices(

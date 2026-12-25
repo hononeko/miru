@@ -136,14 +136,16 @@ internal fun buildAllShutdownTasks(bundles: List<RuntimeBundle>): List<NamedShut
 internal fun runRuntimeScopeShutdownHooks(bundles: List<RuntimeBundle>) {
     bundles.forEach { bundle ->
         bundle.scopeShutdownHooks.forEach { hook ->
-            runCatching { hook() }
-                .onFailure { err ->
+            runCatching { hook() }.fold(
+                onSuccess = {},
+                onFailure = { err ->
                     runtimeLifecycleLogger.warn(
                         "Failed running scope shutdown hook for bundle '{}': {}",
                         bundle.name,
                         err.message,
                     )
-                }
+                },
+            )
         }
     }
 }
@@ -154,15 +156,17 @@ internal fun closeRuntimeResources(
 ) {
     bundles.forEach { bundle ->
         bundle.closeables.forEach { resource ->
-            runCatching { resource.close() }
-                .onFailure { err ->
+            runCatching { resource.close() }.fold(
+                onSuccess = {},
+                onFailure = { err ->
                     runtimeLifecycleLogger.warn(
                         "Failed to close resource in bundle '{}' during {}: {}",
                         bundle.name,
                         phase,
                         err.message,
                     )
-                }
+                },
+            )
         }
     }
 }
@@ -179,7 +183,10 @@ internal fun drainCoroutineScope(
                 job.cancelAndJoin()
             }
         }
-    }.onFailure { err ->
-        runtimeLifecycleLogger.warn("Failed to drain {} scope on shutdown: {}", label, err.message)
-    }
+    }.fold(
+        onSuccess = {},
+        onFailure = { err ->
+            runtimeLifecycleLogger.warn("Failed to drain {} scope on shutdown: {}", label, err.message)
+        },
+    )
 }

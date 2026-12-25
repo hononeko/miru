@@ -11135,7 +11135,7 @@ private fun FunSpecRootScope.historyDimensionWriteAndRollbackTests(ctxProvider: 
                 )
             txRunner
                 .withTransaction("test_dim_rollback") {
-                    ctx.history.insert(rolledBackRecord).bind()
+                    ctx.history.insert(rolledBackRecord).map {}.bind()
                     raise(MiruError.ValidationError("force rollback"))
                 }.shouldBeLeft()
 

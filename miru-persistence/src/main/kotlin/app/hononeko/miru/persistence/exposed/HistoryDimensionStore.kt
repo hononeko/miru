@@ -379,7 +379,10 @@ private class BoundedDimensionCache<V>(
     fun getIdByFingerprint(fingerprint: String): Int? =
         synchronized(lock) {
             val id = idByFingerprint[fingerprint] ?: return null
-            byId[id]
+            if (byId[id] == null) {
+                idByFingerprint.remove(fingerprint, id)
+                return null
+            }
             id
         }
 

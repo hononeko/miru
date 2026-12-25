@@ -188,7 +188,7 @@ fun Route.adminImportRoutes(
                         } finally {
                             lease?.release()
                             tempFile?.let { path ->
-                                Either.catch { Files.deleteIfExists(path) }
+                                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
                             }
                         }
                     }

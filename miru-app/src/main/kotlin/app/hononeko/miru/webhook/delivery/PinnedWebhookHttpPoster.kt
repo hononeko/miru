@@ -229,7 +229,7 @@ class PinnedWebhookHttpPoster(
         val requestTarget = buildRequestTarget(uri)
 
         return Socket(Proxy.NO_PROXY).use { socket ->
-            withIoCancellationHook(onCancel = { Either.catch { socket.close() } }) {
+            withIoCancellationHook(onCancel = { Either.catch { socket.close() }.fold(ifLeft = {}, ifRight = {}) }) {
                 socket.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
                 socket.soTimeout = requestTimeoutMs
 

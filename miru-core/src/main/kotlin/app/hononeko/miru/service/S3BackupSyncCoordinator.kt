@@ -219,7 +219,7 @@ class S3BackupSyncCoordinator(
                 ifLeft = { err ->
                     logger.warn("Failed to prune old scheduled S3 backup '{}': {}", candidate.key, err.message)
                 },
-                ifRight = { pruned++ },
+                ifRight = { pruned += 1 },
             )
         }
         return pruned

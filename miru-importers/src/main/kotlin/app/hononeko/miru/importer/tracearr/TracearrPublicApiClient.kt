@@ -369,7 +369,8 @@ class TracearrPublicApiClient internal constructor(
                             fieldName = "baseUrl",
                             provider = TRACEARR_PROVIDER,
                             dnsResolver = dnsResolver,
-                        ).bind()
+                        ).map {}
+                        .bind()
                 }
                 paceBeforeRequest()
 

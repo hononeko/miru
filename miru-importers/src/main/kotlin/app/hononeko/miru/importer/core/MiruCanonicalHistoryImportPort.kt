@@ -211,7 +211,7 @@ class MiruCanonicalHistoryImportPort(
                     override suspend fun emitUser(user: CanonicalImportRecord.User): Either<MiruError, Unit> =
                         either {
                             currentCoroutineContext().ensureActive()
-                            ensureUserResolved(userState, user).bind()
+                            ensureUserResolved(userState, user).map {}.bind()
                         }
 
                     override suspend fun emitPlay(play: CanonicalImportRecord.Play): Either<MiruError, Unit> =
@@ -293,14 +293,14 @@ class MiruCanonicalHistoryImportPort(
                                     pendingGrandparentExternalGuids[record.id] = play.media.grandparentExternalGuids
                                 }
                             }
-                            historySink.add(record).bind()
+                            historySink.add(record).map {}.bind()
                         }
                 }
 
             var finalized = false
             try {
                 produce(writer).bind()
-                historySink.flush().bind()
+                historySink.flush().map {}.bind()
 
                 if (!options.dryRun) {
                     flushUserLastSeenUpdates(userState, nowMs).bind()
@@ -315,7 +315,7 @@ class MiruCanonicalHistoryImportPort(
                     val anyCommitted = historySink.importedCount > 0 || historySink.upgradedCount > 0
                     if (anyCommitted) {
                         withContext(NonCancellable) {
-                            flushUserLastSeenUpdates(userState, nowMs)
+                            flushUserLastSeenUpdates(userState, nowMs).fold(ifLeft = {}, ifRight = {})
                             if (options.invalidateAfterImport) {
                                 onHistoryImported()
                             }
@@ -442,7 +442,7 @@ class MiruCanonicalHistoryImportPort(
             for ((miruUserId, maxSeenMs) in state.maxLastSeenByMiruUserId) {
                 val written = state.writtenLastSeenByMiruUserId[miruUserId]
                 if (written == null || maxSeenMs > written) {
-                    userRepository.updateLastSeen(id = miruUserId, lastSeenAtMs = maxSeenMs, updatedAtMs = nowMs).bind()
+                    userRepository.updateLastSeen(id = miruUserId, lastSeenAtMs = maxSeenMs, updatedAtMs = nowMs).map {}.bind()
                 }
             }
         }

@@ -214,7 +214,7 @@ class MiruCanonicalHistoryImportPortFeatureGatingTest :
                                         watched = true,
                                         user = TracearrHistoryUserRef(serverUserId = "su-1", username = "louise"),
                                     ),
-                                )
+                                ).shouldBeRight()
                                 onRow(
                                     TracearrSourceHistoryRow(
                                         id = "tr-track",
@@ -228,7 +228,7 @@ class MiruCanonicalHistoryImportPortFeatureGatingTest :
                                         watched = true,
                                         user = TracearrHistoryUserRef(serverUserId = "su-1", username = "louise"),
                                     ),
-                                )
+                                ).shouldBeRight()
                                 return Unit.right()
                             }
                         },

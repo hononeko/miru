@@ -31,7 +31,7 @@ object MediaServerUrlSafety {
                 fieldName = fieldName,
                 provider = provider,
                 dnsResolver = dnsResolver,
-            ).bind()
+            ).map {}.bind()
             normalized
         }
 

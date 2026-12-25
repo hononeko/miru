@@ -84,7 +84,7 @@ class LocalAuthService(
                             createdAtMs = now,
                             updatedAtMs = now,
                         )
-                    accountRepository.insert(record).bind()
+                    accountRepository.insert(record).map {}.bind()
                     logger.info("Bootstrapped initial local admin account '{}'", validated.username)
                 }
                 true
@@ -262,7 +262,7 @@ class LocalAuthService(
                                 .bind()
                                 ?: raise(MiruError.NotFound(resource = "Account", id = account.id))
 
-                        sessionRepository.deleteByAccountId(account.id).bind()
+                        sessionRepository.deleteByAccountId(account.id).map {}.bind()
 
                         val refreshedSession =
                             if (principal.authSource == AuthSource.SESSION_COOKIE) {

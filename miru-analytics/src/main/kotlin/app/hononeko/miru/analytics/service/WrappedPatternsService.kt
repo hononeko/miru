@@ -351,7 +351,8 @@ class WrappedPatternsService(
                     )
                 withBackgroundWritePriority {
                     wrappedSnapshotRepository.upsert(record)
-                }.bind()
+                }.map {}
+                    .bind()
             }
             stored
         }
@@ -418,14 +419,14 @@ class WrappedPatternsService(
                 val scopeKey = accountViewerScopeKey(accountId)
                 // Clear any browser-supplied ?tz= snapshots for this account's current year (preserving
                 // frozen past-year snapshots) so Auto-timezone viewers don't keep serving stale variants.
-                wrappedSnapshotRepository?.deleteByViewerScopeKeyAndYear(scopeKey, accountYear)?.bind()
+                wrappedSnapshotRepository?.deleteByViewerScopeKeyAndYear(scopeKey, accountYear)?.map {}?.bind() ?: Unit
                 getOrComputePatterns(
                     viewerScopeKey = scopeKey,
                     userIds = linkedIds,
                     year = accountYear,
                     timeZone = timeZone,
                     forceRefresh = true,
-                ).bind()
+                ).map {}.bind()
                 refreshed++
             }
             val noun = if (refreshed == 1) "snapshot" else "snapshots"

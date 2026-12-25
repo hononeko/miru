@@ -234,7 +234,7 @@ class PostgresAdvisoryLeaderLockTest :
                     every { executeQuery() } answers {
                         enteredQuery.complete(Unit)
                         while (cancelLatch.count > 0) {
-                            runCatching { cancelLatch.await() }
+                            runCatching { cancelLatch.await() }.fold(onSuccess = {}, onFailure = {})
                         }
                         throw SQLException("canceling statement due to user request")
                     }

@@ -59,14 +59,16 @@ internal fun quarterOfMonth(month: Month): MeteorologicalQuarter =
  * Returns the [MeteorologicalQuarter] and logical season-instance year for [date].
  * December belongs to the upcoming DJF season (`date.year + 1`) so Dec–Feb stay contiguous.
  */
-internal fun quarterInstanceOfDate(date: LocalDate): Pair<MeteorologicalQuarter, Int> =
-    when (date.month) {
+internal fun quarterInstanceOfDate(date: LocalDate): Pair<MeteorologicalQuarter, Int> {
+    val month: Month = date.month
+    return when (month) {
         Month.DECEMBER -> MeteorologicalQuarter.DJF to (date.year + 1)
         Month.JANUARY, Month.FEBRUARY -> MeteorologicalQuarter.DJF to date.year
         Month.MARCH, Month.APRIL, Month.MAY -> MeteorologicalQuarter.MAM to date.year
         Month.JUNE, Month.JULY, Month.AUGUST -> MeteorologicalQuarter.JJA to date.year
         Month.SEPTEMBER, Month.OCTOBER, Month.NOVEMBER -> MeteorologicalQuarter.SON to date.year
     }
+}
 
 internal fun oppositeQuarter(quarter: MeteorologicalQuarter): MeteorologicalQuarter =
     when (quarter) {

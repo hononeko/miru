@@ -53,7 +53,7 @@ internal suspend fun readBoundedBodyBytes(
 ): Either<MiruError, ByteArray> {
     val declaredLength = response.contentLength()
     if (declaredLength != null && declaredLength > maxBytes) {
-        Either.catch { response.bodyAsChannel().cancel(null) }
+        Either.catch { response.bodyAsChannel().cancel(null) }.fold(ifLeft = {}, ifRight = {})
         return MiruError
             .UpstreamUnavailable(
                 provider = provider,

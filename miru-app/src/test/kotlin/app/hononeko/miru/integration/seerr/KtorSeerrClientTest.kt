@@ -1,5 +1,6 @@
 package app.hononeko.miru.integration.seerr
 
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
@@ -9,7 +10,9 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
@@ -18,6 +21,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
 class KtorSeerrClientTest :
@@ -271,5 +278,113 @@ class KtorSeerrClientTest :
             mapSeerrMediaStatus(5) shouldBe ExternalMediaAvailabilityStatus.AVAILABLE
             mapSeerrMediaStatus(6) shouldBe ExternalMediaAvailabilityStatus.DELETED
             mapSeerrMediaStatus(99) shouldBe ExternalMediaAvailabilityStatus.UNKNOWN
+        }
+
+        test("enforces streaming response size cap before buffering full payloads in memory") {
+            val apiKey = TestCredentials.apiKey(prefix = "seerr", seed = "seerr-stream-cap")
+            val maxBytes = 2048
+
+            // 1. Declared Content-Length exceeding cap rejected immediately
+            val headerCapClient =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine {
+                            respond(
+                                content = """{"pageInfo":{"pages":1,"pageSize":1,"results":0,"page":1},"results":[]}""",
+                                status = HttpStatusCode.OK,
+                                headers =
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                        HttpHeaders.ContentLength to listOf((maxBytes + 128).toString()),
+                                    ),
+                            )
+                        }
+                    },
+                    validateSsrfDns = false,
+                    maxResponseBodyBytes = maxBytes,
+                )
+            val hdrErr =
+                headerCapClient
+                    .fetchRequestsPage("http://seerr.local:5055", apiKey, take = 10, skip = 0)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            hdrErr.message shouldContain "exceeds maximum size"
+
+            // 2. Chunked / unknown-length oversized stream aborts early without draining producer
+            val channel = ByteChannel(autoFlush = true)
+            val chunksWritten = AtomicInteger(0)
+            val writerJob =
+                launch(Dispatchers.IO) {
+                    val chunk = ByteArray(16 * 1024) { 'a'.code.toByte() }
+                    try {
+                        // Attempt to stream 32 MiB (far exceeding Ktor's 1 MiB ByteChannel buffer)
+                        repeat(2048) {
+                            channel.writeFully(chunk, 0, chunk.size)
+                            chunksWritten.incrementAndGet()
+                        }
+                        channel.close()
+                    } catch (_: Throwable) {
+                        // Expected once streaming reader aborts at maxBytes
+                    }
+                }
+            try {
+                val streamingClient =
+                    KtorSeerrClient(
+                        engineProvider = {
+                            MockEngine {
+                                respond(
+                                    content = channel,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        },
+                        validateSsrfDns = false,
+                        maxResponseBodyBytes = maxBytes,
+                    )
+                val streamErr =
+                    streamingClient
+                        .fetchRequestsPage("http://seerr.local:5055", apiKey, take = 10, skip = 0)
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                streamErr.message shouldContain "exceeds maximum size"
+                chunksWritten.get() shouldBeLessThan 150
+            } finally {
+                writerJob.cancel()
+                channel.close()
+            }
+
+            // 3. Oversized /api/v1/status degrades gracefully (version = null) during testConnection
+            val oversizedStatusClient =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine { req ->
+                            when (req.url.encodedPath) {
+                                "/api/v1/request" ->
+                                    respond(
+                                        content = """{"pageInfo":{"pages":0,"pageSize":1,"results":0,"page":1},"results":[]}""",
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                    )
+                                "/api/v1/status" ->
+                                    respond(
+                                        content = "x".repeat(maxBytes + 64),
+                                        status = HttpStatusCode.OK,
+                                        headers =
+                                            headersOf(
+                                                HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                                HttpHeaders.ContentLength to listOf((maxBytes + 64).toString()),
+                                            ),
+                                    )
+                                else -> respond("", HttpStatusCode.NotFound)
+                            }
+                        }
+                    },
+                    validateSsrfDns = false,
+                    maxResponseBodyBytes = maxBytes,
+                )
+            val testRes = oversizedStatusClient.testConnection("http://seerr.local:5055", apiKey).shouldBeRight()
+            testRes.ok shouldBe true
+            testRes.version shouldBe null
         }
     })

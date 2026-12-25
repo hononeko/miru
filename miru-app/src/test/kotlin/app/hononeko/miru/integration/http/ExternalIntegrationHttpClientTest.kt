@@ -15,9 +15,11 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import arrow.core.right
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.net.InetAddress
@@ -268,6 +270,96 @@ class ExternalIntegrationHttpClientTest :
                     client.executeWithRateLimitBackoff {
                         throw CancellationException("caller cancelled")
                     }
+                }
+            } finally {
+                client.close()
+            }
+        }
+
+        test("executeStreamingWithRateLimitBackoff enforces redirect blocking, 429 retries, origin guard, and cancellation") {
+            val attempts = AtomicInteger(0)
+            val waits = mutableListOf<Long>()
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/redirect" ->
+                            respond(
+                                content = "",
+                                status = HttpStatusCode.Found,
+                                headers = headersOf(HttpHeaders.Location, "http://169.254.169.254/"),
+                            )
+                        "/rate-limit" ->
+                            if (attempts.incrementAndGet() == 1) {
+                                respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "2"))
+                            } else {
+                                respond("ok", HttpStatusCode.OK)
+                            }
+                        "/always-429" ->
+                            respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "1"))
+                        else -> throw IOException("boom secret-stream-tok")
+                    }
+                }
+
+            val client =
+                ExternalIntegrationHttpClient
+                    .create(
+                        provider = "seerr",
+                        rawBaseUrl = "http://seerr.local:5055",
+                        engine = engine,
+                        validateSsrfDns = false,
+                        config = ExternalIntegrationHttpClientConfig(maxRateLimitRetries = 1),
+                        delayFn = { ms -> waits += ms },
+                    ).shouldBeRight()
+            try {
+                val redirErr =
+                    client
+                        .executeStreamingWithRateLimitBackoff(
+                            prepareRequest = { http -> http.prepareGet("http://seerr.local:5055/redirect") },
+                            onResponse = { it.status.value.right() },
+                        ).shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                redirErr.message shouldContain "HTTP 302"
+
+                val retried =
+                    client
+                        .executeStreamingWithRateLimitBackoff(
+                            prepareRequest = { http -> http.prepareGet("http://seerr.local:5055/rate-limit") },
+                            onResponse = { it.status.value.right() },
+                        ).shouldBeRight()
+                retried shouldBe 200
+                waits shouldContainExactly listOf(2_000L)
+
+                client
+                    .executeStreamingWithRateLimitBackoff(
+                        prepareRequest = { http -> http.prepareGet("http://seerr.local:5055/always-429") },
+                        onResponse = { it.status.value.right() },
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    .message shouldContain "HTTP 429"
+
+                client
+                    .executeStreamingWithRateLimitBackoff(
+                        prepareRequest = { http -> http.prepareGet("https://evil.example/leak") },
+                        onResponse = { it.status.value.right() },
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    .message shouldContain "untrusted origin"
+
+                val ioErr =
+                    client
+                        .executeStreamingWithRateLimitBackoff(
+                            secretsToRedact = listOf("secret-stream-tok"),
+                            prepareRequest = { http -> http.prepareGet("http://seerr.local:5055/fail") },
+                            onResponse = { it.status.value.right() },
+                        ).shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                ioErr.message shouldNotContain "secret-stream-tok"
+
+                shouldThrow<CancellationException> {
+                    client.executeStreamingWithRateLimitBackoff<Unit>(
+                        prepareRequest = { throw CancellationException("cancelled") },
+                        onResponse = { Unit.right() },
+                    )
                 }
             } finally {
                 client.close()

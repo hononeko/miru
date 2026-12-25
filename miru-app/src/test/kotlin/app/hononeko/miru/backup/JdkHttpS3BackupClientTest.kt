@@ -1,5 +1,8 @@
 package app.hononeko.miru.backup
 
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.domain.error.MiruError
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -8,7 +11,11 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
@@ -303,6 +310,75 @@ class JdkHttpS3BackupClientTest :
 
             val listErr = client.listBackups(ipVirtualHostTarget).shouldBeLeft()
             listErr.message shouldContain "Path-style access is required"
+        }
+
+        test("blocks virtual-hosted S3 SSRF bypass when bucket subdomain resolves to IMDS or loopback") {
+            val resolvedHosts = mutableListOf<String>()
+            val rebindingDns =
+                DnsResolver { host ->
+                    resolvedHosts += host
+                    when (host) {
+                        "s3.attacker.example" -> listOf(InetAddress.getByName("93.184.216.34"))
+                        "imds.s3.attacker.example" -> listOf(InetAddress.getByName("169.254.169.254"))
+                        "loop.s3.attacker.example" -> listOf(InetAddress.getByName("127.0.0.1"))
+                        "missing.minio.local" -> throw UnknownHostException("nxdomain")
+                        else -> listOf(InetAddress.getByName("93.184.216.34"))
+                    }
+                }
+            val client = JdkHttpS3BackupClient(dnsResolver = rebindingDns, allowLoopbackForTests = false)
+            val baseTarget =
+                S3TargetSettings(
+                    enabled = true,
+                    envManaged = false,
+                    endpoint = "https://s3.attacker.example",
+                    region = "us-east-1",
+                    bucket = "imds",
+                    prefix = "miru/",
+                    accessKeyId = TestCredentials.s3AccessKeyId("s3-vhost-ssrf"),
+                    secretAccessKey = TestCredentials.s3SecretKey("s3-vhost-ssrf"),
+                    forcePathStyle = false,
+                )
+
+            val imdsTest = client.testConnection(baseTarget).shouldBeRight()
+            imdsTest.ok shouldBe false
+            imdsTest.message shouldContain "imds.s3.attacker.example"
+            imdsTest.message.lowercase() shouldNotContain "webhook"
+
+            client
+                .listBackups(baseTarget)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            client
+                .uploadBytes(baseTarget, "miru/test.meta.json", "{}".toByteArray(), "application/json")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            client
+                .downloadBytes(baseTarget, "miru/test.meta.json")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            client
+                .openDownloadStream(baseTarget, "miru/test.db.gz")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            client
+                .deleteBackup(baseTarget, "miru/test.db.gz")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            val loopbackTarget = baseTarget.copy(bucket = "loop")
+            client
+                .listBackups(loopbackTarget)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // UnknownHostException on virtual-hosted bucket subdomain surfaces the MinIO path-style hint
+            val missingVhostTarget = baseTarget.copy(endpoint = "http://minio.local:9000", bucket = "missing")
+            val missingTest = client.testConnection(missingVhostTarget).shouldBeRight()
+            missingTest.ok shouldBe false
+            missingTest.hint.orEmpty() shouldContain "Force Path-Style"
+
+            resolvedHosts.contains("imds.s3.attacker.example") shouldBe true
+            resolvedHosts.contains("loop.s3.attacker.example") shouldBe true
         }
 
         test("maps S3 XML error codes, non-2xx upload/download/delete failures, and malformed ListObjects entries") {

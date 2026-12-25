@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
@@ -20,6 +21,7 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -30,6 +32,7 @@ import io.ktor.http.isSuccess
 import java.nio.charset.StandardCharsets
 
 private const val DEFAULT_SUBSONIC_REQUEST_TIMEOUT_MS = 15_000L
+private const val MAX_COVER_ART_ERROR_BODY_BYTES = 1 * 1024 * 1024
 private val XML_ERROR_TAG_REGEX = Regex("""<error\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
 private val XML_CODE_ATTR_REGEX = Regex("""\bcode\s*=\s*["'](\d+)["']""", RegexOption.IGNORE_CASE)
 private val XML_MESSAGE_ATTR_REGEX = Regex("""\bmessage\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
@@ -133,17 +136,37 @@ class SubsonicHttpClient(
                     add("size" to size.coerceIn(1, MAX_ARTWORK_DIMENSION).toString())
                 }
             }
-        val response =
-            executeGet(url = url, authParams = authParams, extraParams = extraParams, acceptJson = false).fold(
-                ifLeft = { return it.left() },
-                ifRight = { it },
-            )
+        return executeStreamingGet(
+            url = url,
+            authParams = authParams,
+            extraParams = extraParams,
+            acceptJson = false,
+        ) { response ->
+            handleCoverArtResponse(response, coverArtId)
+        }
+    }
+
+    private suspend fun handleCoverArtResponse(
+        response: HttpResponse,
+        coverArtId: String,
+    ): Either<MiruError, ArtworkData> {
         mapHttpStatusError(response.status, resourceHint = coverArtId)?.let { return it.left() }
 
         val contentType = response.contentType()
         if (isJsonContentType(contentType)) {
-            val parsed = parseSubsonicResponse(response, resourceHint = coverArtId)
-            return when (parsed) {
+            val body =
+                readBoundedBodyText(
+                    response = response,
+                    provider = providerName,
+                    maxBytes = MAX_COVER_ART_ERROR_BODY_BYTES,
+                    payloadLabel = "Artwork JSON payload",
+                    sanitizeMessage = { sanitize(it.orEmpty()) },
+                    attachCause = false,
+                ).fold(
+                    ifLeft = { return it.left() },
+                    ifRight = { it },
+                )
+            return when (val parsed = parseSubsonicJsonBody(body, resourceHint = coverArtId)) {
                 is Either.Left -> parsed
                 is Either.Right ->
                     MiruError
@@ -152,10 +175,18 @@ class SubsonicHttpClient(
             }
         }
         if (isXmlContentType(contentType)) {
-            val xmlBody = readResponseTextSafely(response).fold(
-                ifLeft = { return it.left() },
-                ifRight = { it },
-            )
+            val xmlBody =
+                readBoundedBodyText(
+                    response = response,
+                    provider = providerName,
+                    maxBytes = MAX_COVER_ART_ERROR_BODY_BYTES,
+                    payloadLabel = "Artwork XML payload",
+                    sanitizeMessage = { sanitize(it.orEmpty()) },
+                    attachCause = false,
+                ).fold(
+                    ifLeft = { return it.left() },
+                    ifRight = { it },
+                )
             return mapXmlArtworkError(xmlBody, coverArtId).left()
         }
         if (contentType != null && !isImageContentType(contentType) && !contentType.match(ContentType.Application.OctetStream)) {
@@ -196,6 +227,41 @@ class SubsonicHttpClient(
     private suspend fun resolveAuthParams(): Either<MiruError, List<Pair<String, String>>> =
         authParamsOverride?.invoke() ?: authSigner.buildAuthParams(credentials, clientName).right()
 
+    private suspend inline fun <T> executeStreamingGet(
+        url: String,
+        authParams: List<Pair<String, String>>,
+        extraParams: List<Pair<String, String>>,
+        acceptJson: Boolean,
+        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+    ): Either<MiruError, T> =
+        Either
+            .catch {
+                httpClient
+                    .prepareGet(url) {
+                        if (acceptJson) {
+                            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                        }
+                        for ((k, v) in authParams) {
+                            parameter(k, v)
+                        }
+                        for ((k, v) in extraParams) {
+                            parameter(k, v)
+                        }
+                    }.execute { response ->
+                        onResponse(response)
+                    }
+            }.fold(
+                ifLeft = { e ->
+                    // Omit raw Throwable cause: Ktor transport exceptions embed query-string credentials.
+                    MiruError
+                        .UpstreamUnavailable(
+                            provider = providerName,
+                            message = "Failed to reach $providerName server: ${sanitize(e.message ?: e::class.simpleName.orEmpty())}",
+                        ).left()
+                },
+                ifRight = { it },
+            )
+
     private suspend fun executeGet(
         url: String,
         authParams: List<Pair<String, String>>,
@@ -233,12 +299,6 @@ class SubsonicHttpClient(
                     message = "Failed to read $providerName response: $reason",
                 )
             }
-
-    private suspend fun parseSubsonicResponse(
-        response: HttpResponse,
-        resourceHint: String,
-    ): Either<MiruError, SubsonicResponse> =
-        parseSubsonicResponseDetailed(response, resourceHint).mapLeft { it.error }
 
     private suspend fun parseSubsonicResponseDetailed(
         response: HttpResponse,

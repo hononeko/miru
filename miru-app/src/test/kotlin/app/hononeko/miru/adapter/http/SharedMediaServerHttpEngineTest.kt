@@ -1,19 +1,29 @@
 package app.hononeko.miru.adapter.http
 
+import app.hononeko.miru.domain.error.MiruError
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.java.JavaHttpConfig
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.job
@@ -21,7 +31,9 @@ import kotlinx.coroutines.withTimeout
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.ServerSocket
+import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 
 private data class CapturedRawHttpRequest(
@@ -201,6 +213,140 @@ class SharedMediaServerHttpEngineTest :
 
             shouldThrow<IllegalStateException> {
                 HttpClient(schemeEngine).get("http://seerr-ui.media:5055/api/v1/status")
+            }
+        }
+
+        test("createHardenedJavaEngine configures Redirect.NEVER, NO_PROXY, and no CookieHandler for HTTP/1.1 and HTTP/2") {
+            val versions =
+                listOf(
+                    java.net.http.HttpClient.Version.HTTP_1_1,
+                    java.net.http.HttpClient.Version.HTTP_2,
+                )
+            for (expectedVersion in versions) {
+                val engine = createHardenedJavaEngine(connectTimeoutMs = 5_000L, protocolVersion = expectedVersion)
+                try {
+                    val javaConfig = engine.config.shouldBeInstanceOf<JavaHttpConfig>()
+                    javaConfig.protocolVersion shouldBe expectedVersion
+
+                    val builder = java.net.http.HttpClient.newBuilder()
+                    configureHardenedJavaHttpClientBuilder(
+                        builder = builder,
+                        connectTimeoutMs = 5_000L,
+                        protocolVersion = expectedVersion,
+                    )
+                    val built = builder.build()
+
+                    built.version() shouldBe expectedVersion
+                    built.followRedirects() shouldBe java.net.http.HttpClient.Redirect.NEVER
+                    built.cookieHandler().isPresent shouldBe false
+                    built.proxy().isPresent shouldBe true
+                    built.proxy().get().select(URI("https://example.com")) shouldContainExactly listOf(Proxy.NO_PROXY)
+                } finally {
+                    engine.close()
+                }
+            }
+        }
+
+        test("readBoundedBodyText enforces Content-Length, streamed limits, charset decoding, and sanitized I/O errors") {
+            val mockEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/ok" ->
+                            respond(
+                                content = "héllo",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                            )
+
+                        "/oversized-header" ->
+                            respond(
+                                content = "tiny",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentLength, "99999"),
+                            )
+
+                        "/oversized-stream" ->
+                            respond(
+                                content = "a".repeat(256),
+                                status = HttpStatusCode.OK,
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            HttpClient(mockEngine).use { client ->
+                val ok =
+                    client.prepareGet("http://example.test/ok").execute { resp ->
+                        readBoundedBodyText(resp, provider = "test", maxBytes = 128)
+                    }
+                ok.shouldBeRight() shouldBe "héllo"
+
+                val hdrErr =
+                    client
+                        .prepareGet("http://example.test/oversized-header")
+                        .execute { resp -> readBoundedBodyText(resp, provider = "test", maxBytes = 128) }
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                hdrErr.message shouldContain "exceeds maximum size"
+
+                val streamErr =
+                    client
+                        .prepareGet("http://example.test/oversized-stream")
+                        .execute { resp -> readBoundedBodyText(resp, provider = "test", maxBytes = 128) }
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                streamErr.message shouldContain "exceeds maximum size"
+            }
+
+            // Truncated response from a real socket exercises I/O error sanitization without attaching cause
+            val brokenServer = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+            brokenServer.soTimeout = 5_000
+            val serveBroken =
+                async(Dispatchers.IO) {
+                    brokenServer.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val headersBlock =
+                            listOf(
+                                "HTTP/1.1 200 OK",
+                                "Content-Type: text/plain",
+                                "Content-Length: 100",
+                            ).joinToString(separator = "\r\n", postfix = "\r\n\r\n")
+                        socket.getOutputStream().write(headersBlock.toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().write("partial".toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().flush()
+                    }
+                }
+            try {
+                createHardenedMediaServerHttpClient(engine = null) {
+                    install(HttpTimeout) {
+                        requestTimeoutMillis = 5_000
+                        connectTimeoutMillis = 5_000
+                    }
+                }.use { realClient ->
+                    val ioErr =
+                        realClient
+                            .prepareGet("http://127.0.0.1:${brokenServer.localPort}/truncated")
+                            .execute { resp ->
+                                readBoundedBodyText(
+                                    response = resp,
+                                    provider = "test",
+                                    maxBytes = 128,
+                                    sanitizeMessage = { "sanitized-io-error" },
+                                    attachCause = false,
+                                )
+                            }.shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    ioErr.message shouldContain "sanitized-io-error"
+                    ioErr.cause shouldBe null
+                }
+                serveBroken.await()
+            } finally {
+                brokenServer.close()
             }
         }
     })

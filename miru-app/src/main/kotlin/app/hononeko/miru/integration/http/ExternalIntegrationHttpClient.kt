@@ -17,6 +17,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.HttpStatement
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
@@ -169,6 +170,98 @@ class ExternalIntegrationHttpClient internal constructor(
             }
 
             return response.right()
+        }
+    }
+
+    private sealed interface StreamingAttemptOutcome<out T> {
+        data class Done<T>(
+            val result: Either<MiruError, T>,
+        ) : StreamingAttemptOutcome<T>
+
+        data class RateLimited(
+            val retryAfterHeader: String?,
+        ) : StreamingAttemptOutcome<Nothing>
+    }
+
+    /**
+     * Executes a streaming outbound HTTP call (via `prepareGet`/`preparePost`) with strict redirect
+     * rejection, origin-violation mapping, bounded HTTP `429 Retry-After` retries, and sanitized
+     * error messages, passing the live unbuffered [HttpResponse] to [onResponse] so callers can
+     * enforce streaming body byte caps before buffering payloads in memory.
+     */
+    @Suppress("ReturnCount")
+    suspend fun <T> executeStreamingWithRateLimitBackoff(
+        secretsToRedact: Collection<String> = emptyList(),
+        onRateLimitWait: (Long) -> Unit = {},
+        prepareRequest: suspend (HttpClient) -> HttpStatement,
+        onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+    ): Either<MiruError, T> {
+        var attempt = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val outcome =
+                try {
+                    prepareRequest(httpClient).execute { response ->
+                        val status = response.status.value
+                        when {
+                            status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
+                                StreamingAttemptOutcome.Done(
+                                    MiruError
+                                        .UpstreamUnavailable(
+                                            provider = provider,
+                                            message = "Unexpected redirect (HTTP $status) from $provider; redirects are disabled",
+                                        ).left(),
+                                )
+
+                            response.status == HttpStatusCode.TooManyRequests ->
+                                StreamingAttemptOutcome.RateLimited(response.headers[HttpHeaders.RetryAfter])
+
+                            else ->
+                                StreamingAttemptOutcome.Done(onResponse(response))
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ServerOriginViolationException) {
+                    return MiruError
+                        .UpstreamUnavailable(
+                            provider = provider,
+                            message = "Blocked outbound request to untrusted origin for $provider",
+                            cause = e,
+                        ).left()
+                } catch (e: Exception) {
+                    val sanitized = sanitizeErrorMessage(e.message ?: e::class.simpleName, secretsToRedact)
+                    return MiruError
+                        .UpstreamUnavailable(
+                            provider = provider,
+                            message = "Failed to reach $provider: $sanitized",
+                            cause = e,
+                        ).left()
+                }
+
+            when (outcome) {
+                is StreamingAttemptOutcome.Done -> return outcome.result
+                is StreamingAttemptOutcome.RateLimited -> {
+                    if (attempt >= config.maxRateLimitRetries) {
+                        return MiruError
+                            .UpstreamUnavailable(
+                                provider = provider,
+                                message = "$provider rate limit (HTTP 429) persisted after ${config.maxRateLimitRetries} retries",
+                            ).left()
+                    }
+                    val retryAfterMs =
+                        parseRetryAfterMs(
+                            headerValue = outcome.retryAfterHeader,
+                            nowMs = clock(),
+                            defaultMs = config.defaultRetryAfterMs,
+                            minMs = config.minRetryAfterMs,
+                            maxMs = config.maxRetryAfterMs,
+                        )
+                    onRateLimitWait(retryAfterMs)
+                    delayFn(retryAfterMs)
+                    attempt += 1
+                }
+            }
         }
     }
 

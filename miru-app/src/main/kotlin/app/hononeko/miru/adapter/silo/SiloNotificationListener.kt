@@ -245,7 +245,7 @@ class KtorSiloNotificationConnector(
     }
 
     private suspend fun mintSocketTicket(): SiloEventsSocketTicketDto {
-        validateHttpOriginBeforeCredentials(ticketUrl, allowedHttpOrigins)
+        validateHttpOriginBeforeCredentials(ticketUrl, allowedHttpOrigins)?.let { throw it }
         val response =
             httpClient.post(ticketUrl) {
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())

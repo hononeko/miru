@@ -27,6 +27,8 @@ import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.CanonicalImportMedia
+import app.hononeko.miru.importer.core.CanonicalImportRecord
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -1090,6 +1092,163 @@ class MediaServerHistoryImporterServiceTest :
                 reportEnabled.playsImported shouldBe 1
                 reportEnabled.playsSkippedExactDuplicate shouldBe 1
                 reportEnabled.playsSkippedUnsupportedMedia shouldBe 0
+            }
+        }
+
+        test("isBelowImportMinDuration applies live_tv duration threshold semantics") {
+            val shortLivePlay =
+                CanonicalImportRecord.Play(
+                    sourcePlayId = "live-short",
+                    userExternalId = "u-1",
+                    userName = "alice",
+                    media =
+                        CanonicalImportMedia(
+                            ratingKey = "ch-1",
+                            mediaType = "live_tv",
+                            title = "News",
+                            grandparentTitle = "CNN",
+                            durationMs = 1_800_000L,
+                        ),
+                    viewOffsetMs = 1_800_000L,
+                    watchedDurationSec = 10,
+                    reportedCompletionPercent = 100.0,
+                    reportedWatched = true,
+                    hasMeasuredDuration = true,
+                    startedAtMs = T0,
+                    stoppedAtMs = T0 + 10_000L,
+                )
+            val longLivePlay =
+                shortLivePlay.copy(
+                    sourcePlayId = "live-long",
+                    viewOffsetMs = 0L,
+                    watchedDurationSec = 600,
+                    reportedCompletionPercent = 0.0,
+                    reportedWatched = false,
+                    stoppedAtMs = T0 + 600_000L,
+                )
+
+            isBelowImportMinDuration(shortLivePlay, minPlayDurationSeconds = 120, watchedThresholdPercent = 85) shouldBe true
+            isBelowImportMinDuration(longLivePlay, minPlayDurationSeconds = 120, watchedThresholdPercent = 85) shouldBe false
+            isBelowImportMinDuration(
+                shortLivePlay.copy(hasMeasuredDuration = false),
+                minPlayDurationSeconds = 120,
+                watchedThresholdPercent = 85,
+            ) shouldBe false
+            isBelowImportMinDuration(shortLivePlay, minPlayDurationSeconds = 0, watchedThresholdPercent = 85) shouldBe false
+        }
+
+        test("importServerHistory enforces live_tv semantics and ENABLE_LIVE_TV gating") {
+
+            val dbHandle =
+                DatabaseFactory
+                    .createAndMigrate(DatabaseConfig.Sqlite("file:server-history-livetv-semantics?mode=memory&cache=shared"))
+                    .shouldBeRight()
+            dbHandle.use { handle ->
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val readRepo = ExposedHistoryReadRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            slug = "plex",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mach-plex",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+
+                val entries =
+                    listOf(
+                        MediaServerHistoryEntry(
+                            sourcePlayId = "live-short-entry",
+                            userExternalId = "u-ext-1",
+                            userName = "alice",
+                            media =
+                                StreamMedia(
+                                    ratingKey = "ch-1",
+                                    mediaType = MediaType.LIVE_TV,
+                                    title = "Channel Surf",
+                                    grandparentTitle = "CNN",
+                                    durationMs = 1_800_000L,
+                                ),
+                            startedAtMs = T0,
+                            stoppedAtMs = T0 + 10_000L,
+                            viewOffsetMs = 1_800_000L,
+                            watchedDurationSec = 10,
+                            reportedCompletionPercent = 100.0,
+                            reportedWatched = true,
+                            hasMeasuredDuration = true,
+                        ),
+                        MediaServerHistoryEntry(
+                            sourcePlayId = "live-long-entry",
+                            userExternalId = "u-ext-1",
+                            userName = "alice",
+                            media =
+                                StreamMedia(
+                                    ratingKey = "ch-2",
+                                    mediaType = MediaType.LIVE_TV,
+                                    title = "Prime Time",
+                                    grandparentTitle = "ABC",
+                                    durationMs = 3_600_000L,
+                                ),
+                            startedAtMs = T0 + 10 * MIN_MS,
+                            stoppedAtMs = T0 + 20 * MIN_MS,
+                            viewOffsetMs = 0L,
+                            watchedDurationSec = 600,
+                            reportedCompletionPercent = 95.0,
+                            reportedWatched = false,
+                            hasMeasuredDuration = true,
+                        ),
+                    )
+                val plexAdapter =
+                    StubHistoryAdapter(
+                        serverType = "plex",
+                        capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+                    ) { _, _, _, _ ->
+                        MediaServerHistoryPage(items = entries, nextCursor = null, totalEstimated = entries.size).right()
+                    }
+
+                // With ENABLE_LIVE_TV disabled, both Live TV entries are skipped as unsupported media
+                val disabledSvc =
+                    createServerHistoryTestService(
+                        handle = handle,
+                        adaptersByServerId = mapOf("srv-plex" to plexAdapter),
+                        featurePolicy = MediaFeaturePolicy(emptySet()),
+                    )
+                val disabledReport =
+                    disabledSvc
+                        .importServerHistory("plex", ServerHistoryImportOptions(dryRun = false))
+                        .shouldBeRight()
+                disabledReport.playsImported shouldBe 0
+                disabledReport.playsSkippedUnsupportedMedia shouldBe 2
+
+                // With ENABLE_LIVE_TV enabled, short measured live_tv is skipped and long live_tv gets 0.0% / watched=true
+                val progressSnapshots = mutableListOf<ServerHistoryImportProgress>()
+                val enabledSvc =
+                    createServerHistoryTestService(
+                        handle = handle,
+                        adaptersByServerId = mapOf("srv-plex" to plexAdapter),
+                        featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                    )
+                val enabledReport =
+                    enabledSvc
+                        .importServerHistory(
+                            serverRef = "plex",
+                            options = ServerHistoryImportOptions(dryRun = false),
+                            onProgress = { progressSnapshots += it },
+                        ).shouldBeRight()
+                enabledReport.playsRead shouldBe 2
+                enabledReport.playsImported shouldBe 1
+                enabledReport.playsSkippedShort shouldBe 1
+                progressSnapshots.last().playsSkippedShort shouldBe 1
+
+                val stored = readRepo.query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().items.single()
+                stored.media.mediaType shouldBe "live_tv"
+                stored.completionPercent shouldBe 0.0
+                stored.isWatched shouldBe true
             }
         }
     })

@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.CanonicalImportMedia
@@ -521,14 +522,14 @@ class MediaServerHistoryImporterService(
 
 private fun normalizeJellyfinUserId(raw: String): String = raw.trim().replace("-", "").lowercase(Locale.ROOT)
 
-private fun isBelowImportMinDuration(
+internal fun isBelowImportMinDuration(
     play: CanonicalImportRecord.Play,
     minPlayDurationSeconds: Int,
     watchedThresholdPercent: Int,
 ): Boolean {
     if (minPlayDurationSeconds <= 0 || !play.hasMeasuredDuration) return false
     val mediaType = play.media.mediaType.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
-    val isTrack = mediaType == "track"
+    val isTrack = MediaPlaybackSemantics.isTrack(mediaType)
     val durationMs = play.media.durationMs.coerceAtLeast(0L)
     val viewOffsetMs = play.viewOffsetMs.coerceAtLeast(0L)
     val watchedSec = play.watchedDurationSec.coerceAtLeast(0)
@@ -541,15 +542,23 @@ private fun isBelowImportMinDuration(
             hasWatchedFlag = play.trackWatchedHint || (play.reportedWatched == true),
         )
     val completionPercent =
-        ImportPlayNormalizer.completionPercent(
-            reportedPercent = play.reportedCompletionPercent,
-            effectiveViewOffsetMs = effectiveViewOffsetMs,
-            durationMs = durationMs,
-        )
+        if (MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+            ImportPlayNormalizer.completionPercent(
+                reportedPercent = play.reportedCompletionPercent,
+                effectiveViewOffsetMs = effectiveViewOffsetMs,
+                durationMs = durationMs,
+            )
+        } else {
+            0.0
+        }
     val isWatched =
-        (play.reportedWatched == true) ||
-            completionPercent >= watchedThresholdPercent.toDouble() ||
-            (isTrack && play.trackWatchedHint)
+        if (MediaPlaybackSemantics.usesDurationThresholdForWatched(mediaType)) {
+            watchedSec >= minPlayDurationSeconds
+        } else {
+            (play.reportedWatched == true) ||
+                completionPercent >= watchedThresholdPercent.toDouble() ||
+                (isTrack && play.trackWatchedHint)
+        }
     return !meetsMinPlayDuration(
         mediaType = mediaType,
         watchedDurationSec = watchedSec,

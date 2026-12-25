@@ -1254,6 +1254,93 @@ class TautulliApiImportTest :
                     page.rows.single().percentComplete.shouldBeNull()
                 }
         }
+
+        test("importFromApi classifies Plex Live TV rows with live=1 and media_type=episode as live_tv with zero completionPercent") {
+            createApiTestHarness().use { harness ->
+                val historyRowsJson =
+                    listOf(
+                        """{"reference_id":6101,"started":1700000000,"stopped":1700000600,"play_duration":600,""" +
+                            """"duration":1800,"paused_counter":0,"percent_complete":100,"watched_status":1,""" +
+                            """"user_id":101,"user":"alice","rating_key":"live-ep-long","media_type":"episode",""" +
+                            """"title":"Evening News","grandparent_title":"NBC","live":1,"player":"Apple TV",""" +
+                            """"platform":"tvOS","transcode_decision":"direct play"}""",
+                        """{"reference_id":6102,"started":1700001000,"stopped":1700001010,"play_duration":10,""" +
+                            """"duration":1800,"paused_counter":0,"percent_complete":100,"watched_status":1,""" +
+                            """"user_id":101,"user":"alice","rating_key":"live-ep-short","media_type":"episode",""" +
+                            """"title":"Channel Surf","grandparent_title":"CBS","live":1,"player":"Apple TV",""" +
+                            """"platform":"tvOS","transcode_decision":"direct play"}""",
+                        """{"reference_id":6103,"started":1700002000,"stopped":1700003800,"play_duration":1800,""" +
+                            """"duration":1800,"paused_counter":0,"percent_complete":95,"watched_status":1,""" +
+                            """"user_id":101,"user":"alice","rating_key":"vod-ep-1","media_type":"episode",""" +
+                            """"title":"Pilot","grandparent_title":"Show","live":0,"player":"Apple TV",""" +
+                            """"platform":"tvOS","transcode_decision":"direct play"}""",
+                    ).joinToString(",")
+                val mockEngine =
+                    MockEngine { request ->
+                        when (request.url.parameters["cmd"]) {
+                            "get_users" ->
+                                respond(
+                                    content =
+                                        """{"response":{"result":"success","data":[""" +
+                                            """{"user_id":101,"username":"alice","friendly_name":"Alice","is_admin":1}]}}""",
+                                    status = HttpStatusCode.OK,
+                                    headers = JSON_HEADERS,
+                                )
+
+                            "get_history" ->
+                                respond(
+                                    content =
+                                        """{"response":{"result":"success","data":{"recordsFiltered":3,""" +
+                                            """"recordsTotal":3,"data":[$historyRowsJson]}}}""",
+                                    status = HttpStatusCode.OK,
+                                    headers = JSON_HEADERS,
+                                )
+
+                            else -> respond(content = "not found", status = HttpStatusCode.NotFound)
+                        }
+                    }
+
+                val importer =
+                    harness.createImporter(
+                        TautulliApiClient.factory(
+                            engine = mockEngine,
+                            dnsResolver = LAN_DNS_RESOLVER,
+                            delayFn = {},
+                        ),
+                    )
+                val report =
+                    importer
+                        .importFromApi(
+                            baseUrl = "http://tautulli.internal:8181",
+                            apiKey = "k1",
+                            options = TautulliImportOptions(dryRun = false),
+                        ).shouldBeRight()
+                report.historyImported shouldBe 3
+
+                val items =
+                    harness.historyRepo
+                        .query(HistoryFilter(limit = 10))
+                        .shouldBeRight()
+                        .items
+                        .associateBy { it.media.ratingKey }
+
+                items.getValue("live-ep-long").let { item ->
+                    item.media.mediaType shouldBe "live_tv"
+                    item.completionPercent shouldBe 0.0
+                    item.isWatched shouldBe true
+                }
+                items.getValue("live-ep-short").let { item ->
+                    item.media.mediaType shouldBe "live_tv"
+                    item.completionPercent shouldBe 0.0
+                    item.isWatched shouldBe false
+                }
+                items.getValue("vod-ep-1").let { item ->
+                    item.media.mediaType shouldBe "episode"
+                    item.completionPercent shouldBe 95.0
+                    item.isWatched shouldBe true
+                }
+            }
+        }
     })
 
 @Suppress("LongParameterList")
@@ -1272,6 +1359,7 @@ private fun apiRow(
     transcodeDecision: String? = "direct play",
     player: String? = "Plex Web",
     state: String? = null,
+    live: Boolean = false,
 ): TautulliApiHistoryRow =
     TautulliApiHistoryRow(
         referenceId = refId,
@@ -1300,7 +1388,7 @@ private fun apiRow(
         year = 2021,
         thumb = null,
         guid = null,
-        live = false,
+        live = live,
         player = player,
         product = "Plex",
         platform = "Web",

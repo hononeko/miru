@@ -2,6 +2,7 @@ package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
@@ -32,6 +33,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.slf4j.Logger
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -238,7 +240,7 @@ class MiruCanonicalHistoryImportPort(
                                 return@either
                             }
 
-                            val playCompletion = evaluatePlayCompletion(play, thresholdPercent)
+                            val playCompletion = evaluatePlayCompletion(play, thresholdPercent, minPlayDurationSec)
                             if (minPlayDurationSec > 0 &&
                                 play.hasMeasuredDuration &&
                                 !meetsMinPlayDuration(
@@ -463,9 +465,10 @@ class MiruCanonicalHistoryImportPort(
     private fun evaluatePlayCompletion(
         play: CanonicalImportRecord.Play,
         watchedThresholdPercent: Int,
+        minPlayDurationSeconds: Int,
     ): EvaluatedPlayCompletion {
-        val mediaType = play.media.mediaType.trim().lowercase().ifEmpty { "unknown" }
-        val isTrack = mediaType == "track"
+        val mediaType = play.media.mediaType.trim().lowercase(Locale.ROOT).ifEmpty { "unknown" }
+        val isTrack = MediaPlaybackSemantics.isTrack(mediaType)
         val durationMs = play.media.durationMs.coerceAtLeast(0L)
         val viewOffsetMs = play.viewOffsetMs.coerceAtLeast(0L)
         val watchedDurationSec = play.watchedDurationSec.coerceAtLeast(0)
@@ -480,15 +483,23 @@ class MiruCanonicalHistoryImportPort(
                 hasWatchedFlag = play.trackWatchedHint || (play.reportedWatched == true),
             )
         val completionPercent =
-            ImportPlayNormalizer.completionPercent(
-                reportedPercent = play.reportedCompletionPercent,
-                effectiveViewOffsetMs = effectiveViewOffsetMs,
-                durationMs = durationMs,
-            )
+            if (MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+                ImportPlayNormalizer.completionPercent(
+                    reportedPercent = play.reportedCompletionPercent,
+                    effectiveViewOffsetMs = effectiveViewOffsetMs,
+                    durationMs = durationMs,
+                )
+            } else {
+                0.0
+            }
         val isWatched =
-            (play.reportedWatched == true) ||
-                completionPercent >= watchedThresholdPercent.toDouble() ||
-                (isTrack && play.trackWatchedHint)
+            if (MediaPlaybackSemantics.usesDurationThresholdForWatched(mediaType)) {
+                watchedDurationSec >= minPlayDurationSeconds.coerceAtLeast(0)
+            } else {
+                (play.reportedWatched == true) ||
+                    completionPercent >= watchedThresholdPercent.toDouble() ||
+                    (isTrack && play.trackWatchedHint)
+            }
 
         return EvaluatedPlayCompletion(
             mediaType = mediaType,

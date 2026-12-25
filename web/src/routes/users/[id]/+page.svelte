@@ -101,12 +101,18 @@
 	}
 
 	const defaultRange = $derived(preferencesStore.prefs.defaultStatsRange);
-	let rangeOverride = $state<{ forDefault: StatsRange; value: StatsRange } | null>(null);
-	const range = $derived<StatsRange>(
-		rangeOverride !== null && rangeOverride.forDefault === defaultRange
-			? rangeOverride.value
-			: defaultRange
-	);
+	let coldRangeOverride = $state<StatsRange | null>(null);
+	let localRangeOverride = $derived<StatsRange>(defaultRange);
+	const range = $derived<StatsRange>(coldRangeOverride ?? localRangeOverride);
+
+	function selectRange(next: StatsRange) {
+		if (!preferencesStore.loaded) {
+			coldRangeOverride = next;
+		} else {
+			coldRangeOverride = null;
+			localRangeOverride = next;
+		}
+	}
 	let selectedServerId = $state<string | null>(null);
 
 	const defaultWrappedYear = $derived(
@@ -773,7 +779,7 @@
 							</Button>
 						{/if}
 					{/if}
-					<RangeTabs value={range} onchange={(r) => (rangeOverride = { forDefault: defaultRange, value: r })} />
+					<RangeTabs value={range} onchange={selectRange} />
 				</div>
 			{/snippet}
 		</PageHeader>

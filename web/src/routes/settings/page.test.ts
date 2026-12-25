@@ -17,6 +17,9 @@ let registeredBeforeNavigate: ((nav: unknown) => void) | null = null;
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
+	replaceState: vi.fn((url: string | URL) => {
+		window.history.replaceState(null, '', url);
+	}),
 	beforeNavigate: vi.fn((cb: (nav: unknown) => void) => {
 		registeredBeforeNavigate = cb;
 	})

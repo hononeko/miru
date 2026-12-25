@@ -209,4 +209,178 @@ describe('HistoryFilterState', () => {
 		state.dispose();
 		unmount();
 	});
+
+	it('preserves cold deep-link ?overviewRange= (including 30d) and early user picks when async preferences resolve', () => {
+		let defaultStatsRange = $state<StatsRange>('30d');
+		let preferencesLoaded = $state(false);
+
+		let state!: HistoryFilterState;
+		const unmount = $effect.root(() => {
+			state = new HistoryFilterState({
+				getDefaultStatsRange: () => defaultStatsRange,
+				getPreferencesLoaded: () => preferencesLoaded,
+				getIsAdmin: () => true,
+				getDateTimePrefs: () => ({ timeZone: 'UTC', dateFormat: 'iso', timeFormat: '24h' })
+			});
+		});
+
+		// 1. Cold deep-link ?overviewRange=90d survives initial preferences resolving to '7d'
+		state.hydrateFromUrl(new URLSearchParams('overviewRange=90d'), true);
+		expect(state.overviewRange).toBe('90d');
+
+		defaultStatsRange = '7d';
+		preferencesLoaded = true;
+		flushSync();
+		expect(state.overviewRange).toBe('90d');
+
+		// 2. Cold deep-link ?overviewRange=30d (matching unloaded default) ALSO survives preferences resolving to '7d'
+		defaultStatsRange = '30d';
+		preferencesLoaded = false;
+		flushSync();
+		state.hydrateFromUrl(new URLSearchParams('overviewRange=30d'), true);
+		expect(state.overviewRange).toBe('30d');
+
+		defaultStatsRange = '7d';
+		preferencesLoaded = true;
+		flushSync();
+		expect(state.overviewRange).toBe('30d');
+
+		// 3. Navigating to plain /history without ?overviewRange= returns to loaded default ('7d')
+		state.hydrateFromUrl(new URLSearchParams(''), true);
+		expect(state.overviewRange).toBe('7d');
+
+		// 4. Cold user click before preferences finish loading is also preserved on initial load
+		defaultStatsRange = '30d';
+		preferencesLoaded = false;
+		flushSync();
+		state.setOverviewRange('90d');
+		expect(state.overviewRange).toBe('90d');
+
+		defaultStatsRange = '7d';
+		preferencesLoaded = true;
+		flushSync();
+		expect(state.overviewRange).toBe('90d');
+
+		state.dispose();
+		unmount();
+	});
+
+	it('normalizes defaultStatsRange so switching between 30d and all never spuriously drops an active override', () => {
+		let defaultStatsRange = $state<StatsRange>('30d');
+
+		let state!: HistoryFilterState;
+		const unmount = $effect.root(() => {
+			state = new HistoryFilterState({
+				getDefaultStatsRange: () => defaultStatsRange,
+				getPreferencesLoaded: () => true,
+				getIsAdmin: () => true,
+				getDateTimePrefs: () => ({ timeZone: 'UTC', dateFormat: 'iso', timeFormat: '24h' })
+			});
+		});
+
+		state.setOverviewRange('90d');
+		expect(state.overviewRange).toBe('90d');
+
+		// '30d' and 'all' both normalize to '30d', so the override stays active
+		defaultStatsRange = 'all';
+		flushSync();
+		expect(state.overviewRange).toBe('90d');
+
+		defaultStatsRange = '30d';
+		flushSync();
+		expect(state.overviewRange).toBe('90d');
+
+		// Changing to a genuinely different normalized default ('7d') resets cleanly and never resurrects '90d'
+		defaultStatsRange = '7d';
+		flushSync();
+		expect(state.overviewRange).toBe('7d');
+
+		defaultStatsRange = 'all';
+		flushSync();
+		expect(state.overviewRange).toBe('30d');
+
+		state.dispose();
+		unmount();
+	});
+
+	it('re-hydrates admin-only URL params like ?userId= when isAdmin flips false -> true without short-circuiting', () => {
+		let isAdmin = $state(false);
+		let currentUrl = new URL('http://localhost/history?userId=u-1');
+		const replaceUrl = vi.fn((path: string) => {
+			currentUrl = new URL(path, 'http://localhost');
+		});
+
+		let state!: HistoryFilterState;
+		const unmount = $effect.root(() => {
+			state = new HistoryFilterState({
+				getDefaultStatsRange: () => '30d',
+				getIsAdmin: () => isAdmin,
+				getDateTimePrefs: () => ({ timeZone: 'UTC', dateFormat: 'iso', timeFormat: '24h' }),
+				getUrl: () => currentUrl,
+				replaceUrl
+			});
+		});
+
+		// Initial hydration while auth is not admin skips userId
+		expect(state.hydrateFromUrl(currentUrl.searchParams, false)).toEqual({ jumpToLog: false });
+		expect(state.userIds).toEqual([]);
+
+		// Auth resolves as admin -> same URL must re-hydrate userId=u-1 instead of short-circuiting
+		isAdmin = true;
+		expect(state.hydrateFromUrl(currentUrl.searchParams, true)).toEqual({ jumpToLog: true });
+		expect(state.userIds).toEqual(['u-1']);
+
+		// Re-hydrating again with unchanged URL and isAdmin=true IS a no-op
+		expect(state.hydrateFromUrl(currentUrl.searchParams, true)).toEqual({ jumpToLog: false });
+
+		// Downgrading isAdmin true -> false clears admin-only userIds
+		isAdmin = false;
+		expect(state.hydrateFromUrl(currentUrl.searchParams, false)).toEqual({ jumpToLog: false });
+		expect(state.userIds).toEqual([]);
+
+		state.dispose();
+		unmount();
+	});
+
+	it('cancels pending search debounce timers when hydrateFromUrl processes external navigation', () => {
+		vi.useFakeTimers();
+		let currentUrl = new URL('http://localhost/history');
+		const replaceUrl = vi.fn((path: string) => {
+			currentUrl = new URL(path, 'http://localhost');
+		});
+
+		let state!: HistoryFilterState;
+		const unmount = $effect.root(() => {
+			state = new HistoryFilterState({
+				getDefaultStatsRange: () => '30d',
+				getIsAdmin: () => true,
+				getDateTimePrefs: () => ({ timeZone: 'UTC', dateFormat: 'iso', timeFormat: '24h' }),
+				getUrl: () => currentUrl,
+				replaceUrl
+			});
+		});
+
+		state.hydrateFromUrl(currentUrl.searchParams, true);
+
+		// User starts typing a search (debounce timer armed for 500ms)
+		state.onSearchInput('Dune', EMPTY_SEARCH_CTX);
+		expect(state.searchInput).toBe('Dune');
+		expect(state.q).toBe('');
+
+		// Before debounce elapses, user navigates to /history?mediaType=movie
+		currentUrl = new URL('http://localhost/history?mediaType=movie');
+		state.hydrateFromUrl(currentUrl.searchParams, true);
+		expect(state.searchInput).toBe('');
+		expect(state.q).toBe('');
+		expect(state.mediaTypes).toEqual(['movie']);
+
+		// Advancing timers past debounce window must NOT re-apply the stale 'Dune' search
+		vi.advanceTimersByTime(1_000);
+		expect(state.q).toBe('');
+		expect(state.searchInput).toBe('');
+		expect(replaceUrl).not.toHaveBeenCalled();
+
+		state.dispose();
+		unmount();
+	});
 });

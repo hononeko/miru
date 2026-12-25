@@ -199,4 +199,39 @@ describe('Sheet upgraded slots, dirty-guard, and centered desktop layout', () =>
 		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
 		expect(onOpenChange).toHaveBeenCalledWith(false);
 	});
+
+	it('prevents Escape and outside dismissal without invoking onBeforeClose when ignoreOutsideAndEscape is true', async () => {
+		const onOpenChange = vi.fn();
+		const onBeforeClose = vi.fn(() => true);
+
+		const view = render(Sheet, {
+			open: true,
+			onOpenChange,
+			onBeforeClose,
+			ignoreOutsideAndEscape: true,
+			title: 'Manage Account'
+		});
+
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await fireEvent.keyDown(document, { key: 'Escape' });
+		await fireEvent.pointerDown(document.body);
+		await fireEvent.click(document.body);
+
+		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(onBeforeClose).not.toHaveBeenCalled();
+
+		// Once ignoreOutsideAndEscape clears, Escape flows through onBeforeClose and closes normally
+		await view.rerender({
+			open: true,
+			onOpenChange,
+			onBeforeClose,
+			ignoreOutsideAndEscape: false,
+			title: 'Manage Account'
+		});
+
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		expect(onBeforeClose).toHaveBeenCalledWith('escape');
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+	});
 });

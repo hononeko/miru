@@ -9,6 +9,7 @@ import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
+import { TERMINATION_OVERDUE_MS, terminationsStore } from '$stores/terminations.svelte';
 import RootLayout from './+layout.svelte';
 
 const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/') }));
@@ -277,5 +278,84 @@ describe('Root layout auth redirect preservation', () => {
 		await waitFor(() => {
 			expect(capabilitiesStore.refresh).toHaveBeenCalledTimes(1);
 		});
+	});
+
+	it('syncs terminationsStore off `/` so SSE session_stopped clears pending terminations immediately without false overdue alerts', async () => {
+		vi.useFakeTimers();
+		try {
+			authStore.principal = {
+				accountId: 'acc-1',
+				username: 'admin',
+				email: null,
+				role: 'ADMIN',
+				linkedMediaUserIds: [],
+				authSource: 'SESSION_COOKIE',
+				authProvider: 'LOCAL',
+				avatarUrl: null
+			};
+			// User navigated away from Live Activity (`/`) to `/history`
+			pageState.url = new URL('http://localhost/history');
+
+			const activeStream = {
+				serverId: 'srv-1',
+				sessionKey: 'sess-1',
+				sessionId: 'sess-1',
+				user: { id: 'u-1', username: 'alice', displayName: 'Alice', avatarUrl: null },
+				media: {
+					ratingKey: 'rk-1',
+					mediaType: 'movie',
+					title: 'Akira',
+					year: 1988,
+					thumbUrl: null,
+					librarySectionKey: '1',
+					durationMs: 7_440_000
+				},
+				player: { name: 'Apple TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+				technical: {
+					streamDecision: 'direct_play',
+					hwTranscode: false,
+					bandwidthKbps: 12_000,
+					throttled: false
+				},
+				state: 'playing',
+				viewOffsetMs: 60_000,
+				progressPercent: 1,
+				startedAtMs: 1_700_000_000_000,
+				lastSeenAtMs: 1_700_000_010_000,
+				pausedDurationSec: 0
+			};
+
+			streamsStore.streams = [activeStream];
+			terminationsStore.start('srv-1:sess-1:rk-1', 'Alice — Akira', 'Maintenance');
+
+			render(RootLayout);
+			expect(terminationsStore.isTerminating('srv-1:sess-1:rk-1')).toBe(true);
+
+			// SSE session_stopped arrives while the user is on /history
+			streamsStore.applyStopped({
+				timestampMs: 1_700_000_020_000,
+				serverId: 'srv-1',
+				sessionKey: 'sess-1',
+				ratingKey: 'rk-1',
+				userId: 'u-1',
+				reason: 'terminated',
+				mergedIntoHistory: true,
+				stream: activeStream
+			});
+
+			expect(terminationsStore.isTerminating('srv-1:sess-1:rk-1')).toBe(false);
+			expect(terminationsStore.items).toEqual([]);
+			expect(terminationsStore.completedNotices).toEqual([
+				{ key: 'srv-1:sess-1:rk-1', label: 'Alice — Akira' }
+			]);
+
+			// Advancing past the 60s overdue window must NOT trigger any overdue alert
+			vi.advanceTimersByTime(TERMINATION_OVERDUE_MS + 1_000);
+			expect(terminationsStore.items).toEqual([]);
+			expect(terminationsStore.notices).toEqual([]);
+			expect(terminationsStore.completedNotices).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

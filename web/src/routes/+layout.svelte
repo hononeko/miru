@@ -8,12 +8,14 @@
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import PageScrollbar from '$components/ui/PageScrollbar.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
+	import { streamKey } from '$lib/format/streams';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { resetSessionStores } from '$stores/sessionReset';
 	import { streamsStore } from '$stores/streams.svelte';
+	import { terminationsStore } from '$stores/terminations.svelte';
 
 	type Props = {
 		children?: Snippet;
@@ -103,6 +105,14 @@
 		}
 
 		streamsStore.connect();
+	});
+
+	// Keep session-scoped termination notices synchronized with live streams across every route
+	// so pending stops clear immediately even when navigated away from `/`.
+	$effect(() => {
+		if (terminationsStore.items.length === 0) return;
+		const activeKeys = new Set(streamsStore.streams.map((s) => streamKey(s)));
+		terminationsStore.sync(activeKeys);
 	});
 </script>
 

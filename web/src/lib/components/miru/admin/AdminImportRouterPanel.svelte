@@ -49,7 +49,8 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { pushState } from '$app/navigation';
+	import { pushState, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import Layers from '@lucide/svelte/icons/layers';
 	import type { AdminServerStatusDto } from '$api/types';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
@@ -152,6 +153,22 @@
 		onActivityChange(next.server || next.tautulli || next.tracearr || next.reconcile);
 	}
 
+	function syncImportUrl(targetUrl: string) {
+		let state: App.PageState = {};
+		try {
+			state = page.state ?? {};
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+		try {
+			if (typeof replaceState === 'function') {
+				void Promise.resolve(replaceState(targetUrl, state)).catch(() => {});
+			}
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+	}
+
 	function selectImportSource(next: AdminImportSource) {
 		const changed = next !== importSource;
 		importSourceExplicit = true;
@@ -166,7 +183,7 @@
 					void Promise.resolve(pushState(targetUrl, {})).catch(() => {});
 				}
 			} else {
-				window.history.replaceState(window.history.state, '', targetUrl);
+				syncImportUrl(targetUrl);
 			}
 		}
 	}
@@ -197,7 +214,7 @@
 		if (trimmed === importServerRef) return;
 		importServerRef = trimmed;
 		if (typeof window !== 'undefined' && active && importSource === 'server') {
-			window.history.replaceState(window.history.state, '', buildAdminImportUrl('server', trimmed));
+			syncImportUrl(buildAdminImportUrl('server', trimmed));
 		}
 	}
 </script>

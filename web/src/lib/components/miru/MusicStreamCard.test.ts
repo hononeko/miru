@@ -118,6 +118,9 @@ describe('MusicStreamCard', () => {
 		});
 
 		const card = screen.getByTestId('music-stream-card');
+		expect(card.className).toContain('stream-card-live');
+		// Do not pair @layer utilities `border-border` with @layer components `stream-card-live`
+		expect(card.className.split(/\s+/)).not.toContain('border-border');
 		expect(card.textContent).toContain('Feather');
 		expect(card.textContent).toContain('Nujabes · Modal Soul');
 		expect(card.textContent).toContain('Alice');
@@ -227,6 +230,9 @@ describe('MusicStreamCard', () => {
 		});
 		expect(activeBadge()?.textContent).toContain('Paused · 3m');
 		expect(document.querySelector('.miru-eq-bars')).toBeNull();
+		const pausedCard = screen.getByTestId('music-stream-card');
+		expect(pausedCard.className).not.toContain('stream-card-live');
+		expect(pausedCard.className.split(/\s+/)).toContain('border-border');
 
 		await rerender({ stream: makeTrackStream({ state: 'buffering' }) });
 		expect(activeBadge()?.textContent).toContain('Buffering');

@@ -1040,7 +1040,7 @@
 										<article
 											data-testid="user-card"
 											class={cn(
-												'group relative miru-card-hover flex h-full flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs transition-[border-color,box-shadow,transform,translate,scale] has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus-ring hover:border-accent hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
+												'group relative miru-card-hover flex h-full flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus-ring hover:border-accent hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
 												isLiveStreaming && streamBadge.tone !== 'neutral' ? 'border-border-strong' : 'border-border'
 											)}
 										>

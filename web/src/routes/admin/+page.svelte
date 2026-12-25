@@ -7,7 +7,8 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminServersResponse,
@@ -78,6 +79,8 @@
 
 	let activeSection = $state<AdminSectionId>(initialSection);
 	let animateTabPanel = $state(false);
+	let serversMounted = $state(initialSection === 'servers');
+	let apiKeysMounted = $state(initialSection === 'api-keys');
 	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let integrationsMounted = $state(
@@ -201,8 +204,27 @@
 		}
 	});
 
+	function syncAdminUrl(nextUrl: string) {
+		if (typeof window === 'undefined') return;
+		let state: App.PageState = {};
+		try {
+			state = page.state ?? {};
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+		try {
+			void Promise.resolve(replaceState(nextUrl, state)).catch(() => {});
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+	}
+
 	$effect(() => {
-		if (activeSection === 'guardrails') {
+		if (activeSection === 'servers') {
+			serversMounted = true;
+		} else if (activeSection === 'api-keys') {
+			apiKeysMounted = true;
+		} else if (activeSection === 'guardrails') {
 			guardrailsMounted = true;
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
@@ -211,12 +233,9 @@
 				integrationsMounted = true;
 			} else if (capabilitiesStore.loaded) {
 				activeSection = 'servers';
+				serversMounted = true;
 				if (typeof window !== 'undefined') {
-					window.history.replaceState(
-						window.history.state,
-						'',
-						`${window.location.pathname}#servers`
-					);
+					syncAdminUrl(`${window.location.pathname}#servers`);
 				}
 			}
 		} else if (activeSection === 'tasks') {
@@ -255,13 +274,18 @@
 			animateTabPanel = true;
 		}
 		activeSection = section;
-		if (section === 'guardrails') {
+		if (section === 'servers') {
+			serversMounted = true;
+		} else if (section === 'api-keys') {
+			apiKeysMounted = true;
+		} else if (section === 'guardrails') {
 			guardrailsMounted = true;
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
 		} else if (section === 'integrations') {
 			if (!capabilitiesStore.seerrIntegrationEnabled) {
 				activeSection = 'servers';
+				serversMounted = true;
 				return;
 			}
 			integrationsMounted = true;
@@ -277,7 +301,7 @@
 			section === 'import'
 				? buildAdminImportUrl(importSource, importServerRef)
 				: `${window.location.pathname}#${section}`;
-		window.history.replaceState(window.history.state, '', nextUrl);
+		syncAdminUrl(nextUrl);
 	}
 
 	function openServerHistoryImport(serverRef: string) {
@@ -380,36 +404,51 @@
 		/>
 	</div>
 
-	{#if activeSection === 'servers' || activeSection === 'api-keys'}
-		{#key activeSection}
-			<div
-				role="tabpanel"
-				id={`admin-panel-${activeSection}`}
-				aria-labelledby={`admin-tab-${activeSection}`}
-				class={animateTabPanel ? 'animate-panel-in flex flex-col gap-5' : 'flex flex-col gap-5'}
-			>
-				{#if activeSection === 'servers'}
-					<AdminServersPanel
-						serversResponse={adminServersResponse}
-						serversLoading={adminServersQuery.loading}
-						serversFetching={adminServersQuery.fetching}
-						serversError={adminServersQuery.error}
-						onRefetchServers={() => adminServersQuery.refetch()}
-						health={adminConsoleQuery.data?.health ?? null}
-						readiness={adminConsoleQuery.data?.readiness ?? null}
-						systemUpdate={systemUpdateQuery.data ?? null}
-						onOpenHistoryImport={openServerHistoryImport}
-					/>
-				{:else if activeSection === 'api-keys'}
-					<AdminApiKeysPanel
-						apiKeys={adminConsoleQuery.data?.apiKeys ?? []}
-						loading={adminConsoleQuery.loading}
-						hasLoaded={adminConsoleQuery.hasLoaded}
-						onRefreshKeys={() => adminConsoleQuery.refetch()}
-					/>
-				{/if}
-			</div>
-		{/key}
+	{#if serversMounted}
+		<div
+			role="tabpanel"
+			id="admin-panel-servers"
+			aria-labelledby="admin-tab-servers"
+			hidden={activeSection !== 'servers'}
+			class={activeSection === 'servers'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			<AdminServersPanel
+				serversResponse={adminServersResponse}
+				serversLoading={adminServersQuery.loading}
+				serversFetching={adminServersQuery.fetching}
+				serversError={adminServersQuery.error}
+				onRefetchServers={() => adminServersQuery.refetch()}
+				health={adminConsoleQuery.data?.health ?? null}
+				readiness={adminConsoleQuery.data?.readiness ?? null}
+				systemUpdate={systemUpdateQuery.data ?? null}
+				onOpenHistoryImport={openServerHistoryImport}
+			/>
+		</div>
+	{/if}
+
+	{#if apiKeysMounted}
+		<div
+			role="tabpanel"
+			id="admin-panel-api-keys"
+			aria-labelledby="admin-tab-api-keys"
+			hidden={activeSection !== 'api-keys'}
+			class={activeSection === 'api-keys'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			<AdminApiKeysPanel
+				apiKeys={adminConsoleQuery.data?.apiKeys ?? []}
+				loading={adminConsoleQuery.loading}
+				hasLoaded={adminConsoleQuery.hasLoaded}
+				onRefreshKeys={() => adminConsoleQuery.refetch()}
+			/>
+		</div>
 	{/if}
 
 	{#if guardrailsMounted}

@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { beforeNavigate, goto } from '$app/navigation';
+	import { beforeNavigate, goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Shield from '@lucide/svelte/icons/shield';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
@@ -183,15 +184,26 @@
 		return activeSection;
 	});
 
+	function syncSettingsUrl(nextUrl: string) {
+		if (typeof window === 'undefined') return;
+		let state: App.PageState = {};
+		try {
+			state = page.state ?? {};
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+		try {
+			void Promise.resolve(replaceState(nextUrl, state)).catch(() => {});
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+	}
+
 	$effect(() => {
 		if (!authStore.loading && activeSection !== effectiveSection) {
 			activeSection = effectiveSection;
 			if (typeof window !== 'undefined') {
-				window.history.replaceState(
-					window.history.state,
-					'',
-					`${window.location.pathname}#${effectiveSection}`
-				);
+				syncSettingsUrl(`${window.location.pathname}#${effectiveSection}`);
 			}
 		}
 	});
@@ -204,7 +216,7 @@
 		}
 		activeSection = section;
 		if (typeof window === 'undefined') return;
-		window.history.replaceState(window.history.state, '', `${window.location.pathname}#${section}`);
+		syncSettingsUrl(`${window.location.pathname}#${section}`);
 	}
 
 	function handleUrlSync() {

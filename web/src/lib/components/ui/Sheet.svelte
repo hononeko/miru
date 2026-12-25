@@ -271,15 +271,23 @@
 			{onkeydown}
 			{onOpenAutoFocus}
 			{onCloseAutoFocus}
+			escapeKeydownBehavior={ignoreOutsideAndEscape ? 'ignore' : 'close'}
+			interactOutsideBehavior={ignoreOutsideAndEscape ? 'ignore' : 'close'}
 			onEscapeKeydown={(e) => {
-				if (ignoreOutsideAndEscape) return;
+				if (ignoreOutsideAndEscape) {
+					e.preventDefault();
+					return;
+				}
 				if (busy || onBeforeClose) {
 					e.preventDefault();
 					requestClose('escape');
 				}
 			}}
 			onInteractOutside={(e) => {
-				if (ignoreOutsideAndEscape) return;
+				if (ignoreOutsideAndEscape) {
+					e.preventDefault();
+					return;
+				}
 				if (busy || onBeforeClose) {
 					e.preventDefault();
 					requestClose('outside');

@@ -102,10 +102,17 @@ internal class AvatarUrlPolicy(
 
             val origin = NormalizedOrigin(scheme = scheme, host = host, port = effectivePort(scheme, uri.port))
             if (origin in currentServerOrigins()) {
-                val serverPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-                ensure(isSafeRelativeServerPath(serverPath, serverType)) {
-                    invalidAvatarTargetError("Media server avatar path is not a safe relative path")
-                }
+                val basePath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+                val pathWithQuery = uri.rawQuery?.let { query -> "$basePath?$query" }
+                val serverPath =
+                    if (pathWithQuery != null && isSafeRelativeServerPath(pathWithQuery, serverType)) {
+                        pathWithQuery
+                    } else {
+                        ensure(isSafeRelativeServerPath(basePath, serverType)) {
+                            invalidAvatarTargetError("Media server avatar path is not a safe relative path")
+                        }
+                        basePath
+                    }
                 return@either AvatarTarget.ServerPath(serverPath)
             }
 
@@ -230,7 +237,6 @@ internal class AvatarUrlPolicy(
         val lowered = path.lowercase()
         val hasDisallowedDelimiter =
             path.contains("://") ||
-                path.contains('?') ||
                 path.contains('@') ||
                 lowered.contains("%2f") ||
                 lowered.contains("%5c")

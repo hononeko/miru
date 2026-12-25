@@ -336,6 +336,8 @@ object MediaServerProviderCatalog {
     private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
     private val JELLYFIN_IMAGE_PATH_REGEX =
         Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
+    private val SILO_SIGNED_PROFILE_AVATAR_PATH_REGEX =
+        Regex("""^/api/v2/profile-avatars/[A-Za-z0-9._-]+\?(?:exp=\d+&sig=[A-Za-z0-9._~-]+|sig=[A-Za-z0-9._~-]+&exp=\d+)$""")
     private val DISPATCHARR_LOGO_PATH_REGEX = Regex("""^/api/channels/logos/\d+/cache/?$""")
 
     val PLEX_DESCRIPTOR: MediaServerProviderDescriptor =
@@ -408,7 +410,8 @@ object MediaServerProviderCatalog {
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
                 ),
-            relativeAvatarPathPrefixes = listOf("/avatars/", "/api/v2/item-posters/"),
+            relativeAvatarPathPrefixes = listOf("/avatars/", "/api/v2/item-posters/", "/api/v2/profile-avatars/"),
+            relativeAvatarPathPatterns = listOf(SILO_SIGNED_PROFILE_AVATAR_PATH_REGEX),
             fidelityNoticeProvider = {
                 "Imports plays streamed on Silo with full codec and transcode telemetry. History imported into Silo " +
                     "from Plex or Jellyfin stays in Silo's profile store and should be imported directly from the original server."

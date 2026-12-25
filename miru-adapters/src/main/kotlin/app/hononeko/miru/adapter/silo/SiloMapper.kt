@@ -169,7 +169,13 @@ object SiloMapper {
                 val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
                 if (accountId in skippedAccountIds) continue
                 val isAdminAccount = user.role.equals("admin", ignoreCase = true)
-                val explicitLibs = user.libraryIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                val rawLibraryIds =
+                    if (user.effectivePolicy != null) {
+                        user.effectivePolicy.libraryIds
+                    } else {
+                        user.libraryIds
+                    }
+                val explicitLibs = rawLibraryIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
                 val allLibraries = isAdminAccount || explicitLibs == null
                 val sectionKeys = if (allLibraries) emptySet() else explicitLibs
 

@@ -261,6 +261,31 @@ class SiloMapperTest :
                 access[3].allLibraries shouldBe false
                 access[3].sectionKeys shouldBe setOf("lib-1", "lib-2")
             }
+
+            test("prefers effectivePolicy library_ids when present and falls back to library_ids when absent") {
+                val users =
+                    listOf(
+                        SiloAdminUserDto(
+                            id = "inherited",
+                            username = "inherited",
+                            role = "user",
+                            libraryIds = null,
+                            effectivePolicy = SiloEffectivePolicyDto(libraryIds = listOf("lib-1")),
+                        ),
+                        SiloAdminUserDto(
+                            id = "all-from-policy",
+                            username = "all-from-policy",
+                            role = "user",
+                            libraryIds = listOf("lib-stale"),
+                            effectivePolicy = SiloEffectivePolicyDto(libraryIds = null),
+                        ),
+                    )
+                val access = SiloMapper.mapUserLibraryAccess(users, emptyMap())
+                access[0].allLibraries shouldBe false
+                access[0].sectionKeys shouldBe setOf("lib-1")
+                access[1].allLibraries shouldBe true
+                access[1].sectionKeys shouldBe emptySet()
+            }
         }
 
         context("libraries, catalog items, details, types, and resolution normalization") {

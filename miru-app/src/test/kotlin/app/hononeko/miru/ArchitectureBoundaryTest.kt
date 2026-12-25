@@ -32,6 +32,17 @@ private val DOUBLE_QUOTED_STRING_REGEX = Regex(""""(?:\\.|[^"\\])*"""")
 private val RUN_CATCHING_CALL_REGEX = Regex("""\brunCatching\b""")
 private val EITHER_BLOCK_REGEX = Regex("""\beither\s*\{""")
 private val EXIT_PROCESS_CALL_REGEX = Regex("""\bexitProcess\s*\(""")
+private val WEAK_DIGEST_REGEX =
+    Regex("""MessageDigest\s*\.\s*getInstance\s*\(\s*"(?:MD2|MD5|SHA|SHA-1|SHA1)"\s*\)""", RegexOption.IGNORE_CASE)
+
+private fun stripComments(source: String): String =
+    BLOCK_COMMENT_REGEX
+        .replace(source, " ")
+        .lineSequence()
+        .map { line ->
+            val commentIdx = line.indexOf("//")
+            if (commentIdx >= 0) line.substring(0, commentIdx) else line
+        }.joinToString("\n")
 
 private fun stripCommentsAndStrings(source: String): String {
     val noBlockComments = BLOCK_COMMENT_REGEX.replace(source, " ")
@@ -953,6 +964,48 @@ class ArchitectureBoundaryTest :
                 }
             withClue("exitProcess must only be called from Application.kt or *Cli.kt:\n${violations.joinToString("\n")}") {
                 violations.shouldBeEmpty()
+            }
+        }
+
+        test("weak cryptographic digests (MD5/SHA-1) are restricted strictly to private SubsonicAuthSigner wire auth") {
+            val fileViolations =
+                productionFiles.mapNotNull { file ->
+                    val isSubsonicAuthSigner =
+                        file.moduleName == "miru-adapters" &&
+                            file.packagee?.name == "$ROOT_PKG.adapter.subsonic" &&
+                            file.nameWithExtension == "SubsonicAuthSigner.kt"
+                    if (isSubsonicAuthSigner) {
+                        return@mapNotNull null
+                    }
+                    if (WEAK_DIGEST_REGEX.containsMatchIn(stripComments(file.text))) {
+                        "${file.moduleName}/${file.nameWithExtension} (${file.packagee?.name})"
+                    } else {
+                        null
+                    }
+                }
+            withClue(
+                "Weak MessageDigest algorithms (MD2/MD5/SHA-1) are forbidden outside SubsonicAuthSigner.kt:\n" +
+                    fileViolations.joinToString("\n"),
+            ) {
+                fileViolations.shouldBeEmpty()
+            }
+
+            val subsonicAuthSigner =
+                productionFiles.single {
+                    it.moduleName == "miru-adapters" &&
+                        it.packagee?.name == "$ROOT_PKG.adapter.subsonic" &&
+                        it.nameWithExtension == "SubsonicAuthSigner.kt"
+                }
+            val exposedWeakDigestFunctions =
+                subsonicAuthSigner
+                    .functions(includeNested = true, includeLocal = false)
+                    .filter { fn -> WEAK_DIGEST_REGEX.containsMatchIn(stripComments(fn.text)) && !fn.hasPrivateModifier }
+                    .map { fn -> "${fn.name}()" }
+            withClue(
+                "MD5 inside SubsonicAuthSigner.kt must remain strictly private (never exposed as a reusable helper):\n" +
+                    exposedWeakDigestFunctions.joinToString("\n"),
+            ) {
+                exposedWeakDigestFunctions.shouldBeEmpty()
             }
         }
 

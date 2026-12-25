@@ -9,6 +9,7 @@ import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -60,12 +61,21 @@ class SubsonicProtocolCoreTest :
 
             first["u"] shouldBe "alice"
             first["s"] shouldBe "salt-1"
-            first["t"] shouldBe SubsonicAuthSigner.md5Hex("super-secret-pw" + "salt-1")
+            first["t"] shouldBe "6c8ed5810ca7c95a5821c342eb2f88fb"
             first.containsKey("p") shouldBe false
             first.containsKey("apiKey") shouldBe false
 
             second["s"] shouldBe "salt-2"
             second["t"] shouldNotBe first["t"]
+
+            // Official Subsonic 1.16.1 specification vector: md5("sesame" + "c19b2d")
+            val specSigner = SubsonicAuthSigner(saltGenerator = { "c19b2d" })
+            val specParams = specSigner.buildAuthParams(ServerCredentials.UsernamePassword("joe", "sesame")).toMap()
+            specParams["t"] shouldBe "26719a1196d2a940705a59634eb18eab"
+
+            shouldThrow<IllegalArgumentException> {
+                SubsonicAuthSigner(saltGenerator = { "" }).buildAuthParams(pwCreds)
+            }
 
             val preSigned = signer.buildPreSignedAuthParams("alice", "pre-token", "pre-salt").toMap()
             preSigned["u"] shouldBe "alice"

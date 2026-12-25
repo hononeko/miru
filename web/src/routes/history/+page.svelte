@@ -56,6 +56,10 @@
 	let playbackLogEl: HTMLElement | undefined = $state();
 	let paginationFooterEl: HTMLDivElement | undefined = $state();
 
+	const awaitingPreferences = $derived(
+		preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed
+	);
+
 	let jumpDateClockTick = $state(0);
 	const maxJumpDate = $derived.by(() => {
 		void jumpDateClockTick;
@@ -109,6 +113,35 @@
 			topInset: isMobileViewport ? 80 : 16,
 			bottomInset: isMobileViewport ? 96 : 24
 		});
+	}
+
+	function scrollToAnalytics() {
+		clearPendingScrollToLog();
+		clearPendingPageSizeScroll();
+		cancelPlaybackLogScroll?.();
+		const target =
+			typeof document !== 'undefined'
+				? (document.getElementById('activity-analytics') ?? undefined)
+				: undefined;
+		cancelPlaybackLogScroll = quickScrollToElement(target, { duration: 280 });
+	}
+
+	function handleAnalyticsJump(event: MouseEvent) {
+		if (
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		) {
+			return;
+		}
+		event.preventDefault();
+		const nextUrl = new URL(page.url.href);
+		nextUrl.hash = '';
+		const targetPath = `${nextUrl.pathname}${nextUrl.search}`;
+		void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
+		scrollToAnalytics();
 	}
 
 	function scrollToPlaybackLog() {
@@ -500,7 +533,8 @@
 		const m = preferencesStore.prefs.analyticsMetric;
 		const s = viewerCausesScope;
 		const sid = filters.selectedServerId;
-		const enabled = !authStore.isAdmin && !authStore.isUnlinkedUser && viewerCausesOpen;
+		const enabled =
+			!authStore.isAdmin && !authStore.isUnlinkedUser && !awaitingPreferences && viewerCausesOpen;
 		return {
 			key: enabled ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
 			enabled,
@@ -792,6 +826,7 @@
 					void historyLogQuery.refetch();
 				}
 			}}
+			onJumpToAnalytics={handleAnalyticsJump}
 			onFilterDetailCause={(cause) =>
 				filters.applyTranscodeCauseDrilldown({
 					transcodeCause: cause,

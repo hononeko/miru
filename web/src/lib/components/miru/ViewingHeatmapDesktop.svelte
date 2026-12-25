@@ -625,7 +625,7 @@
 		>
 			<span class="font-mono tabular-nums">{legendScale.zeroLabel}</span>
 			{#each legendScale.steps as step (step.colorClass)}
-				<span title={step.title} class={cn('h-2.5 w-2.5 rounded-[2px]', step.colorClass)}></span>
+				<span title={step.title} class={cn('h-2.5 w-2.5 -translate-y-[0.5px] rounded-[2px]', step.colorClass)}></span>
 			{/each}
 			<span>
 				{#if legendScale.peakLabel}

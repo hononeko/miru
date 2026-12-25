@@ -49,6 +49,8 @@
 		role?: 'radiogroup' | 'tablist';
 		/** When role="tablist", sets id="{idPrefix}-tab-{value}" and aria-controls="{idPrefix}-panel-{value}" */
 		idPrefix?: string;
+		/** Animate the active indicator when the selected value changes (set false during async preference hydration). */
+		animate?: boolean;
 		class?: string;
 	};
 
@@ -64,6 +66,7 @@
 		surface = 'surface',
 		role = 'radiogroup',
 		idPrefix,
+		animate = true,
 		class: className = ''
 	}: Props = $props();
 
@@ -167,28 +170,29 @@
 		}
 		const prevX = lastRect?.x ?? next.x;
 		lastRect = next;
+		const effectiveAnimate = allowAnimate && animate;
 		if (!hasMeasured) {
 			hasMeasured = true;
 			animateIndicator = false;
 			indicatorDirection = 'none';
 			indicator = next;
-			if (typeof requestAnimationFrame === 'function') {
+			if (animate && typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
-					animateIndicator = true;
+					if (animate) animateIndicator = true;
 				});
 			}
 		} else {
 			indicatorDirection =
-				allowAnimate && next.x > prevX
+				effectiveAnimate && next.x > prevX
 					? 'right'
-					: allowAnimate && next.x < prevX
+					: effectiveAnimate && next.x < prevX
 						? 'left'
 						: 'none';
-			animateIndicator = allowAnimate;
+			animateIndicator = effectiveAnimate;
 			indicator = next;
-			if (!allowAnimate && typeof requestAnimationFrame === 'function') {
+			if (!effectiveAnimate && animate && typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
-					animateIndicator = true;
+					if (animate) animateIndicator = true;
 				});
 			}
 		}
@@ -198,9 +202,10 @@
 		void selectedIndex;
 		void options.length;
 		void fullWidth;
+		const allowAnimate = animate;
 		const wasMeasured = hasMeasured;
-		measureIndicator(true);
-		scrollSelectedIntoView(wasMeasured);
+		measureIndicator(allowAnimate);
+		scrollSelectedIntoView(wasMeasured && allowAnimate);
 		updateOverflow();
 		if (typeof requestAnimationFrame === 'function') {
 			const id = requestAnimationFrame(() => {

@@ -93,6 +93,7 @@
 		onGoToPage: (target: number) => void;
 		onPageSizeChange: (next: string) => void;
 		onRetry: () => void;
+		onJumpToAnalytics?: (event: MouseEvent) => void;
 		onFilterDetailCause: (cause: TranscodeCauseCode) => void;
 		sectionEl?: HTMLElement | undefined;
 		paginationFooterEl?: HTMLDivElement | undefined;
@@ -118,6 +119,7 @@
 		onGoToPage,
 		onPageSizeChange,
 		onRetry,
+		onJumpToAnalytics,
 		onFilterDetailCause,
 		sectionEl = $bindable(),
 		paginationFooterEl = $bindable()
@@ -253,11 +255,24 @@
 				</span>
 			{/if}
 		</div>
-		{#if hasLoaded}
-			<span data-testid="playback-log-count" class="font-mono text-xs text-fg-muted tabular-nums">
-				{formatCount(totalCount, 'play', 'plays')}
-			</span>
-		{/if}
+		<div class="flex items-center gap-3">
+			{#if hasLoaded}
+				<span data-testid="playback-log-count" class="font-mono text-xs text-fg-muted tabular-nums">
+					{formatCount(totalCount, 'play', 'plays')}
+				</span>
+			{/if}
+			{#if onJumpToAnalytics}
+				<a
+					href="#activity-analytics"
+					onclick={onJumpToAnalytics}
+					data-testid="jump-to-analytics"
+					class="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+				>
+					<ArrowUp class="h-3 w-3" aria-hidden="true" />
+					<span>Analytics</span>
+				</a>
+			{/if}
+		</div>
 	</div>
 
 	<div class="flex flex-col">
@@ -390,7 +405,8 @@
 											type="button"
 											onclick={() => filters.sortByField(sort)}
 											class={cn(
-												'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+												'group inline-flex w-full cursor-pointer items-center gap-1 px-3 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+												column.label === 'When' && 'pl-4',
 												column.alignRight && 'justify-end',
 												active && 'text-fg-primary'
 											)}
@@ -406,11 +422,11 @@
 										</button>
 									</th>
 								{:else if column.srOnly}
-									<th class={cn('relative px-4 py-2.5', column.alignRight && 'text-right')}>
+									<th class={cn('relative px-3 py-2.5 last:pr-4', column.alignRight && 'text-right')}>
 										<span class="sr-only">{column.label}</span>
 									</th>
 								{:else}
-									<th class="px-4 py-2.5">{column.label}</th>
+									<th class="px-3 py-2.5">{column.label}</th>
 								{/if}
 							{/each}
 						</tr>
@@ -422,36 +438,36 @@
 						{#if loading && items.length === 0}
 							{#each [0, 1, 2, 3, 4] as idx (idx)}
 								<tr>
-									<td class="whitespace-nowrap px-4 py-3.5">
+									<td class="whitespace-nowrap py-3.5 pl-4 pr-3">
 										{#if idx === 0}
 											<span role="status" class="sr-only">Loading playback history…</span>
 										{/if}
 										<Skeleton class="h-3.5 w-24" />
 									</td>
 									{#if authStore.isAdmin}
-										<td class="whitespace-nowrap px-4 py-3.5">
+										<td class="whitespace-nowrap px-3 py-3.5">
 											<Skeleton class="h-3.5 w-20" />
 										</td>
 									{/if}
-									<td class="px-4 py-3.5">
+									<td class="px-3 py-3.5">
 										<div class="flex flex-col gap-1.5">
 											<Skeleton class={cn('h-3.5', idx % 2 === 0 ? 'w-44' : 'w-36')} />
 											<Skeleton tone="muted" class={cn('h-3', idx % 2 === 0 ? 'w-28' : 'w-32')} />
 										</div>
 									</td>
-									<td class="whitespace-nowrap px-4 py-3.5">
+									<td class="whitespace-nowrap px-3 py-3.5">
 										<Skeleton tone="muted" class="h-3.5 w-24" />
 									</td>
-									<td class="whitespace-nowrap px-4 py-3.5">
+									<td class="whitespace-nowrap px-3 py-3.5">
 										<Skeleton rounded="full" class="h-5 w-24" />
 									</td>
-									<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<td class="whitespace-nowrap px-3 py-3.5 text-right">
 										<Skeleton inline tone="muted" class="h-3.5 w-12" />
 									</td>
-									<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<td class="whitespace-nowrap px-3 py-3.5 text-right">
 										<Skeleton inline tone="muted" class="h-3.5 w-9" />
 									</td>
-									<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<td class="whitespace-nowrap py-3.5 pl-3 pr-4 text-right">
 										<Skeleton inline tone="muted" class="h-3.5 w-11" />
 									</td>
 								</tr>
@@ -540,18 +556,18 @@
 												: 'hover:bg-elevated/70'
 									)}
 								>
-									<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-secondary tabular-nums">
+									<td class="whitespace-nowrap py-3 pl-4 pr-3 font-mono text-xs text-fg-secondary tabular-nums">
 										<Timestamp at={item.stoppedAtMs} />
 									</td>
 									{#if authStore.isAdmin}
 										<td
 											title={userLabel}
-											class="max-w-[12.5rem] truncate whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary"
+											class="max-w-[9rem] truncate whitespace-nowrap px-3 py-3 font-heading text-xs font-semibold text-fg-primary"
 										>
 											{userLabel}
 										</td>
 									{/if}
-									<td class="max-w-[22rem] px-4 py-3">
+									<td class="max-w-[20rem] px-3 py-3">
 										{#if canOpenMedia}
 											<button
 												type="button"
@@ -580,25 +596,29 @@
 												</span>
 											</div>
 										{/if}
-										<div class="flex min-w-0 items-center gap-1.5">
-											<p class="min-w-0 truncate text-xs text-fg-muted">{titles.secondary}</p>
+										{#if titles.secondary}
+											<p class="truncate text-xs text-fg-muted" title={titles.secondary}>
+												{titles.secondary}
+											</p>
+										{/if}
+									</td>
+									<td class="max-w-[9.5rem] px-3 py-3 text-fg-secondary">
+										<div class="flex min-w-0 flex-col items-start gap-0.5">
+											<span class="block max-w-full truncate" title={playerLabel}>
+												{playerLabel}
+											</span>
 											{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 												<ServerBadge
 													serverId={item.serverId}
 													serverType={item.serverType}
 													serverName={item.serverName}
-													class="shrink-0"
+													omitRedundantType
+													class="max-w-full"
 												/>
 											{/if}
 										</div>
 									</td>
-									<td
-										title={playerLabel}
-										class="max-w-[9rem] truncate whitespace-nowrap px-4 py-3 text-fg-secondary"
-									>
-										{playerLabel}
-									</td>
-									<td class="whitespace-nowrap px-4 py-3">
+									<td class="whitespace-nowrap px-3 py-3">
 										<div class="flex flex-col items-start gap-0.5">
 											<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
 											{#if filters.transcodeCauses.length > 0 && item.primaryTranscodeCause && !filters.transcodeCauses.includes(item.primaryTranscodeCause)}
@@ -608,12 +628,12 @@
 											{/if}
 										</div>
 									</td>
-									<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs text-fg-primary tabular-nums">
+									<td class="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-fg-primary tabular-nums">
 										{formatDurationSec(item.watchedDurationSec)}
 									</td>
 									<td
 										class={cn(
-											'whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums',
+											'whitespace-nowrap px-3 py-3 text-right font-mono text-xs font-semibold tabular-nums',
 											hasHistoricalCompletion(item.mediaType) && item.isWatched
 												? 'text-accent-hi'
 												: 'text-fg-muted'
@@ -623,7 +643,7 @@
 											? `${Math.round(item.completionPercent)}%`
 											: 'Live'}
 									</td>
-									<td class="whitespace-nowrap px-4 py-3 text-right">
+									<td class="whitespace-nowrap py-3 pl-3 pr-4 text-right">
 										<button
 											type="button"
 											onclick={(e) => {

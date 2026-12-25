@@ -162,6 +162,11 @@ export function normalizeOverviewRange(range: StatsRange): StatsRange {
 	return range === 'all' ? '30d' : range;
 }
 
+/** Keeps Viewing Heatmap synchronized with Activity Overview up to the heatmap's 30d window cap. */
+export function defaultHeatmapRangeForOverview(range: StatsRange): HeatmapRange {
+	return range === '7d' ? '7d' : '30d';
+}
+
 function makeHydrationKey(canonical: string, isAdmin: boolean): string {
 	return `${canonical}|${isAdmin ? '1' : '0'}`;
 }
@@ -311,7 +316,6 @@ export class HistoryFilterState {
 	platformFilters = $state<string[]>([]);
 	sortBy = $state<SortField>('stopped_at');
 	sortDir = $state<SortDirection>('desc');
-	heatmapRange = $state<HeatmapRange>(HISTORY_DEFAULT_HEATMAP_RANGE);
 	drilldownUndo = $state<HistoryDrilldownUndo | null>(null);
 
 	jumpDate = $state('');
@@ -330,6 +334,7 @@ export class HistoryFilterState {
 	// genuine preference changes reset cleanly without resurrecting stale overrides.
 	private explicitOverviewRange = $state<StatsRange | null>(null);
 	private postLoadOverviewRange = $derived<StatsRange>(this.normalizedDefaultRange);
+	private explicitHeatmapRange = $state<HeatmapRange | null>(null);
 
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -355,6 +360,14 @@ export class HistoryFilterState {
 
 	readonly overviewRange = $derived<StatsRange>(
 		this.explicitOverviewRange ?? this.postLoadOverviewRange
+	);
+
+	readonly defaultHeatmapRange = $derived<HeatmapRange>(
+		defaultHeatmapRangeForOverview(this.overviewRange)
+	);
+
+	readonly heatmapRange = $derived<HeatmapRange>(
+		this.explicitHeatmapRange ?? this.defaultHeatmapRange
 	);
 
 	get customWindowLabel(): string | null {
@@ -439,12 +452,14 @@ export class HistoryFilterState {
 			this.explicitOverviewRange = null;
 			this.postLoadOverviewRange = normalized;
 		}
+		// Keep Viewing Heatmap synchronized with Activity Overview (capped at 30d)
+		this.explicitHeatmapRange = null;
 		this.syncUrl();
 	}
 
 	setHeatmapRange(next: HeatmapRange) {
 		if (this.heatmapRange === next) return;
-		this.heatmapRange = next;
+		this.explicitHeatmapRange = next === this.defaultHeatmapRange ? null : next;
 		this.syncUrl();
 	}
 
@@ -1024,7 +1039,7 @@ export class HistoryFilterState {
 		if (this.overviewRange !== this.defaultOverviewRange) {
 			nextParams.set('overviewRange', this.overviewRange);
 		}
-		if (this.heatmapRange !== HISTORY_DEFAULT_HEATMAP_RANGE) {
+		if (this.heatmapRange !== this.defaultHeatmapRange) {
 			nextParams.set('heatmapRange', this.heatmapRange);
 		}
 		return nextParams;
@@ -1230,9 +1245,9 @@ export class HistoryFilterState {
 
 		const rawHeatmapRange = searchParams.get('heatmapRange')?.trim().toLowerCase() ?? '';
 		if (VALID_HISTORY_HEATMAP_RANGES.has(rawHeatmapRange as HeatmapRange)) {
-			this.heatmapRange = rawHeatmapRange as HeatmapRange;
+			this.explicitHeatmapRange = rawHeatmapRange as HeatmapRange;
 		} else if (isSubsequentNavigation) {
-			this.heatmapRange = HISTORY_DEFAULT_HEATMAP_RANGE;
+			this.explicitHeatmapRange = null;
 		}
 
 		return { jumpToLog };

@@ -5,7 +5,6 @@ import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
-import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -23,79 +22,76 @@ import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
+import app.hononeko.miru.artwork.ArtworkCacheTier
+import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.service.SessionCleanupService
+import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.backup.S3BackupClient
+import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
+import app.hononeko.miru.backup.client.JdkHttpS3BackupClient
 import app.hononeko.miru.config.AppConfig
-import app.hononeko.miru.importer.TautulliImportJobManager
-import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.core.ImportJobLifecycle
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
-import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
-import app.hononeko.miru.importer.core.createPostImportInvalidator
-import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
-import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
-import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
-import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.config.BackupConfig
+import app.hononeko.miru.config.BackupDirResolution
+import app.hononeko.miru.config.resolveBackupDir
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.createDedicatedMetricsServer
+import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.metrics.MiruMetricsService
+import app.hononeko.miru.metrics.MiruMetricsTelemetry
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
+import app.hononeko.miru.persistence.exposed.ExposedBackupS3ConfigRepository
+import app.hononeko.miru.persistence.exposed.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
+import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
-import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
-import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
+import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.JellyfinQuickConnectService
-import app.hononeko.miru.service.MediaDetailsService
-import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.MediaSeerrContextResolver
+import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.scheduler.ScheduledJobDefinition
+import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.builtin.createBuiltInScheduledJobDefinitions
+import app.hononeko.miru.service.DatabaseBackupService
+import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
+import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StreamControlService
+import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookRail
+import app.hononeko.miru.webhook.WebhookSourceRunner
+import app.hononeko.miru.webhook.delivery.WebhookDispatcher
+import arrow.core.Either
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.netty.NettyApplicationEngine
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import org.slf4j.LoggerFactory
 
 private val serviceFactoryLogger = LoggerFactory.getLogger("app.hononeko.miru.ServiceFactories")
 
-/**
- * Unified runtime bundle of configured admin importers passed through application startup,
- * leader election, shutdown coordination, and HTTP route mounting.
- */
-data class AdminImportRuntime(
-    val tautulliImporterService: TautulliImporterService? = null,
-    val tautulliImportJobManager: TautulliImportJobManager? = null,
-    val tracearrImportJobManager: TracearrImportJobManager? = null,
-    val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
-    val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
-    val importOperationCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
-) {
-    val jobLifecycles: List<ImportJobLifecycle>
-        get() =
-            listOfNotNull(
-                tautulliImportJobManager,
-                tracearrImportJobManager,
-                serverHistoryImportJobManager,
-                duplicateReconciliationJobManager,
-            )
-
-    val hasAnyRoutes: Boolean
-        get() =
-            tautulliImporterService != null ||
-                tautulliImportJobManager != null ||
-                tracearrImportJobManager != null ||
-                serverHistoryImportJobManager != null ||
-                duplicateReconciliationJobManager != null
-}
-
 /*
- * Factories of the services that name people across Miru's API, history and imports, kept apart from
- * Application.kt's startup wiring.
+ * Shared service and runtime-component factories used by Miru's composition root and focused
+ * integration tests, kept apart from Application.kt's startup wiring.
  */
 
 internal fun createTautulliCompatService(
@@ -258,39 +254,6 @@ internal fun createAnalyticsServices(
         featurePolicy = featurePolicy,
     )
 
-internal fun createTautulliImporterService(
-    mediaServerRepository: MediaServerRepository,
-    userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackWriteRepository,
-    appConfig: AppConfig,
-    authAccountRepository: AuthAccountRepository,
-    wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
-    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
-    onHistoryOptimized: suspend () -> Unit = {},
-    historyReadRepository: ImportHistoryQueryRepository? = null,
-    onAccountProfileChanged: (String) -> Unit,
-): TautulliImporterService =
-    TautulliImporterService(
-        importPort =
-            MiruCanonicalHistoryImportPort(
-                mediaServerRepository = mediaServerRepository,
-                userRepository = userRepository,
-                playbackHistoryRepository = playbackHistoryRepository,
-                authAccountRepository = authAccountRepository,
-                onAccountProfileChanged = onAccountProfileChanged,
-                onHistoryImported =
-                    createPostImportInvalidator(
-                        wrappedSnapshotRepository = wrappedSnapshotRepository,
-                        personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-                        onHistoryOptimized = onHistoryOptimized,
-                        logger = serviceFactoryLogger,
-                    ),
-                historyReadRepository = historyReadRepository,
-                featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
-            ),
-        defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-    )
-
 internal data class LegacyMusicDataPresence(
     val artistLibrarySectionCount: Int,
     val hasTrackHistory: Boolean,
@@ -348,29 +311,6 @@ internal suspend fun warnIfLegacyMusicDataPresent(
     return presence
 }
 
-internal fun createMediaDetailsService(
-    adapterResolver: ServerAdapterResolver,
-    playbackHistoryRepository: HistoryReadRepository,
-    libraryRepository: LibraryRepository,
-    sectionAccessChecker: MediaSectionAccessChecker,
-    mediaServerRepository: MediaServerRepository,
-    userRepository: UserRepository,
-    authAccountRepository: AuthAccountRepository?,
-    seerrContextResolver: MediaSeerrContextResolver? = null,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
-): MediaDetailsService =
-    MediaDetailsService(
-        adapterResolver = adapterResolver,
-        playbackHistoryRepository = playbackHistoryRepository,
-        libraryRepository = libraryRepository,
-        sectionAccessChecker = sectionAccessChecker,
-        mediaServerRepository = mediaServerRepository,
-        userRepository = userRepository,
-        authAccountRepository = authAccountRepository,
-        seerrContextResolver = seerrContextResolver,
-        featurePolicy = featurePolicy,
-    )
-
 internal fun createPlexOAuthService(
     appConfig: AppConfig,
     plexOAuthHttpClient: LazyCloseableHttpClient,
@@ -392,21 +332,6 @@ internal fun createPlexOAuthService(
                     )
                 },
             ),
-        onboarding = onboardingService,
-        probeRateLimiter = probeRateLimiter,
-    )
-
-internal fun createJellyfinQuickConnectService(
-    appConfig: AppConfig,
-    jellyfinQuickConnectClient: JellyfinQuickConnectClient,
-    mediaServerRepository: MediaServerRepository,
-    onboardingService: MediaServerOnboardingService,
-    probeRateLimiter: AdminProbeRateLimiter,
-): JellyfinQuickConnectService =
-    JellyfinQuickConnectService(
-        encryptionKey = appConfig.security.encryptionKey,
-        quickConnectClient = jellyfinQuickConnectClient,
-        mediaServerRepository = mediaServerRepository,
         onboarding = onboardingService,
         probeRateLimiter = probeRateLimiter,
     )
@@ -438,26 +363,296 @@ internal fun createStreamsAndUsersService(
         capabilitiesForServer = { srvId -> mediaServerRegistry.capabilitiesForServer(srvId) },
     )
 
-internal fun createStreamControlService(
-    adapterResolver: ServerAdapterResolver,
-    activeSessionRepository: ExposedActiveSessionRepository,
-    userRepository: UserRepository,
-    guardrailRuleRepository: GuardrailRuleRepository,
-    auditRepository: StreamTerminationAuditRepository,
+internal fun createDatabaseBackupService(
     appConfig: AppConfig,
-    authAccountRepository: AuthAccountRepository?,
+    appVersion: String,
+    databaseHandle: DatabaseHandle,
+    settingsRepository: BackupSettingsRepository? = ExposedBackupSettingsRepository(databaseHandle),
+    s3ConfigRepository: BackupS3ConfigRepository? = ExposedBackupS3ConfigRepository(databaseHandle),
+    s3Client: S3BackupClient? = JdkHttpS3BackupClient(),
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
-): StreamControlService =
-    StreamControlService(
-        adapterResolver = adapterResolver,
-        activeSessionRepository = activeSessionRepository,
-        userRepository = userRepository,
-        guardrailRuleRepository = guardrailRuleRepository,
-        auditRepository = auditRepository,
-        guardrailsConfig = appConfig.guardrails,
-        authAccountRepository = authAccountRepository,
+    metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
+): DatabaseBackupService {
+    val resolution = resolveBackupDir(appConfig)
+    val (snapshotPort, backupDir, unsupportedReason) =
+        when (resolution) {
+            is BackupDirResolution.Available ->
+                Triple(
+                    SqliteDatabaseBackupSnapshotPort(
+                        sqlitePath = resolution.sqlitePath,
+                        writeGate = databaseHandle.writeGate,
+                    ),
+                    resolution.directory,
+                    null,
+                )
+
+            is BackupDirResolution.Unsupported ->
+                Triple(
+                    UnsupportedDatabaseBackupSnapshotPort(
+                        dialect = databaseHandle.dialect,
+                        unsupportedReason = resolution.reason,
+                    ),
+                    null,
+                    resolution.reason,
+                )
+
+            is BackupDirResolution.Unavailable ->
+                Triple(
+                    UnsupportedDatabaseBackupSnapshotPort(
+                        dialect = databaseHandle.dialect,
+                        unsupportedReason = resolution.reason,
+                    ),
+                    null,
+                    resolution.reason,
+                )
+        }
+    return DatabaseBackupService(
+        snapshotPort = snapshotPort,
+        backupDir = backupDir,
+        unsupportedReason = unsupportedReason,
+        appVersion = appVersion,
+        backupConfig = appConfig.backup,
+        settingsRepository = settingsRepository,
+        s3ConfigRepository = s3ConfigRepository,
+        s3Client = s3Client,
+        encryptionKey = appConfig.security.encryptionKey,
         webhookEmitter = webhookEmitter,
+        metricsListener = metricsListener,
+    ).also { it.initializeOnStartup() }
+}
+
+internal data class SyncServices(
+    val libraryCollectorScope: CoroutineScope,
+    val userSyncScope: CoroutineScope,
+    val guardrailScope: CoroutineScope? = null,
+    val streamGuardrailRunner: StreamGuardrailRunner? = null,
+    val webhookScope: CoroutineScope? = null,
+    val webhookDispatcher: WebhookDispatcher? = null,
+    val webhookRail: WebhookRail? = null,
+    val webhookSourceRunner: WebhookSourceRunner? = null,
+    val sessionCleanupScope: CoroutineScope? = null,
+    val sessionCleanupService: SessionCleanupService? = null,
+    val scheduledJobScope: CoroutineScope? = null,
+    val scheduledJobService: ScheduledJobService? = null,
+    val compositeLibrarySyncTrigger: LibrarySyncTrigger,
+)
+
+@Suppress("LongParameterList", "LongMethod")
+internal fun createSyncServices(
+    mediaServerRegistry: MediaServerRegistry,
+    libraryRepository: LibraryRepository,
+    userRepository: UserRepository,
+    streamControlService: StreamControlService? = null,
+    webhookSourceRunner: WebhookSourceRunner? = null,
+    webhookRail: WebhookRail? = null,
+    webhookDispatcher: WebhookDispatcher? = null,
+    webhookScope: CoroutineScope? = null,
+    webhookTargetRepository: WebhookTargetRepository? = null,
+    sessionRepository: AuthSessionRepository? = null,
+    onExpiredSessionsCleaned: (Long) -> Unit = {},
+    scheduledJobRepository: ScheduledJobRepository? = null,
+    refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
+    refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
+    releaseCheckService: ReleaseCheckService? = null,
+    versionTelemetryService: VersionTelemetryService? = null,
+    databaseBackupService: DatabaseBackupService? = null,
+    backupConfig: BackupConfig = BackupConfig(),
+    onLibrarySynced: (suspend () -> Unit)? = null,
+    onDeepLibrarySynced: (suspend () -> Unit)? = null,
+    excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+    sessionCleanupScopeOverride: CoroutineScope? = null,
+    sessionCleanupServiceOverride: SessionCleanupService? = null,
+    userSyncScopeOverride: CoroutineScope? = null,
+    extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
+    afterUserSync: suspend () -> Unit = {},
+): SyncServices {
+    val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
+    val enablePeriodicLoops = scheduledJobRepository == null
+    val libraryCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
+    val userSyncScope =
+        userSyncScopeOverride
+            ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
+
+    mediaServerRegistry.setSyncWorkerAttacher { runtime ->
+        val collector =
+            if (runtime.capabilities.supportsLibraries) {
+                LibraryStatsCollector(
+                    adapter = runtime.adapter,
+                    serverIdProvider = runtime.serverIdProvider,
+                    libraryRepository = libraryRepository,
+                    scope = libraryCollectorScope,
+                    webhookEmitter = webhookEmitter,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                    onLibrarySynced = onLibrarySynced,
+                    onDeepSyncCompleted = onDeepLibrarySynced,
+                    excludedSectionsProvider = excludedSectionsProvider,
+                    featurePolicy = mediaServerRegistry.featurePolicy,
+                )
+            } else {
+                null
+            }
+        val userSync =
+            if (runtime.capabilities.supportsUserRoster) {
+                MediaUserSyncService(
+                    adapter = runtime.adapter,
+                    serverIdProvider = runtime.serverIdProvider,
+                    userRepository = userRepository,
+                    scope = userSyncScope,
+                    onUsersSynced = afterUserSync,
+                    webhookEmitter = webhookEmitter,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                )
+            } else {
+                null
+            }
+        runtime.attachSyncWorkers(libraryStatsCollector = collector, userSyncService = userSync)
+    }
+
+    val guardrailScope =
+        streamControlService?.let {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("stream-guardrail-runner"))
+        }
+    val streamGuardrailRunner =
+        if (streamControlService != null && guardrailScope != null) {
+            StreamGuardrailRunner(
+                sessionEvents = mediaServerRegistry.sessionEvents,
+                currentSessionsProvider = { mediaServerRegistry.currentSessions() },
+                streamControlService = streamControlService,
+                scope = guardrailScope,
+            )
+        } else {
+            null
+        }
+    val sessionCleanupScope =
+        sessionCleanupScopeOverride
+            ?: sessionRepository?.let {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
+            }
+    val sessionCleanupService =
+        sessionCleanupServiceOverride
+            ?: if (sessionRepository != null && sessionCleanupScope != null) {
+                SessionCleanupService(
+                    sessionRepository = sessionRepository,
+                    scope = sessionCleanupScope,
+                    onExpiredCleaned = onExpiredSessionsCleaned,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                )
+            } else {
+                null
+            }
+    val scheduledJobScope =
+        scheduledJobRepository?.let {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("scheduled-jobs"))
+        }
+    val scheduledJobService =
+        if (scheduledJobRepository != null && scheduledJobScope != null) {
+            ScheduledJobService(
+                repository = scheduledJobRepository,
+                definitions =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = sessionCleanupService,
+                        mediaServerRegistry = mediaServerRegistry,
+                        refreshWrappedPatterns = refreshWrappedPatterns,
+                        refreshPersonalHighlights = refreshPersonalHighlights,
+                        runRollupMaintenance = runRollupMaintenance,
+                        releaseCheckService = releaseCheckService,
+                        versionTelemetryService = versionTelemetryService,
+                        databaseBackupService = databaseBackupService,
+                        backupConfig = backupConfig,
+                        libraryRepository = libraryRepository,
+                        webhookTargetRepository = webhookTargetRepository,
+                        webhookEmitter = webhookEmitter,
+                        extraJobDefinitions = extraScheduledJobs,
+                    ),
+                scope = scheduledJobScope,
+            )
+        } else {
+            null
+        }
+
+    return SyncServices(
+        libraryCollectorScope = libraryCollectorScope,
+        userSyncScope = userSyncScope,
+        guardrailScope = guardrailScope,
+        streamGuardrailRunner = streamGuardrailRunner,
+        webhookScope = webhookScope,
+        webhookDispatcher = webhookDispatcher,
+        webhookRail = webhookRail,
+        webhookSourceRunner = webhookSourceRunner,
+        sessionCleanupScope = sessionCleanupScope,
+        sessionCleanupService = sessionCleanupService,
+        scheduledJobScope = scheduledJobScope,
+        scheduledJobService = scheduledJobService,
+        compositeLibrarySyncTrigger = mediaServerRegistry,
     )
+}
+
+internal data class MetricsRuntime(
+    val scope: CoroutineScope,
+    val service: MiruMetricsService,
+    val dedicatedServer: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null,
+)
+
+internal fun createMetricsRuntime(
+    appConfig: AppConfig,
+    libraryRepository: LibraryRepository,
+    mediaServerRepository: MediaServerRepository,
+    mediaServerRegistry: MediaServerRegistry,
+    librarySyncEvents: Flow<LibrarySyncSummary> = mediaServerRegistry.librarySyncEvents(),
+    artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
+    statsCacheBytesProvider: (() -> Long)? = null,
+    statsCacheEntriesProvider: (() -> Int)? = null,
+    metricsTelemetry: MiruMetricsTelemetry? = null,
+): MetricsRuntime? {
+    if (!appConfig.metrics.enabled) return null
+    val telemetry = metricsTelemetry ?: MiruMetricsTelemetry()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("miru-metrics"))
+    val service =
+        MiruMetricsService(
+            registry = telemetry.registry,
+            sessionEvents = mediaServerRegistry.sessionEvents,
+            activeSessionsProvider = { mediaServerRegistry.currentSessions() },
+            librarySectionsProvider = {
+                libraryRepository.findAllSections().map { sections ->
+                    sections.filter { mediaServerRegistry.featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
+                }
+            },
+            librarySyncEvents = librarySyncEvents,
+            serverNameByIdProvider = { serverId ->
+                mediaServerRepository.findById(serverId).getOrNull()?.name
+            },
+            activeWebsocketServerLabelProvider = {
+                mediaServerRegistry.currentDefaultServerName()
+            },
+            allServerNamesProvider = {
+                mediaServerRepository
+                    .findAll()
+                    .getOrNull()
+                    .orEmpty()
+                    .associate { it.id to it.name }
+            },
+            websocketStateEvents = mediaServerRegistry.websocketStateChanges,
+            websocketReconnectEvents = mediaServerRegistry.websocketReconnected,
+            currentWebsocketStatesProvider = { mediaServerRegistry.currentWebsocketStates() },
+            artworkCacheStatsProvider = artworkCacheStatsProvider,
+            statsCacheBytesProvider = statsCacheBytesProvider,
+            statsCacheEntriesProvider = statsCacheEntriesProvider,
+            scope = scope,
+            telemetry = telemetry,
+        )
+    val dedicatedServer =
+        if (appConfig.metrics.port != appConfig.server.port) {
+            createDedicatedMetricsServer(
+                host = appConfig.metrics.host,
+                port = appConfig.metrics.port,
+                metricsService = service,
+            )
+        } else {
+            null
+        }
+    return MetricsRuntime(scope = scope, service = service, dedicatedServer = dedicatedServer)
+}
 
 internal class LazyCloseableHttpClient(
     private val factory: () -> io.ktor.client.HttpClient,

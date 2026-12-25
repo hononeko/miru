@@ -29,7 +29,6 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.createArtworkProxyService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -1107,7 +1106,7 @@ class ArtworkRoutesTest :
             }
         }
 
-        test("covers MediaSectionAccessChecker edge cases, DelegatingMediaServerAdapter, and createArtworkProxyService") {
+        test("covers MediaSectionAccessChecker edge cases, DelegatingMediaServerAdapter, and ArtworkProxyService validation") {
             val sectionJson = """{"MediaContainer":{"Metadata":[{"ratingKey":"777","type":"movie","librarySectionID":"1"}]}}"""
             val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
             createArtworkHarness(
@@ -1239,7 +1238,7 @@ class ArtworkRoutesTest :
                 val registry = MediaServerRegistry(listOf(runtimeManager), harness.serverRepo)
                 try {
                     val created =
-                        createArtworkProxyService(
+                        ArtworkProxyService(
                             adapterResolver = registry,
                             userRepository = harness.userRepo,
                             libraryRepository = harness.libraryRepo,

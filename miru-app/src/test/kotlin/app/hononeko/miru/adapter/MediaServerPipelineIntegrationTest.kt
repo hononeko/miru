@@ -1,13 +1,12 @@
 package app.hononeko.miru.adapter
 
-import app.hononeko.miru.CoreServiceWiring
 import app.hononeko.miru.MetricsRuntime
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.service.Argon2Params
-import app.hononeko.miru.auth.service.Argon2idPasswordHasher
-import app.hononeko.miru.auth.service.AuthService
-import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -18,8 +17,6 @@ import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.createCoreServiceWiring
-import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse
@@ -30,17 +27,18 @@ import app.hononeko.miru.http.TerminateStreamRequest
 import app.hononeko.miru.http.UsersListResponse
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SharedPostgresContainer
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
-import app.hononeko.miru.createAnalyticsServices
+import app.hononeko.miru.runtime.CoreRuntime
+import app.hononeko.miru.runtime.RuntimeBundle
+import app.hononeko.miru.runtime.createAnalyticsRuntime
+import app.hononeko.miru.runtime.createAuthRuntime
+import app.hononeko.miru.runtime.createCoreRuntime
+import app.hononeko.miru.runtime.createMediaServerInfrastructure
+import app.hononeko.miru.runtime.createPersistenceRuntime
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.spec.style.funSpec
@@ -58,7 +56,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -74,30 +71,18 @@ private const val IT_SESSION_SECRET = "miru-integration-session-secret-32c!"
 private data class PipelineItEnv(
     val plexServer: EmbeddedPlexTestServer,
     val jfServer: EmbeddedJellyfinTestServer,
-    val handle: DatabaseHandle,
     val appConfig: AppConfig,
     val authService: AuthService,
-    val historyRepo: ExposedPlaybackHistoryRepository,
-    val userRepo: ExposedUserRepository,
+    val historyRepo: HistoryReadRepository,
+    val userRepo: UserRepository,
     val analyticsServices: AnalyticsServices,
-    val wiring: CoreServiceWiring,
+    val coreRuntime: CoreRuntime,
     val metricsRuntime: MetricsRuntime,
+    val bundles: List<RuntimeBundle>,
     val cleanupDb: () -> Unit,
 ) {
-    suspend fun closeAll() {
-        metricsRuntime.service.stop()
-        metricsRuntime.scope.cancel()
-        metricsRuntime.service.close()
-        wiring.syncServices.libraryCollectorScope.cancel()
-        wiring.syncServices.userSyncScope.cancel()
-        wiring.syncServices.guardrailScope?.cancel()
-        wiring.syncServices.webhookScope?.cancel()
-        wiring.syncServices.sessionCleanupScope?.cancel()
-        wiring.mediaServerRegistry.stop()
-        wiring.plexOAuthHttpClient.close()
-        wiring.jellyfinQuickConnectHttpClient.close()
-        wiring.mediaServerHttpEngine.close()
-        handle.close()
+    fun closeAll() {
+        cleanupOnStartupFailure(bundles = bundles)
         plexServer.close()
         jfServer.close()
         cleanupDb()
@@ -139,11 +124,6 @@ private fun createPipelineItEnv(
     val plexServer = EmbeddedPlexTestServer()
     val jfServer = EmbeddedJellyfinTestServer()
     val handle = DatabaseFactory.createAndMigrate(dbConfig).shouldBeRight()
-    val serverRepo = ExposedMediaServerRepository(handle)
-    val userRepo = ExposedUserRepository(handle)
-    val historyRepo = ExposedPlaybackHistoryRepository(handle)
-    val accountRepo = ExposedAuthAccountRepository(handle)
-    val sessionRepo = ExposedAuthSessionRepository(handle)
 
     val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = IT_SESSION_SECRET)
     val appConfig =
@@ -177,65 +157,76 @@ private fun createPipelineItEnv(
             metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
         )
 
-    val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
-    val authService =
-        AuthService(
-            accountRepository = accountRepo,
-            sessionRepository = sessionRepo,
-            apiKeyRepository = ExposedApiKeyRepository(handle),
-            userRepository = userRepo,
-            passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 8192, iterations = 1, parallelism = 1)),
-            authConfig = authConfig,
+    val statsCache = StatsResultCache()
+    val persistenceRuntime =
+        createPersistenceRuntime(
+            databaseHandle = handle,
+            statsCache = statsCache,
+            isLeader = { true },
+            singleReplicaCacheActive = { true },
         )
-    val analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo)
-    val wiring =
-        createCoreServiceWiring(
+    val mediaInfra =
+        createMediaServerInfrastructure(
             appConfig = appConfig,
             appVersion = "1.0.0-it",
-            databaseHandle = handle,
-            mediaServerRepository = serverRepo,
-            userRepository = userRepo,
-            playbackHistoryRepository = historyRepo,
-            sessionRepository = sessionRepo,
-            emailLinker = emailLinker,
+            persistenceRuntime = persistenceRuntime,
+            mediaServerHttpEngine = SharedMediaServerHttpEngine(),
+            isCacheActive = { true },
         )
-    val metricsRuntime =
-        createMetricsRuntime(
+    val analyticsRuntime =
+        createAnalyticsRuntime(
             appConfig = appConfig,
-            libraryRepository = wiring.libraryRepository,
-            mediaServerRepository = serverRepo,
-            mediaServerRegistry = wiring.mediaServerRegistry,
-            librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
-        )!!
+            persistenceRuntime = persistenceRuntime,
+            statsCache = statsCache,
+            adapterResolver = mediaInfra.mediaServerRegistry,
+        )
+    val authRuntime =
+        createAuthRuntime(
+            appConfig = appConfig,
+            persistenceRuntime = persistenceRuntime,
+            principalCacheActive = { true },
+            adapterResolver = mediaInfra.mediaServerRegistry,
+        ).shouldBeRight()
+    val coreRuntime =
+        createCoreRuntime(
+            appConfig = appConfig,
+            appVersion = "1.0.0-it",
+            persistenceRuntime = persistenceRuntime,
+            authRuntime = authRuntime,
+            analyticsRuntime = analyticsRuntime,
+            mediaInfrastructure = mediaInfra,
+        )
+    val metricsRuntime = requireNotNull(coreRuntime.metricsRuntime)
     return PipelineItEnv(
         plexServer = plexServer,
         jfServer = jfServer,
-        handle = handle,
         appConfig = appConfig,
-        authService = authService,
-        historyRepo = historyRepo,
-        userRepo = userRepo,
-        analyticsServices = analyticsServices,
-        wiring = wiring,
+        authService = authRuntime.authService,
+        historyRepo = persistenceRuntime.historyReadRepository,
+        userRepo = persistenceRuntime.userRepository,
+        analyticsServices = analyticsRuntime.services,
+        coreRuntime = coreRuntime,
         metricsRuntime = metricsRuntime,
+        bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, persistenceRuntime),
         cleanupDb = cleanupDb,
     )
 }
 
 private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionContext {
-    env.wiring.mediaServerRegistry.start()
+    val mediaServerRegistry = env.coreRuntime.mediaInfrastructure.mediaServerRegistry
+    mediaServerRegistry.start()
     env.metricsRuntime.service.start()
     env.plexServer.waitForWsConnected(1)
     env.jfServer.waitForWsConnected(1)
     pollUntil { env.jfServer.sessionsStartCount.get() >= 1 && env.jfServer.keepAliveAckCount.get() >= 1 }
 
-    val plexRuntime = env.wiring.mediaServerRegistry.runtimes.first { it.serverType == "plex" }
+    val plexRuntime = mediaServerRegistry.runtimes.first { it.serverType == "plex" }
     val plexSid = plexRuntime.serverIdProvider().shouldBeRight()
-    val jfRuntime = env.wiring.mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
+    val jfRuntime = mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 
-    env.wiring.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
-    env.wiring.mediaServerRegistry.runUserSyncAll().shouldBeRight()
+    env.coreRuntime.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
+    mediaServerRegistry.runUserSyncAll().shouldBeRight()
 
     val allUsers = env.userRepo.findAll().shouldBeRight()
     val plexAlice = allUsers.first { it.serverId == plexSid && it.username == "alice" }
@@ -294,7 +285,8 @@ private suspend fun verifyLiveStreamsTerminationAndHistory(
     env.plexServer.pushPlayingNotification("pk-live-1", "pm-1", "playing", 1_200_000L)
     env.jfServer.pushSessionsUpdate()
 
-    pollUntil { env.wiring.mediaServerRegistry.currentSessions().size == 2 }
+    val mediaServerRegistry = env.coreRuntime.mediaInfrastructure.mediaServerRegistry
+    pollUntil { mediaServerRegistry.currentSessions().size == 2 }
     val liveStreams = MiruJson.decodeFromString<ActiveStreamsResponse>(client.getJsonOk("/api/v1/streams", ctx.adminCookie))
     liveStreams.totalCount shouldBe 2
     liveStreams.streams.first { it.serverId == ctx.plexSid }.media.title shouldBe "Spirited Away"
@@ -307,7 +299,7 @@ private suspend fun verifyLiveStreamsTerminationAndHistory(
     env.jfServer.setActiveSessionsJson(jellyfinActiveEpisodeSessionJson(paused = true))
     env.jfServer.pushSessionsUpdate()
     pollUntil {
-        env.wiring.mediaServerRegistry.currentSessions().firstOrNull { it.serverId == ctx.jfSid }?.state == "paused"
+        mediaServerRegistry.currentSessions().firstOrNull { it.serverId == ctx.jfSid }?.state == "paused"
     }
 
     val termPlexResp =
@@ -335,7 +327,7 @@ private suspend fun verifyLiveStreamsTerminationAndHistory(
     env.jfServer.pushSessionsUpdate("[]")
 
     pollUntil {
-        env.wiring.mediaServerRegistry.currentSessions().isEmpty() &&
+        mediaServerRegistry.currentSessions().isEmpty() &&
             env.historyRepo.query(HistoryFilter()).shouldBeRight().totalCount >= 2L
     }
     val jfHistory =
@@ -378,7 +370,7 @@ private suspend fun verifyArtworkRbacAndReconnect(
         }
     (forbiddenJfPoster.status == HttpStatusCode.Forbidden || forbiddenJfPoster.status == HttpStatusCode.NotFound) shouldBe true
 
-    val jfRuntime = env.wiring.mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
+    val jfRuntime = env.coreRuntime.mediaInfrastructure.mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
     val plexWsBefore = env.plexServer.wsConnectionCount.get()
     val jfWsBefore = env.jfServer.wsConnectionCount.get()
     env.plexServer.dropAllWebSockets()
@@ -413,18 +405,18 @@ private fun mediaServerPipelineIntegrationSpec(
                         auth = AuthRouteDeps(authService = env.authService),
                         media =
                             MediaRouteDeps(
-                            artworkProxyService = env.wiring.artworkProxyService,
-                            libraryQueryService = env.wiring.libraryQueryService,
-                            librarySyncTrigger = env.wiring.syncServices.compositeLibrarySyncTrigger,
-                            mediaDetailsService = env.wiring.mediaDetailsService,
-                            mediaServerRegistry = env.wiring.mediaServerRegistry,
-                            mediaServerStatusService = env.wiring.mediaServerStatusService,
+                                artworkProxyService = env.coreRuntime.artworkProxyService,
+                                libraryQueryService = env.coreRuntime.libraryQueryService,
+                                librarySyncTrigger = env.coreRuntime.syncServices.compositeLibrarySyncTrigger,
+                                mediaDetailsService = env.coreRuntime.mediaDetailsService,
+                                mediaServerRegistry = env.coreRuntime.mediaInfrastructure.mediaServerRegistry,
+                                mediaServerStatusService = env.coreRuntime.mediaServerStatusService,
                             ),
                         streaming =
                             StreamingRouteDeps(
-                            streamsAndUsersService = env.wiring.streamsAndUsersService,
-                            streamControlService = env.wiring.streamControlService,
-                            analyticsServices = env.analyticsServices,
+                                streamsAndUsersService = env.coreRuntime.streamsAndUsersService,
+                                streamControlService = env.coreRuntime.streamControlService,
+                                analyticsServices = env.analyticsServices,
                             ),
                         operations = OperationsRouteDeps(metricsService = env.metricsRuntime.service),
                     )

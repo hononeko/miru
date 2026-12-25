@@ -1,6 +1,5 @@
 package app.hononeko.miru.runtime
 
-import app.hononeko.miru.AdminImportRuntime
 import app.hononeko.miru.DEFAULT_JSON_BODY_LIMIT_BYTES
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -55,6 +54,7 @@ data class HttpServerOptions(
     val readinessChecks: List<NamedReadinessCheck> = emptyList(),
     val appVersion: String = resolveAppVersion(),
     val realtime: RealtimeLifecycle? = null,
+    val manageRealtimeLifecycle: Boolean = true,
     val sseKeepaliveInterval: Duration = DEFAULT_HTTP_SSE_KEEPALIVE_INTERVAL,
     val jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
     val leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,

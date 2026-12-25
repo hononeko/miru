@@ -33,6 +33,7 @@ import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.runtime.createSeerrSyncJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.http.ReleaseCheckService
 import app.hononeko.miru.service.SeerrRequestSyncService
@@ -670,14 +671,13 @@ class BuiltInScheduledJobsTest :
             highlightsCalls shouldBe 1
         }
 
-        test("registers seerr_requests_sync only when SeerrRequestSyncService is provided") {
-            val disabledDefs =
+        test("seerr_requests_sync is registered exclusively via SeerrIntegrationModule extraJobDefinitions, not built-in defaults") {
+            val defaultDefs =
                 createBuiltInScheduledJobDefinitions(
                     sessionCleanupService = null,
                     mediaServerRegistry = null,
-                    seerrRequestSyncService = null,
                 )
-            disabledDefs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+            defaultDefs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
 
             val dir = Files.createTempDirectory("miru-seerr-job-test-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
@@ -707,9 +707,11 @@ class BuiltInScheduledJobsTest :
                     createBuiltInScheduledJobDefinitions(
                         sessionCleanupService = null,
                         mediaServerRegistry = null,
-                        seerrRequestSyncService = syncService,
+                        extraJobDefinitions = listOf(createSeerrSyncJobDefinition(syncService)),
                     )
-                val job = enabledDefs.single { it.id == BuiltInScheduledJobs.SEERR_REQUESTS_SYNC }
+                val matching = enabledDefs.filter { it.id == BuiltInScheduledJobs.SEERR_REQUESTS_SYNC }
+                matching shouldHaveSize 1
+                val job = matching.single()
                 job.category shouldBe "sync"
                 job.defaultCron shouldBe "30 * * * *"
                 job.defaultEnabled shouldBe true

@@ -1,6 +1,6 @@
 package app.hononeko.miru.importer
 
-import app.hononeko.miru.AdminImportRuntime
+import app.hononeko.miru.runtime.AdminImportRuntime
 import app.hononeko.miru.ImportCli
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.artwork.DnsResolver

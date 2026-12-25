@@ -1,7 +1,6 @@
 package app.hononeko.miru.runtime
 
 import app.hononeko.miru.NamedShutdownTask
-import app.hononeko.miru.adapter.RealtimeLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -27,10 +26,6 @@ fun interface CacheInvalidatable {
 interface LeaderManagedLifecycle {
     val name: String
 
-    /** Optional underlying [RealtimeLifecycle] for startup deduplication with `miruModule`. */
-    val realtime: RealtimeLifecycle?
-        get() = null
-
     fun start()
 
     suspend fun stop()
@@ -38,13 +33,11 @@ interface LeaderManagedLifecycle {
 
 internal fun leaderManagedLifecycle(
     name: String,
-    realtime: RealtimeLifecycle? = null,
     start: () -> Unit,
     stop: suspend () -> Unit,
 ): LeaderManagedLifecycle =
     object : LeaderManagedLifecycle {
         override val name: String = name
-        override val realtime: RealtimeLifecycle? = realtime
 
         override fun start() {
             start()
@@ -78,7 +71,7 @@ interface RuntimeBundle {
 
     /**
      * Shutdown tasks executed on process termination even when leader election is enabled
-     * (e.g., metrics service or idempotent import job drain on followers).
+     * (e.g., metrics service).
      */
     val alwaysOnShutdownTasks: List<NamedShutdownTask>
         get() = emptyList()

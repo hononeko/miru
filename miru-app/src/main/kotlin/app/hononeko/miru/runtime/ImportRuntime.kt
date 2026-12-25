@@ -1,7 +1,5 @@
 package app.hononeko.miru.runtime
 
-import app.hononeko.miru.AdminImportRuntime
-import app.hononeko.miru.NamedShutdownTask
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
@@ -13,6 +11,7 @@ import app.hononeko.miru.importer.TautulliApiClient
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
@@ -42,8 +41,38 @@ import org.slf4j.LoggerFactory
 private val importRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.ImportRuntime")
 
 /**
+ * Unified runtime bundle of configured admin importers passed through application startup,
+ * leader election, shutdown coordination, and HTTP route mounting.
+ */
+data class AdminImportRuntime(
+    val tautulliImporterService: TautulliImporterService? = null,
+    val tautulliImportJobManager: TautulliImportJobManager? = null,
+    val tracearrImportJobManager: TracearrImportJobManager? = null,
+    val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val importOperationCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
+) {
+    val jobLifecycles: List<ImportJobLifecycle>
+        get() =
+            listOfNotNull(
+                tautulliImportJobManager,
+                tracearrImportJobManager,
+                serverHistoryImportJobManager,
+                duplicateReconciliationJobManager,
+            )
+
+    val hasAnyRoutes: Boolean
+        get() =
+            tautulliImporterService != null ||
+                tautulliImportJobManager != null ||
+                tracearrImportJobManager != null ||
+                serverHistoryImportJobManager != null ||
+                duplicateReconciliationJobManager != null
+}
+
+/**
  * Import runtime bundle owning the canonical ACL import port, Tautulli & Tracearr importers/job
- * managers, [AdminImportRuntime] route bundle, and leader/shutdown job lifecycles.
+ * managers, [AdminImportRuntime] route bundle, and leader-managed job lifecycles.
  */
 internal class ImportRuntime(
     val importPort: CanonicalHistoryImportPort,
@@ -76,11 +105,6 @@ internal class ImportRuntime(
                 start = manager::start,
                 stop = manager::stop,
             )
-        }
-
-    override val alwaysOnShutdownTasks: List<NamedShutdownTask> =
-        adminImportRuntime.jobLifecycles.map { manager ->
-            NamedShutdownTask(manager.shutdownTaskName) { manager.stop() }
         }
 }
 

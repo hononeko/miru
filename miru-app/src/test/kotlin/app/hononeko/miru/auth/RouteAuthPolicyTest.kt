@@ -1,6 +1,8 @@
 package app.hononeko.miru.auth
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -13,11 +15,7 @@ import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliCompatConfig
-import app.hononeko.miru.createAnalyticsServices
-import app.hononeko.miru.createCoreServiceWiring
-import app.hononeko.miru.createMediaServerManagementService
-import app.hononeko.miru.createMetricsRuntime
-import app.hononeko.miru.createTautulliImporterService
+import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.http.ActivateUnclaimedProfileRequest
 import app.hononeko.miru.http.ChangePasswordRequest
 import app.hononeko.miru.http.CreateAccountRequest
@@ -30,7 +28,7 @@ import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.respondError
 import app.hononeko.miru.http.shouldBeProblem
 import app.hononeko.miru.http.systemUpdateRoutes
-import app.hononeko.miru.initOidcServices
+import app.hononeko.miru.installProductionMiruModule
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -38,12 +36,15 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.runtime.createAnalyticsRuntime
+import app.hononeko.miru.runtime.createAuthRuntime
+import app.hononeko.miru.runtime.createCoreRuntime
+import app.hononeko.miru.runtime.createImportRuntime
+import app.hononeko.miru.runtime.createMediaServerInfrastructure
+import app.hononeko.miru.runtime.createPersistenceRuntime
 import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
@@ -85,7 +86,6 @@ import app.hononeko.miru.http.auth.AuditedMutatingApiRoute
 import app.hononeko.miru.http.auth.AuthAccess
 import app.hononeko.miru.http.auth.AuthCapability
 import app.hononeko.miru.auth.service.AuthService
-import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.http.auth.RouteAuthPolicy
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.http.auth.inspectApiRouteAuthPolicies
@@ -101,10 +101,6 @@ import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.http.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.http.auth.verifyApiRouteLeadershipPolicies
 import app.hononeko.miru.runtime.AuthRouteDeps
-import app.hononeko.miru.runtime.HttpServerOptions
-import app.hononeko.miru.runtime.MediaRouteDeps
-import app.hononeko.miru.runtime.OperationsRouteDeps
-import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val TEST_SESSION_SECRET = "route-auth-policy-test-secret-32-chars!!"
 
@@ -197,103 +193,70 @@ class RouteAuthPolicyTest :
                         auth = authConfig,
                         tautulliCompat = TautulliCompatConfig(enabled = true),
                         metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("imports").toString()),
                     )
                 val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
-                val serverRepo = CachingMediaServerRepository(ExposedMediaServerRepository(handle))
-                val userRepo = ExposedUserRepository(handle)
-                val historyRepo = ExposedPlaybackHistoryRepository(handle)
-                val accountRepo = ExposedAuthAccountRepository(handle)
-                val sessionRepo = ExposedAuthSessionRepository(handle)
-                val prefsRepo = ExposedUserPreferencesRepository(handle)
-                val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
-                val authService =
-                    AuthService(
-                        accountRepository = accountRepo,
-                        sessionRepository = sessionRepo,
-                        apiKeyRepository = ExposedApiKeyRepository(handle),
-                        userRepository = userRepo,
-                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
-                        authConfig = authConfig,
-                        preferencesRepository = prefsRepo,
-                        emailLinker = emailLinker,
+                val persistenceRuntime =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
                     )
-                val wiring =
-                    createCoreServiceWiring(
+                val mediaInfra =
+                    createMediaServerInfrastructure(
                         appConfig = appConfig,
                         appVersion = "test",
-                        databaseHandle = handle,
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        sessionRepository = sessionRepo,
-                        emailLinker = emailLinker,
-                        accountRepository = accountRepo,
+                        persistenceRuntime = persistenceRuntime,
+                        mediaServerHttpEngine = SharedMediaServerHttpEngine(),
+                        isCacheActive = { true },
                     )
-                val (oidcClient, oidcAuthService) =
-                    initOidcServices(appConfig, authService, accountRepo, emailLinker, wiring.webhookBundle.rail)
-                val importerService = createTautulliImporterService(serverRepo, userRepo, historyRepo, appConfig, accountRepo) {}
-                val analyticsServices =
-                    createAnalyticsServices(
-                        playbackHistoryRepository = historyRepo,
-                        userRepository = userRepo,
-                        mediaServerRepository = serverRepo,
-                        accountRepository = accountRepo,
-                        statsCache = statsCache,
-                        libraryRepository = wiring.libraryRepository,
-                        userPreferencesRepository = prefsRepo,
-                    )
-                val metricsRuntime =
-                    createMetricsRuntime(
+                val analyticsRuntime =
+                    createAnalyticsRuntime(
                         appConfig = appConfig,
-                        libraryRepository = wiring.libraryRepository,
-                        mediaServerRepository = serverRepo,
-                        mediaServerRegistry = wiring.mediaServerRegistry,
+                        persistenceRuntime = persistenceRuntime,
+                        statsCache = statsCache,
+                        adapterResolver = mediaInfra.mediaServerRegistry,
                     )
-                val serverManagement =
-                    createMediaServerManagementService(appConfig, wiring, serverRepo, metricsRuntime, authService)
+                val authRuntime =
+                    createAuthRuntime(
+                        appConfig = appConfig,
+                        persistenceRuntime = persistenceRuntime,
+                        principalCacheActive = { true },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    ).shouldBeRight()
+                val coreRuntime =
+                    createCoreRuntime(
+                        appConfig = appConfig,
+                        appVersion = "test",
+                        persistenceRuntime = persistenceRuntime,
+                        authRuntime = authRuntime,
+                        analyticsRuntime = analyticsRuntime,
+                        mediaInfrastructure = mediaInfra,
+                    )
+                val importRuntime =
+                    createImportRuntime(
+                        appConfig = appConfig,
+                        persistenceRuntime = persistenceRuntime,
+                        mediaServerHttpEngine = mediaInfra.mediaServerHttpEngine,
+                        webhookEmitter = coreRuntime.webhookBundle.rail,
+                        onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    )
+                val bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
 
                 try {
                     lateinit var audited: List<AuditedApiRoute>
                     lateinit var auditedLeadership: List<AuditedMutatingApiRoute>
                     testApplication {
                         application {
-                            miruModule(
-                                config = appConfig,
-                                serverOptions = HttpServerOptions(appVersion = "test"),
-                                auth =
-                                    AuthRouteDeps(
-                                    authService = authService,
-                                    oidcAuthService = oidcAuthService,
-                                    ),
-                                media =
-                                    MediaRouteDeps(
-                                    artworkProxyService = wiring.artworkProxyService,
-                                    libraryQueryService = wiring.libraryQueryService,
-                                    librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-                                    mediaDetailsService = wiring.mediaDetailsService,
-                                    plexOAuthService = wiring.plexOAuthService,
-                                    jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
-                                    mediaServerRegistry = wiring.mediaServerRegistry,
-                                    mediaServerStatusService = wiring.mediaServerStatusService,
-                                    mediaServerManagementService = serverManagement,
-                                    mediaServerOnboardingService = wiring.mediaServerOnboardingService,
-                                    ),
-                                streaming =
-                                    StreamingRouteDeps(
-                                    streamsAndUsersService = wiring.streamsAndUsersService,
-                                    streamControlService = wiring.streamControlService,
-                                    sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                                    analyticsServices = analyticsServices,
-                                    tautulliCompatService = wiring.tautulliCompatService,
-                                    ),
-                                operations =
-                                    OperationsRouteDeps(
-                                    webhookService = wiring.webhookBundle.service,
-                                    tautulliImporterService = importerService,
-                                    metricsService = metricsRuntime?.service,
-                                    releaseCheckService = wiring.releaseCheckService,
-                                    scheduledJobService = wiring.syncServices.scheduledJobService,
-                                    ),
+                            installProductionMiruModule(
+                                appConfig = appConfig,
+                                appVersion = "test",
+                                authRuntime = authRuntime,
+                                coreRuntime = coreRuntime,
+                                analyticsRuntime = analyticsRuntime,
+                                importRuntime = importRuntime,
                             )
                             audited = verifyApiRouteAuthPolicies(this)
                             auditedLeadership = verifyApiRouteLeadershipPolicies(this)
@@ -402,10 +365,7 @@ class RouteAuthPolicyTest :
                     // Non-/api routes are not in the API audit list
                     audited.map { it.path }.none { it == "/healthz" || it == "/readyz" || it == "/metrics" } shouldBe true
                 } finally {
-                    oidcClient?.close()
-                    wiring.plexOAuthHttpClient.close()
-                    wiring.jellyfinQuickConnectHttpClient.close()
-                    wiring.releaseCheckHttpClient.close()
+                    cleanupOnStartupFailure(bundles = bundles)
                 }
             } finally {
                 handle.close()

@@ -1,13 +1,20 @@
 package app.hononeko.miru.runtime
 
 import app.hononeko.miru.NamedShutdownTask
+import app.hononeko.miru.StartupCleanupStack
+import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.SessionControlCapability
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginViolationException
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.publicApi
@@ -30,17 +37,33 @@ import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.createCacheInvalidator
 import app.hononeko.miru.createLeaderElectionCoordinator
 import app.hononeko.miru.createServerRuntime
+import app.hononeko.miru.importer.TautulliImportJobManager
+import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.ImportOperationCoordinator
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
+import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
+import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
+import app.hononeko.miru.importer.tracearr.TracearrImporterService
 import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.ActiveSessionKey
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
+import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.session.LiveActiveSessionRepository
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -49,8 +72,11 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -69,7 +95,11 @@ import io.ktor.server.routing.get
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.runs
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -204,7 +234,7 @@ class RuntimeBundlesTest :
                 )
         }
 
-        test("bundle-driven registerLifecycleHandlers deduplicates realtime with miruModule and runs full shutdown sequence") {
+        test("HttpServerOptions.manageRealtimeLifecycle separates miruModule standalone lifecycle from registerLifecycleHandlers") {
             val realtime = RecordingRealtimeLifecycle()
             val events = CopyOnWriteArrayList<String>()
             val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -216,7 +246,6 @@ class RuntimeBundlesTest :
                         listOf(
                             leaderManagedLifecycle(
                                 name = "realtime-pipeline",
-                                realtime = realtime,
                                 start = realtime::start,
                                 stop = realtime::stop,
                             ),
@@ -238,10 +267,14 @@ class RuntimeBundlesTest :
                     auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = "0123456789abcdef0123456789abcdef"),
                 )
 
+            // With manageRealtimeLifecycle=false, registerLifecycleHandlers exclusively owns start/stop
             testApplication {
                 application {
                     registerLifecycleHandlers(bundles = listOf(bundle))
-                    miruModule(config = config, serverOptions = HttpServerOptions(realtime = realtime))
+                    miruModule(
+                        config = config,
+                        serverOptions = HttpServerOptions(realtime = realtime, manageRealtimeLifecycle = false),
+                    )
                 }
                 client.get("/healthz").status shouldBe HttpStatusCode.OK
             }
@@ -250,6 +283,34 @@ class RuntimeBundlesTest :
             realtime.stopCalls.get() shouldBe 1
             workerScope.isActive.shouldBeFalse()
             events shouldContainExactlyInAnyOrder listOf("worker-start", "metrics-start", "worker-stop", "metrics-stop", "resource-closed")
+
+            // Standalone miruModule with manageRealtimeLifecycle=false does NOT start or stop realtime
+            val unmanagedRealtime = RecordingRealtimeLifecycle()
+            testApplication {
+                application {
+                    miruModule(
+                        config = config,
+                        serverOptions = HttpServerOptions(realtime = unmanagedRealtime, manageRealtimeLifecycle = false),
+                    )
+                }
+                client.get("/healthz").status shouldBe HttpStatusCode.OK
+            }
+            unmanagedRealtime.startCalls.get() shouldBe 0
+            unmanagedRealtime.stopCalls.get() shouldBe 0
+
+            // Standalone miruModule with default manageRealtimeLifecycle=true starts and stops realtime once
+            val standaloneRealtime = RecordingRealtimeLifecycle()
+            testApplication {
+                application {
+                    miruModule(
+                        config = config,
+                        serverOptions = HttpServerOptions(realtime = standaloneRealtime),
+                    )
+                }
+                client.get("/healthz").status shouldBe HttpStatusCode.OK
+            }
+            standaloneRealtime.startCalls.get() shouldBe 1
+            standaloneRealtime.stopCalls.get() shouldBe 1
         }
 
         test("bundle-driven LeaderElectionCoordinator and cleanupOnStartupFailure manage HA lifecycles and caches uniformly") {
@@ -374,7 +435,7 @@ class RuntimeBundlesTest :
                     createIntegrationRuntime(
                         appConfig = config.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true))),
                         persistenceRuntime = runtime.persistenceRuntime,
-                        mediaServerHttpEngine = runtime.coreRuntime.mediaServerHttpEngine,
+                        mediaServerHttpEngine = runtime.coreRuntime.mediaInfrastructure.mediaServerHttpEngine,
                     )
                 enabledIntegrationRuntime.seerrEnabled shouldBe true
                 enabledIntegrationRuntime.seerrClient.shouldNotBeNull()
@@ -382,15 +443,15 @@ class RuntimeBundlesTest :
                 enabledIntegrationRuntime.seerrRequestSyncService.shouldNotBeNull()
 
                 // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly (including guardrailRuleRepository)
-                val guardrailGenBefore = runtime.coreRuntime.wiring.guardrailRuleRepository.snapshotGeneration()
-                runtime.statsCache.managedRefreshScope?.isActive shouldBe true
+                val guardrailGenBefore = runtime.persistenceRuntime.guardrailRuleRepository.snapshotGeneration()
+                runtime.analyticsRuntime.statsCache.managedRefreshScope?.isActive shouldBe true
                 invalidateRuntimeCaches(runtime.bundles)
-                runtime.coreRuntime.wiring.guardrailRuleRepository.snapshotGeneration() shouldBe guardrailGenBefore + 1
+                runtime.persistenceRuntime.guardrailRuleRepository.snapshotGeneration() shouldBe guardrailGenBefore + 1
                 runtime.persistenceRuntime.reconcileRollups("test-check")
 
                 // Exercise cleanupOnStartupFailure with full 6-bundle stack (single-node mode)
                 cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
-                runtime.statsCache.managedRefreshScope?.isActive shouldBe false
+                runtime.analyticsRuntime.statsCache.managedRefreshScope?.isActive shouldBe false
             } finally {
                 dir.toFile().deleteRecursively()
             }
@@ -409,28 +470,61 @@ class RuntimeBundlesTest :
                         auth = AuthConfig(mode = AuthMode.NONE),
                         tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
                     )
-                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle).shouldBeRight()
+                val statsCache = StatsResultCache()
+                val persistenceRuntime =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val mediaInfra =
+                    createMediaServerInfrastructure(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistenceRuntime,
+                        mediaServerHttpEngine = SharedMediaServerHttpEngine(),
+                        isCacheActive = { true },
+                    )
+                val analyticsRuntime =
+                    createAnalyticsRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistenceRuntime,
+                        statsCache = statsCache,
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    )
+                val authRuntime =
+                    createAuthRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistenceRuntime,
+                        principalCacheActive = { true },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    ).shouldBeRight()
                 val cleanupCalled = AtomicBoolean(false)
                 val engineClosedAtCleanup = AtomicBoolean(true)
                 val mockQuickConnect =
                     mockk<JellyfinQuickConnectService> {
                         coEvery { cleanupPendingAttempts() } answers {
                             cleanupCalled.set(true)
-                            engineClosedAtCleanup.set(runtime.coreRuntime.mediaServerHttpEngine.isClosed)
+                            engineClosedAtCleanup.set(mediaInfra.mediaServerHttpEngine.isClosed)
                         }
                     }
-                val patchedCoreRuntime =
-                    CoreRuntime(
-                        wiring = runtime.coreRuntime.wiring.copy(jellyfinQuickConnectService = mockQuickConnect),
-                        mediaServerManagementService = runtime.coreRuntime.mediaServerManagementService,
-                        metricsRuntime = runtime.coreRuntime.metricsRuntime,
+                val coreRuntime =
+                    createCoreRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistenceRuntime,
+                        authRuntime = authRuntime,
+                        analyticsRuntime = analyticsRuntime,
+                        mediaInfrastructure = mediaInfra,
+                        overrides = CoreRuntimeOverrides(jellyfinQuickConnectService = mockQuickConnect),
                     )
 
-                closeRuntimeResources(listOf(patchedCoreRuntime, runtime.persistenceRuntime), phase = "test")
+                cleanupOnStartupFailure(bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, persistenceRuntime))
 
                 cleanupCalled.get().shouldBeTrue()
                 engineClosedAtCleanup.get().shouldBeFalse()
-                runtime.coreRuntime.mediaServerHttpEngine.isClosed.shouldBeTrue()
+                mediaInfra.mediaServerHttpEngine.isClosed.shouldBeTrue()
                 coVerify(exactly = 1) { mockQuickConnect.cleanupPendingAttempts() }
             } finally {
                 dir.toFile().deleteRecursively()
@@ -563,7 +657,6 @@ class RuntimeBundlesTest :
                 try {
                     val sharedLimiter = runtime.authRuntime.adminProbeRateLimiter
                     runtime.integrationRuntime.probeRateLimiter shouldBeSameInstanceAs sharedLimiter
-                    runtime.coreRuntime.wiring.adminProbeRateLimiter shouldBeSameInstanceAs sharedLimiter
 
                     // Verify every core service received the exact same shared AdminProbeRateLimiter instance
                     fun readLimiter(service: Any): AdminProbeRateLimiter {
@@ -578,10 +671,10 @@ class RuntimeBundlesTest :
 
                     // Verify plexOAuthHttpClient rejects requests to any non-plex.tv origin via ServerOriginGuard
                     shouldThrow<ServerOriginViolationException> {
-                        runtime.coreRuntime.wiring.plexOAuthHttpClient.client.get("https://evil.example.com/api/v2/pins")
+                        runtime.coreRuntime.plexOAuthHttpClient.client.get("https://evil.example.com/api/v2/pins")
                     }
                     shouldThrow<ServerOriginViolationException> {
-                        runtime.coreRuntime.wiring.plexOAuthHttpClient.client.get("http://plex.tv/api/v2/pins")
+                        runtime.coreRuntime.plexOAuthHttpClient.client.get("http://plex.tv/api/v2/pins")
                     }
                 } finally {
                     cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
@@ -776,6 +869,358 @@ class RuntimeBundlesTest :
                         databaseHandle = handle,
                     ).shouldBeLeft()
                 error.shouldBeInstanceOf<MiruError.ValidationError>()
+                shouldThrow<Exception> { handle.openWriteConnection() }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("StartupCleanupStack runs active entries in LIFO order, honors disarm, and isolates cleanup errors") {
+            val events = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val stack = StartupCleanupStack()
+
+            stack.registerCloseable("first-db", AutoCloseable { events += "close-db" })
+            val adoptedHandle = stack.register("adopted-resource") { events += "should-not-run" }
+            stack.registerScope("worker-scope", scope)
+            stack.register("failing-step") { error("cleanup boom") }
+            stack.register("last-registered") { events += "close-last" }
+
+            adoptedHandle.disarm()
+            stack.cleanupAll(phase = "unit-test")
+
+            scope.isActive.shouldBeFalse()
+            events shouldContainExactly listOf("close-last", "close-db")
+
+            // Subsequent cleanupAll is an idempotent no-op
+            stack.cleanupAll(phase = "unit-test-second")
+            events shouldContainExactly listOf("close-last", "close-db")
+        }
+
+        test("createServerRuntime cleans up all allocated bundles and closes DB pool when a late startup step throws") {
+            val dir = Files.createTempDirectory("miru-partial-startup-fail-")
+            try {
+                val dbPath = dir.resolve("partial-fail.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val pgLeaderConfig =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database =
+                            DatabaseConfig.Postgres(
+                                url = "jdbc:postgresql://127.0.0.1:5432/miru",
+                                user = "miru",
+                                password = TestCredentials.password(seed = "partial-startup-fail"),
+                            ),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+
+                val thrown =
+                    shouldThrow<IllegalStateException> {
+                        createServerRuntime(
+                            appConfig = pgLeaderConfig,
+                            appVersion = "1.0.0-test",
+                            databaseHandle = handle,
+                            leaderLockFactory = { _, _ -> throw IllegalStateException("advisory lock factory boom") },
+                        )
+                    }
+                thrown.message shouldBe "advisory lock factory boom"
+                // All 6 runtime bundles including PersistenceRuntime were torn down in LIFO order
+                shouldThrow<Exception> { handle.openWriteConnection() }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("CoreRuntime wires StreamControlService with liveActiveSessionRepository and supports ActiveSessionRepository overrides") {
+            val dir = Files.createTempDirectory("miru-stream-control-live-repo-")
+            try {
+                val dbPath = dir.resolve("stream-control.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle).shouldBeRight()
+                try {
+                    val repoField = runtime.coreRuntime.streamControlService.javaClass.getDeclaredField("activeSessionRepository")
+                    repoField.isAccessible = true
+                    val wiredRepo = repoField.get(runtime.coreRuntime.streamControlService)
+                    wiredRepo.shouldBeInstanceOf<LiveActiveSessionRepository>()
+                    wiredRepo shouldBeSameInstanceAs runtime.coreRuntime.mediaInfrastructure.liveActiveSessionRepository
+                } finally {
+                    cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
+                }
+
+                // Verify StreamControlService accepts an ActiveSessionRepository override (non-Exposed) cleanly
+                val handle2 = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("override.db").toString())).shouldBeRight()
+                val statsCache = StatsResultCache()
+                val persistence =
+                    createPersistenceRuntime(
+                        databaseHandle = handle2,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val mediaInfra =
+                    createMediaServerInfrastructure(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaServerHttpEngine = SharedMediaServerHttpEngine(),
+                        isCacheActive = { true },
+                    )
+                val analytics = createAnalyticsRuntime(config, persistence, statsCache, mediaInfra.mediaServerRegistry)
+                val auth =
+                    createAuthRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistence,
+                        principalCacheActive = { true },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    ).shouldBeRight()
+                val terminated = CopyOnWriteArrayList<Pair<String, String>>()
+                val fakeAdapter =
+                    object : MediaServerAdapter, SessionControlCapability {
+                        override val serverType: String = "plex"
+
+                        override suspend fun checkHealth() = throw UnsupportedOperationException()
+
+                        override suspend fun fetchActiveSessions() = throw UnsupportedOperationException()
+
+                        override suspend fun fetchArtwork(
+                            path: String,
+                            width: Int?,
+                            height: Int?,
+                        ) = throw UnsupportedOperationException()
+
+                        override fun mediaArtworkPath(
+                            ratingKey: String,
+                            isBackdrop: Boolean,
+                        ): String? = null
+
+                        override suspend fun terminateSession(
+                            sessionId: String,
+                            reason: String,
+                        ): Either<MiruError, Unit> {
+                            terminated += sessionId to reason
+                            return Unit.right()
+                        }
+                    }
+                val liveOnlySession =
+                    ActiveSessionRecord(
+                        serverId = "srv-live-only",
+                        sessionKey = "sk-live-1",
+                        sessionId = "sid-live-1",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-1",
+                                mediaType = "movie",
+                                title = "Live Movie",
+                                durationMs = 7_200_000L,
+                            ),
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                        player = PlayerRecord(playerName = "Web", playerMachineId = "m-1", location = "lan"),
+                        state = "playing",
+                        viewOffsetMs = 1_000L,
+                        startedAtMs = 1_000L,
+                        lastSeenAtMs = 2_000L,
+                    )
+                val customActiveRepo =
+                    object : ActiveSessionRepository {
+                        override suspend fun upsert(session: ActiveSessionRecord) = Unit.right()
+
+                        override suspend fun findByKey(key: ActiveSessionKey) = null.right()
+
+                        override suspend fun findByServer(serverId: String) = listOf(liveOnlySession).right()
+
+                        override suspend fun findAll() = listOf(liveOnlySession).right()
+
+                        override suspend fun deleteByKey(key: ActiveSessionKey) = false.right()
+
+                        override suspend fun deleteStaleMissing(
+                            serverId: String,
+                            activeKeys: Set<ActiveSessionKey>,
+                        ) = 0.right()
+                    }
+                val core =
+                    createCoreRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        authRuntime = auth,
+                        analyticsRuntime = analytics,
+                        mediaInfrastructure = mediaInfra,
+                        overrides = CoreRuntimeOverrides(activeSessionRepository = customActiveRepo),
+                    )
+                try {
+                    val admin =
+                        MiruPrincipal(
+                            accountId = "acc-1",
+                            username = "admin",
+                            role = MiruRole.ADMIN,
+                            authSource = AuthSource.SESSION_COOKIE,
+                        )
+                    val repoField = core.streamControlService.javaClass.getDeclaredField("activeSessionRepository")
+                    repoField.isAccessible = true
+                    repoField.get(core.streamControlService) shouldBeSameInstanceAs customActiveRepo
+                    // Terminating against the live-only session finds the session via customActiveRepo (not DB)
+                    // and fails with UpstreamUnavailable only because no adapter is mounted for srv-live-only
+                    core.streamControlService
+                        .terminateStream(admin, "sid-live-1", "test reason")
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    // Direct StreamControlService with fakeAdapter + customActiveRepo succeeds cleanly
+                    val directService =
+                        app.hononeko.miru.service.StreamControlService(
+                            adapter = fakeAdapter,
+                            activeSessionRepository = customActiveRepo,
+                            userRepository = persistence.userRepository,
+                            guardrailRuleRepository = persistence.guardrailRuleRepository,
+                            auditRepository = persistence.streamTerminationAuditRepository,
+                        )
+                    directService.terminateStream(admin, "sid-live-1", "stop now").shouldBeRight()
+                    terminated shouldContainExactly listOf("sid-live-1" to "stop now")
+                } finally {
+                    cleanupOnStartupFailure(bundles = listOf(core, auth, analytics, persistence))
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("ImportRuntime stops each of the 4 import job managers exactly once on HA leader shutdown") {
+            val tautulliManager =
+                mockk<TautulliImportJobManager> {
+                    every { shutdownTaskName } returns "tautulli-import-jobs"
+                    every { start() } just runs
+                    coEvery { stop() } just runs
+                }
+            val tracearrManager =
+                mockk<TracearrImportJobManager> {
+                    every { shutdownTaskName } returns "tracearr-import-jobs"
+                    every { start() } just runs
+                    coEvery { stop() } just runs
+                }
+            val serverHistoryManager =
+                mockk<MediaServerHistoryImportJobManager> {
+                    every { shutdownTaskName } returns "server-history-import-jobs"
+                    every { start() } just runs
+                    coEvery { stop() } just runs
+                }
+            val reconcileManager =
+                mockk<DuplicateReconciliationJobManager> {
+                    every { shutdownTaskName } returns "duplicate-reconciliation-jobs"
+                    every { start() } just runs
+                    coEvery { stop() } just runs
+                }
+            val importRuntime =
+                ImportRuntime(
+                    importPort = mockk<CanonicalHistoryImportPort>(relaxed = true),
+                    importOperationCoordinator = ImportOperationCoordinator(),
+                    tautulliImporterService = mockk<TautulliImporterService>(relaxed = true),
+                    tautulliImportJobManager = tautulliManager,
+                    tracearrImporterService = mockk<TracearrImporterService>(relaxed = true),
+                    tracearrImportJobManager = tracearrManager,
+                    serverHistoryImportJobManager = serverHistoryManager,
+                    duplicateReconciliationJobManager = reconcileManager,
+                )
+
+            // Import job managers are strictly leader-managed (never duplicated in alwaysOnShutdownTasks)
+            importRuntime.alwaysOnShutdownTasks.shouldBeEmpty()
+            importRuntime.leaderLifecycles.map { it.name } shouldContainExactly
+                listOf(
+                    "tautulli-import-jobs",
+                    "tracearr-import-jobs",
+                    "server-history-import-jobs",
+                    "duplicate-reconciliation-jobs",
+                )
+
+            val pgLeaderConfig =
+                AppConfig(
+                    server = ServerConfig("127.0.0.1", 0),
+                    database = DatabaseConfig.Postgres("jdbc:postgresql://localhost:5432/miru", "miru", "pw"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret(seed = "ha-import-stop")),
+                    leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
+                )
+            val lock = SingleNodeTestLeaderLock()
+            val coordinator =
+                createLeaderElectionCoordinator(
+                    appConfig = pgLeaderConfig,
+                    bundles = listOf(importRuntime),
+                    leaderLockFactory = { _, _ -> lock },
+                ).shouldNotBeNull()
+
+            testApplication {
+                application {
+                    registerLifecycleHandlers(bundles = listOf(importRuntime), leaderElectionCoordinator = coordinator)
+                }
+                startApplication()
+                pollUntilCondition { coordinator.isLeader }
+            }
+
+            verify(exactly = 1) { tautulliManager.start() }
+            verify(exactly = 1) { tracearrManager.start() }
+            verify(exactly = 1) { serverHistoryManager.start() }
+            verify(exactly = 1) { reconcileManager.start() }
+            coVerify(exactly = 1) { tautulliManager.stop() }
+            coVerify(exactly = 1) { tracearrManager.stop() }
+            coVerify(exactly = 1) { serverHistoryManager.stop() }
+            coVerify(exactly = 1) { reconcileManager.stop() }
+        }
+
+        test("createServerRuntime registers seerr_requests_sync once when enabled and omits it when disabled") {
+            val dir = Files.createTempDirectory("miru-seerr-job-dedup-")
+            try {
+                val baseConfig =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dir.resolve("disabled.db").toString()),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging-disabled").toString()),
+                        integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = false)),
+                    )
+                val disabledHandle = DatabaseFactory.createAndMigrate(baseConfig.database).shouldBeRight()
+                val disabledRuntime =
+                    createServerRuntime(
+                        appConfig = baseConfig,
+                        appVersion = "1.0.0-test",
+                        databaseHandle = disabledHandle,
+                    ).shouldBeRight()
+                try {
+                    val jobs = disabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
+                    jobs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+                } finally {
+                    cleanupOnStartupFailure(bundles = disabledRuntime.bundles)
+                }
+
+                val enabledConfig =
+                    baseConfig.copy(
+                        database = DatabaseConfig.Sqlite(dir.resolve("enabled.db").toString()),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging-enabled").toString()),
+                        integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true)),
+                    )
+                val enabledHandle = DatabaseFactory.createAndMigrate(enabledConfig.database).shouldBeRight()
+                val enabledRuntime =
+                    createServerRuntime(
+                        appConfig = enabledConfig,
+                        appVersion = "1.0.0-test",
+                        databaseHandle = enabledHandle,
+                    ).shouldBeRight()
+                try {
+                    val jobs = enabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
+                    jobs.filter { it.id == BuiltInScheduledJobs.SEERR_REQUESTS_SYNC } shouldHaveSize 1
+                } finally {
+                    cleanupOnStartupFailure(bundles = enabledRuntime.bundles)
+                }
             } finally {
                 dir.toFile().deleteRecursively()
             }

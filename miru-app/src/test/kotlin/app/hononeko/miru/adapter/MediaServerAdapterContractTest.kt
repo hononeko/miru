@@ -1460,6 +1460,7 @@ private object OpenSubsonicContractHarness : MediaServerAdapterContractSpec.Harn
     override val terminateSessionId = "subsonic-sess-1"
     override val supportsPlatformIdentity: Boolean = false
     override val supportsSingleRequestHealthCheck: Boolean = false
+    override val mapsHttp403ToForbidden: Boolean = true
 
     override fun assertAuthHeader(request: HttpRequestData) {
         request.url.parameters["u"] shouldBe OPENSUBSONIC_CONTRACT_USER
@@ -1613,6 +1614,7 @@ private object NavidromeContractHarness : MediaServerAdapterContractSpec.Harness
     override val terminateSessionId = "nd-sess-1"
     override val supportsPlatformIdentity: Boolean = false
     override val supportsSingleRequestHealthCheck: Boolean = false
+    override val mapsHttp403ToForbidden: Boolean = true
 
     override fun assertAuthHeader(request: HttpRequestData) {
         when {

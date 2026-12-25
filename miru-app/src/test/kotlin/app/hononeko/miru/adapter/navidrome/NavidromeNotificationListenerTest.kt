@@ -6,9 +6,12 @@ import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.auth.TestCredentials
+import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -20,6 +23,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -333,5 +337,282 @@ class NavidromeNotificationListenerTest :
                 )
             openedWithoutSse.notificationSource shouldBe null
             openedWithoutSse.onClose()
+        }
+
+        test("stalled SSE stream triggers readTimeout, transitions to Backoff, and reconnects without killing listener") {
+            val password = TestCredentials.password(seed = "nd-sse-timeout-pw")
+            val jwt = TestCredentials.jwt(subject = "alice", seed = "nd-sse-timeout-jwt")
+            val sseAttempts = AtomicInteger(0)
+            val stalledFirst = ByteChannel(autoFlush = true)
+            val stalledAfterReconnect = ByteChannel(autoFlush = true)
+            val sawBackoff = CompletableDeferred<ConnectionState.Backoff>()
+            val reconnectedDeferred = CompletableDeferred<Unit>()
+            val eventDeferred = CompletableDeferred<MediaServerEvent>()
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"$jwt"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+
+                        "/api/events" ->
+                            when (sseAttempts.incrementAndGet()) {
+                                1 ->
+                                    respond(
+                                        content = stalledFirst,
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+                                    )
+
+                                2 ->
+                                    respond(
+                                        content =
+                                            """
+                                            event: serverStart
+                                            data: {"version":"0.55.2"}
+
+                                            """.trimIndent() + "\n",
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+                                    )
+
+                                else ->
+                                    respond(
+                                        content = stalledAfterReconnect,
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+                                    )
+                            }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val client = createNavidromeSseClient(engine = engine)
+            val authSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", password),
+                    httpClient = client,
+                )
+            val connector =
+                KtorNavidromeSseConnector(
+                    httpClient = client,
+                    authSession = authSession,
+                    readTimeout = 50.milliseconds,
+                )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val listener =
+                NavidromeNotificationListener(
+                    connector = connector,
+                    scope = scope,
+                    backoff = BackoffPolicy(initial = 15.milliseconds, max = 50.milliseconds),
+                )
+
+            val stateJob =
+                scope.launch {
+                    listener.connectionState.collect { state ->
+                        if (state is ConnectionState.Backoff && !sawBackoff.isCompleted) {
+                            sawBackoff.complete(state)
+                        }
+                    }
+                }
+            val reconnectJob =
+                scope.launch {
+                    listener.reconnected.collect {
+                        if (!reconnectedDeferred.isCompleted) reconnectedDeferred.complete(Unit)
+                    }
+                }
+            val eventJob =
+                scope.launch {
+                    listener.events.collect { event ->
+                        if (!eventDeferred.isCompleted) eventDeferred.complete(event)
+                    }
+                }
+
+            try {
+                listener.start()
+                withTimeout(5_000) {
+                    sawBackoff.await()
+                    reconnectedDeferred.await()
+                    val event = eventDeferred.await().shouldBeInstanceOf<MediaServerEvent.ActivityEvent>()
+                    event.subtitle shouldBe "0.55.2"
+                }
+                (sseAttempts.get() >= 2) shouldBe true
+            } finally {
+                listener.stop()
+                stateJob.cancel()
+                reconnectJob.cancel()
+                eventJob.cancel()
+                stalledFirst.cancel(IOException("test cleanup"))
+                stalledAfterReconnect.cancel(IOException("test cleanup"))
+                client.close()
+            }
+        }
+
+        test("KtorNavidromeSseConnector re-authenticates on 401 even after a concurrent same-generation REST token rotation") {
+            val password = TestCredentials.password(seed = "nd-sse-gen-pw")
+            val jwtGen1Initial = TestCredentials.jwt(subject = "alice", seed = "nd-sse-gen1-a")
+            val jwtGen1Rotated = TestCredentials.jwt(subject = "alice", seed = "nd-sse-gen1-b")
+            val jwtGen2Fresh = TestCredentials.jwt(subject = "alice", seed = "nd-sse-gen2")
+            var loginCalls = 0
+            val sseAuthHeaders = mutableListOf<String?>()
+            lateinit var authSession: NavidromeAuthSession
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" -> {
+                            loginCalls++
+                            val tok = if (loginCalls == 1) jwtGen1Initial else jwtGen2Fresh
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"$tok"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+
+                        NavidromeMediaServerAdapter.KEEPALIVE_PATH ->
+                            respond(
+                                """{"response":"ok","id":"keepalive"}""",
+                                HttpStatusCode.OK,
+                                headersOf(
+                                    HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                    NAVIDROME_AUTH_HEADER to listOf("Bearer $jwtGen1Rotated"),
+                                ),
+                            )
+
+                        "/api/events" -> {
+                            val auth = req.headers[NAVIDROME_AUTH_HEADER]
+                            sseAuthHeaders += auth
+                            if (sseAuthHeaders.size == 1) {
+                                authSession.getNativeJson(NavidromeMediaServerAdapter.KEEPALIVE_PATH).shouldBeRight()
+                                authSession.currentJwt().shouldBeRight() shouldBe jwtGen1Rotated
+                                respond("", HttpStatusCode.Unauthorized)
+                            } else {
+                                respond(
+                                    """
+                                    event: serverStart
+                                    data: {"version":"0.55.2"}
+
+                                    """.trimIndent() + "\n",
+                                    HttpStatusCode.OK,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+                                )
+                            }
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val client = createNavidromeSseClient(engine = engine)
+            authSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", password),
+                    httpClient = client,
+                )
+            val connector = KtorNavidromeSseConnector(httpClient = client, authSession = authSession)
+
+            var connected = false
+            connector.connect(onConnected = { connected = true }, onFrame = {})
+
+            connected shouldBe true
+            loginCalls shouldBe 2
+            sseAuthHeaders shouldContainExactly listOf("Bearer $jwtGen1Initial", "Bearer $jwtGen2Fresh")
+            authSession.currentJwt().shouldBeRight() shouldBe jwtGen2Fresh
+
+            // A stale generation-1 lease refreshes by reusing generation 2 without another /auth/login.
+            val deduped = authSession.refreshJwtAfterUnauthorized(NavidromeJwtLease(jwtGen1Initial, generation = 1L)).shouldBeRight()
+            deduped shouldBe NavidromeJwtLease(jwtGen2Fresh, generation = 2L)
+            loginCalls shouldBe 2
+            client.close()
+        }
+
+        test("KtorNavidromeSseConnector keeps cached JWT on HTTP 403 Forbidden and invalidates it on persistent HTTP 401") {
+            val password = TestCredentials.password(seed = "nd-sse-403-pw")
+            val jwt403 = TestCredentials.jwt(subject = "alice", seed = "nd-sse-403-jwt")
+            var loginCalls403 = 0
+            val forbiddenEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" -> {
+                            loginCalls403++
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":false,"token":"$jwt403"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+
+                        "/api/events" -> respond("", HttpStatusCode.Forbidden)
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val forbiddenClient = createNavidromeSseClient(engine = forbiddenEngine)
+            val forbiddenSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", password),
+                    httpClient = forbiddenClient,
+                )
+            val forbiddenErr =
+                shouldThrow<NavidromeSseAuthRejectedException> {
+                    KtorNavidromeSseConnector(httpClient = forbiddenClient, authSession = forbiddenSession)
+                        .connect(onConnected = {}, onFrame = {})
+                }
+            forbiddenErr.statusCode shouldBe HttpStatusCode.Forbidden.value
+            forbiddenSession.currentJwt().shouldBeRight() shouldBe jwt403
+            loginCalls403 shouldBe 1
+            forbiddenClient.close()
+
+            val jwt401First = TestCredentials.jwt(subject = "alice", seed = "nd-sse-401-a")
+            val jwt401Second = TestCredentials.jwt(subject = "alice", seed = "nd-sse-401-b")
+            val jwt401Third = TestCredentials.jwt(subject = "alice", seed = "nd-sse-401-c")
+            var loginCalls401 = 0
+            val unauthEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" -> {
+                            loginCalls401++
+                            val token =
+                                when (loginCalls401) {
+                                    1 -> jwt401First
+                                    2 -> jwt401Second
+                                    else -> jwt401Third
+                                }
+                            respond(
+                                """{"id":"u1","username":"alice","isAdmin":true,"token":"$token"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+
+                        "/api/events" -> respond("", HttpStatusCode.Unauthorized)
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val unauthClient = createNavidromeSseClient(engine = unauthEngine)
+            val unauthSession =
+                NavidromeAuthSession(
+                    baseUrl = "http://navidrome.local:4533",
+                    credentials = ServerCredentials.UsernamePassword("alice", password),
+                    httpClient = unauthClient,
+                )
+            val unauthErr =
+                shouldThrow<NavidromeSseAuthRejectedException> {
+                    KtorNavidromeSseConnector(httpClient = unauthClient, authSession = unauthSession)
+                        .connect(onConnected = {}, onFrame = {})
+                }
+            unauthErr.statusCode shouldBe HttpStatusCode.Unauthorized.value
+            loginCalls401 shouldBe 2
+            unauthSession.currentJwt().shouldBeRight() shouldBe jwt401Third
+            loginCalls401 shouldBe 3
+            unauthClient.close()
         }
     })

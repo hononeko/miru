@@ -274,7 +274,10 @@ object SubsonicMapper {
         )
     }
 
-    fun toAlbumSummaryDetails(dto: SubsonicAlbumDto): MediaItemDetails {
+    fun toAlbumSummaryDetails(
+        dto: SubsonicAlbumDto,
+        sectionKey: String? = null,
+    ): MediaItemDetails {
         val guid = musicBrainzGuid(dto.musicBrainzId)
         val title = dto.name?.takeIf { it.isNotBlank() } ?: dto.title?.takeIf { it.isNotBlank() } ?: dto.id
         return MediaItemDetails(
@@ -285,6 +288,7 @@ object SubsonicMapper {
             durationMs = dto.duration?.takeIf { it > 0 }?.toLong()?.times(MILLIS_PER_SECOND),
             genres = extractGenres(dto.genre, dto.genres),
             addedAtEpochSeconds = parseIsoEpochSeconds(dto.created),
+            librarySectionId = sectionKey,
             parentRatingKey = dto.artistId?.takeIf { it.isNotBlank() }?.let(::artistKey),
             grandparentRatingKey = dto.artistId?.takeIf { it.isNotBlank() }?.let(::artistKey),
             parentTitle = dto.artist?.takeIf { it.isNotBlank() },
@@ -296,7 +300,10 @@ object SubsonicMapper {
         )
     }
 
-    fun toTrackDetails(dto: SubsonicChildDto): MediaItemDetails {
+    fun toTrackDetails(
+        dto: SubsonicChildDto,
+        sectionKey: String? = null,
+    ): MediaItemDetails {
         val guid = musicBrainzGuid(dto.musicBrainzId)
         val codec = dto.suffix?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         val hasTechnical = listOfNotNull(codec, dto.bitRate, dto.size, dto.channelCount).isNotEmpty()
@@ -320,6 +327,7 @@ object SubsonicMapper {
             durationMs = dto.duration?.takeIf { it > 0 }?.toLong()?.times(MILLIS_PER_SECOND),
             genres = extractGenres(dto.genre, dto.genres),
             addedAtEpochSeconds = parseIsoEpochSeconds(dto.created),
+            librarySectionId = sectionKey,
             parentRatingKey = dto.albumId?.takeIf { it.isNotBlank() }?.let(::albumKey),
             grandparentRatingKey = dto.artistId?.takeIf { it.isNotBlank() }?.let(::artistKey),
             parentTitle = dto.album?.takeIf { it.isNotBlank() },

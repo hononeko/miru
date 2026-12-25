@@ -42,6 +42,7 @@ object MediaServerAdapterContractSpec {
         val supportsExactTotalCount: Boolean get() = true
         val supportsStandaloneSeasons: Boolean get() = true
         val supportsShowCounts: Boolean get() = true
+        val mapsHttp403ToForbidden: Boolean get() = false
 
         fun assertAuthHeader(request: HttpRequestData)
 
@@ -476,8 +477,12 @@ object MediaServerAdapterContractSpec {
             err401.provider shouldBe harness.expectedServerType
 
             val forbidden = harness.createStatusErrorAdapter(HttpStatusCode.Forbidden)
-            val err403 = forbidden.fetchActiveSessions().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
-            err403.provider shouldBe harness.expectedServerType
+            if (harness.mapsHttp403ToForbidden) {
+                forbidden.fetchActiveSessions().shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            } else {
+                val err403 = forbidden.fetchActiveSessions().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                err403.provider shouldBe harness.expectedServerType
+            }
 
             if (caps.supportsLibraries) {
                 val notFoundKey =

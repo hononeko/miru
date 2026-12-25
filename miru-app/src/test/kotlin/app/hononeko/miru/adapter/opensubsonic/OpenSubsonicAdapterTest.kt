@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalCoroutinesApi::class)
+
 package app.hononeko.miru.adapter.opensubsonic
 
 import app.hononeko.miru.adapter.LibraryItemType
@@ -7,7 +9,10 @@ import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.adapter.subsonic.SubsonicHttpClient
+import app.hononeko.miru.adapter.subsonic.SubsonicOperations
 import app.hononeko.miru.adapter.subsonic.createSubsonicHttpClient
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -31,7 +36,11 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import kotlin.time.Duration.Companion.minutes
 
 private const val OS_BASE_URL = "http://gonic.local:4747"
 
@@ -431,8 +440,268 @@ class OpenSubsonicAdapterTest :
             roster.users.map { it.username } shouldContainExactly listOf("listener")
 
             // Lazy extension probe on fetchActiveSessions without prior checkHealth picks up positionMs
+            adapter.capabilities.supportsPlaybackProgress shouldBe false
             val sessions = adapter.fetchActiveSessions().shouldBeRight()
             sessions shouldHaveSize 1
             sessions.first().viewOffsetMs shouldBe 45_000L
+            adapter.capabilities.supportsPlaybackProgress shouldBe true
+        }
+
+        test("extension probe stops permanently on legacy Subsonic errors and applies retry cooldown on transient 5xx") {
+            val apiKey = TestCredentials.apiKey(prefix = "os", seed = "os-ext-probe-key")
+
+            // Deterministic unsupported responses (Subsonic error codes 0/10/30 and HTTP 400/405/501) probe only once.
+            val unsupportedResponses =
+                listOf(
+                    HttpStatusCode.OK to """{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Unknown method"}}}""",
+                    HttpStatusCode.OK to """{"subsonic-response":{"status":"failed","error":{"code":10,"message":"Missing param"}}}""",
+                    HttpStatusCode.BadRequest to "",
+                    HttpStatusCode.MethodNotAllowed to "",
+                    HttpStatusCode.NotImplemented to "",
+                )
+            unsupportedResponses.forEach { (status, body) ->
+                var probeCalls = 0
+                val engine =
+                    MockEngine { req ->
+                        when (req.url.encodedPath) {
+                            "/rest/getOpenSubsonicExtensions" -> {
+                                probeCalls++
+                                respond(body, status, osJsonHeaders())
+                            }
+
+                            "/rest/getNowPlaying" ->
+                                respond(
+                                    """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[]}}}""",
+                                    HttpStatusCode.OK,
+                                    osJsonHeaders(),
+                                )
+
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }
+                val adapter =
+                    OpenSubsonicMediaServerAdapter(
+                        baseUrl = OS_BASE_URL,
+                        credentials = ServerCredentials.Token(apiKey),
+                        httpClient = createSubsonicHttpClient(engine = engine),
+                    )
+                repeat(3) { adapter.fetchActiveSessions().shouldBeRight() }
+                probeCalls shouldBe 1
+                adapter.capabilities.supportsPlaybackProgress shouldBe false
+            }
+
+            // Transient 503 respects retry cooldown and activates supportsPlaybackProgress once the server recovers.
+            runTest {
+                var probeCalls = 0
+                var failTransiently = true
+                val engine =
+                    MockEngine { req ->
+                        when (req.url.encodedPath) {
+                            "/rest/getOpenSubsonicExtensions" -> {
+                                probeCalls++
+                                if (failTransiently) {
+                                    respond("", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(
+                                        """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                            """"openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}""",
+                                        HttpStatusCode.OK,
+                                        osJsonHeaders(),
+                                    )
+                                }
+                            }
+
+                            "/rest/getNowPlaying" ->
+                                respond(
+                                    """{"subsonic-response":{"status":"ok","version":"1.16.1","nowPlaying":{"entry":[]}}}""",
+                                    HttpStatusCode.OK,
+                                    osJsonHeaders(),
+                                )
+
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }
+                val ops =
+                    SubsonicOperations(
+                        client =
+                            SubsonicHttpClient(
+                                providerName = OpenSubsonicMediaServerAdapter.PROVIDER_NAME,
+                                baseUrl = OS_BASE_URL,
+                                credentials = ServerCredentials.Token(apiKey),
+                                httpClient = createSubsonicHttpClient(engine = engine),
+                            ),
+                        defaultDisplayName = OpenSubsonicMediaServerProvider.DISPLAY_NAME,
+                        timeSource = testScheduler.timeSource,
+                    )
+                val adapter = OpenSubsonicMediaServerAdapter(operations = ops)
+
+                adapter.fetchActiveSessions().shouldBeRight()
+                probeCalls shouldBe 1
+                adapter.capabilities.supportsPlaybackProgress shouldBe false
+
+                advanceTimeBy(1.minutes)
+                adapter.fetchActiveSessions().shouldBeRight()
+                probeCalls shouldBe 1
+
+                failTransiently = false
+                advanceTimeBy(4.minutes)
+                adapter.fetchActiveSessions().shouldBeRight()
+                probeCalls shouldBe 2
+                adapter.capabilities.supportsPlaybackProgress shouldBe true
+
+                advanceTimeBy(10.minutes)
+                adapter.fetchActiveSessions().shouldBeRight()
+                probeCalls shouldBe 2
+            }
+        }
+
+        test("fetchTrackPage uses observed album song counts to prevent skips and duplicates when album.songCount is inaccurate") {
+            val apiKey = TestCredentials.apiKey(prefix = "os", seed = "os-track-page-key")
+            var album1ActualCount = 12
+            var album1ReportedCount = 10
+            var album2ActualCount = 5
+            var album2ReportedCount = 5
+
+            fun songsJson(
+                albumId: String,
+                prefix: String,
+                count: Int,
+            ): String =
+                (1..count).joinToString(prefix = "[", postfix = "]") { idx ->
+                    """{"id":"$prefix-$idx","title":"Track $prefix-$idx","album":"Album $albumId",""" +
+                        """"albumId":"$albumId","artist":"Artist","duration":180,"suffix":"flac"}"""
+                }
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getAlbumList2" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[""" +
+                                    """{"id":"al-1","name":"Album 1","songCount":$album1ReportedCount},""" +
+                                    """{"id":"al-2","name":"Album 2","songCount":$album2ReportedCount}]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getAlbum" ->
+                            when (req.url.parameters["id"]) {
+                                "al-1" ->
+                                    respond(
+                                        """{"subsonic-response":{"status":"ok","version":"1.16.1","album":{""" +
+                                            """"id":"al-1","name":"Album 1","song":${songsJson("al-1", "a1", album1ActualCount)}}}}""",
+                                        HttpStatusCode.OK,
+                                        osJsonHeaders(),
+                                    )
+
+                                "al-2" ->
+                                    respond(
+                                        """{"subsonic-response":{"status":"ok","version":"1.16.1","album":{""" +
+                                            """"id":"al-2","name":"Album 2","song":${songsJson("al-2", "a2", album2ActualCount)}}}}""",
+                                        HttpStatusCode.OK,
+                                        osJsonHeaders(),
+                                    )
+
+                                else -> respond("", HttpStatusCode.NotFound)
+                            }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                OpenSubsonicMediaServerAdapter(
+                    baseUrl = OS_BASE_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createSubsonicHttpClient(engine = engine),
+                )
+
+            // Under-reported songCount (10 reported vs 12 actual): zero skips and zero duplicates across pages.
+            val underPage1 = adapter.fetchLibraryItems("1", start = 0, size = 10, itemType = LibraryItemType.TRACK).shouldBeRight()
+            val underPage2 = adapter.fetchLibraryItems("1", start = 10, size = 10, itemType = LibraryItemType.TRACK).shouldBeRight()
+            val underAllKeys = (underPage1.items + underPage2.items).map { it.ratingKey }
+            val expectedUnder = (1..12).map { "track:a1-$it" } + (1..5).map { "track:a2-$it" }
+            underAllKeys shouldContainExactly expectedUnder
+            underPage2.totalSize shouldBe 17
+
+            // Over-reported songCount (12 reported vs 10 actual) + start=0 clears prior cycle's observed count.
+            album1ReportedCount = 12
+            album1ActualCount = 10
+            album2ReportedCount = 10
+            album2ActualCount = 10
+            val overPage1 = adapter.fetchLibraryItems("1", start = 0, size = 15, itemType = LibraryItemType.TRACK).shouldBeRight()
+            val overPage2 = adapter.fetchLibraryItems("1", start = 15, size = 15, itemType = LibraryItemType.TRACK).shouldBeRight()
+            val overAllKeys = (overPage1.items + overPage2.items).map { it.ratingKey }
+            val expectedOver = (1..10).map { "track:a1-$it" } + (1..10).map { "track:a2-$it" }
+            overAllKeys shouldContainExactly expectedOver
+            overPage2.totalSize shouldBe 20
+        }
+
+        test("fetchMediaChildren remembers coverArt, stamps librarySectionId, and skips NotFound albums on artist allLeaves") {
+            val apiKey = TestCredentials.apiKey(prefix = "os", seed = "os-children-key")
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getMusicFolders" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getArtist" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","artist":{""" +
+                                    """"id":"ar-1","name":"Artist One","coverArt":"cov-ar-1","album":[""" +
+                                    """{"id":"al-1","name":"Album One","coverArt":"cov-al-1","songCount":2},""" +
+                                    """{"id":"al-missing","name":"Deleted Album","coverArt":"cov-al-missing","songCount":1}]}}}""",
+                                HttpStatusCode.OK,
+                                osJsonHeaders(),
+                            )
+
+                        "/rest/getAlbum" ->
+                            when (req.url.parameters["id"]) {
+                                "al-1" ->
+                                    respond(
+                                        """{"subsonic-response":{"status":"ok","version":"1.16.1","album":{""" +
+                                            """"id":"al-1","name":"Album One","coverArt":"cov-al-1","song":[""" +
+                                            """{"id":"tr-1","title":"Song One","albumId":"al-1","coverArt":"cov-tr-1"},""" +
+                                            """{"id":"tr-2","title":"Song Two","albumId":"al-1"}]}}}""",
+                                        HttpStatusCode.OK,
+                                        osJsonHeaders(),
+                                    )
+
+                                else ->
+                                    respond(
+                                        """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"Not found"}}}""",
+                                        HttpStatusCode.OK,
+                                        osJsonHeaders(),
+                                    )
+                            }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                OpenSubsonicMediaServerAdapter(
+                    baseUrl = OS_BASE_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createSubsonicHttpClient(engine = engine),
+                )
+            adapter.fetchLibrarySections().shouldBeRight()
+
+            val artistAlbums = adapter.fetchMediaChildren("artist:ar-1", allLeaves = false).shouldBeRight()
+            artistAlbums shouldHaveSize 2
+            artistAlbums.forEach { it.librarySectionId shouldBe "1" }
+            adapter.mediaArtworkPath("artist:ar-1", isBackdrop = false) shouldBe "/rest/getCoverArt/cov-ar-1"
+            adapter.mediaArtworkPath("album:al-1", isBackdrop = false) shouldBe "/rest/getCoverArt/cov-al-1"
+
+            val artistLeaves = adapter.fetchMediaChildren("artist:ar-1", allLeaves = true).shouldBeRight()
+            artistLeaves.map { it.ratingKey } shouldContainExactly listOf("track:tr-1", "track:tr-2")
+            artistLeaves.forEach { it.librarySectionId shouldBe "1" }
+            adapter.mediaArtworkPath("track:tr-1", isBackdrop = false) shouldBe "/rest/getCoverArt/cov-tr-1"
+            adapter.mediaArtworkPath("track:tr-2", isBackdrop = false) shouldBe "/rest/getCoverArt/al-1"
         }
     })

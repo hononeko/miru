@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -430,5 +431,100 @@ class SubsonicProtocolCoreTest :
             val normalized = normalizer.normalize(listOf(dupOlder, nonAscii1, nonAscii2))
             normalized shouldHaveSize 2
             normalized[0].sessionKey shouldNotBe normalized[1].sessionKey
+        }
+
+        test("SubsonicHttpClient maps HTTP 403 to Forbidden and HTTP 401 to UpstreamAuthError") {
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-http-403-key")
+
+            fun clientWithStatus(status: HttpStatusCode): SubsonicHttpClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createSubsonicHttpClient(engine = MockEngine { respond("", status) }),
+                )
+
+            clientWithStatus(HttpStatusCode.Forbidden)
+                .getJson("getUsers")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            clientWithStatus(HttpStatusCode.Forbidden)
+                .getCoverArt("al-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            clientWithStatus(HttpStatusCode.Unauthorized)
+                .getJson("ping")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+        }
+
+        test("SubsonicNowPlayingNormalizer retains paused tracks on playbackReport servers until paused cutoff") {
+            val normalizer = SubsonicNowPlayingNormalizer()
+            val pausedShortTrack =
+                SubsonicNowPlayingEntryDto(
+                    id = "t-paused",
+                    title = "Interlude",
+                    duration = 60,
+                    minutesAgo = 5,
+                    username = "alice",
+                    state = "paused",
+                    positionMs = 20_000L,
+                )
+            val stalePausedTrack = pausedShortTrack.copy(id = "t-paused-old", minutesAgo = 61)
+            val stalePlayingTrack = pausedShortTrack.copy(id = "t-playing-old", state = "playing")
+
+            normalizer.isStale(pausedShortTrack, supportsPlaybackReport = true) shouldBe false
+            normalizer.isStale(pausedShortTrack, supportsPlaybackReport = false) shouldBe true
+            normalizer.isStale(stalePausedTrack, supportsPlaybackReport = true) shouldBe true
+            normalizer.isStale(stalePlayingTrack, supportsPlaybackReport = true) shouldBe true
+
+            val withReport =
+                normalizer.normalize(
+                    listOf(pausedShortTrack, stalePausedTrack, stalePlayingTrack),
+                    supportsPlaybackReport = true,
+                )
+            withReport shouldHaveSize 1
+            withReport.single().media.ratingKey shouldBe "track:t-paused"
+            withReport.single().state shouldBe PlaybackState.PAUSED
+
+            normalizer.normalize(listOf(pausedShortTrack), supportsPlaybackReport = false).shouldBeEmpty()
+        }
+
+        test("SubsonicNowPlayingNormalizer prevents player ID collisions across playerId and non-ASCII names sharing digits") {
+            val normalizer = SubsonicNowPlayingNormalizer()
+            val nonAsciiA =
+                SubsonicNowPlayingEntryDto(id = "t1", title = "Song", username = "alice", playerName = "音楽1", minutesAgo = 0)
+            val nonAsciiADup =
+                SubsonicNowPlayingEntryDto(id = "t1", title = "Song", username = "alice", playerName = "音楽1", minutesAgo = 1)
+            val nonAsciiB =
+                SubsonicNowPlayingEntryDto(id = "t1", title = "Song", username = "alice", playerName = "プレイヤー1", minutesAgo = 0)
+            val numericPlayerId =
+                SubsonicNowPlayingEntryDto(
+                    id = "t1",
+                    title = "Song",
+                    username = "alice",
+                    playerId = "1",
+                    playerName = "Symfonium",
+                    minutesAgo = 0,
+                )
+            val asciiName =
+                SubsonicNowPlayingEntryDto(id = "t1", title = "Song", username = "alice", playerName = "Feishin", minutesAgo = 0)
+            val matchingPlayerId =
+                SubsonicNowPlayingEntryDto(
+                    id = "t1",
+                    title = "Song",
+                    username = "alice",
+                    playerId = "feishin",
+                    playerName = "Other",
+                    minutesAgo = 0,
+                )
+
+            val normalized =
+                normalizer.normalize(
+                    listOf(nonAsciiADup, nonAsciiA, nonAsciiB, numericPlayerId, asciiName, matchingPlayerId),
+                )
+            normalized shouldHaveSize 5
+            normalized.map { it.sessionKey }.distinct() shouldHaveSize 5
+            normalized.map { it.player.machineIdentifier }.distinct() shouldHaveSize 5
         }
     })

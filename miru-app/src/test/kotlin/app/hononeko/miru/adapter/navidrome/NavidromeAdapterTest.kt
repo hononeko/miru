@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -157,7 +158,8 @@ class NavidromeAdapterTest :
                                 ndJsonHeaders(totalCount = 42),
                             )
 
-                        "/api/album" ->
+                        "/api/album" -> {
+                            val total = if (req.url.parameters["artist_id"] != null) 1 else 128
                             respond(
                                 """[{"id":"al-1","name":"OK Computer","albumArtist":"Radiohead",""" +
                                     """"albumArtistId":"ar-1","maxYear":1997,"songCount":12,"duration":3201.4,""" +
@@ -165,10 +167,13 @@ class NavidromeAdapterTest :
                                     """"createdAt":"2025-01-01T00:00:00Z",""" +
                                     """"mbzReleaseId":"b1392450-e666-3926-a536-22c65f834433","libraryId":1}]""",
                                 HttpStatusCode.OK,
-                                ndJsonHeaders(totalCount = 128),
+                                ndJsonHeaders(totalCount = total),
                             )
+                        }
 
-                        "/api/song" ->
+                        "/api/song" -> {
+                            val isChildQuery =
+                                req.url.parameters["artists_id"] != null || req.url.parameters["album_id"] != null
                             respond(
                                 """[{"id":"tr-1","title":"Paranoid Android","album":"OK Computer","albumId":"al-1",""" +
                                     """"artist":"Radiohead","artistId":"ar-1","trackNumber":2,"discNumber":1,""" +
@@ -177,8 +182,9 @@ class NavidromeAdapterTest :
                                     """"createdAt":"2025-01-01T00:00:00Z",""" +
                                     """"mbzRecordingId":"9f9cf187-d6f9-437f-9d98-d59cdbd52757","libraryId":1}]""",
                                 HttpStatusCode.OK,
-                                ndJsonHeaders(totalCount = 1520),
+                                ndJsonHeaders(totalCount = if (isChildQuery) 1 else 1520),
                             )
+                        }
 
                         "/api/song/tr-1" ->
                             respond(
@@ -453,5 +459,242 @@ class NavidromeAdapterTest :
             val bobAccess = access.first { it.externalUserId == "bob" }
             bobAccess.allLibraries shouldBe false
             bobAccess.sectionKeys shouldBe setOf("2")
+        }
+
+        test("native pagination continues across capped short pages using X-Total-Count and flags truncated empty pages") {
+            val password = TestCredentials.password(seed = "nd-paging-pw")
+            val jwt = TestCredentials.jwt(subject = "admin", seed = "nd-paging-jwt")
+            val requestedStarts = mutableListOf<String?>()
+            val cappedUsersEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"admin","isAdmin":true,"token":"$jwt"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/user" -> {
+                            val startParam = req.url.parameters["_start"]
+                            requestedStarts += startParam
+                            val startIdx = startParam?.toIntOrNull() ?: 0
+                            val count = (450 - startIdx).coerceIn(0, 200)
+                            val body =
+                                (startIdx until startIdx + count).joinToString(prefix = "[", postfix = "]") { idx ->
+                                    """{"id":"u$idx","userName":"user$idx","isAdmin":false}"""
+                                }
+                            respond(body, HttpStatusCode.OK, ndJsonHeaders(totalCount = 450))
+                        }
+
+                        "/api/song" -> {
+                            val startIdx = req.url.parameters["_start"]?.toIntOrNull() ?: 0
+                            val count = (5 - startIdx).coerceIn(0, 2)
+                            val body =
+                                (startIdx until startIdx + count).joinToString(prefix = "[", postfix = "]") { idx ->
+                                    """{"id":"tr-$idx","title":"Track $idx","albumId":"al-1"}"""
+                                }
+                            respond(body, HttpStatusCode.OK, ndJsonHeaders(totalCount = 5))
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val cappedAdapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createNavidromeHttpClient(engine = cappedUsersEngine),
+                )
+            val fullRoster = cappedAdapter.fetchUserRoster().shouldBeRight()
+            fullRoster.complete shouldBe true
+            fullRoster.users shouldHaveSize 450
+            requestedStarts shouldContainExactly listOf("0", "200", "400")
+
+            val albumSongs = cappedAdapter.fetchMediaChildren("album:al-1").shouldBeRight()
+            albumSongs shouldHaveSize 5
+
+            // Unexpected empty page mid-pagination must mark complete = false instead of deactivating unfetched users.
+            val truncatedEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"admin","isAdmin":true,"token":"$jwt"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/user" -> {
+                            val startIdx = req.url.parameters["_start"]?.toIntOrNull() ?: 0
+                            val body =
+                                if (startIdx == 0) {
+                                    (0 until 200).joinToString(prefix = "[", postfix = "]") { idx ->
+                                        """{"id":"u$idx","userName":"user$idx","isAdmin":false}"""
+                                    }
+                                } else {
+                                    "[]"
+                                }
+                            respond(body, HttpStatusCode.OK, ndJsonHeaders(totalCount = 450))
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val truncatedAdapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createNavidromeHttpClient(engine = truncatedEngine),
+                )
+            val truncatedRoster = truncatedAdapter.fetchUserRoster().shouldBeRight()
+            truncatedRoster.complete shouldBe false
+            truncatedRoster.users shouldHaveSize 200
+        }
+
+        test("NavidromeAuthSession rejects negative X-Total-Count and falls back cleanly on library counts") {
+            val password = TestCredentials.password(seed = "nd-neg-total-pw")
+            val jwt = TestCredentials.jwt(subject = "admin", seed = "nd-neg-total-jwt")
+            val negativeTotalEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u1","username":"admin","isAdmin":true,"token":"$jwt"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/album" -> respond("[]", HttpStatusCode.OK, ndJsonHeaders(totalCount = -5))
+
+                        "/rest/getAlbumList2" ->
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[""" +
+                                    """{"id":"al-1","name":"Kid A"},{"id":"al-2","name":"Amnesiac"}]}}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val negativeSession =
+                NavidromeAuthSession(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createNavidromeHttpClient(engine = negativeTotalEngine),
+                )
+            negativeSession.getNativeJson("/api/album").shouldBeRight().totalCount.shouldBeNull()
+
+            val negativeAdapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("admin", password),
+                    httpClient = createNavidromeHttpClient(engine = negativeTotalEngine),
+                )
+            negativeAdapter.fetchLibraryCount("1", LibraryItemType.ALBUM).shouldBeRight() shouldBe 2
+        }
+
+        test("NavidromeAuthSession maps HTTP 403 to Forbidden and 401 to UpstreamAuthError, and adapter only falls back on Forbidden") {
+            val password = TestCredentials.password(seed = "nd-403-pw")
+            val jwt = TestCredentials.jwt(subject = "bob", seed = "nd-403-jwt")
+            var subsonicUsersCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/auth/login" ->
+                            respond(
+                                """{"id":"u2","username":"bob","isAdmin":false,"token":"$jwt"}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+
+                        "/api/forbidden" -> respond("", HttpStatusCode.Forbidden)
+                        "/api/user" -> respond("", HttpStatusCode.Unauthorized)
+                        "/rest/getUsers" -> {
+                            subsonicUsersCalls++
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1","users":{"user":[]}}}""",
+                                HttpStatusCode.OK,
+                                ndJsonHeaders(),
+                            )
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val session =
+                NavidromeAuthSession(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("bob", password),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+            session.getNativeJson("/api/forbidden").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            session.getNativeJson("/api/user").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+
+            val adapter =
+                NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("bob", password),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+            adapter.fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+            adapter.fetchUserLibraryAccess().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+            subsonicUsersCalls shouldBe 0
+        }
+
+        test("NavidromeMediaServerAdapter capabilities.supportsPlaybackProgress reflects probed playbackReport extension") {
+            val password = TestCredentials.password(seed = "nd-caps-pw")
+            val jwt = TestCredentials.jwt(subject = "alice", seed = "nd-caps-jwt")
+
+            fun adapterWithExtensions(extensionsJson: String): NavidromeMediaServerAdapter {
+                val engine =
+                    MockEngine { req ->
+                        when (req.url.encodedPath) {
+                            "/auth/login" ->
+                                respond(
+                                    """{"id":"u1","username":"alice","isAdmin":true,"token":"$jwt"}""",
+                                    HttpStatusCode.OK,
+                                    ndJsonHeaders(),
+                                )
+
+                            NavidromeMediaServerAdapter.KEEPALIVE_PATH ->
+                                respond("""{"response":"ok","id":"keepalive"}""", HttpStatusCode.OK, ndJsonHeaders())
+
+                            "/rest/ping" ->
+                                respond(
+                                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                        """"type":"navidrome","serverVersion":"0.55.2","openSubsonic":true}}""",
+                                    HttpStatusCode.OK,
+                                    ndJsonHeaders(),
+                                )
+
+                            "/rest/getOpenSubsonicExtensions" ->
+                                respond(
+                                    """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                        """"openSubsonicExtensions":$extensionsJson}}""",
+                                    HttpStatusCode.OK,
+                                    ndJsonHeaders(),
+                                )
+
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }
+                return NavidromeMediaServerAdapter(
+                    baseUrl = ND_BASE_URL,
+                    credentials = ServerCredentials.UsernamePassword("alice", password),
+                    httpClient = createNavidromeHttpClient(engine = engine),
+                )
+            }
+
+            val withProgress = adapterWithExtensions("""[{"name":"playbackReport","versions":[1]}]""")
+            withProgress.capabilities.supportsPlaybackProgress shouldBe false
+            withProgress.capabilities.supportsRealtime shouldBe true
+            withProgress.checkHealth().shouldBeRight()
+            withProgress.capabilities.supportsPlaybackProgress shouldBe true
+
+            val withoutProgress = adapterWithExtensions("""[{"name":"apiKeyAuthentication","versions":[1]}]""")
+            withoutProgress.checkHealth().shouldBeRight()
+            withoutProgress.capabilities.supportsPlaybackProgress shouldBe false
         }
     })

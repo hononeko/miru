@@ -79,25 +79,38 @@ class SubsonicHttpClient(
     private val allowedOrigins: Set<ServerOrigin> = subsonicAllowedRestOrigins(normalizedBaseUrl)
     private val secretsToRedact: List<String> = SubsonicAuthSigner.secretsForRedaction(credentials)
 
+    internal data class JsonCallFailure(
+        val error: MiruError,
+        val httpStatus: HttpStatusCode? = null,
+        val subsonicErrorCode: Int? = null,
+    )
+
     suspend fun getJson(
         endpoint: String,
         params: List<Pair<String, String>> = emptyList(),
-    ): Either<MiruError, SubsonicResponse> {
+    ): Either<MiruError, SubsonicResponse> = getJsonDetailed(endpoint, params).mapLeft { it.error }
+
+    internal suspend fun getJsonDetailed(
+        endpoint: String,
+        params: List<Pair<String, String>> = emptyList(),
+    ): Either<JsonCallFailure, SubsonicResponse> {
         val url = "$normalizedBaseUrl/rest/${endpoint.trimStart('/')}"
         validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError.UpstreamUnavailable(provider = providerName, message = sanitize(violation.message.orEmpty())).left()
+            return JsonCallFailure(
+                error = MiruError.UpstreamUnavailable(provider = providerName, message = sanitize(violation.message.orEmpty())),
+            ).left()
         }
         val authParams =
             resolveAuthParams().fold(
-                ifLeft = { return it.left() },
+                ifLeft = { return JsonCallFailure(error = it).left() },
                 ifRight = { it },
             )
         val response =
             executeGet(url = url, authParams = authParams, extraParams = params, acceptJson = true).fold(
-                ifLeft = { return it.left() },
+                ifLeft = { return JsonCallFailure(error = it).left() },
                 ifRight = { it },
             )
-        return parseSubsonicResponse(response, resourceHint = endpoint)
+        return parseSubsonicResponseDetailed(response, resourceHint = endpoint)
     }
 
     suspend fun getCoverArt(
@@ -224,31 +237,49 @@ class SubsonicHttpClient(
     private suspend fun parseSubsonicResponse(
         response: HttpResponse,
         resourceHint: String,
-    ): Either<MiruError, SubsonicResponse> {
-        mapHttpStatusError(response.status, resourceHint)?.let { return it.left() }
+    ): Either<MiruError, SubsonicResponse> =
+        parseSubsonicResponseDetailed(response, resourceHint).mapLeft { it.error }
+
+    private suspend fun parseSubsonicResponseDetailed(
+        response: HttpResponse,
+        resourceHint: String,
+    ): Either<JsonCallFailure, SubsonicResponse> {
+        mapHttpStatusError(response.status, resourceHint)?.let {
+            return JsonCallFailure(error = it, httpStatus = response.status).left()
+        }
         val body =
             readResponseTextSafely(response).fold(
-                ifLeft = { return it.left() },
+                ifLeft = { return JsonCallFailure(error = it, httpStatus = response.status).left() },
                 ifRight = { it },
             )
-        return parseSubsonicJsonBody(body, resourceHint)
+        return parseSubsonicJsonBodyDetailed(body, resourceHint, httpStatus = response.status)
     }
 
     private fun parseSubsonicJsonBody(
         body: String,
         resourceHint: String,
-    ): Either<MiruError, SubsonicResponse> {
+    ): Either<MiruError, SubsonicResponse> =
+        parseSubsonicJsonBodyDetailed(body, resourceHint, httpStatus = null).mapLeft { it.error }
+
+    private fun parseSubsonicJsonBodyDetailed(
+        body: String,
+        resourceHint: String,
+        httpStatus: HttpStatusCode?,
+    ): Either<JsonCallFailure, SubsonicResponse> {
         val envelope =
             Either
                 .catch { SubsonicJson.decodeFromString<SubsonicEnvelope>(body) }
                 .fold(
                     ifLeft = { e ->
                         val reason = sanitize(e.message ?: e::class.simpleName.orEmpty())
-                        return MiruError
-                            .UpstreamUnavailable(
-                                provider = providerName,
-                                message = "Malformed JSON response from $providerName: $reason",
-                            ).left()
+                        return JsonCallFailure(
+                            error =
+                                MiruError.UpstreamUnavailable(
+                                    provider = providerName,
+                                    message = "Malformed JSON response from $providerName: $reason",
+                                ),
+                            httpStatus = httpStatus,
+                        ).left()
                     },
                     ifRight = { it },
                 )
@@ -259,11 +290,17 @@ class SubsonicHttpClient(
         }
 
         val subsonicErr = payload.error
-        return mapSubsonicError(
-            providerName = providerName,
-            code = subsonicErr?.code ?: 0,
-            rawMessage = sanitize(subsonicErr?.message ?: "Subsonic API returned status '${payload.status}'"),
-            resourceHint = resourceHint,
+        val mapped =
+            mapSubsonicError(
+                providerName = providerName,
+                code = subsonicErr?.code ?: 0,
+                rawMessage = sanitize(subsonicErr?.message ?: "Subsonic API returned status '${payload.status}'"),
+                resourceHint = resourceHint,
+            )
+        return JsonCallFailure(
+            error = mapped,
+            httpStatus = httpStatus,
+            subsonicErrorCode = subsonicErr?.code,
         ).left()
     }
 
@@ -350,10 +387,15 @@ class SubsonicHttpClient(
         resourceHint: String,
     ): MiruError? =
         when {
-            status == HttpStatusCode.Unauthorized || status == HttpStatusCode.Forbidden ->
+            status == HttpStatusCode.Unauthorized ->
                 MiruError.UpstreamAuthError(
                     provider = providerName,
                     message = "$providerName rejected credentials (HTTP ${status.value})",
+                )
+
+            status == HttpStatusCode.Forbidden ->
+                MiruError.Forbidden(
+                    message = "$providerName denied access (HTTP ${status.value})",
                 )
 
             status == HttpStatusCode.NotFound ->

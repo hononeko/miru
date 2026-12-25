@@ -17,6 +17,7 @@ import java.util.Locale
 class SubsonicNowPlayingNormalizer(
     private val staleGraceSeconds: Long = DEFAULT_STALE_GRACE_SECONDS,
     private val unknownDurationMaxMinutesAgo: Int = DEFAULT_UNKNOWN_DURATION_MAX_MINUTES_AGO,
+    private val pausedMaxMinutesAgo: Int = DEFAULT_PAUSED_MAX_MINUTES_AGO,
 ) {
     fun normalize(
         entries: List<SubsonicNowPlayingEntryDto>,
@@ -25,7 +26,7 @@ class SubsonicNowPlayingNormalizer(
     ): List<ActiveStreamSnapshot> {
         val deduplicated = LinkedHashMap<Pair<String?, String>, Pair<Int, ActiveStreamSnapshot>>()
         for (entry in entries) {
-            if (entry.id.isBlank() || entry.username.isBlank() || isStale(entry)) continue
+            if (entry.id.isBlank() || entry.username.isBlank() || isStale(entry, supportsPlaybackReport)) continue
             val snapshot = toSnapshot(entry, supportsPlaybackReport, defaultSectionKey)
             val key = snapshot.sessionKey to snapshot.media.ratingKey
             val freshness = entry.minutesAgo?.coerceAtLeast(0) ?: 0
@@ -37,9 +38,15 @@ class SubsonicNowPlayingNormalizer(
         return deduplicated.values.map { it.second }
     }
 
-    fun isStale(entry: SubsonicNowPlayingEntryDto): Boolean {
+    fun isStale(
+        entry: SubsonicNowPlayingEntryDto,
+        supportsPlaybackReport: Boolean = false,
+    ): Boolean {
         val minutesAgo = entry.minutesAgo ?: return false
         if (minutesAgo <= 0) return false
+        if (supportsPlaybackReport && entry.state?.trim().equals("paused", ignoreCase = true)) {
+            return minutesAgo > maxOf(pausedMaxMinutesAgo, unknownDurationMaxMinutesAgo)
+        }
         val durationSec = entry.duration
         return if (durationSec != null && durationSec > 0) {
             val effectiveGrace = minOf(staleGraceSeconds, maxOf(MIN_SHORT_TRACK_STALE_GRACE_SECONDS, durationSec.toLong() / 2L))
@@ -57,11 +64,17 @@ class SubsonicNowPlayingNormalizer(
         val username = entry.username.trim()
         val playerLabel = entry.playerName?.trim()?.takeIf { it.isNotEmpty() } ?: "Subsonic Client"
         val playerIdentifier =
-            entry.playerId?.trim()?.takeIf { it.isNotEmpty() }?.let { "subsonic-$it" }
+            entry.playerId?.trim()?.takeIf { it.isNotEmpty() }?.let { "subsonic-id-$it" }
                 ?: run {
-                    val slug = playerLabel.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-')
-                    val suffix = slug.ifEmpty { SubsonicMapper.sha256Hex(playerLabel).take(PLAYER_HASH_LENGTH) }
-                    "subsonic-$suffix"
+                    val hasNonAscii = playerLabel.any { it.code > MAX_ASCII_CODE }
+                    val slug = playerLabel.lowercase(Locale.ROOT).replace(NON_ASCII_ALNUM_REGEX, "-").trim('-')
+                    val suffix =
+                        when {
+                            slug.isEmpty() -> SubsonicMapper.sha256Hex(playerLabel).take(PLAYER_HASH_LENGTH)
+                            hasNonAscii -> "$slug-${SubsonicMapper.sha256Hex(playerLabel).take(PLAYER_HASH_LENGTH)}"
+                            else -> slug
+                        }
+                    "subsonic-name-$suffix"
                 }
         val sessionKey = "subsonic:$username:$playerIdentifier"
         val media = SubsonicMapper.toStreamMedia(entry, sectionKey = defaultSectionKey)
@@ -127,8 +140,11 @@ class SubsonicNowPlayingNormalizer(
     companion object {
         const val DEFAULT_STALE_GRACE_SECONDS = 90L
         const val DEFAULT_UNKNOWN_DURATION_MAX_MINUTES_AGO = 10
+        const val DEFAULT_PAUSED_MAX_MINUTES_AGO = 60
         private const val MIN_SHORT_TRACK_STALE_GRACE_SECONDS = 30L
         private const val PLAYER_HASH_LENGTH = 8
         private const val SECONDS_PER_MINUTE = 60L
+        private const val MAX_ASCII_CODE = 0x7F
+        private val NON_ASCII_ALNUM_REGEX = Regex("[^a-z0-9]+")
     }
 }

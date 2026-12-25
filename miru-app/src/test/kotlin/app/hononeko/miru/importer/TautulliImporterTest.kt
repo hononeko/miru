@@ -1294,4 +1294,108 @@ class TautulliImporterTest :
                 usersErr.shouldBeInstanceOf<MiruError.ValidationError>().message shouldContain "maximum supported user count"
             }
         }
+
+        test("imports Plex Live TV SQLite rows with live=1 and media_type=episode as live_tv with zero completionPercent") {
+            createImporterHarness().use { harness ->
+                val dbWithShmLive = harness.tempDir.resolve("tautulli-live-tv-shm.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbWithShmLive.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("ALTER TABLE session_history_metadata ADD COLUMN live INTEGER")
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES " +
+                                "(1, 801, 1700000000, 1700000600, 'rk-live-long', 101, 'alice', '10.0.0.1', 0, " +
+                                "'Apple TV', 'Plex', 'tvOS', 'atv-1', 'lan', 'episode', 1800000, NULL), " +
+                                "(2, 802, 1700001000, 1700001010, 'rk-live-short', 101, 'alice', '10.0.0.1', 0, " +
+                                "'Apple TV', 'Plex', 'tvOS', 'atv-1', 'lan', 'episode', 1800000, NULL), " +
+                                "(3, 900, 1700002000, 1700002200, 'rk-live-grp', 101, 'alice', '10.0.0.1', 0, " +
+                                "'Apple TV', 'Plex', 'tvOS', 'atv-1', 'lan', 'episode', 600000, NULL), " +
+                                "(4, 900, 1700002250, 1700002550, 'rk-live-grp', 101, 'alice', '10.0.0.1', 0, " +
+                                "'Apple TV', 'Plex', 'tvOS', 'atv-1', 'lan', 'episode', 1200000, NULL), " +
+                                "(5, 803, 1700005000, 1700006800, 'rk-vod-ep', 101, 'alice', '10.0.0.1', 0, " +
+                                "'Apple TV', 'Plex', 'tvOS', 'atv-1', 'lan', 'episode', 1800000, '2')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(1, 'rk-live-long', 'Evening News', 'NBC - Evening News', " +
+                                "NULL, 'NBC', NULL, NULL, 2025, NULL, 1800000, 1), " +
+                                "(2, 'rk-live-short', 'Weather', 'NBC - Weather', " +
+                                "NULL, 'NBC', NULL, NULL, 2025, NULL, 1800000, 1), " +
+                                "(3, 'rk-live-grp', 'Live Match', 'ESPN - Live Match', " +
+                                "NULL, 'ESPN', NULL, NULL, 2025, NULL, 3600000, 1), " +
+                                "(4, 'rk-live-grp', 'Live Match', 'ESPN - Live Match', " +
+                                "NULL, 'ESPN', NULL, NULL, 2025, NULL, 3600000, 0), " +
+                                "(5, 'rk-vod-ep', 'Pilot', 'Show - Pilot', 'Season 1', 'Show', 1, 1, 2025, NULL, 1800000, 0)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info (id, transcode_decision) VALUES " +
+                                "(1, 'direct play'), (2, 'direct play'), (3, 'direct play'), (4, 'direct play'), (5, 'direct play')",
+                        )
+                    }
+                }
+
+                val report = harness.service.import(dbWithShmLive).shouldBeRight()
+                report.historyImported shouldBe 4
+
+                val items =
+                    harness.historyRepo
+                        .query(HistoryFilter(limit = 10))
+                        .shouldBeRight()
+                        .items
+                        .associateBy { it.media.ratingKey }
+
+                items.getValue("rk-live-long").let { item ->
+                    item.media.mediaType shouldBe "live_tv"
+                    item.completionPercent shouldBe 0.0
+                    item.isWatched shouldBe true
+                }
+                items.getValue("rk-live-short").let { item ->
+                    item.media.mediaType shouldBe "live_tv"
+                    item.completionPercent shouldBe 0.0
+                    item.isWatched shouldBe false
+                }
+                items.getValue("rk-live-grp").let { item ->
+                    item.media.mediaType shouldBe "live_tv"
+                    item.completionPercent shouldBe 0.0
+                    item.isWatched shouldBe true
+                }
+                items.getValue("rk-vod-ep").let { item ->
+                    item.media.mediaType shouldBe "episode"
+                    item.completionPercent shouldBe 100.0
+                    item.isWatched shouldBe true
+                }
+            }
+        }
+
+        test("reads optional live column from session_history when absent on session_history_metadata") {
+            createImporterHarness().use { harness ->
+                val dbWithShLive = harness.tempDir.resolve("tautulli-live-tv-sh.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbWithShLive.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("ALTER TABLE session_history ADD COLUMN live INTEGER")
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (1, 950, 1700000000, 1700000600, 'rk-sh-live', 101, " +
+                                "'alice', '10.0.0.1', 0, 'Web', 'Plex Web', 'Web', 'w-1', 'lan', 'episode', 1800000, NULL, 1)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES (1, 'rk-sh-live', 'Morning Show', " +
+                                "'CBS - Morning Show', NULL, 'CBS', NULL, NULL, 2025, NULL, 1800000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info (id, transcode_decision) VALUES (1, 'direct play')",
+                        )
+                    }
+                }
+
+                harness.service.import(dbWithShLive).shouldBeRight().historyImported shouldBe 1
+                val stored = harness.historyRepo.query(HistoryFilter(limit = 10)).shouldBeRight().items.single()
+                stored.media.mediaType shouldBe "live_tv"
+                stored.completionPercent shouldBe 0.0
+                stored.isWatched shouldBe true
+            }
+        }
     })

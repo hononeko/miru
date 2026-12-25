@@ -29,6 +29,7 @@ private const val DEFAULT_IMPORT_SERVER_MACHINE_ID = "tautulli-import"
 private const val DRY_RUN_SERVER_ID = "dry-run-server"
 private const val MAX_TAUTULLI_API_HISTORY_PAGES = 10_000
 private const val MAX_PERCENT = 100.0
+private const val DEFAULT_TAUTULLI_MIN_PLAY_DURATION_SECONDS = 120
 internal const val MAX_TAUTULLI_GROUP_SIZE = 1_000
 
 /**
@@ -53,6 +54,7 @@ class TautulliImporterService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val dataSource: TautulliDataSource = TautulliSqliteReader,
     private val apiDataSourceFactory: TautulliApiDataSourceFactory = TautulliApiClient.factory(),
+    private val defaultMinPlayDurationSeconds: Int = DEFAULT_TAUTULLI_MIN_PLAY_DURATION_SECONDS,
 ) : TautulliDirectImporter {
     private val logger = LoggerFactory.getLogger(TautulliImporterService::class.java)
 
@@ -129,6 +131,7 @@ class TautulliImporterService(
                                     serverId = serverId,
                                     dryRun = options.dryRun,
                                     watchedThresholdPercent = thresholdPercent,
+                                    minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
                                     batchSize = batchSize,
                                     legacyKeyResolver = TAUTULLI_LEGACY_KEY_RESOLVER,
                                     upgradeSparsePlays = options.upgradeSparsePlays,
@@ -330,6 +333,7 @@ class TautulliImporterService(
                                     serverId = serverId,
                                     dryRun = options.dryRun,
                                     watchedThresholdPercent = thresholdPercent,
+                                    minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
                                     batchSize = batchSize,
                                     legacyKeyResolver = TAUTULLI_LEGACY_KEY_RESOLVER,
                                     upgradeSparsePlays = options.upgradeSparsePlays,
@@ -793,7 +797,12 @@ private fun mergeGroupToCanonicalPlay(group: List<ValidatedHistoryRow>): Canonic
             }.coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
     val raw = latest.row
-    val mediaType = raw.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown"
+    val mediaType =
+        if (group.any { it.row.live }) {
+            "live_tv"
+        } else {
+            raw.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown"
+        }
     val hasWatchedStatusFlag = group.any { (it.row.watchedStatus ?: 0) >= 1 }
 
     var streamTech = mapTautulliStreamTech(group.first().row)
@@ -846,7 +855,7 @@ private fun mergeGroupToCanonicalPlay(group: List<ValidatedHistoryRow>): Canonic
 }
 
 private fun mapTautulliStreamTech(raw: TautulliHistoryRow): CanonicalImportStreamTech {
-    val isTrack = raw.mediaType?.trim()?.equals("track", ignoreCase = true) == true
+    val isTrack = !raw.live && raw.mediaType?.trim()?.equals("track", ignoreCase = true) == true
     val videoDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.videoDecision)
     val audioDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.audioDecision)
     val streamDecision =
@@ -1019,8 +1028,11 @@ private fun mapApiHistoryRowToCanonicalPlay(
             ?: (((stoppedAtMs - startedAtMs) / MILLIS_PER_SECOND) - pausedSec.toLong()).coerceAtLeast(0L)
     val watchedDurationSec = rawPlaySec.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val mediaType =
-        row.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-            ?: if (row.live) "live_tv" else "unknown"
+        if (row.live) {
+            "live_tv"
+        } else {
+            row.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown"
+        }
     val externalGuids = MediaProviderGuid.normalizeAll(listOfNotNull(boundField(row.guid)))
     val streamDecision = ImportPlayNormalizer.resolveStreamDecision(primaryDecision = row.transcodeDecision)
     val reportedPercent = row.percentComplete?.coerceIn(0.0, MAX_PERCENT)

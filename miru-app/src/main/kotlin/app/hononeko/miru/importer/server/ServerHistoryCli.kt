@@ -1,6 +1,8 @@
 package app.hononeko.miru.importer.server
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerCredentials
@@ -13,6 +15,7 @@ import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseAndSessionConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -25,6 +28,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -92,6 +96,20 @@ object ServerHistoryCli {
                     ifRight = { it },
                 )
 
+        val enabledFeatures =
+            loadEnabledMediaFeatures(env = env, hocon = hocon)
+                .fold(
+                    ifLeft = { error ->
+                        err.println("Configuration error: ${error.message}")
+                        error.fieldErrors.forEach { (field, detail) ->
+                            err.println("  - $field: $detail")
+                        }
+                        return 1
+                    },
+                    ifRight = { it },
+                )
+        val featurePolicy = MediaFeaturePolicy(enabledFeatures)
+
         val dbHandle =
             DatabaseFactory
                 .createAndMigrate(config.database)
@@ -121,7 +139,15 @@ object ServerHistoryCli {
                         },
                     )
 
-            val opener = adapterOpener ?: { _, rec -> openDefaultAdapter(env = env, hocon = hocon, record = rec) }
+            val opener =
+                adapterOpener ?: { _, rec ->
+                    openDefaultAdapter(
+                        env = env,
+                        hocon = hocon,
+                        record = rec,
+                        featurePolicy = featurePolicy,
+                    )
+                }
             val openedAdapter =
                 opener(config, serverRecord).fold(
                     ifLeft = { error ->
@@ -144,6 +170,7 @@ object ServerHistoryCli {
                         authAccountRepository = ExposedAuthAccountRepository(handle),
                         defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
                         defaultMinPlayDurationSeconds = config.session.minPlayDurationSeconds,
+                        featurePolicy = featurePolicy,
                     )
 
                 val result =
@@ -180,8 +207,21 @@ object ServerHistoryCli {
         env: Map<String, String>,
         hocon: ConfigSource?,
         record: MediaServerRecord,
+        featurePolicy: MediaFeaturePolicy,
     ): Either<MiruError, OpenedCliAdapter> =
         either {
+            val normalizedType = record.serverType.trim().lowercase(Locale.ROOT)
+            val requiredFeature = MediaServerProviderCatalog.requiredFeatureFor(normalizedType)
+            if (requiredFeature != null && requiredFeature !in featurePolicy.enabledFeatures) {
+                val envFlag = requiredFeature.envVar ?: requiredFeature.name
+                raise(
+                    MiruError.Conflict(
+                        "Media server '${record.name}' (${record.serverType}) requires " +
+                            "${requiredFeature.displayName} to be enabled (set $envFlag=true).",
+                    ),
+                )
+            }
+
             val sharedHttpEngine = SharedMediaServerHttpEngine()
             val plexTvBaseUrl =
                 env["PLEX_TV_BASE_URL"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -190,12 +230,11 @@ object ServerHistoryCli {
             val providers: Map<String, MediaServerProvider> =
                 createBuiltInMediaServerProviders(sharedHttpEngine = sharedHttpEngine, plexTvBaseUrl = plexTvBaseUrl)
 
-            val normalizedType = record.serverType.trim().lowercase(Locale.ROOT)
             val provider =
                 providers[normalizedType]
                     ?: run {
                         sharedHttpEngine.close()
-                        if (normalizedType in app.hononeko.miru.adapter.MediaServerProviderCatalog.ALL_SERVER_TYPES) {
+                        if (normalizedType in MediaServerProviderCatalog.ALL_SERVER_TYPES) {
                             raise(
                                 MiruError.Conflict(
                                     "Media server '${record.name}' (${record.serverType}) does not support native watch-history export.",
@@ -243,6 +282,59 @@ object ServerHistoryCli {
                 },
             )
         }
+
+    private fun loadEnabledMediaFeatures(
+        env: Map<String, String>,
+        hocon: ConfigSource?,
+    ): Either<MiruError.ValidationError, Set<MiruFeature>> =
+        either {
+            val errors = linkedMapOf<String, String>()
+            val musicEnabled =
+                parseFeatureFlag(
+                    envKey = "ENABLE_MUSIC",
+                    hoconPath = "miru.mediaServers.features.music.enabled",
+                    env = env,
+                    hocon = hocon,
+                    errors = errors,
+                )
+            val liveTvEnabled =
+                parseFeatureFlag(
+                    envKey = "ENABLE_LIVE_TV",
+                    hoconPath = "miru.mediaServers.features.liveTv.enabled",
+                    env = env,
+                    hocon = hocon,
+                    errors = errors,
+                )
+            ensure(errors.isEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid application configuration (${errors.size} error(s))",
+                    fieldErrors = errors.toMap(),
+                )
+            }
+            buildSet {
+                if (musicEnabled) add(MiruFeature.MUSIC)
+                if (liveTvEnabled) add(MiruFeature.LIVE_TV)
+            }
+        }
+
+    private fun parseFeatureFlag(
+        envKey: String,
+        hoconPath: String,
+        env: Map<String, String>,
+        hocon: ConfigSource?,
+        errors: MutableMap<String, String>,
+    ): Boolean {
+        val raw =
+            env[envKey]?.takeIf { it.isNotBlank() }?.trim()
+                ?: hocon?.stringOrNull(hoconPath)?.trim()?.takeIf { it.isNotBlank() }
+                ?: "false"
+        val parsed = raw.toBooleanStrictOrNull()
+        if (parsed == null) {
+            errors[envKey] = "must be 'true' or 'false'"
+            return false
+        }
+        return parsed
+    }
 
     private fun resolveCredentialsForRecord(
         env: Map<String, String>,

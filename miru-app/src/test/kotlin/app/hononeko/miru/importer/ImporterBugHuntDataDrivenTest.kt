@@ -1559,4 +1559,118 @@ class ImporterBugHuntDataDrivenTest :
                     client.inspect().shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 }
         }
+
+        test("MiruCanonicalHistoryImportPort enforces live_tv zero completionPercent and duration-threshold isWatched") {
+            withBugHuntDb { handle ->
+                seedServerAndUsers(handle, "srv-live", "plex-live", "plex", listOf("u-1" to "ext-1"))
+                val readRepo = ExposedHistoryReadRepository(handle)
+                val port =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = ExposedMediaServerRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
+                        historyReadRepository = readRepo,
+                    )
+                val manifest = CanonicalImportRecord.Manifest(source = "tautulli", exportedAtMs = BASE_TS_MS + ONE_MIN_MS)
+
+                val shortUnmeasuredLive =
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = "live-short-unmeasured",
+                        userExternalId = "ext-1",
+                        userName = "alice",
+                        media =
+                            CanonicalImportMedia(
+                                ratingKey = "live-ch-1",
+                                mediaType = "live_tv",
+                                title = "Evening News",
+                                grandparentTitle = "NBC",
+                                durationMs = 1_800_000L,
+                            ),
+                        viewOffsetMs = 1_800_000L,
+                        watchedDurationSec = 10,
+                        reportedCompletionPercent = 100.0,
+                        reportedWatched = true,
+                        hasMeasuredDuration = false,
+                        startedAtMs = BASE_TS_MS,
+                        stoppedAtMs = BASE_TS_MS + 10 * ONE_SEC_MS,
+                    )
+                val longUnmeasuredLive =
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = "live-long-unmeasured",
+                        userExternalId = "ext-1",
+                        userName = "alice",
+                        media =
+                            CanonicalImportMedia(
+                                ratingKey = "live-ch-2",
+                                mediaType = "live_tv",
+                                title = "Championship Final",
+                                grandparentTitle = "ESPN",
+                                durationMs = 3_600_000L,
+                            ),
+                        viewOffsetMs = 0L,
+                        watchedDurationSec = 600,
+                        reportedCompletionPercent = 0.0,
+                        reportedWatched = false,
+                        hasMeasuredDuration = false,
+                        startedAtMs = BASE_TS_MS + 5 * ONE_MIN_MS,
+                        stoppedAtMs = BASE_TS_MS + 15 * ONE_MIN_MS,
+                    )
+                val shortMeasuredLive =
+                    shortUnmeasuredLive.copy(
+                        sourcePlayId = "live-short-measured",
+                        hasMeasuredDuration = true,
+                        startedAtMs = BASE_TS_MS + 20 * ONE_MIN_MS,
+                        stoppedAtMs = BASE_TS_MS + 20 * ONE_MIN_MS + 10 * ONE_SEC_MS,
+                    )
+
+                val result =
+                    port
+                        .importRecords(
+                            records = sequenceOf(manifest, shortUnmeasuredLive, longUnmeasuredLive, shortMeasuredLive),
+                            options = CanonicalImportOptions(serverId = "srv-live", minPlayDurationSeconds = 120),
+                        ).shouldBeRight()
+                result.playsImported shouldBe 2
+                result.playsSkippedShort shouldBe 1
+
+                val stored =
+                    readRepo
+                        .query(HistoryFilter(serverId = "srv-live"))
+                        .shouldBeRight()
+                        .items
+                        .associateBy { it.externalImportKey }
+
+                val shortStored = stored.getValue("tautulli:srv-live:live-short-unmeasured")
+                shortStored.media.mediaType shouldBe "live_tv"
+                shortStored.completionPercent shouldBe 0.0
+                shortStored.isWatched shouldBe false
+
+                val longStored = stored.getValue("tautulli:srv-live:live-long-unmeasured")
+                longStored.media.mediaType shouldBe "live_tv"
+                longStored.completionPercent shouldBe 0.0
+                longStored.isWatched shouldBe true
+
+                // When minPlayDurationSeconds is 0, a short live_tv play still forces completionPercent=0.0 and uses >= 0
+                val zeroFloorPlay =
+                    shortUnmeasuredLive.copy(
+                        sourcePlayId = "live-zero-floor",
+                        startedAtMs = BASE_TS_MS + 40 * ONE_MIN_MS,
+                        stoppedAtMs = BASE_TS_MS + 40 * ONE_MIN_MS + 10 * ONE_SEC_MS,
+                    )
+                port
+                    .importRecords(
+                        records = sequenceOf(manifest, zeroFloorPlay),
+                        options = CanonicalImportOptions(serverId = "srv-live", minPlayDurationSeconds = 0),
+                    ).shouldBeRight()
+                    .playsImported shouldBe 1
+
+                val zeroFloorStored =
+                    readRepo
+                        .query(HistoryFilter(serverId = "srv-live"))
+                        .shouldBeRight()
+                        .items
+                        .single { it.externalImportKey == "tautulli:srv-live:live-zero-floor" }
+                zeroFloorStored.completionPercent shouldBe 0.0
+                zeroFloorStored.isWatched shouldBe true
+            }
+        }
     })

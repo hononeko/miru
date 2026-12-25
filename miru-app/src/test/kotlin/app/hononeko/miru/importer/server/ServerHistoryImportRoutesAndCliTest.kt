@@ -17,6 +17,7 @@ import app.hononeko.miru.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseAndSessionConfig
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.ServerConfig
@@ -328,5 +329,206 @@ class ServerHistoryImportRoutesAndCliTest :
                     .shouldBeRight()
                     .totalCount shouldBe 1L
             }
+        }
+
+        test("ServerHistoryCli enforces ENABLE_MUSIC and ENABLE_LIVE_TV flags via env and HOCON") {
+            val dir = Files.createTempDirectory("miru-server-hist-cli-features-test-")
+            val dbPath = dir.resolve("miru.db").absolutePathString()
+            val baseEnv = mapOf("SQLITE_PATH" to dbPath)
+
+            DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
+                ExposedMediaServerRepository(handle)
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            slug = "main-plex",
+                            name = "Main Plex",
+                            serverType = "plex",
+                            machineId = "mid-p",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            val adapter =
+                StubHistoryAdapter(
+                    "plex",
+                    MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+                ) { _, _, _, _ ->
+                    MediaServerHistoryPage(
+                        items =
+                            listOf(
+                                MediaServerHistoryEntry(
+                                    sourcePlayId = "cli-movie-1",
+                                    userExternalId = "u-1",
+                                    userName = "alice",
+                                    media = StreamMedia("rk-m", MediaType.MOVIE, "Dune", librarySectionId = "1"),
+                                    startedAtMs = 1_750_000_000_000L,
+                                    stoppedAtMs = 1_750_007_200_000L,
+                                    watchedDurationSec = 7_200,
+                                    reportedWatched = true,
+                                ),
+                                MediaServerHistoryEntry(
+                                    sourcePlayId = "cli-track-1",
+                                    userExternalId = "u-1",
+                                    userName = "alice",
+                                    media =
+                                        StreamMedia(
+                                            ratingKey = "rk-t",
+                                            mediaType = MediaType.TRACK,
+                                            title = "Feather",
+                                            parentTitle = "Modal Soul",
+                                            grandparentTitle = "Nujabes",
+                                            durationMs = 180_000L,
+                                            librarySectionId = "3",
+                                        ),
+                                    startedAtMs = 1_750_010_000_000L,
+                                    stoppedAtMs = 1_750_010_180_000L,
+                                    watchedDurationSec = 180,
+                                    reportedWatched = true,
+                                ),
+                                MediaServerHistoryEntry(
+                                    sourcePlayId = "cli-live-1",
+                                    userExternalId = "u-1",
+                                    userName = "alice",
+                                    media =
+                                        StreamMedia(
+                                            ratingKey = "rk-l",
+                                            mediaType = MediaType.LIVE_TV,
+                                            title = "Evening News",
+                                            grandparentTitle = "NBC",
+                                            durationMs = 1_800_000L,
+                                        ),
+                                    startedAtMs = 1_750_020_000_000L,
+                                    stoppedAtMs = 1_750_020_600_000L,
+                                    watchedDurationSec = 600,
+                                    reportedCompletionPercent = 100.0,
+                                    reportedWatched = false,
+                                ),
+                            ),
+                    ).right()
+                }
+            val opener: (
+                DatabaseAndSessionConfig,
+                MediaServerRecord,
+            ) -> Either<app.hononeko.miru.domain.error.MiruError, ServerHistoryCli.OpenedCliAdapter> =
+                { _, rec ->
+                    Either.Right(ServerHistoryCli.OpenedCliAdapter(ServerAdapterResolver.single(adapter, serverId = rec.id)))
+                }
+
+            val invalidFlagErr = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "main-plex"),
+                err = PrintStream(invalidFlagErr),
+                env = baseEnv + ("ENABLE_MUSIC" to "sometimes"),
+                hocon = null,
+                adapterOpener = opener,
+            ) shouldBe 1
+            invalidFlagErr.toString() shouldContain "Configuration error"
+            invalidFlagErr.toString() shouldContain "ENABLE_MUSIC"
+
+            val defaultOut = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "main-plex"),
+                out = PrintStream(defaultOut),
+                env = baseEnv + mapOf("ENABLE_MUSIC" to "false", "ENABLE_LIVE_TV" to "false"),
+                hocon = null,
+                adapterOpener = opener,
+            ) shouldBe 0
+            defaultOut.toString() shouldContain "Plays imported:             1"
+
+            val musicOut = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "main-plex"),
+                out = PrintStream(musicOut),
+                env = baseEnv + mapOf("ENABLE_MUSIC" to "true", "ENABLE_LIVE_TV" to "false"),
+                hocon = null,
+                adapterOpener = opener,
+            ) shouldBe 0
+            musicOut.toString() shouldContain "Plays imported:             1"
+
+            val liveTvHocon = ConfigSource.of("miru.mediaServers.features.liveTv.enabled" to "true")
+            val liveTvOut = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "main-plex"),
+                out = PrintStream(liveTvOut),
+                env = baseEnv,
+                hocon = liveTvHocon,
+                adapterOpener = opener,
+            ) shouldBe 0
+            liveTvOut.toString() shouldContain "Plays imported:             1"
+
+            DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
+                val items = ExposedHistoryReadRepository(handle).query(HistoryFilter(serverId = "srv-plex")).shouldBeRight().items
+                items.map { it.media.mediaType }.toSet() shouldBe setOf("movie", "track", "live_tv")
+                val liveItem = items.single { it.media.mediaType == "live_tv" }
+                liveItem.completionPercent shouldBe 0.0
+                liveItem.isWatched shouldBe true
+            }
+        }
+
+        test("ServerHistoryCli default adapter opener gates disabled dedicated feature-flagged providers") {
+            val dir = Files.createTempDirectory("miru-server-hist-cli-gate-test-")
+            val dbPath = dir.resolve("miru.db").absolutePathString()
+            val baseEnv = mapOf("SQLITE_PATH" to dbPath)
+
+            DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
+                val serverRepo = ExposedMediaServerRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-navi",
+                            slug = "my-navidrome",
+                            name = "My Navidrome",
+                            serverType = "navidrome",
+                            machineId = "mid-n",
+                            baseUrl = "http://navidrome:4533",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-disp",
+                            slug = "my-dispatcharr",
+                            name = "My Dispatcharr",
+                            serverType = "dispatcharr",
+                            machineId = "mid-d",
+                            baseUrl = "http://dispatcharr:9191",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            val navidromeDisabledErr = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "my-navidrome"),
+                err = PrintStream(navidromeDisabledErr),
+                env = baseEnv,
+                hocon = null,
+            ) shouldBe 1
+            navidromeDisabledErr.toString() shouldContain "ENABLE_MUSIC=true"
+
+            val dispatcharrDisabledErr = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "my-dispatcharr"),
+                err = PrintStream(dispatcharrDisabledErr),
+                env = baseEnv,
+                hocon = null,
+            ) shouldBe 1
+            dispatcharrDisabledErr.toString() shouldContain "ENABLE_LIVE_TV=true"
+
+            val navidromeEnabledErr = ByteArrayOutputStream()
+            ServerHistoryCli.run(
+                args = listOf("--server", "my-navidrome"),
+                err = PrintStream(navidromeEnabledErr),
+                env = baseEnv + ("ENABLE_MUSIC" to "true"),
+                hocon = null,
+            ) shouldBe 1
+            navidromeEnabledErr.toString() shouldContain "does not support native watch-history export"
         }
     })

@@ -189,6 +189,7 @@ data class TautulliHistoryRow(
     val streamVideoDynamicRange: String? = null,
     val bandwidth: Int?,
     val bitrate: Int?,
+    val live: Boolean = false,
 )
 
 data class TautulliApiHistoryRow(

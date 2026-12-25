@@ -100,6 +100,7 @@ private data class HistoryColumnIndices(
     val streamVideoDynamicRange: Int,
     val bandwidth: Int,
     val bitrate: Int,
+    val live: Int,
 ) {
     companion object {
         fun resolve(rs: ResultSet): HistoryColumnIndices =
@@ -157,6 +158,7 @@ private data class HistoryColumnIndices(
                 streamVideoDynamicRange = rs.findColumn("stream_video_dynamic_range"),
                 bandwidth = rs.findColumn("bandwidth"),
                 bitrate = rs.findColumn("bitrate"),
+                live = rs.findColumn("live"),
             )
     }
 }
@@ -712,6 +714,7 @@ private fun buildHistorySelectList(sources: List<Pair<String, Set<String>>>): St
             selectTextExpr("stream_video_dynamic_range", listOf(shmi)),
             selectExpr("bandwidth", listOf(shmi)),
             selectExpr("bitrate", listOf(shmi)),
+            selectExpr("live", listOf(shm, sh)),
         )
     return expressions.joinToString(", ")
 }
@@ -804,6 +807,7 @@ private fun parseHistoryRow(
         streamVideoDynamicRange = rs.readOptionalString(cols.streamVideoDynamicRange),
         bandwidth = rs.readOptionalLenientInt(cols.bandwidth, "bandwidth"),
         bitrate = rs.readOptionalLenientInt(cols.bitrate, "bitrate"),
+        live = rs.readOptionalBooleanFlag(cols.live),
     )
 }
 

@@ -93,10 +93,14 @@ data class MediaServerProviderDescriptor(
     val isBuiltIn: Boolean
         get() = requiredFeature == null
 
-    fun isAllowedRelativeAvatarPath(path: String): Boolean =
-        path in relativeAvatarExactPaths ||
+    fun isAllowedRelativeAvatarPath(path: String): Boolean {
+        if ('?' in path) {
+            return relativeAvatarPathPatterns.any { regex -> regex.matches(path) }
+        }
+        return path in relativeAvatarExactPaths ||
             relativeAvatarPathPrefixes.any { prefix -> path.startsWith(prefix) } ||
             relativeAvatarPathPatterns.any { regex -> regex.matches(path) }
+    }
 
     fun normalizeHistoryUserId(externalUserId: String): String = historyUserIdNormalizer(externalUserId)
 

@@ -112,6 +112,11 @@ data class SiloUserCollectionDto(
 )
 
 @Serializable
+data class SiloEffectivePolicyDto(
+    @SerialName("library_ids") val libraryIds: List<String>? = null,
+)
+
+@Serializable
 data class SiloAdminUserDto(
     val id: String = "",
     val username: String = "",
@@ -119,6 +124,7 @@ data class SiloAdminUserDto(
     val role: String = "user",
     val enabled: Boolean = true,
     @SerialName("library_ids") val libraryIds: List<String>? = null,
+    @SerialName("effective_policy") val effectivePolicy: SiloEffectivePolicyDto? = null,
 )
 
 @Serializable

@@ -374,19 +374,28 @@ class SiloMediaServerAdapterTest :
                                 """.trimIndent(),
                             )
 
-                        "/api/v2/admin/users/1/profiles" ->
-                            respondJson(
-                                """
-                                {
-                                  "items": [
-                                    {"id": "p-1", "name": "Alice", "is_primary": true, "avatar_url": "/avatars/presets/fox.png"},
-                                    {"id": "p-2", "name": "Kids", "is_primary": false, "avatar_url": "https://evil.example/a.png"}
-                                  ]
-                                }
-                                """.trimIndent(),
-                            )
+                        "/api/v2/admin/users/1/profiles" -> {
+                            // Silo's listAdminUserProfiles endpoint rejects unknown query params like `limit` with 422.
+                            if (req.url.parameters["limit"] != null) {
+                                respond("""{"code":"validation_failed"}""", status = HttpStatusCode.UnprocessableEntity)
+                            } else {
+                                respondJson(
+                                    """
+                                    {
+                                      "items": [
+                                        {"id": "p-1", "name": "Alice", "is_primary": true, "avatar_url": "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc"},
+                                        {"id": "p-2", "name": "Kids", "is_primary": false, "avatar_url": "https://evil.example/a.png"}
+                                      ]
+                                    }
+                                    """.trimIndent(),
+                                )
+                            }
+                        }
 
-                        "/api/v2/admin/users/2/profiles" -> respond("", status = HttpStatusCode.NotFound)
+                        "/api/v2/admin/users/2/profiles" -> {
+                            req.url.parameters.isEmpty() shouldBe true
+                            respond("", status = HttpStatusCode.NotFound)
+                        }
                         else -> respond("", status = HttpStatusCode.NotFound)
                     }
                 }
@@ -399,7 +408,7 @@ class SiloMediaServerAdapterTest :
             alice.username shouldBe "alice"
             alice.displayName shouldBe "Alice"
             alice.email shouldBe "alice@example.com"
-            alice.thumbUrl shouldBe "/avatars/presets/fox.png"
+            alice.thumbUrl shouldBe "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc"
             alice.isAdmin shouldBe true
 
             val kids = roster.users.first { it.externalId == "p-2" }
@@ -1179,6 +1188,83 @@ class SiloMediaServerAdapterTest :
 
             val access = adapter.fetchUserLibraryAccess().shouldBeRight()
             access.map { it.externalUserId } shouldContainExactly listOf("p-1", "p-2", "3")
+        }
+
+        test("fails user roster sync instead of returning empty list when all enabled accounts fail profile lookup") {
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" ->
+                            respondJson(
+                                """{"items":[""" +
+                                    """{"id":"1","username":"alice","role":"admin","enabled":true},""" +
+                                    """{"id":"2","username":"bob","role":"user","enabled":true}""" +
+                                    """],"page":{"has_more":false}}""",
+                            )
+
+                        "/api/v2/admin/users/1/profiles",
+                        "/api/v2/admin/users/2/profiles",
+                        -> respond("""{"code":"validation_failed"}""", status = HttpStatusCode.UnprocessableEntity)
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val err = adapter.fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            err.httpStatusCode shouldBe HttpStatusCode.UnprocessableEntity.value
+            adapter.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.fetchUserLibraryAccess().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+        }
+
+        test("prefers effective_policy.library_ids over raw library_ids for user library access") {
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" ->
+                            respondJson(
+                                """
+                                {
+                                  "items": [
+                                    {
+                                      "id": "1",
+                                      "username": "group_member",
+                                      "role": "user",
+                                      "enabled": true,
+                                      "library_ids": null,
+                                      "effective_policy": {"library_ids": ["lib-movies"]}
+                                    },
+                                    {
+                                      "id": "2",
+                                      "username": "restricted_empty",
+                                      "role": "user",
+                                      "enabled": true,
+                                      "library_ids": null,
+                                      "effective_policy": {"library_ids": []}
+                                    }
+                                  ],
+                                  "page": {"has_more": false}
+                                }
+                                """.trimIndent(),
+                            )
+
+                        "/api/v2/admin/users/1/profiles" ->
+                            respondJson("""{"items":[{"id":"p-1","name":"Member","is_primary":true}]}""")
+
+                        "/api/v2/admin/users/2/profiles" ->
+                            respondJson("""{"items":[{"id":"p-2","name":"Restricted","is_primary":true}]}""")
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val access = adapter.fetchUserLibraryAccess().shouldBeRight()
+            val member = access.first { it.externalUserId == "p-1" }
+            member.allLibraries shouldBe false
+            member.sectionKeys shouldBe setOf("lib-movies")
+
+            val restricted = access.first { it.externalUserId == "p-2" }
+            restricted.allLibraries shouldBe false
+            restricted.sectionKeys shouldBe emptySet()
         }
 
         test("infers section type from catalog sample on insights fallback and caches 403 cooldown") {

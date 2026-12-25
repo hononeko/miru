@@ -809,6 +809,7 @@ class ArtworkProxyServiceTest :
                     "/Users/u1/Images/Primary",
                     "/Items/i1/Images/Primary/0",
                     "/avatars/presets/fox.png",
+                    "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc",
                 )
             allowedRelativePaths.forEach { path ->
                 service.validateAvatarTarget(path).shouldBeRight() shouldBe AvatarTarget.ServerPath(path)
@@ -821,6 +822,9 @@ class ArtworkProxyServiceTest :
                     "/status/sessions",
                     "/library/all",
                     "/photo/:/transcodeEvil",
+                    "/photo/:/transcode?url=http://169.254.169.254",
+                    "/avatars/presets/fox.png?evil=1",
+                    "/api/v2/profile-avatars/farm-cow.png?exp=1&sig=abc&extra=1",
                     "/Users/u1/Policy",
                     "http://plex.local:32400/:/prefs",
                     "http://plex.local:32400/accounts",

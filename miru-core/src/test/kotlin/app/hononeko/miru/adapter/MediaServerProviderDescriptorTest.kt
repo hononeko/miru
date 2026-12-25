@@ -147,6 +147,24 @@ class MediaServerProviderDescriptorTest :
 
             MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/avatars/presets/fox.png", "silo") shouldBe true
             MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/api/v2/item-posters/mov-1", "silo") shouldBe true
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath(
+                "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png",
+                "silo",
+            ) shouldBe true
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath(
+                "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc_123",
+                "silo",
+            ) shouldBe true
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath(
+                "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?sig=abc_123&exp=1767225600",
+                "silo",
+            ) shouldBe true
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath(
+                "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc&extra=1",
+                "silo",
+            ) shouldBe false
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/avatars/presets/fox.png?evil=1", "silo") shouldBe false
+            MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/photo/:/transcode?url=evil", "plex") shouldBe false
             MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/api/v2/admin/users", "silo") shouldBe false
 
             MediaServerProviderCatalog.isAllowedRelativeAvatarPath("/rest/getCoverArt/ar-1", "navidrome") shouldBe true

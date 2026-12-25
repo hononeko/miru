@@ -170,6 +170,54 @@ class JellyfinNotificationParserTest :
             active.keys shouldContainExactly listOf("s-1")
         }
 
+        test("toPlayingEvents emits EPG offset for Live TV and omits 0L ticks when no EPG window is present") {
+            val active = linkedMapOf<String, String?>()
+            val nowMs = java.time.Instant.parse("2026-06-01T20:20:00Z").toEpochMilli()
+
+            val events =
+                JellyfinNotificationParser.toPlayingEvents(
+                    sessions =
+                        listOf(
+                            JellyfinSessionDto(
+                                id = "live-epg",
+                                deviceId = "dev-tv",
+                                playState = JellyfinPlayStateDto(positionTicks = 0L, isPaused = false, liveStreamId = "ls-1"),
+                                nowPlayingItem =
+                                    JellyfinBaseItemDto(
+                                        id = "ch-1",
+                                        type = "TvChannel",
+                                        channelName = "BBC One",
+                                        currentProgram =
+                                            JellyfinCurrentProgramDto(
+                                                name = "News at Eight",
+                                                startDate = "2026-06-01T20:00:00Z",
+                                                endDate = "2026-06-01T21:00:00Z",
+                                            ),
+                                    ),
+                            ),
+                            JellyfinSessionDto(
+                                id = "live-no-epg",
+                                deviceId = "dev-tv2",
+                                playState = JellyfinPlayStateDto(positionTicks = 0L, isPaused = false),
+                                nowPlayingItem =
+                                    JellyfinBaseItemDto(
+                                        id = "ch-2",
+                                        type = "TvChannel",
+                                        channelName = "News 24",
+                                    ),
+                            ),
+                        ),
+                    previouslyActiveSessions = active,
+                    nowMs = nowMs,
+                )
+
+            events shouldHaveSize 2
+            events[0].sessionKey shouldBe "live-epg"
+            events[0].viewOffsetMs shouldBe 1_200_000L
+            events[1].sessionKey shouldBe "live-no-epg"
+            events[1].viewOffsetMs.shouldBeNull()
+        }
+
         test("jellyfinWebSocketUrl and redactJellyfinSecrets handle http/https, subpaths, query/header tokens, and URL-encoded secrets") {
             val httpUrl = jellyfinWebSocketUrl("http://jf.local:8096///")
             httpUrl shouldBe "ws://jf.local:8096/socket"

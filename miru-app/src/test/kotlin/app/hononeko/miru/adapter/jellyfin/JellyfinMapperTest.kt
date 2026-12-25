@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
@@ -920,5 +921,121 @@ class JellyfinMapperTest :
             val epDetails = JellyfinMapper.mapMediaItemDetails(episodeNoParents)
             epDetails.series.shouldNotBeNull().ratingKey shouldBe "show-2"
             epDetails.season.shouldNotBeNull().title shouldBe "Season 2"
+        }
+
+        test("scopes Jellyfin music ProviderIds so sibling tracks never share album/artist MBIDs and populates artist grandparent GUIDs") {
+            val sharedProviderIds =
+                mapOf(
+                    "MusicBrainzAlbum" to "11111111-shared-album",
+                    "MusicBrainzReleaseGroup" to "22222222-shared-rg",
+                    "MusicBrainzAlbumArtist" to "33333333-album-artist",
+                    "MusicBrainzArtist" to "44444444-track-artist",
+                )
+            val track1 =
+                JellyfinBaseItemDto(
+                    id = "trk-1",
+                    name = "Track One",
+                    type = "Audio",
+                    album = "Shared Album",
+                    albumArtist = "Nujabes",
+                    providerIds =
+                        sharedProviderIds +
+                            mapOf(
+                                "MusicBrainzRecording" to "zzzz-rec-1",
+                                "MusicBrainzTrack" to "0000-trk-1",
+                            ),
+                    userData = JellyfinUserItemDataDto(played = true, lastPlayedDate = "2026-06-01T10:00:00Z"),
+                )
+            val track2 =
+                JellyfinBaseItemDto(
+                    id = "trk-2",
+                    name = "Track Two",
+                    type = "Audio",
+                    album = "Shared Album",
+                    albumArtist = "Nujabes",
+                    providerIds =
+                        sharedProviderIds +
+                            mapOf(
+                                "MusicBrainzRecording" to "zzzz-rec-2",
+                                "MusicBrainzTrack" to "0000-trk-2",
+                            ),
+                )
+
+            val lib1 = JellyfinMapper.mapLibraryItem("sec-music", track1)
+            val lib2 = JellyfinMapper.mapLibraryItem("sec-music", track2)
+            lib1.providerGuid shouldBe "mbid://zzzz-rec-1"
+            lib1.externalGuids shouldContainExactly listOf("mbid://zzzz-rec-1", "mbid://0000-trk-1")
+            lib1.grandparentProviderGuid shouldBe "mbid://33333333-album-artist"
+            lib1.grandparentExternalGuids shouldContainExactly
+                listOf("mbid://33333333-album-artist", "mbid://44444444-track-artist")
+            lib2.providerGuid shouldBe "mbid://zzzz-rec-2"
+            lib2.externalGuids shouldContainExactly listOf("mbid://zzzz-rec-2", "mbid://0000-trk-2")
+            (lib1.externalGuids.toSet() intersect lib2.externalGuids.toSet()).shouldBeEmpty()
+
+            val live1 = JellyfinMapper.mapSession(JellyfinSessionDto(id = "s-1"), track1)
+            live1.media.providerGuid shouldBe "mbid://zzzz-rec-1"
+            live1.media.externalGuids shouldContainExactly listOf("mbid://zzzz-rec-1", "mbid://0000-trk-1")
+            live1.media.grandparentProviderGuid shouldBe "mbid://33333333-album-artist"
+            live1.media.grandparentExternalGuids shouldContainExactly
+                listOf("mbid://33333333-album-artist", "mbid://44444444-track-artist")
+
+            val details1 = JellyfinMapper.mapMediaItemDetails(track1)
+            details1.externalGuids shouldContainExactly listOf("mbid://zzzz-rec-1", "mbid://0000-trk-1")
+
+            val historyChunk =
+                JellyfinMapper.mapHistoryItems(
+                    user = MediaUser(externalId = "u-1", username = "alice", displayName = "Alice"),
+                    sectionKey = "sec-music",
+                    items = listOf(track1),
+                    sinceMs = null,
+                )
+            val histMedia = historyChunk.entries.single().media
+            histMedia.providerGuid shouldBe "mbid://zzzz-rec-1"
+            histMedia.externalGuids shouldContainExactly listOf("mbid://zzzz-rec-1", "mbid://0000-trk-1")
+            histMedia.grandparentProviderGuid shouldBe "mbid://33333333-album-artist"
+            histMedia.grandparentExternalGuids shouldContainExactly
+                listOf("mbid://33333333-album-artist", "mbid://44444444-track-artist")
+        }
+
+        test("detects LiveTvProgram, Channel, IsLive, LiveStreamId, prefers EPG offset over ticks, and uses RunTimeTicks fallback") {
+            JellyfinMapper.mapMediaType(JellyfinBaseItemDto(type = "LiveTvProgram")) shouldBe MediaType.LIVE_TV
+            JellyfinMapper.mapMediaType(JellyfinBaseItemDto(type = "Channel")) shouldBe MediaType.LIVE_TV
+            JellyfinMapper.mapMediaType(JellyfinBaseItemDto(type = "Video", isLive = true)) shouldBe MediaType.LIVE_TV
+
+            val nowMs = java.time.Instant.parse("2026-06-01T20:15:00Z").toEpochMilli()
+            // Mid-program tune-in with non-zero PositionTicks (15s) and StartDate + RunTimeTicks (1h) without EndDate
+            val liveViaStreamId =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "jf-live-streamid",
+                            playState =
+                                JellyfinPlayStateDto(
+                                    playMethod = "DirectStream",
+                                    positionTicks = 150_000_000L, // 15 seconds since tune-in
+                                    liveStreamId = "live-stream-42",
+                                ),
+                        ),
+                    item =
+                        JellyfinBaseItemDto(
+                            id = "prog-42",
+                            name = "Monday Night Football",
+                            episodeTitle = "Week 12",
+                            type = "Video",
+                            channelName = "ESPN HD",
+                            startDate = "2026-06-01T20:00:00Z",
+                            endDate = null,
+                            runTimeTicks = 36_000_000_000L, // 1 hour
+                        ),
+                    nowMs = nowMs,
+                )
+
+            liveViaStreamId.media.mediaType shouldBe MediaType.LIVE_TV
+            liveViaStreamId.media.grandparentTitle shouldBe "ESPN HD"
+            liveViaStreamId.media.title shouldBe "Monday Night Football"
+            liveViaStreamId.media.parentTitle shouldBe "Week 12"
+            liveViaStreamId.media.durationMs shouldBe 3_600_000L
+            // Prefers EPG offset (15m = 900_000ms) over tune-in PositionTicks (15s)
+            liveViaStreamId.viewOffsetMs shouldBe 900_000L
         }
     })

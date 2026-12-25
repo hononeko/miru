@@ -7,15 +7,20 @@ import java.nio.charset.StandardCharsets
 
 /** Pure URL redaction helper stripping credentials, query strings, and fragments for safe logging/toString. */
 object UrlRedactor {
-    private val USERINFO_AUTHORITY_REGEX = Regex("""(https?://)([^/\s?#]*:[^/\s?]*|[^/\s?#]+)@""")
+    private val USERINFO_AUTHORITY_REGEX =
+        Regex("""((?:https?|wss?)://)([^/\s?#]*:[^/\s?]*|[^/\s?#]+)@""", RegexOption.IGNORE_CASE)
 
     /**
-     * Matches secret query/log parameters (`apiKey`, `api_key`, `jwt`, `token`, `access_token`,
-     * `password`, `auth`, `t`, `s`, `p`) at parameter boundaries (`?`, `&`, `;`, whitespace, or
-     * start of string) so non-secret parameters and prose words are preserved.
+     * Matches secret query/log parameters (`X-Plex-Token`, `X-Emby-Token`, `X-MediaBrowser-Token`,
+     * `X-Api-Key`, `apiKey`, `api_key`, `jwt`, `token`, `access_token`, `password`, `auth`, `t`,
+     * `s`, `p`) at parameter boundaries (`?`, `&`, `;`, whitespace, or start of string) so
+     * non-secret parameters and prose words are preserved.
      */
     private val SENSITIVE_QUERY_PARAM_REGEX =
-        Regex("""(^|[?&;\s])((?i:apiKey|api_key|access_token|password|token|jwt|auth|t|s|p))=([^&\s;#"<>']+)""")
+        Regex(
+            """(^|[?&;\s])((?i:x-plex-token|x-emby-token|x-mediabrowser-token|x-api-key|""" +
+                """apiKey|api_key|access_token|password|token|jwt|auth|t|s|p))=([^&\s;#"<>']+)""",
+        )
 
     fun redactUrl(raw: String): String {
         val trimmed = raw.trim()

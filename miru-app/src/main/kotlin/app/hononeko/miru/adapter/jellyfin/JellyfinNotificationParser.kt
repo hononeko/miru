@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -61,6 +62,7 @@ object JellyfinNotificationParser {
     fun toPlayingEvents(
         sessions: List<JellyfinSessionDto>,
         previouslyActiveSessions: MutableMap<String, String?>,
+        nowMs: Long = System.currentTimeMillis(),
     ): List<MediaServerEvent.PlayingEvent> {
         val events = mutableListOf<MediaServerEvent.PlayingEvent>()
         val currentSessionKeys = linkedSetOf<String>()
@@ -77,12 +79,22 @@ object JellyfinNotificationParser {
                 } else {
                     PlaybackState.PLAYING
                 }
+            val isLiveTv =
+                JellyfinMapper.mapMediaType(item) == MediaType.LIVE_TV ||
+                    !session.playState?.liveStreamId.isNullOrBlank()
+            val viewOffsetMs =
+                if (isLiveTv) {
+                    resolveJellyfinLiveTvWindow(item, nowMs).second
+                        ?: JellyfinMapper.ticksToMs(session.playState?.positionTicks)?.takeIf { it > 0L }
+                } else {
+                    JellyfinMapper.ticksToMs(session.playState?.positionTicks)
+                }
             events +=
                 MediaServerEvent.PlayingEvent(
                     sessionKey = sessionKey,
                     ratingKey = ratingKey,
                     state = state,
-                    viewOffsetMs = JellyfinMapper.ticksToMs(session.playState?.positionTicks),
+                    viewOffsetMs = viewOffsetMs,
                     clientIdentifier = session.deviceId?.trim()?.takeIf { it.isNotEmpty() },
                 )
         }

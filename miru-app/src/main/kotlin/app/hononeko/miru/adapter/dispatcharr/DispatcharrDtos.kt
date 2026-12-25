@@ -1,7 +1,21 @@
 package app.hononeko.miru.adapter.dispatcharr
 
+import app.hononeko.miru.domain.MiruJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Lenient JSON configuration for Dispatcharr's Django REST Framework payloads (stringified
+ * `DecimalField` values such as `"channel_number": "206.0"`, numeric/string primitive variants,
+ * and explicit `null` lists coerced to empty defaults).
+ */
+internal val DispatcharrJson: Json =
+    Json(MiruJson) {
+        isLenient = true
+        coerceInputValues = true
+    }
 
 @Serializable
 data class DispatcharrTokenRequestDto(
@@ -55,19 +69,19 @@ data class DispatcharrChannelStatusDto(
     @SerialName("logo_id") val logoId: Int? = null,
     val state: String? = null,
     @SerialName("stream_profile") val streamProfile: String? = null,
-    @SerialName("stream_id") val streamId: Int? = null,
+    @SerialName("stream_id") val streamId: JsonPrimitive? = null,
     @SerialName("stream_name") val streamName: String? = null,
-    val uptime: Double? = null,
-    @SerialName("started_at") val startedAt: Double? = null,
-    @SerialName("avg_bitrate_kbps") val avgBitrateKbps: Double? = null,
+    val uptime: JsonPrimitive? = null,
+    @SerialName("started_at") val startedAt: JsonPrimitive? = null,
+    @SerialName("avg_bitrate_kbps") val avgBitrateKbps: JsonPrimitive? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     val resolution: String? = null,
-    @SerialName("source_fps") val sourceFps: Double? = null,
-    @SerialName("ffmpeg_speed") val ffmpegSpeed: Double? = null,
+    @SerialName("source_fps") val sourceFps: JsonPrimitive? = null,
+    @SerialName("ffmpeg_speed") val ffmpegSpeed: JsonPrimitive? = null,
     @SerialName("audio_codec") val audioCodec: String? = null,
-    @SerialName("audio_channels") val audioChannels: String? = null,
+    @SerialName("audio_channels") val audioChannels: JsonPrimitive? = null,
     @SerialName("stream_type") val streamType: String? = null,
-    @SerialName("client_count") val clientCount: Int? = null,
+    @SerialName("client_count") val clientCount: JsonPrimitive? = null,
     val clients: List<DispatcharrProxyClientDto> = emptyList(),
 )
 
@@ -76,20 +90,20 @@ data class DispatcharrProxyClientDto(
     @SerialName("client_id") val clientId: String,
     @SerialName("user_agent") val userAgent: String? = null,
     @SerialName("ip_address") val ipAddress: String? = null,
-    @SerialName("connected_at") val connectedAt: Double? = null,
-    @SerialName("user_id") val userId: String? = null,
+    @SerialName("connected_at") val connectedAt: JsonPrimitive? = null,
+    @SerialName("user_id") val userId: JsonPrimitive? = null,
     @SerialName("output_format") val outputFormat: String? = null,
-    @SerialName("output_profile_id") val outputProfileId: Int? = null,
+    @SerialName("output_profile_id") val outputProfileId: JsonPrimitive? = null,
 )
 
 @Serializable
 data class DispatcharrChannelDto(
-    val id: Int? = null,
+    val id: JsonPrimitive? = null,
     val uuid: String? = null,
     val name: String? = null,
     @SerialName("effective_name") val effectiveName: String? = null,
-    @SerialName("channel_number") val channelNumber: Double? = null,
-    @SerialName("effective_channel_number") val effectiveChannelNumber: Double? = null,
+    @SerialName("channel_number") val channelNumber: JsonPrimitive? = null,
+    @SerialName("effective_channel_number") val effectiveChannelNumber: JsonPrimitive? = null,
     @SerialName("logo_id") val logoId: Int? = null,
     @SerialName("effective_logo_id") val effectiveLogoId: Int? = null,
     @SerialName("tvg_id") val tvgId: String? = null,
@@ -99,6 +113,7 @@ data class DispatcharrChannelDto(
 @Serializable
 data class DispatcharrPaginatedChannelsDto(
     val results: List<DispatcharrChannelDto> = emptyList(),
+    val next: String? = null,
 )
 
 @Serializable
@@ -108,7 +123,7 @@ data class DispatcharrCurrentProgramsRequestDto(
 
 @Serializable
 data class DispatcharrCurrentProgramDto(
-    val id: Long? = null,
+    val id: JsonPrimitive? = null,
     @SerialName("channel_uuid") val channelUuid: String? = null,
     @SerialName("tvg_id") val tvgId: String? = null,
     val title: String? = null,

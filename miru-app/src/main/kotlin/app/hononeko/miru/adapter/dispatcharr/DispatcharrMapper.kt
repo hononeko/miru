@@ -11,6 +11,8 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.http.ServerOrigin
 import arrow.core.Either
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.time.Instant
@@ -173,7 +175,8 @@ object DispatcharrMapper {
         channel: DispatcharrChannelStatusDto,
         client: DispatcharrProxyClientDto,
     ): StreamTechnicalInfo {
-        val isTranscoding = isChannelOrClientTranscoding(channel, client)
+        val ffmpegSpeed = parseLenientSpeed(channel.ffmpegSpeed)
+        val isTranscoding = isChannelOrClientTranscoding(channel, client, ffmpegSpeed)
         val decision = if (isTranscoding) StreamDecision.TRANSCODE else StreamDecision.DIRECT_STREAM
 
         return StreamTechnicalInfo(
@@ -183,21 +186,22 @@ object DispatcharrMapper {
             videoCodec = channel.videoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
             audioCodec = channel.audioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
             videoResolution = normalizeResolution(channel.resolution),
-            audioChannels = parseAudioChannels(channel.audioChannels),
+            audioChannels = parseAudioChannels(channel.audioChannels?.contentOrNull),
             container =
                 client.outputFormat?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
                     ?: channel.streamType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            bitrateKbps = channel.avgBitrateKbps?.roundToInt()?.takeIf { it > 0 },
-            transcodeSpeed = channel.ffmpegSpeed?.takeIf { it > 0.0 },
+            bitrateKbps = parseLenientDouble(channel.avgBitrateKbps)?.roundToInt()?.takeIf { it > 0 },
+            transcodeSpeed = ffmpegSpeed?.takeIf { it > 0.0 },
         )
     }
 
     private fun isChannelOrClientTranscoding(
         channel: DispatcharrChannelStatusDto,
         client: DispatcharrProxyClientDto,
+        ffmpegSpeed: Double?,
     ): Boolean {
-        if (client.outputProfileId != null) return true
-        if (channel.ffmpegSpeed != null && channel.ffmpegSpeed > 0.0) {
+        if (!client.outputProfileId?.contentOrNull.isNullOrBlank()) return true
+        if (ffmpegSpeed != null && ffmpegSpeed > 0.0) {
             val profile = channel.streamProfile?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (profile.isNotEmpty() && PASSTHROUGH_PROFILE_KEYWORDS.none { profile.contains(it) }) {
                 return true
@@ -264,20 +268,28 @@ object DispatcharrMapper {
     }
 
     internal fun parseAudioChannels(raw: String?): Int? {
-        val trimmed = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
-        trimmed.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
-        return when (trimmed) {
+        val cleaned =
+            raw
+                ?.trim()
+                ?.substringBefore('(')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+        cleaned.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        return when (cleaned) {
             "mono" -> 1
             "stereo", "2.0" -> 2
             "2.1" -> 3
+            "quad", "4.0" -> 4
             "5.1" -> 6
             "7.1" -> 8
             else -> {
-                val dotIdx = trimmed.indexOf('.')
+                val dotIdx = cleaned.indexOf('.')
                 if (dotIdx > 0) {
-                    val main = trimmed.substring(0, dotIdx).toIntOrNull()
-                    val lfe = trimmed.substring(dotIdx + 1).toIntOrNull()
-                    if (main != null && lfe != null && main > 0) main + lfe else null
+                    val validMain = cleaned.substring(0, dotIdx).toIntOrNull()?.takeIf { it > 0 }
+                    val validLfe = cleaned.substring(dotIdx + 1).toIntOrNull()?.takeIf { it >= 0 }
+                    if (validMain != null && validLfe != null) validMain + validLfe else null
                 } else {
                     null
                 }
@@ -301,22 +313,25 @@ object DispatcharrMapper {
         return (nowMs - startMs).coerceIn(0L, dur)
     }
 
-    private fun parseIsoEpochMillis(raw: String?): Long? {
+    internal fun parseIsoEpochMillis(raw: String?): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return Either.catch { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
             ?: Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
     }
 
     internal fun isLocalAddress(rawIp: String?): Boolean {
-        val cleaned =
-            rawIp
-                ?.trim()
-                ?.removePrefix("[")
-                ?.removeSuffix("]")
-                ?.removePrefix("::ffff:")
-                ?.takeIf { it.isNotEmpty() }
-                ?: return false
-        val addr = Either.catch { InetAddress.getByName(cleaned) }.getOrNull() ?: return false
+        val firstHop = rawIp?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val host =
+            if (firstHop.startsWith("[")) {
+                firstHop.substringAfter('[').substringBefore(']')
+            } else if (firstHop.count { it == ':' } == 1) {
+                firstHop.substringBefore(':')
+            } else {
+                firstHop
+            }
+        val literal = host.substringBefore('%').trim()
+        if (literal.equals("localhost", ignoreCase = true)) return true
+        val addr = Either.catch { InetAddress.ofLiteral(literal) }.getOrNull() ?: return false
         if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) return true
         val bytes = addr.address
         // RFC 6598 CGNAT 100.64.0.0/10
@@ -346,3 +361,15 @@ object DispatcharrMapper {
     private const val ULA_MASK = 0xFE
     private const val ULA_PREFIX = 0xFC
 }
+
+private fun parseLenientDouble(primitive: JsonPrimitive?): Double? =
+    primitive?.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+private fun parseLenientSpeed(primitive: JsonPrimitive?): Double? =
+    primitive
+        ?.contentOrNull
+        ?.trim()
+        ?.trimEnd('x', 'X')
+        ?.trim()
+        ?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() }

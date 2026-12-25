@@ -257,9 +257,92 @@ class PlexMapperTest :
                 )
             val vcnOnly = PlexMapper.mapSession(vcnMetadata, nowMs = nowMs)
             vcnOnly.media.grandparentTitle shouldBe "Channel 7.1"
-            vcnOnly.media.thumbPath shouldBe "/library/metadata/ch-7/art"
+            vcnOnly.media.thumbPath.shouldBeNull()
+            vcnOnly.media.artPath shouldBe "/library/metadata/ch-7/art"
             vcnOnly.media.durationMs.shouldBeNull()
             vcnOnly.viewOffsetMs shouldBe 0L
+        }
+
+        test("maps Plex Live TV Media attributes, prefers EPG offset over tune-in viewOffset, preserves show title, and skips DVR items") {
+            val nowMs = 1_750_001_800_000L // 30 minutes after beginsAt (1_750_000_000)
+
+            // Live TV where channel metadata and EPG window live on <Media protocol="livetv"> + episode with "Season 35"
+            val mediaLiveTv =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{
+                        "ratingKey": "live-simpsons-1",
+                        "sessionKey": "55",
+                        "type": "episode",
+                        "title": "Bart's Brain",
+                        "parentTitle": "Season 35",
+                        "grandparentTitle": "The Simpsons",
+                        "viewOffset": 15000,
+                        "Media": [
+                          {
+                            "protocol": "livetv",
+                            "channelTitle": "FOX HD",
+                            "channelCallSign": "FOX",
+                            "channelThumb": "/library/metadata/ch-5/thumb",
+                            "channelArt": "/library/metadata/ch-5/art",
+                            "beginsAt": 1750000000,
+                            "endsAt": 1750003600,
+                            "selected": true
+                          }
+                        ],
+                        "User": { "id": "2002", "title": "yuki" },
+                        "Player": { "machineIdentifier": "atv-1", "title": "Living Room", "local": true },
+                        "Session": { "id": "sess-live-media", "location": "lan" }
+                    }""",
+                )
+            val mappedLive = PlexMapper.mapSession(mediaLiveTv, nowMs = nowMs)
+            mappedLive.media.mediaType shouldBe MediaType.LIVE_TV
+            mappedLive.media.grandparentTitle shouldBe "FOX HD"
+            mappedLive.media.title shouldBe "The Simpsons"
+            mappedLive.media.parentTitle shouldBe "Bart's Brain"
+            mappedLive.media.thumbPath shouldBe "/library/metadata/ch-5/thumb"
+            mappedLive.media.artPath shouldBe "/library/metadata/ch-5/art"
+            mappedLive.media.durationMs shouldBe 3_600_000L
+            // Prefers EPG broadcast offset (30m) over tune-in viewOffset (15s)
+            mappedLive.viewOffsetMs shouldBe 1_800_000L
+
+            // Recorded DVR library episode with live="0" and channelTitle="CBS" must stay EPISODE, NOT LIVE_TV
+            val dvrEpisode =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{
+                        "ratingKey": "dvr-ep-1",
+                        "sessionKey": "56",
+                        "type": "episode",
+                        "title": "60 Minutes Special",
+                        "parentTitle": "Season 58",
+                        "grandparentTitle": "60 Minutes",
+                        "live": "0",
+                        "librarySectionID": "2",
+                        "channelTitle": "CBS",
+                        "duration": 3600000,
+                        "viewOffset": 120000,
+                        "User": { "id": "2002", "title": "yuki" },
+                        "Player": { "machineIdentifier": "atv-1", "title": "Living Room", "local": true }
+                    }""",
+                )
+            val mappedDvrEpisode = PlexMapper.mapSession(dvrEpisode, nowMs = nowMs)
+            mappedDvrEpisode.media.mediaType shouldBe MediaType.EPISODE
+            mappedDvrEpisode.media.title shouldBe "60 Minutes Special"
+            mappedDvrEpisode.media.grandparentTitle shouldBe "60 Minutes"
+            mappedDvrEpisode.viewOffsetMs shouldBe 120_000L
+            PlexMapper.mapLibraryItem("2", dvrEpisode).mediaType shouldBe MediaType.EPISODE
+
+            // Recorded DVR movie without explicit live flag but with librarySectionID stays MOVIE
+            val dvrMovie =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{
+                        "ratingKey": "dvr-mov-1",
+                        "type": "movie",
+                        "title": "Heat",
+                        "librarySectionID": "1",
+                        "channelTitle": "HBO"
+                    }""",
+                )
+            PlexMapper.mapMediaType(dvrMovie) shouldBe MediaType.MOVIE
         }
 
         test("normalizes local owner User.id == 1 consistently with owner metadata") {

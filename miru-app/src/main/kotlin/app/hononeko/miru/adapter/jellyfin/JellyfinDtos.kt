@@ -38,6 +38,7 @@ data class JellyfinPlayStateDto(
     @SerialName("MediaSourceId") val mediaSourceId: String? = null,
     @SerialName("AudioStreamIndex") val audioStreamIndex: Int? = null,
     @SerialName("SubtitleStreamIndex") val subtitleStreamIndex: Int? = null,
+    @SerialName("LiveStreamId") val liveStreamId: String? = null,
 )
 
 @Serializable
@@ -105,6 +106,8 @@ data class JellyfinBaseItemDto(
     @SerialName("UserData") val userData: JellyfinUserItemDataDto? = null,
     @SerialName("CollectionType") val collectionType: String? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String>? = null,
+    @SerialName("IsLive") val isLive: Boolean? = null,
+    @SerialName("EpisodeTitle") val episodeTitle: String? = null,
 )
 
 @Serializable

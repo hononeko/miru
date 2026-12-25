@@ -4,11 +4,12 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.MAX_UPSTREAM_ARTWORK_BYTES
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
-import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -21,9 +22,9 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -34,7 +35,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private const val DEFAULT_DISPATCHARR_REQUEST_TIMEOUT_MS = 15_000L
-private const val MAX_ARTWORK_BYTES = 10 * 1024 * 1024
 private const val DISPATCHARR_API_KEY_HEADER = "X-API-Key"
 private const val BEARER_PREFIX = "Bearer "
 private val BEARER_TOKEN_REGEX = Regex("""(?i)\bBearer\s+\S+""")
@@ -120,18 +120,40 @@ class DispatcharrAuthSession(
             ifRight = { response -> parseTextResponse(response, resourceHint) },
         )
 
+    private sealed interface StreamingAttempt<out T> {
+        data class Completed<T>(
+            val result: Either<MiruError, T>,
+        ) : StreamingAttempt<T>
+
+        data object Unauthorized : StreamingAttempt<Nothing>
+    }
+
     suspend fun getBytes(
         path: String,
         resourceHint: String = path,
-    ): Either<MiruError, ArtworkData> =
-        executeAuthenticated(path = path, resourceHint = resourceHint) { url, authHeader ->
-            httpClient.get(url) {
-                applyAuthHeader(authHeader)
+    ): Either<MiruError, ArtworkData> {
+        val url = buildValidatedUrl(path).fold(ifLeft = { return it.left() }, ifRight = { it })
+        return when (val creds = credentials) {
+            is ServerCredentials.Token -> {
+                val authHeader = DISPATCHARR_API_KEY_HEADER to creds.token
+                Either
+                    .catch {
+                        httpClient
+                            .prepareGet(url) {
+                                applyAuthHeader(authHeader)
+                            }.execute { response ->
+                                parseArtworkResponse(response, resourceHint)
+                            }
+                    }.fold(
+                        ifLeft = { e -> transportError(resourceHint, e).left() },
+                        ifRight = { it },
+                    )
             }
-        }.fold(
-            ifLeft = { it.left() },
-            ifRight = { response -> parseArtworkResponse(response, resourceHint) },
-        )
+
+            is ServerCredentials.UsernamePassword ->
+                executeStreamingJwtWithRetry(url = url, creds = creds, resourceHint = resourceHint)
+        }
+    }
 
     /** Best-effort unauthenticated JSON GET (used for `/api/core/version/` after health auth passes). */
     suspend fun getPublicJson(path: String): Either<MiruError, String> {
@@ -226,6 +248,64 @@ class DispatcharrAuthSession(
         return retryResponse.right()
     }
 
+    private suspend fun executeStreamingJwtWithRetry(
+        url: String,
+        creds: ServerCredentials.UsernamePassword,
+        resourceHint: String,
+    ): Either<MiruError, ArtworkData> {
+        val initial =
+            currentJwtState(creds).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+        val firstAttempt =
+            Either
+                .catch {
+                    httpClient
+                        .prepareGet(url) {
+                            applyAuthHeader(HttpHeaders.Authorization to "$BEARER_PREFIX${initial.accessToken}")
+                        }.execute { response ->
+                            if (response.status == HttpStatusCode.Unauthorized) {
+                                StreamingAttempt.Unauthorized
+                            } else {
+                                StreamingAttempt.Completed(parseArtworkResponse(response, resourceHint))
+                            }
+                        }
+                }.fold(
+                    ifLeft = { e -> return transportError(resourceHint, e).left() },
+                    ifRight = { it },
+                )
+        when (firstAttempt) {
+            is StreamingAttempt.Completed -> return firstAttempt.result
+            StreamingAttempt.Unauthorized -> Unit
+        }
+
+        val refreshed =
+            refreshOrReloginLocked(creds, failedState = initial).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+        val retryAttempt =
+            Either
+                .catch {
+                    httpClient
+                        .prepareGet(url) {
+                            applyAuthHeader(HttpHeaders.Authorization to "$BEARER_PREFIX${refreshed.accessToken}")
+                        }.execute { response ->
+                            val unauthorized = response.status == HttpStatusCode.Unauthorized
+                            val parsed = parseArtworkResponse(response, resourceHint)
+                            unauthorized to parsed
+                        }
+                }.fold(
+                    ifLeft = { e -> return transportError(resourceHint, e).left() },
+                    ifRight = { it },
+                )
+        if (retryAttempt.first) {
+            invalidateJwt(refreshed.accessToken)
+        }
+        return retryAttempt.second
+    }
+
     private suspend fun currentJwtState(creds: ServerCredentials.UsernamePassword): Either<MiruError, JwtSessionState> {
         jwtState?.let { return it.right() }
         return loginLocked(creds, failedGeneration = null)
@@ -259,7 +339,7 @@ class DispatcharrAuthSession(
 
     private suspend fun tryRefreshToken(refreshToken: String): DispatcharrTokenRefreshResponseDto? {
         val url = buildValidatedUrl("/api/accounts/token/refresh/").getOrNull() ?: return null
-        val payload = MiruJson.encodeToString(DispatcharrTokenRefreshRequestDto(refresh = refreshToken))
+        val payload = DispatcharrJson.encodeToString(DispatcharrTokenRefreshRequestDto(refresh = refreshToken))
         val response =
             Either
                 .catch {
@@ -272,7 +352,7 @@ class DispatcharrAuthSession(
                 ?: return null
         if (!response.status.isSuccess()) return null
         val body = Either.catch { response.bodyAsText() }.getOrNull() ?: return null
-        val parsed = Either.catch { MiruJson.decodeFromString<DispatcharrTokenRefreshResponseDto>(body) }.getOrNull()
+        val parsed = Either.catch { DispatcharrJson.decodeFromString<DispatcharrTokenRefreshResponseDto>(body) }.getOrNull()
         return parsed?.takeIf { it.access.isNotBlank() }
     }
 
@@ -294,7 +374,7 @@ class DispatcharrAuthSession(
                 ifLeft = { return it.left() },
                 ifRight = { it },
             )
-        val payload = MiruJson.encodeToString(DispatcharrTokenRequestDto(username = creds.username, password = creds.password))
+        val payload = DispatcharrJson.encodeToString(DispatcharrTokenRequestDto(username = creds.username, password = creds.password))
         val response =
             Either
                 .catch {
@@ -337,7 +417,7 @@ class DispatcharrAuthSession(
                 ifRight = { it },
             )
         val parsed =
-            Either.catch { MiruJson.decodeFromString<DispatcharrTokenPairResponseDto>(body) }.fold(
+            Either.catch { DispatcharrJson.decodeFromString<DispatcharrTokenPairResponseDto>(body) }.fold(
                 ifLeft = {
                     return MiruError
                         .UpstreamUnavailable(
@@ -397,20 +477,43 @@ class DispatcharrAuthSession(
         resourceHint: String,
     ): Either<MiruError, ArtworkData> {
         mapHttpError(response.status, resourceHint)?.let { return it.left() }
-        val bytes =
-            Either
-                .catch { response.bodyAsBytes() }
-                .fold(
-                    ifLeft = { e -> return transportError(resourceHint, e).left() },
-                    ifRight = { it },
-                )
-        if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) {
+        val contentType = response.contentType()
+        if (
+            contentType != null &&
+            !contentType.contentType.equals("image", ignoreCase = true) &&
+            !contentType.match(ContentType.Application.OctetStream)
+        ) {
             return MiruError
-                .NotFound("Artwork", resourceHint)
-                .left()
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Dispatcharr returned non-image artwork response (${contentType.withoutParameters()})",
+                ).left()
         }
-        val contentType = response.contentType()?.withoutParameters()?.toString() ?: "image/png"
-        return ArtworkData(bytes = bytes, contentType = contentType).right()
+        val bytes =
+            readBoundedArtworkBytes(
+                response = response,
+                provider = PROVIDER_NAME,
+                maxBytes = MAX_UPSTREAM_ARTWORK_BYTES,
+                sanitizeMessage = { sanitize(it.orEmpty()) },
+                attachCause = false,
+            ).fold(
+                ifLeft = { return it.left() },
+                ifRight = { it },
+            )
+        if (bytes.isEmpty()) {
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Dispatcharr returned empty artwork payload for $resourceHint.",
+                ).left()
+        }
+        val resolvedContentType =
+            contentType
+                ?.takeIf { it.contentType.equals("image", ignoreCase = true) }
+                ?.withoutParameters()
+                ?.toString()
+                ?: "image/png"
+        return ArtworkData(bytes = bytes, contentType = resolvedContentType).right()
     }
 
     private fun mapHttpError(

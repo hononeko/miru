@@ -223,6 +223,7 @@ class SiloMediaServerAdapter(
     private val catalogCursors = ConcurrentHashMap<CursorCacheKey, CursorCheckpoint>()
     private val sectionTitleById = ConcurrentHashMap<String, String>()
     private val resolvedSectionTypeById = ConcurrentHashMap<String, LibrarySectionType>()
+    private val insightTitleCountBySection = ConcurrentHashMap<String, Int>()
     private val pendingChangedIdsBySection = ConcurrentHashMap<String, MutableSet<String>>()
     private val episodeCountCache = ConcurrentHashMap<String, EpisodeCountSnapshot>()
     private val librariesForbiddenUntilMs = AtomicLong(0L)
@@ -364,12 +365,13 @@ class SiloMediaServerAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, Int> =
         either {
-            validateId(sectionKey, "sectionKey").bind()
+            val normalizedSectionKey = validateId(sectionKey, "sectionKey").bind()
             when (itemType) {
                 LibraryItemType.ARTIST,
                 LibraryItemType.ALBUM,
-                LibraryItemType.TRACK,
                 -> return@either 0
+
+                LibraryItemType.TRACK -> return@either insightTitleCountBySection[normalizedSectionKey] ?: 0
 
                 LibraryItemType.SEASON -> {
                     val seasons = linkedSetOf<Pair<String, Int>>()
@@ -835,6 +837,7 @@ class SiloMediaServerAdapter(
                 ).bind()
             val mapped = SiloMapper.mapLibrarySectionsFromInsights(insights)
             mapped.map { section ->
+                section.count?.let { count -> putInsightTitleCount(section.sectionKey, count) }
                 if (section.type != LibrarySectionType.OTHER) {
                     putResolvedSectionType(section.sectionKey, section.type)
                     section
@@ -877,6 +880,16 @@ class SiloMediaServerAdapter(
             resolvedSectionTypeById.clear()
         }
         resolvedSectionTypeById[sectionKey] = type
+    }
+
+    private fun putInsightTitleCount(
+        sectionKey: String,
+        count: Int,
+    ) {
+        if (insightTitleCountBySection.size >= MAX_CURSOR_CACHE_ENTRIES) {
+            insightTitleCountBySection.clear()
+        }
+        insightTitleCountBySection[sectionKey] = count
     }
 
     private suspend fun fetchUsersWithProfiles(): Either<MiruError, UsersWithProfiles> =

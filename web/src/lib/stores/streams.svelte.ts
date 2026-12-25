@@ -8,9 +8,32 @@ import type {
 	SessionStoppedEventDto,
 	SessionUpdatedEventDto
 } from '$api/types';
-import { streamKey } from '$lib/format/streams';
+import { filterStreamsByCapabilities, streamKey } from '$lib/format/streams';
+import { capabilitiesStore } from './capabilities.svelte';
 
 export type SseStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+
+export interface StreamBandwidthTotals {
+	total: number;
+	lan: number;
+	wan: number;
+}
+
+/** Computes aggregate, LAN, and WAN bandwidth totals (in kbps) across a list of active streams. */
+export function computeStreamBandwidthTotals(
+	streams: ReadonlyArray<ActiveStreamDto>
+): StreamBandwidthTotals {
+	let total = 0;
+	let lan = 0;
+	let wan = 0;
+	for (const s of streams) {
+		const kbps = s.technical.bandwidthKbps ?? 0;
+		total += kbps;
+		if ((s.player.location ?? 'lan').toLowerCase() === 'wan') wan += kbps;
+		else lan += kbps;
+	}
+	return { total, lan, wan };
+}
 
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
@@ -56,18 +79,49 @@ export class StreamsStore {
 		return this.streams.length;
 	}
 
-	private readonly bandwidthTotals = $derived.by(() => {
-		let total = 0;
-		let lan = 0;
-		let wan = 0;
-		for (const s of this.streams) {
-			const kbps = s.technical.bandwidthKbps ?? 0;
-			total += kbps;
-			if ((s.player.location ?? 'lan').toLowerCase() === 'wan') wan += kbps;
-			else lan += kbps;
-		}
-		return { total, lan, wan };
-	});
+	private readonly bandwidthTotals = $derived.by(() => computeStreamBandwidthTotals(this.streams));
+
+	private readonly capabilityVisibleStreams = $derived.by(() =>
+		filterStreamsByCapabilities(this.streams, {
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
+		})
+	);
+
+	private readonly visibleBandwidth = $derived.by(() =>
+		computeStreamBandwidthTotals(this.capabilityVisibleStreams)
+	);
+
+	/** Streams filtered against currently enabled capability flags (music, live TV). */
+	get visibleStreams(): ActiveStreamDto[] {
+		return this.capabilityVisibleStreams;
+	}
+
+	/** Capability-filtered streams optionally scoped to a single media server. */
+	visibleStreamsForServer(serverId: string | null): ActiveStreamDto[] {
+		const visible = this.capabilityVisibleStreams;
+		return serverId ? visible.filter((s) => s.serverId === serverId) : visible;
+	}
+
+	get visibleCount(): number {
+		return this.capabilityVisibleStreams.length;
+	}
+
+	get visibleBandwidthTotals(): StreamBandwidthTotals {
+		return this.visibleBandwidth;
+	}
+
+	get visibleTotalBandwidthKbps(): number {
+		return this.visibleBandwidth.total;
+	}
+
+	get visibleLanBandwidthKbps(): number {
+		return this.visibleBandwidth.lan;
+	}
+
+	get visibleWanBandwidthKbps(): number {
+		return this.visibleBandwidth.wan;
+	}
 
 	get totalBandwidthKbps(): number {
 		return this.bandwidthTotals.total;

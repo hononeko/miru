@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import { api, unwrap } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
@@ -490,33 +490,27 @@
 		</div>
 	{/if}
 
-	<Popover.Root
+	<Popover
 		open={popoverCell !== null}
 		onOpenChange={(open) => {
 			if (!open) closeCellPopover();
 		}}
+		customAnchor={popoverAnchor}
+		side="top"
+		testId="heatmap-cell-popover"
+		ariaLabel={popoverCell ? `Plays ${heatmapCellDescription(popoverCell, dateFormat, timeFormat, cellZoneLabel(popoverCell))}` : undefined}
+		onInteractOutside={(e) => {
+			if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) e.preventDefault();
+		}}
+		onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
+		onCloseAutoFocus={(e) => {
+			e.preventDefault();
+			refocusAnchor?.focus();
+			refocusAnchor = null;
+		}}
+		class="w-80"
 	>
-		<Popover.Portal>
-			<Popover.Content
-				customAnchor={popoverAnchor}
-				side="top"
-				sideOffset={8}
-				collisionPadding={12}
-				data-testid="heatmap-cell-popover"
-				aria-label={popoverCell ? `Plays ${heatmapCellDescription(popoverCell, dateFormat, timeFormat, cellZoneLabel(popoverCell))}` : undefined}
-				onInteractOutside={(e) => {
-					if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) e.preventDefault();
-				}}
-				onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
-				onCloseAutoFocus={(e) => {
-					e.preventDefault();
-					refocusAnchor?.focus();
-					refocusAnchor = null;
-				}}
-				class="miru-popover z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-			>
-				<Popover.Arrow class="text-border-strong" width={10} height={5} />
-				{#if popoverCell}
+		{#if popoverCell}
 					{@const cell = popoverCell}
 					<div class="flex flex-col gap-2">
 						<div>
@@ -601,9 +595,7 @@
 						{/if}
 					</div>
 				{/if}
-			</Popover.Content>
-		</Popover.Portal>
-	</Popover.Root>
+	</Popover>
 
 	<!-- Clean hairline footer: active cell readout + intensity scale -->
 	<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">

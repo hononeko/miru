@@ -65,9 +65,9 @@
 }
 
 /* ==========================================================================
-   Miru (見る) Design Tokens — Hononeko: Tabby Orange on Spruce Green (hononeko.app)
-   1:1 parity with Penpot Token Sets (Theme/Light & Theme/Dark).
-   Tweak primary/accent colors right here in :root / .dark at any time.
+   Structural, Logo & Motion Tokens
+   All 8 palette color token sets (including Hononeko default) are single-sourced
+   from `src/lib/theme/paletteTokens.ts` -> `src/lib/styles/palettes.css`.
    ========================================================================== */
 
 :root {
@@ -81,83 +81,6 @@
 		color-scheme: light;
 	}
 
-	--background: #f5f7f5;
-	--card: #ffffff;
-	--secondary: #e9eee9;
-	--muted: #d6dcd6;
-	--border: #d6dcd6;
-	--ring-muted: #bcc3bb;
-
-	--foreground: #16302a;
-	--muted-fg: #4d6359;
-	--subtle-fg: #57695f;
-
-	--primary: #e07a2c;
-	--primary-text: #a84b18;
-	--primary-soft: #fdf0e3;
-	--primary-fg: #16302a;
-
-	--accent: #1f4d3a;
-	--accent-hi: #12301f;
-	--accent-soft: #e6efe9;
-	--accent-fg: #ffffff;
-
-	/* Form-control boundary: >= 3:1 against cards and page (WCAG 1.4.11) */
-	--input-border: #7b8a82;
-
-	/* One focus ring for every focusable element: pine, 9.6:1 on cards in light (WCAG 2.4.7, 1.4.11) */
-	--focus-ring: var(--accent);
-
-	/* Toggle switch "on" state (light: follows the secondary) */
-	--switch-on: var(--accent);
-	--switch-knob-on: #ffffff;
-
-	--status-direct-play: #047857;
-	--status-direct-play-soft: #ecfdf5;
-	--status-direct-stream: #0369a1;
-	--status-direct-stream-soft: #f0f9ff;
-	--status-hw-transcode: #6b35b5;
-	--status-hw-transcode-soft: #f8f4ff;
-	--status-sw-transcode: #9e1071;
-	--status-sw-transcode-soft: #fff2fa;
-	--success: #166534;
-	--success-soft: #f0fdf4;
-	--warning: #694e00;
-	--warning-soft: #fdf6e8;
-	--destructive: #d4174a;
-	--destructive-fg: #ffffff;
-	--destructive-soft: #fff1f2;
-	/* Tonal hold-to-confirm tokens (calm fill + single crimson ink, >= 4.9:1 on both track and fill) */
-	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 25%, var(--destructive-soft));
-	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 68%, #1a0508);
-	--hold-confirm-shimmer: rgb(255 255 255 / 0.35);
-
-	/* Chart series (identity only — never status). Hononeko-anchored, fixed order:
-	   1 tabby (primary hue) · 2 steel · 3 heather · 4 plum.
-	   Validated across ALL pairs, not just neighbours: stacked bars skip empty segments, so any two series can touch.
-	   No green/teal series (reads gray or impersonates Direct Play); no wheat (collides with tabby for colour-blind viewers). */
-	--chart-1: #bb6127;
-	--chart-2: #2750a2;
-	--chart-3: #7e3963;
-	--chart-4: #9076be;
-
-	/* Viewing heatmap ramp (fewest → most plays). Every step is >= 3:1 against an empty cell (bg-subtle/60 on a card),
-	   so one play never looks like none (WCAG 1.4.11): 3.29 · 4.78 · 7.93 · 3.56. The peak reuses the tabby series
-	   colour because the primary orange is only 2.47:1 against an empty cell in light. */
-	--heat-1: #678679;
-	--heat-2: #476d5d;
-	--heat-3: #1f4d3a;
-	--heat-4: #bb6127;
-
-	/* Transcoder buffer bar: >= 3:1 against progress track (bg-elevated #e9eee9 = 4.01:1) */
-	--buffer-bar: #4e7c69;
-
-	/* Modal / sheet overlay scrim: soft blur + noticeable dim so elevated surfaces separate cleanly */
-	--modal-backdrop-bg: rgb(10 18 14 / 0.56);
-	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
-	--live-glow: rgb(224 122 44 / 0.30);
-	--btn-sheen: rgb(255 248 238 / 0.28);
-	--progress-shimmer: rgb(255 248 238 / 0.48);
 	--seasonal-shimmer-glow: color-mix(in srgb, var(--primary) 26%, transparent);
 	--seasonal-shimmer-glint: rgb(255 255 255 / 0.72);
 	--seasonal-text-glint: color-mix(in srgb, #ffffff 42%, var(--primary));
@@ -180,76 +103,6 @@
 }
 
 .dark {
-	--background: #030705;
-	--card: #08130d;
-	--secondary: #112019;
-	--muted: #192921;
-	--border: #24382d;
-	--ring-muted: #31453a;
-
-	--foreground: #e7ebe4;
-	--muted-fg: #a9bbaf;
-	--subtle-fg: #7d9186;
-
-	--primary: #f08a3c;
-	--primary-text: #f4a259;
-	--primary-soft: #311602;
-	--primary-fg: #1a0e05;
-
-	--accent: #5c7a68;
-	--accent-hi: #b7cfc0;
-	--accent-soft: #15261c;
-	--accent-fg: #ffffff;
-
-	--input-border: #536a5d;
-
-	/* Pine Mist, 3.9:1 on cards in dark */
-	--focus-ring: var(--accent);
-
-	/* Lighter than the secondary so "on" reads at a glance; dark knob flips with it */
-	--switch-on: #7d9d89;
-	--switch-knob-on: #08130d;
-
-	--status-direct-play: #10b981;
-	--status-direct-play-soft: #002616;
-	--status-direct-stream: #38bdf8;
-	--status-direct-stream-soft: #002233;
-	--status-hw-transcode: #9c7fd7;
-	--status-hw-transcode-soft: #211734;
-	--status-sw-transcode: #ff8acd;
-	--status-sw-transcode-soft: #301223;
-	--success: #4ade80;
-	--success-soft: #0c2617;
-	--warning: #eccd8c;
-	--warning-soft: #2a1b00;
-	--destructive: #f43f5e;
-	--destructive-fg: #1a0508;
-	--destructive-soft: #331115;
-	/* Tonal hold-to-confirm tokens (muted wine-crimson fill + soft rose ink, >= 5.5:1 on both track and fill) */
-	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 42%, var(--destructive-soft));
-	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 38%, #ffffff);
-	--hold-confirm-shimmer: rgb(255 228 230 / 0.14);
-
-	--chart-1: #cc7038;
-	--chart-2: #6593eb;
-	--chart-3: #d06fa9;
-	--chart-4: #6d5398;
-
-	/* Lighter means more in dark. Against an empty cell: 3.55 · 5.65 · 8.87 · 6.73 */
-	--heat-1: #5c7a68;
-	--heat-2: #809c8b;
-	--heat-3: #a9c2b3;
-	--heat-4: #f08a3c;
-
-	/* Transcoder buffer bar: Pine Ink Dusk >= 3:1 against dark track (bg-subtle #192921 = 9.20:1)
-	   and clearly lighter than paused progress fill (bg-fg-muted #7d9186 = 2.03:1) */
-	--buffer-bar: #b7cfc0;
-
-	--modal-backdrop-bg: rgb(2 5 4 / 0.58);
-	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
-	--live-glow: rgb(240 138 60 / 0.36);
-	--btn-sheen: rgb(255 248 238 / 0.28);
-	--progress-shimmer: rgb(255 248 238 / 0.48);
 	--seasonal-shimmer-glow: color-mix(in srgb, var(--primary) 28%, transparent);
 	--seasonal-shimmer-glint: rgb(255 255 255 / 0.34);
 	--seasonal-text-glint: color-mix(in srgb, #ffffff 78%, var(--primary-text));
@@ -367,6 +220,10 @@
 	--animate-spin: miru-spin 900ms cubic-bezier(0.55, 0, 1, 1) infinite;
 }
 
+@utility safe-pb {
+	padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+}
+
 @layer base {
 	* {
 		border-color: var(--border);
@@ -399,12 +256,7 @@
 		outline-offset: 2px;
 	}
 
-	/* bits-ui dialogs set pointer-events: none on the body, which a native dialog would inherit */
-	dialog:modal {
-		pointer-events: auto;
-	}
-
-	/* Set by lockPageScroll() while a native modal dialog is open */
+	/* Set by lockPageScroll() while an overlay drawer locks page scroll */
 	body[data-scroll-locked] {
 		overflow: hidden;
 		padding-right: var(--scroll-lock-gutter, 0px);
@@ -437,25 +289,9 @@
 	}
 }
 
-.tabular-nums {
-	font-variant-numeric: tabular-nums;
-}
-
-.safe-pb {
-	padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
-}
-
-/* Honor app.html's pre-paint desktop sidebar state to prevent width flash on load */
-@media (min-width: 1024px) {
-	:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
-		width: 68px;
-	}
-}
-
 /* ==========================================================================
-   Subtle Motion Primitives
-   All decorative motion is disabled under OS prefers-reduced-motion: reduce
-   or Miru's in-app data-motion="reduced" override.
+   Shared Motion Keyframes
+   Feature-only keyframes are co-located in their owning Svelte components.
    ========================================================================== */
 
 @keyframes miru-fade-in {
@@ -762,23 +598,6 @@
 	}
 }
 
-@keyframes miru-progress-flow {
-	0% {
-		opacity: 0;
-		transform: translateX(-110%);
-	}
-	15% {
-		opacity: 1;
-	}
-	75% {
-		opacity: 1;
-	}
-	100% {
-		opacity: 0;
-		transform: translateX(120%);
-	}
-}
-
 @keyframes miru-indeterminate {
 	0% {
 		transform: translateX(-100%);
@@ -794,578 +613,6 @@
 	}
 }
 
-/* Primary / CTA button diagonal warm sheen sweep on hover */
-.btn-sheen {
-	position: relative;
-	overflow: hidden;
-	isolation: isolate;
-}
-
-.btn-sheen::after {
-	content: '';
-	position: absolute;
-	inset: 0;
-	pointer-events: none;
-	opacity: 0;
-	background: linear-gradient(
-		105deg,
-		transparent 25%,
-		var(--btn-sheen) 50%,
-		transparent 75%
-	);
-	transform: translateX(-140%) skewX(-18deg);
-}
-
-.btn-sheen:hover:not(:disabled):not([aria-disabled='true'])::after {
-	animation: miru-sheen-sweep 580ms var(--ease-out-quart) both;
-}
-
-/* Subtle tactile hover lift for interactive cards */
-.miru-card-hover {
-	transition:
-		border-color var(--duration-fast) var(--ease-out-quart),
-		background-color var(--duration-fast) var(--ease-out-quart),
-		box-shadow 180ms var(--ease-out-quart),
-		transform 180ms var(--ease-out-quart);
-}
-
-.miru-card-hover:hover {
-	transform: translateY(-1px);
-}
-
-/* Shared modal & sheet overlay scrim: dims and softly blurs the page behind elevated overlays */
-.miru-modal-backdrop {
-	background-color: var(--modal-backdrop-bg);
-	backdrop-filter: var(--modal-backdrop-filter);
-}
-
-/* Always-mounted live glow layer so Playing <-> Paused fades smoothly in both directions */
-.stream-card-shell {
-	position: relative;
-}
-
-.stream-card-shell::before {
-	content: '';
-	position: absolute;
-	inset: -1px;
-	border-radius: inherit;
-	pointer-events: none;
-	border: 1px solid color-mix(in srgb, var(--live-glow) 85%, var(--border));
-	box-shadow: 0 0 18px -5px var(--live-glow);
-	opacity: 0;
-	transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Gentle continuous compositor-only pulse on unpaused (active) stream cards */
-.stream-card-live {
-	border-color: color-mix(in srgb, var(--live-glow) 65%, var(--border));
-}
-
-.stream-card-live::before {
-	opacity: 0.52;
-	animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
-}
-
-/* Subtle 3-bar compositor-only audio equalizer for live music stream cards */
-@keyframes miru-eq-bar {
-	0%,
-	100% {
-		transform: scaleY(0.32);
-	}
-	50% {
-		transform: scaleY(1);
-	}
-}
-
-.miru-eq-bars {
-	display: inline-flex;
-	align-items: flex-end;
-	gap: 1.5px;
-	height: 10px;
-	width: 9px;
-}
-
-.miru-eq-bars > span {
-	display: block;
-	width: 2px;
-	height: 100%;
-	border-radius: 9999px;
-	background-color: currentColor;
-	transform-origin: bottom;
-	animation: miru-eq-bar 0.85s ease-in-out infinite;
-}
-
-.miru-eq-bars > span:nth-child(1) {
-	animation-duration: 0.9s;
-	animation-delay: -0.25s;
-}
-
-.miru-eq-bars > span:nth-child(2) {
-	animation-duration: 0.72s;
-	animation-delay: -0.55s;
-}
-
-.miru-eq-bars > span:nth-child(3) {
-	animation-duration: 1.02s;
-	animation-delay: -0.1s;
-}
-
-/* Full-width indeterminate shimmer while a completed hold-to-confirm destructive action executes */
-.hold-confirm-busy::after {
-	content: '';
-	position: absolute;
-	inset: 0;
-	z-index: 5;
-	pointer-events: none;
-	background: linear-gradient(
-		90deg,
-		transparent 0%,
-		var(--hold-confirm-shimmer) 50%,
-		transparent 100%
-	);
-	animation: miru-progress-flow 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Trailing-edge squeeze for SegmentedControl pill & Switch thumb:
-   the leading edge moves immediately while the trailing edge lags slightly then catches up. */
-.miru-segmented-indicator {
-	transition: none;
-}
-
-.miru-segmented-indicator[data-animate='true'][data-direction='right'] {
-	transition:
-		right 230ms var(--ease-in-out) 0ms,
-		left 230ms var(--ease-in-out) 45ms,
-		top 230ms var(--ease-in-out) 0ms,
-		height 230ms var(--ease-in-out) 0ms;
-}
-
-.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
-	transition:
-		left 230ms var(--ease-in-out) 0ms,
-		right 230ms var(--ease-in-out) 45ms,
-		top 230ms var(--ease-in-out) 0ms,
-		height 230ms var(--ease-in-out) 0ms;
-}
-
-.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
-	transition:
-		left 230ms var(--ease-in-out) 0ms,
-		right 230ms var(--ease-in-out) 0ms,
-		top 230ms var(--ease-in-out) 0ms,
-		height 230ms var(--ease-in-out) 0ms;
-}
-
-.miru-switch-thumb {
-	position: absolute;
-	top: 50%;
-	transform: translateY(-50%);
-}
-
-.miru-switch-thumb[data-size='sm'] {
-	height: 0.875rem;
-	left: 2px;
-	right: 18px;
-}
-
-.miru-switch-thumb[data-size='sm'][data-state='checked'] {
-	left: 18px;
-	right: 2px;
-}
-
-.miru-switch-thumb[data-size='md'] {
-	height: 1rem;
-	left: 3px;
-	right: 23px;
-}
-
-.miru-switch-thumb[data-size='md'][data-state='checked'] {
-	left: 23px;
-	right: 3px;
-}
-
-.miru-switch-thumb[data-state='checked'] {
-	transition:
-		right 210ms var(--ease-in-out) 0ms,
-		left 210ms var(--ease-in-out) 45ms,
-		background-color 210ms var(--ease-in-out) 0ms;
-}
-
-.miru-switch-thumb[data-state='unchecked'] {
-	transition:
-		left 210ms var(--ease-in-out) 0ms,
-		right 210ms var(--ease-in-out) 45ms,
-		background-color 210ms var(--ease-in-out) 0ms;
-}
-
-/* Unified checkbox indicator & hover/press polish (pairs with Switch tokens) */
-.miru-checkbox {
-	transition: transform 120ms var(--ease-out-quart);
-}
-
-.miru-checkbox:not([data-disabled='true']):has(> .miru-checkbox-box:active),
-label:active .miru-checkbox:not([data-disabled='true']),
-button:active:not(:disabled):not([aria-disabled='true']) .miru-checkbox:not([data-disabled='true']) {
-	transform: scale(0.92);
-}
-
-.miru-checkbox-box {
-	transition:
-		background-color 150ms var(--ease-out-quart),
-		border-color 150ms var(--ease-out-quart),
-		box-shadow 150ms var(--ease-out-quart);
-}
-
-.miru-checkbox-box[data-state='unchecked'] {
-	border-color: var(--input-border);
-	background-color: var(--card);
-}
-
-.dark .miru-checkbox-box[data-state='unchecked'] {
-	/* Keeps >= 3.2:1 WCAG 1.4.11 non-text contrast against bg-elevated (#112019) & bg-warning-soft (#2a1b00) */
-	border-color: color-mix(in srgb, var(--input-border) 82%, var(--switch-on));
-	background-color: var(--background);
-}
-
-.miru-checkbox-box[data-state='checked'],
-.miru-checkbox-box[data-state='indeterminate'] {
-	border-color: var(--switch-on);
-	background-color: var(--switch-on);
-}
-
-.miru-checkbox-box[data-tone='danger'][data-state='checked'],
-.miru-checkbox-box[data-tone='danger'][data-state='indeterminate'] {
-	border-color: var(--destructive);
-	background-color: var(--destructive);
-}
-
-.miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
-label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
-button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
-[data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
-	border-color: var(--accent);
-	background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
-}
-
-.dark .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
-.dark label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
-.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
-.dark [data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
-	border-color: color-mix(in srgb, var(--switch-on) 85%, var(--input-border));
-	background-color: color-mix(in srgb, var(--accent-soft) 70%, var(--background));
-}
-
-.miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
-label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
-	border-color: var(--destructive);
-	background-color: color-mix(in srgb, var(--destructive-soft) 65%, var(--card));
-}
-
-.dark .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
-.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
-	border-color: var(--destructive);
-	background-color: color-mix(in srgb, var(--destructive-soft) 75%, var(--background));
-}
-
-.miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
-.miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
-label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
-label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
-button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not([data-disabled='true']),
-[data-highlighted] .miru-checkbox-box[data-state='checked']:not([data-disabled='true']) {
-	border-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
-	background-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
-}
-
-.dark .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
-.dark .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
-.dark label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
-.dark label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
-.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not([data-disabled='true']),
-.dark [data-highlighted] .miru-checkbox-box[data-state='checked']:not([data-disabled='true']) {
-	border-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
-	background-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
-}
-
-.miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
-.miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
-label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
-label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
-	border-color: color-mix(in srgb, var(--destructive) 86%, #000000);
-	background-color: color-mix(in srgb, var(--destructive) 86%, #000000);
-}
-
-.dark .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
-.dark .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
-.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
-.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
-	border-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
-	background-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
-}
-
-.miru-checkbox-mark {
-	transform-origin: center;
-	transition:
-		opacity 120ms var(--ease-out-quart),
-		transform 160ms var(--ease-out-quart);
-}
-
-.miru-checkbox-mark[data-visible='false'] {
-	opacity: 0;
-	transform: scale(0.75);
-}
-
-.miru-checkbox-mark[data-visible='true'] {
-	opacity: 1;
-	transform: scale(1);
-}
-
-.miru-checkbox-path {
-	stroke-dasharray: 16;
-	stroke-dashoffset: 16;
-	transition: stroke-dashoffset 170ms var(--ease-out-quart);
-}
-
-.miru-checkbox-mark[data-visible='true'] .miru-checkbox-path {
-	stroke-dashoffset: 0;
-}
-
-@media (forced-colors: active) {
-	.miru-checkbox-box[data-state='unchecked'] {
-		border-color: ButtonText;
-		background-color: Canvas;
-	}
-
-	.miru-checkbox-box[data-state='checked'],
-	.miru-checkbox-box[data-state='indeterminate'] {
-		forced-color-adjust: none;
-		border-color: Highlight;
-		background-color: Highlight;
-	}
-
-	.miru-checkbox-mark {
-		color: HighlightText;
-	}
-}
-
-/* Rotational blur-crossfade swap for dark/light theme toggle icon (Sun <-> Moon) */
-.miru-theme-icon {
-	position: relative;
-	display: inline-flex;
-	height: 1rem;
-	width: 1rem;
-	align-items: center;
-	justify-content: center;
-}
-
-.miru-theme-icon-layer {
-	position: absolute;
-	inset: 0;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	transition:
-		transform 320ms var(--ease-in-out),
-		opacity 240ms var(--ease-in-out),
-		filter 240ms var(--ease-in-out);
-	will-change: transform, opacity;
-}
-
-.miru-theme-icon-sun[data-active='true'],
-.miru-theme-icon-moon[data-active='true'] {
-	opacity: 1;
-	transform: rotate(0deg) scale(1);
-	filter: blur(0px);
-}
-
-.miru-theme-icon-sun[data-active='false'] {
-	opacity: 0;
-	transform: rotate(90deg) scale(0.45);
-	filter: blur(2px);
-}
-
-.miru-theme-icon-moon[data-active='false'] {
-	opacity: 0;
-	transform: rotate(-90deg) scale(0.45);
-	filter: blur(2px);
-}
-
-/* Smooth in-place scale + blur crossfade for dual-state icon swaps (Copy/Check, Eye/EyeOff, PanelLeft) */
-.miru-icon-swap {
-	position: relative;
-	display: inline-flex;
-	flex-shrink: 0;
-	align-items: center;
-	justify-content: center;
-}
-
-.miru-icon-swap-layer {
-	position: absolute;
-	inset: 0;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	transition:
-		transform 200ms var(--ease-in-out),
-		opacity 180ms var(--ease-in-out),
-		filter 180ms var(--ease-in-out);
-	will-change: transform, opacity;
-}
-
-.miru-icon-swap-layer[data-active='true'] {
-	opacity: 1;
-	transform: scale(1);
-	filter: blur(0px);
-}
-
-.miru-icon-swap-layer[data-active='false'] {
-	opacity: 0;
-	transform: scale(0.55);
-	filter: blur(1.5px);
-}
-
-/* Subtle lens iris & glint reaction on MiruLogo hover */
-.miru-logo-iris,
-.miru-logo-glint {
-	transform-box: view-box;
-	transform-origin: 32px 32px;
-	transition: transform 260ms var(--ease-out-quart);
-}
-
-.miru-logo:hover .miru-logo-iris,
-.group:hover .miru-logo .miru-logo-iris {
-	transform: scale(1.07);
-}
-
-.miru-logo:hover .miru-logo-glint,
-.group:hover .miru-logo .miru-logo-glint {
-	transform: translate(-1px, 1px) scale(1.08);
-}
-
-/* Directional popover motion: expands away from the clicked/tapped trigger and tucks back on close */
-.miru-popover {
-	transform-origin: var(--bits-floating-transform-origin, center);
-	--popover-shift-x: 0px;
-	--popover-shift-y: 8px;
-	--popover-exit-x: 0px;
-	--popover-exit-y: 5px;
-}
-
-.miru-popover[data-side='top'] {
-	--popover-shift-x: 0px;
-	--popover-shift-y: 8px;
-	--popover-exit-x: 0px;
-	--popover-exit-y: 5px;
-}
-
-.miru-popover[data-side='bottom'] {
-	--popover-shift-x: 0px;
-	--popover-shift-y: -8px;
-	--popover-exit-x: 0px;
-	--popover-exit-y: -5px;
-}
-
-.miru-popover[data-side='left'] {
-	--popover-shift-x: 8px;
-	--popover-shift-y: 0px;
-	--popover-exit-x: 5px;
-	--popover-exit-y: 0px;
-}
-
-.miru-popover[data-side='right'] {
-	--popover-shift-x: -8px;
-	--popover-shift-y: 0px;
-	--popover-exit-x: -5px;
-	--popover-exit-y: 0px;
-}
-
-.miru-popover[data-state='open'] {
-	animation: miru-popover-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.miru-popover[data-state='closed'] {
-	animation: miru-popover-exit 120ms cubic-bezier(0.4, 0, 1, 1) both;
-}
-
-/* Smooth vertical disclosure/panel collapse via CSS Grid 0fr <-> 1fr (interruptible, exits faster than entrance) */
-.miru-collapse {
-	display: grid;
-	grid-template-rows: 0fr;
-	transition: grid-template-rows 180ms cubic-bezier(0.4, 0, 1, 1);
-}
-
-.miru-collapse[data-open='true'] {
-	grid-template-rows: 1fr;
-	transition: grid-template-rows 240ms var(--ease-out-quart);
-}
-
-.miru-collapse-inner {
-	min-height: 0;
-	overflow: hidden;
-	opacity: 0;
-	transform: translateY(-4px);
-	transition:
-		opacity 130ms cubic-bezier(0.4, 0, 1, 1),
-		transform 180ms cubic-bezier(0.4, 0, 1, 1);
-}
-
-.miru-collapse[data-open='true'] > .miru-collapse-inner {
-	opacity: 1;
-	transform: translateY(0);
-	transition:
-		opacity 190ms var(--ease-out-quart) 35ms,
-		transform 240ms var(--ease-out-quart);
-}
-
-/* One-shot handoff accent when a finished live stream arrives in Recently Watched */
-@keyframes miru-recent-border-glow {
-	0% {
-		border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
-		box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-	}
-	100% {
-		border-color: var(--border);
-		box-shadow: 0 0 0 0 transparent;
-	}
-}
-
-@keyframes miru-recent-sheen {
-	0% {
-		opacity: 0;
-		transform: translateX(-110%) skewX(-16deg);
-	}
-	20% {
-		opacity: 1;
-	}
-	100% {
-		opacity: 0;
-		transform: translateX(130%) skewX(-16deg);
-	}
-}
-
-.miru-recent-arrived {
-	position: relative;
-	overflow: hidden;
-	isolation: isolate;
-	animation: miru-recent-border-glow 720ms var(--ease-out-quart) both;
-}
-
-.miru-recent-arrived::after {
-	content: '';
-	position: absolute;
-	inset: 0;
-	pointer-events: none;
-	opacity: 0;
-	background: linear-gradient(
-		105deg,
-		transparent 24%,
-		color-mix(in srgb, var(--accent) 16%, transparent) 50%,
-		transparent 76%
-	);
-	animation: miru-recent-sheen 520ms var(--ease-out-quart) 40ms both;
-}
-
-/* One-shot pine-wash arrival & in-place update highlights for Admin event logs */
 @keyframes miru-log-arrive {
 	0% {
 		background-color: color-mix(in srgb, var(--accent-soft) 95%, transparent);
@@ -1387,405 +634,557 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 	}
 }
 
-.miru-log-arrived {
-	animation: miru-log-arrive 750ms var(--ease-out-quart) both;
-}
+/* ==========================================================================
+   Shared Component Styles (@layer components so Tailwind v4 utilities always win cleanly)
+   ========================================================================== */
 
-.miru-log-updated {
-	animation: miru-log-update 700ms var(--ease-out-quart) both;
-}
-
-/* Periodic seasonal sparkle glint for the Dec 1–Jan 7 Year in Review Sparkles icon */
-@keyframes miru-seasonal-sparkle {
-	0%,
-	6%,
-	28%,
-	100% {
-		opacity: 1;
-		transform: scale(1) rotate(0deg);
-		filter: brightness(1);
+@layer components {
+	/* Honor app.html's pre-paint desktop sidebar state to prevent width flash on load */
+	@media (min-width: 1024px) {
+		:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
+			width: 68px;
+		}
 	}
-	14% {
-		opacity: 1;
-		transform: scale(1.14) rotate(10deg);
-		filter: brightness(1.28);
-	}
-	21% {
-		opacity: 0.85;
-		transform: scale(0.96) rotate(-4deg);
-		filter: brightness(1.05);
-	}
-}
 
-@keyframes miru-seasonal-sparkle-hover {
-	0%,
-	100% {
-		opacity: 1;
-		transform: scale(1) rotate(0deg);
-		filter: brightness(1);
+	/* Primary / CTA button diagonal warm sheen sweep on hover */
+	.btn-sheen {
+		position: relative;
+		overflow: hidden;
+		isolation: isolate;
 	}
-	45% {
-		opacity: 1;
-		transform: scale(1.16) rotate(12deg);
-		filter: brightness(1.32);
-	}
-}
 
-.miru-seasonal-sparkle {
-	transform-box: fill-box;
-	transform-origin: center;
-	animation: miru-seasonal-sparkle 4.8s ease-in-out 0.6s infinite;
-}
-
-.group:hover .miru-seasonal-sparkle {
-	animation: miru-seasonal-sparkle-hover 600ms var(--ease-out-quart) 1;
-}
-
-/* Periodic GPU-composited diagonal shimmer + specular glint for the seasonal Year in Review button */
-@keyframes miru-seasonal-shimmer {
-	0% {
-		transform: translateX(-140%);
+	.btn-sheen::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
 		opacity: 0;
+		background: linear-gradient(
+			105deg,
+			transparent 25%,
+			var(--btn-sheen) 50%,
+			transparent 75%
+		);
+		transform: translateX(-140%) skewX(-18deg);
 	}
-	4% {
-		opacity: 1;
+
+	.btn-sheen:hover:not(:disabled):not([aria-disabled='true'])::after {
+		animation: miru-sheen-sweep 580ms var(--ease-out-quart) both;
 	}
-	22% {
-		opacity: 1;
+
+	/* Subtle tactile hover lift for interactive cards */
+	.miru-card-hover {
+		transition:
+			border-color var(--duration-fast) var(--ease-out-quart),
+			background-color var(--duration-fast) var(--ease-out-quart),
+			box-shadow 180ms var(--ease-out-quart),
+			transform 180ms var(--ease-out-quart);
 	}
-	26%,
-	100% {
-		transform: translateX(140%);
+
+	.miru-card-hover:hover {
+		transform: translateY(-1px);
+	}
+
+	/* Shared modal & sheet overlay scrim: dims and softly blurs the page behind elevated overlays */
+	.miru-modal-backdrop {
+		background-color: var(--modal-backdrop-bg);
+		backdrop-filter: var(--modal-backdrop-filter);
+	}
+
+	/* Always-mounted live glow layer so Playing <-> Paused fades smoothly in both directions */
+	.stream-card-shell {
+		position: relative;
+	}
+
+	.stream-card-shell::before {
+		content: '';
+		position: absolute;
+		inset: -1px;
+		border-radius: inherit;
+		pointer-events: none;
+		border: 1px solid color-mix(in srgb, var(--live-glow) 85%, var(--border));
+		box-shadow: 0 0 18px -5px var(--live-glow);
 		opacity: 0;
+		transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
-}
 
-@keyframes miru-seasonal-shimmer-hover {
-	0% {
-		transform: translateX(-140%);
+	/* Gentle continuous compositor-only pulse on unpaused (active) stream cards */
+	.stream-card-live {
+		border-color: color-mix(in srgb, var(--live-glow) 65%, var(--border));
+	}
+
+	.stream-card-live::before {
+		opacity: 0.52;
+		animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
+	}
+
+	/* Trailing-edge squeeze for SegmentedControl pill & Switch thumb */
+	.miru-segmented-indicator {
+		transition: none;
+	}
+
+	.miru-segmented-indicator[data-animate='true'][data-direction='right'] {
+		transition:
+			right 230ms var(--ease-in-out) 0ms,
+			left 230ms var(--ease-in-out) 45ms,
+			top 230ms var(--ease-in-out) 0ms,
+			height 230ms var(--ease-in-out) 0ms;
+	}
+
+	.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
+		transition:
+			left 230ms var(--ease-in-out) 0ms,
+			right 230ms var(--ease-in-out) 45ms,
+			top 230ms var(--ease-in-out) 0ms,
+			height 230ms var(--ease-in-out) 0ms;
+	}
+
+	.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
+		transition:
+			left 230ms var(--ease-in-out) 0ms,
+			right 230ms var(--ease-in-out) 0ms,
+			top 230ms var(--ease-in-out) 0ms,
+			height 230ms var(--ease-in-out) 0ms;
+	}
+
+	.miru-switch-thumb {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+	}
+
+	.miru-switch-thumb[data-size='sm'] {
+		height: 0.875rem;
+		left: 2px;
+		right: 18px;
+	}
+
+	.miru-switch-thumb[data-size='sm'][data-state='checked'] {
+		left: 18px;
+		right: 2px;
+	}
+
+	.miru-switch-thumb[data-size='md'] {
+		height: 1rem;
+		left: 3px;
+		right: 23px;
+	}
+
+	.miru-switch-thumb[data-size='md'][data-state='checked'] {
+		left: 23px;
+		right: 3px;
+	}
+
+	.miru-switch-thumb[data-state='checked'] {
+		transition:
+			right 210ms var(--ease-in-out) 0ms,
+			left 210ms var(--ease-in-out) 45ms,
+			background-color 210ms var(--ease-in-out) 0ms;
+	}
+
+	.miru-switch-thumb[data-state='unchecked'] {
+		transition:
+			left 210ms var(--ease-in-out) 0ms,
+			right 210ms var(--ease-in-out) 45ms,
+			background-color 210ms var(--ease-in-out) 0ms;
+	}
+
+	/* Unified checkbox indicator & hover/press polish (pairs with Switch tokens) */
+	.miru-checkbox {
+		transition: transform 120ms var(--ease-out-quart);
+	}
+
+	.miru-checkbox:not([data-disabled='true']):has(> .miru-checkbox-box:active),
+	label:active .miru-checkbox:not([data-disabled='true']),
+	button:active:not(:disabled):not([aria-disabled='true']) .miru-checkbox:not([data-disabled='true']) {
+		transform: scale(0.92);
+	}
+
+	.miru-checkbox-box {
+		transition:
+			background-color 150ms var(--ease-out-quart),
+			border-color 150ms var(--ease-out-quart),
+			box-shadow 150ms var(--ease-out-quart);
+	}
+
+	.miru-checkbox-box[data-state='unchecked'] {
+		border-color: var(--input-border);
+		background-color: var(--card);
+	}
+
+	.dark .miru-checkbox-box[data-state='unchecked'] {
+		/* Keeps >= 3.2:1 WCAG 1.4.11 non-text contrast against bg-elevated & bg-warning-soft */
+		border-color: color-mix(in srgb, var(--input-border) 82%, var(--switch-on));
+		background-color: var(--background);
+	}
+
+	.miru-checkbox-box[data-state='checked'],
+	.miru-checkbox-box[data-state='indeterminate'] {
+		border-color: var(--switch-on);
+		background-color: var(--switch-on);
+	}
+
+	.miru-checkbox-box[data-tone='danger'][data-state='checked'],
+	.miru-checkbox-box[data-tone='danger'][data-state='indeterminate'] {
+		border-color: var(--destructive);
+		background-color: var(--destructive);
+	}
+
+	.miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+	label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+	button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+	[data-highlighted] .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+		border-color: var(--accent);
+		background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+	}
+
+	.dark .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+	.dark label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+	.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+	.dark [data-highlighted] .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+		border-color: color-mix(in srgb, var(--switch-on) 85%, var(--input-border));
+		background-color: color-mix(in srgb, var(--accent-soft) 70%, var(--background));
+	}
+
+	.miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+	label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+		border-color: var(--destructive);
+		background-color: color-mix(in srgb, var(--destructive-soft) 65%, var(--card));
+	}
+
+	.dark .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+	.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+		border-color: var(--destructive);
+		background-color: color-mix(in srgb, var(--destructive-soft) 75%, var(--background));
+	}
+
+	.miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+	.miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+	label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+	label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
+	button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+	[data-highlighted] .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']) {
+		border-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
+		background-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
+	}
+
+	.dark .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+	.dark .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+	.dark label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+	.dark label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
+	.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+	.dark [data-highlighted] .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']) {
+		border-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
+		background-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
+	}
+
+	.miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+	.miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+	label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
+	label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
+		border-color: color-mix(in srgb, var(--destructive) 86%, #000000);
+		background-color: color-mix(in srgb, var(--destructive) 86%, #000000);
+	}
+
+	.dark .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+	.dark .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+	.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
+	.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
+		border-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
+		background-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
+	}
+
+	.miru-checkbox-mark {
+		transform-origin: center;
+		transition:
+			opacity 120ms var(--ease-out-quart),
+			transform 160ms var(--ease-out-quart);
+	}
+
+	.miru-checkbox-mark[data-visible='false'] {
 		opacity: 0;
+		transform: scale(0.75);
 	}
-	15% {
+
+	.miru-checkbox-mark[data-visible='true'] {
 		opacity: 1;
+		transform: scale(1);
 	}
-	85% {
+
+	.miru-checkbox-path {
+		stroke-dasharray: 16;
+		stroke-dashoffset: 16;
+		transition: stroke-dashoffset 170ms var(--ease-out-quart);
+	}
+
+	.miru-checkbox-mark[data-visible='true'] .miru-checkbox-path {
+		stroke-dashoffset: 0;
+	}
+
+	@media (forced-colors: active) {
+		.miru-checkbox-box[data-state='unchecked'] {
+			border-color: ButtonText;
+			background-color: Canvas;
+		}
+
+		.miru-checkbox-box[data-state='checked'],
+		.miru-checkbox-box[data-state='indeterminate'] {
+			forced-color-adjust: none;
+			border-color: Highlight;
+			background-color: Highlight;
+		}
+
+		.miru-checkbox-mark {
+			color: HighlightText;
+		}
+	}
+
+	/* Rotational blur-crossfade swap for dark/light theme toggle icon (Sun <-> Moon) */
+	.miru-theme-icon {
+		position: relative;
+		display: inline-flex;
+		height: 1rem;
+		width: 1rem;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.miru-theme-icon-layer {
+		position: absolute;
+		inset: 0;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		transition:
+			transform 320ms var(--ease-in-out),
+			opacity 240ms var(--ease-in-out),
+			filter 240ms var(--ease-in-out);
+		will-change: transform, opacity;
+	}
+
+	.miru-theme-icon-sun[data-active='true'],
+	.miru-theme-icon-moon[data-active='true'] {
 		opacity: 1;
+		transform: rotate(0deg) scale(1);
+		filter: blur(0px);
 	}
-	100% {
-		transform: translateX(140%);
+
+	.miru-theme-icon-sun[data-active='false'] {
 		opacity: 0;
-	}
-}
-
-.miru-seasonal-shimmer {
-	position: relative;
-	overflow: hidden;
-}
-
-.miru-seasonal-shimmer::after {
-	content: '';
-	position: absolute;
-	inset: 0;
-	pointer-events: none;
-	background: linear-gradient(
-		110deg,
-		transparent 18%,
-		var(--seasonal-shimmer-glow) 38%,
-		var(--seasonal-shimmer-glint) 50%,
-		var(--seasonal-shimmer-glow) 62%,
-		transparent 82%
-	);
-	transform: translateX(-140%);
-	opacity: 0;
-	will-change: transform, opacity;
-	animation: miru-seasonal-shimmer 4.8s ease-in-out 0.6s infinite;
-}
-
-.miru-seasonal-shimmer:hover::after,
-.group:hover .miru-seasonal-shimmer::after {
-	animation: miru-seasonal-shimmer-hover 750ms var(--ease-out-quart) 1;
-}
-
-.miru-seasonal-shimmer-tail::after {
-	animation-delay: 0.92s;
-}
-
-.group:hover .miru-seasonal-shimmer-tail::after {
-	animation: miru-seasonal-shimmer-hover 650ms var(--ease-out-quart) 180ms 1;
-}
-
-/* Text-clipped diagonal glint for the unboxed desktop sidebar Year in Review label (zero background sweep) */
-@keyframes miru-seasonal-text-glint {
-	0% {
-		background-position: 100% 0;
-	}
-	22%,
-	100% {
-		background-position: 0% 0;
-	}
-}
-
-@keyframes miru-seasonal-text-glint-hover {
-	0% {
-		background-position: 100% 0;
-	}
-	100% {
-		background-position: 0% 0;
-	}
-}
-
-.miru-seasonal-text-glint {
-	background-image: linear-gradient(
-		110deg,
-		var(--primary-text) 0%,
-		var(--primary-text) 40%,
-		var(--seasonal-text-glint) 50%,
-		var(--primary-text) 60%,
-		var(--primary-text) 100%
-	);
-	background-size: 260% 100%;
-	background-position: 100% 0;
-	background-clip: text;
-	-webkit-background-clip: text;
-	-webkit-text-fill-color: transparent;
-	animation: miru-seasonal-text-glint 4.8s ease-in-out 0.72s infinite;
-}
-
-.group:hover .miru-seasonal-text-glint {
-	animation: miru-seasonal-text-glint-hover 700ms var(--ease-out-quart) 1;
-}
-
-/* Explicit in-app Reduced Motion preference (overrides OS full motion) */
-:root[data-motion='reduced'] [class*='animate-fade-'],
-:root[data-motion='reduced'] [class*='animate-dialog-'],
-:root[data-motion='reduced'] [class*='animate-sheet-'],
-:root[data-motion='reduced'] [class*='animate-drawer-'],
-:root[data-motion='reduced'] [class*='animate-popover-'],
-:root[data-motion='reduced'] [class*='animate-panel-'],
-:root[data-motion='reduced'] [class*='animate-slide-from-'],
-:root[data-motion='reduced'] [class*='animate-shake'],
-:root[data-motion='reduced'] [class*='animate-ping-ring'],
-:root[data-motion='reduced'] [class*='animate-logo-breathe'],
-:root[data-motion='reduced'] [class*='animate-icon-pop'],
-:root[data-motion='reduced'] [class*='animate-save-'],
-:root[data-motion='reduced'] [class*='animate-badge-pulse'],
-:root[data-motion='reduced'] [class*='animate-indeterminate'],
-:root[data-motion='reduced'] .animate-pulse,
-:root[data-motion='reduced'] .animate-spin {
-	animation: none !important;
-}
-
-:root[data-motion='reduced'] .miru-popover[data-state='open'] {
-	animation: miru-fade-in 100ms ease-out both !important;
-}
-
-:root[data-motion='reduced'] .miru-popover[data-state='closed'] {
-	animation: miru-fade-out 80ms ease-in both !important;
-}
-
-:root[data-motion='reduced'] .miru-collapse,
-:root[data-motion='reduced'] .miru-collapse[data-open='true'] {
-	transition: none !important;
-}
-
-:root[data-motion='reduced'] .miru-collapse-inner,
-:root[data-motion='reduced'] .miru-collapse[data-open='true'] > .miru-collapse-inner {
-	transform: none !important;
-	transition: opacity 100ms ease-out !important;
-}
-
-:root[data-motion='reduced'] [class*='animate-ping-ring'],
-:root[data-motion='reduced'] .btn-sheen::after,
-:root[data-motion='reduced'] .hold-confirm-busy::after,
-:root[data-motion='reduced'] .miru-recent-arrived::after,
-:root[data-motion='reduced'] .miru-seasonal-shimmer::after {
-	animation: none !important;
-	display: none !important;
-}
-
-:root[data-motion='reduced'] .miru-recent-arrived,
-:root[data-motion='reduced'] .miru-log-arrived,
-:root[data-motion='reduced'] .miru-log-updated,
-:root[data-motion='reduced'] .miru-seasonal-sparkle {
-	animation: none !important;
-}
-
-:root[data-motion='reduced'] .miru-seasonal-text-glint {
-	animation: none !important;
-	background-image: none !important;
-	-webkit-text-fill-color: currentColor !important;
-}
-
-:root[data-motion='reduced'] .miru-card-hover {
-	transition: none !important;
-}
-
-:root[data-motion='reduced'] .miru-card-hover:hover {
-	transform: none !important;
-}
-
-:root[data-motion='reduced'] .stream-card-shell::before,
-:root[data-motion='reduced'] .miru-segmented-indicator,
-:root[data-motion='reduced'] .miru-switch-thumb {
-	transition: none !important;
-}
-
-:root[data-motion='reduced'] .miru-checkbox,
-:root[data-motion='reduced'] .miru-checkbox-box,
-:root[data-motion='reduced'] .miru-checkbox-mark,
-:root[data-motion='reduced'] .miru-checkbox-path {
-	transition: none !important;
-	transform: none !important;
-}
-
-:root[data-motion='reduced'] .miru-theme-icon-layer,
-:root[data-motion='reduced'] .miru-icon-swap-layer {
-	transition: none !important;
-	transform: none !important;
-	filter: none !important;
-}
-
-:root[data-motion='reduced'] .stream-card-live::before {
-	animation: none !important;
-	opacity: 0.45;
-}
-
-:root[data-motion='reduced'] .miru-eq-bars > span {
-	animation: none !important;
-}
-
-:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(1) {
-	transform: scaleY(0.48);
-}
-
-:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(2) {
-	transform: scaleY(0.92);
-}
-
-:root[data-motion='reduced'] .miru-eq-bars > span:nth-child(3) {
-	transform: scaleY(0.64);
-}
-
-:root[data-motion='reduced'] .miru-logo-iris,
-:root[data-motion='reduced'] .miru-logo-glint {
-	transition: none !important;
-	transform: none !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion='full']) [class*='animate-fade-'],
-	:root:not([data-motion='full']) [class*='animate-dialog-'],
-	:root:not([data-motion='full']) [class*='animate-sheet-'],
-	:root:not([data-motion='full']) [class*='animate-drawer-'],
-	:root:not([data-motion='full']) [class*='animate-popover-'],
-	:root:not([data-motion='full']) [class*='animate-panel-'],
-	:root:not([data-motion='full']) [class*='animate-slide-from-'],
-	:root:not([data-motion='full']) [class*='animate-shake'],
-	:root:not([data-motion='full']) [class*='animate-ping-ring'],
-	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
-	:root:not([data-motion='full']) [class*='animate-icon-pop'],
-	:root:not([data-motion='full']) [class*='animate-save-'],
-	:root:not([data-motion='full']) [class*='animate-badge-pulse'],
-	:root:not([data-motion='full']) [class*='animate-indeterminate'],
-	:root:not([data-motion='full']) .animate-pulse,
-	:root:not([data-motion='full']) .animate-spin {
-		animation: none !important;
+		transform: rotate(90deg) scale(0.45);
+		filter: blur(2px);
 	}
 
-	:root:not([data-motion='full']) .miru-popover[data-state='open'] {
-		animation: miru-fade-in 100ms ease-out both !important;
+	.miru-theme-icon-moon[data-active='false'] {
+		opacity: 0;
+		transform: rotate(-90deg) scale(0.45);
+		filter: blur(2px);
 	}
 
-	:root:not([data-motion='full']) .miru-popover[data-state='closed'] {
-		animation: miru-fade-out 80ms ease-in both !important;
+	/* Smooth in-place scale + blur crossfade for dual-state icon swaps (Copy/Check, Eye/EyeOff, PanelLeft) */
+	.miru-icon-swap {
+		position: relative;
+		display: inline-flex;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
 	}
 
-	:root:not([data-motion='full']) .miru-collapse,
-	:root:not([data-motion='full']) .miru-collapse[data-open='true'] {
-		transition: none !important;
+	.miru-icon-swap-layer {
+		position: absolute;
+		inset: 0;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		transition:
+			transform 200ms var(--ease-in-out),
+			opacity 180ms var(--ease-in-out),
+			filter 180ms var(--ease-in-out);
+		will-change: transform, opacity;
 	}
 
-	:root:not([data-motion='full']) .miru-collapse-inner,
-	:root:not([data-motion='full']) .miru-collapse[data-open='true'] > .miru-collapse-inner {
-		transform: none !important;
-		transition: opacity 100ms ease-out !important;
+	.miru-icon-swap-layer[data-active='true'] {
+		opacity: 1;
+		transform: scale(1);
+		filter: blur(0px);
 	}
 
-	:root:not([data-motion='full']) [class*='animate-ping-ring'],
-	:root:not([data-motion='full']) .btn-sheen::after,
-	:root:not([data-motion='full']) .hold-confirm-busy::after,
-	:root:not([data-motion='full']) .miru-recent-arrived::after,
-	:root:not([data-motion='full']) .miru-seasonal-shimmer::after {
-		animation: none !important;
-		display: none !important;
+	.miru-icon-swap-layer[data-active='false'] {
+		opacity: 0;
+		transform: scale(0.55);
+		filter: blur(1.5px);
 	}
 
-	:root:not([data-motion='full']) .miru-recent-arrived,
-	:root:not([data-motion='full']) .miru-log-arrived,
-	:root:not([data-motion='full']) .miru-log-updated,
-	:root:not([data-motion='full']) .miru-seasonal-sparkle {
-		animation: none !important;
+	/* Directional popover motion: expands away from the clicked/tapped trigger and tucks back on close */
+	.miru-popover {
+		transform-origin: var(--bits-floating-transform-origin, center);
+		--popover-shift-x: 0px;
+		--popover-shift-y: 8px;
+		--popover-exit-x: 0px;
+		--popover-exit-y: 5px;
 	}
 
-	:root:not([data-motion='full']) .miru-seasonal-text-glint {
-		animation: none !important;
-		background-image: none !important;
-		-webkit-text-fill-color: currentColor !important;
+	.miru-popover[data-side='top'] {
+		--popover-shift-x: 0px;
+		--popover-shift-y: 8px;
+		--popover-exit-x: 0px;
+		--popover-exit-y: 5px;
 	}
 
-	:root:not([data-motion='full']) .miru-card-hover {
-		transition: none !important;
+	.miru-popover[data-side='bottom'] {
+		--popover-shift-x: 0px;
+		--popover-shift-y: -8px;
+		--popover-exit-x: 0px;
+		--popover-exit-y: -5px;
 	}
 
-	:root:not([data-motion='full']) .miru-card-hover:hover {
-		transform: none !important;
+	.miru-popover[data-side='left'] {
+		--popover-shift-x: 8px;
+		--popover-shift-y: 0px;
+		--popover-exit-x: 5px;
+		--popover-exit-y: 0px;
 	}
 
-	:root:not([data-motion='full']) .stream-card-shell::before,
-	:root:not([data-motion='full']) .miru-segmented-indicator,
-	:root:not([data-motion='full']) .miru-switch-thumb {
-		transition: none !important;
+	.miru-popover[data-side='right'] {
+		--popover-shift-x: -8px;
+		--popover-shift-y: 0px;
+		--popover-exit-x: -5px;
+		--popover-exit-y: 0px;
 	}
 
-	:root:not([data-motion='full']) .miru-checkbox,
-	:root:not([data-motion='full']) .miru-checkbox-box,
-	:root:not([data-motion='full']) .miru-checkbox-mark,
-	:root:not([data-motion='full']) .miru-checkbox-path {
-		transition: none !important;
-		transform: none !important;
+	.miru-popover[data-state='open'] {
+		animation: miru-popover-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 	}
 
-	:root:not([data-motion='full']) .miru-theme-icon-layer,
-	:root:not([data-motion='full']) .miru-icon-swap-layer {
-		transition: none !important;
-		transform: none !important;
-		filter: none !important;
+	.miru-popover[data-state='closed'] {
+		animation: miru-popover-exit 120ms cubic-bezier(0.4, 0, 1, 1) both;
 	}
 
-	:root:not([data-motion='full']) .stream-card-live::before {
-		animation: none !important;
-		opacity: 0.45;
+	/* Smooth vertical disclosure/panel collapse via CSS Grid 0fr <-> 1fr */
+	.miru-collapse {
+		display: grid;
+		grid-template-rows: 0fr;
+		transition: grid-template-rows 180ms cubic-bezier(0.4, 0, 1, 1);
 	}
 
-	:root:not([data-motion='full']) .miru-eq-bars > span {
-		animation: none !important;
+	.miru-collapse[data-open='true'] {
+		grid-template-rows: 1fr;
+		transition: grid-template-rows 240ms var(--ease-out-quart);
 	}
 
-	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(1) {
-		transform: scaleY(0.48);
+	.miru-collapse-inner {
+		min-height: 0;
+		overflow: hidden;
+		opacity: 0;
+		transform: translateY(-4px);
+		transition:
+			opacity 130ms cubic-bezier(0.4, 0, 1, 1),
+			transform 180ms cubic-bezier(0.4, 0, 1, 1);
 	}
 
-	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(2) {
-		transform: scaleY(0.92);
+	.miru-collapse[data-open='true'] > .miru-collapse-inner {
+		opacity: 1;
+		transform: translateY(0);
+		transition:
+			opacity 190ms var(--ease-out-quart) 35ms,
+			transform 240ms var(--ease-out-quart);
 	}
 
-	:root:not([data-motion='full']) .miru-eq-bars > span:nth-child(3) {
-		transform: scaleY(0.64);
+	/* One-shot pine-wash arrival & in-place update highlights for Admin event logs */
+	.miru-log-arrived {
+		animation: miru-log-arrive 750ms var(--ease-out-quart) both;
 	}
 
-	:root:not([data-motion='full']) .miru-logo-iris,
-	:root:not([data-motion='full']) .miru-logo-glint {
-		transition: none !important;
-		transform: none !important;
+	.miru-log-updated {
+		animation: miru-log-update 700ms var(--ease-out-quart) both;
+	}
+
+	/* Unified reduced-motion rules: expands via @custom-variant motion-reduce to cover both
+	   explicit :root[data-motion='reduced'] and OS prefers-reduced-motion: reduce without duplication. */
+	body {
+		@variant motion-reduce {
+			[class*='animate-fade-'],
+			[class*='animate-dialog-'],
+			[class*='animate-sheet-'],
+			[class*='animate-drawer-'],
+			[class*='animate-popover-'],
+			[class*='animate-panel-'],
+			[class*='animate-slide-from-'],
+			[class*='animate-shake'],
+			[class*='animate-ping-ring'],
+			[class*='animate-logo-breathe'],
+			[class*='animate-icon-pop'],
+			[class*='animate-save-'],
+			[class*='animate-badge-pulse'],
+			[class*='animate-indeterminate'],
+			.animate-pulse,
+			.animate-spin {
+				animation: none !important;
+			}
+
+			.miru-popover[data-state='open'] {
+				animation: miru-fade-in 100ms ease-out both !important;
+			}
+
+			.miru-popover[data-state='closed'] {
+				animation: miru-fade-out 80ms ease-in both !important;
+			}
+
+			.miru-collapse,
+			.miru-collapse[data-open='true'] {
+				transition: none !important;
+			}
+
+			.miru-collapse-inner,
+			.miru-collapse[data-open='true'] > .miru-collapse-inner {
+				transform: none !important;
+				transition: opacity 100ms ease-out !important;
+			}
+
+			[class*='animate-ping-ring'],
+			.btn-sheen::after {
+				animation: none !important;
+				display: none !important;
+			}
+
+			.miru-log-arrived,
+			.miru-log-updated {
+				animation: none !important;
+			}
+
+			.miru-card-hover {
+				transition: none !important;
+			}
+
+			.miru-card-hover:hover {
+				transform: none !important;
+			}
+
+			.stream-card-shell::before,
+			.miru-segmented-indicator,
+			.miru-switch-thumb {
+				transition: none !important;
+			}
+
+			.miru-checkbox,
+			.miru-checkbox-box,
+			.miru-checkbox-mark,
+			.miru-checkbox-path {
+				transition: none !important;
+				transform: none !important;
+			}
+
+			.miru-theme-icon-layer,
+			.miru-icon-swap-layer {
+				transition: none !important;
+				transform: none !important;
+				filter: none !important;
+			}
+
+			.stream-card-live::before {
+				animation: none !important;
+				opacity: 0.45;
+			}
+		}
 	}
 }

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Dialog } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Search from '@lucide/svelte/icons/search';
@@ -8,13 +7,12 @@
 	import X from '@lucide/svelte/icons/x';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
-	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
-	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -43,18 +41,6 @@
 	}: Props = $props();
 
 	let search = $state('');
-	let bodyScrollEl: HTMLDivElement | undefined = $state();
-	let dialogContentEl: HTMLDivElement | null = $state(null);
-	let overlayEl: HTMLDivElement | null = $state(null);
-
-	$effect(() => {
-		if (!dialogContentEl) return;
-		const drag = sheetDrag(dialogContentEl, {
-			getOverlay: () => overlayEl,
-			onDismiss: () => handleOpenChange(false)
-		});
-		return () => drag.destroy();
-	});
 
 	const viewerName = $derived(mediaUser ? mediaUser.displayName || mediaUser.username : '');
 
@@ -91,44 +77,17 @@
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
-	<Dialog.Portal>
-		<Dialog.Overlay
-			bind:ref={overlayEl}
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
-		/>
-		<Dialog.Content
-			bind:ref={dialogContentEl}
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(640px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
-		>
-			<div
-				data-sheet-drag-handle
-				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
-			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
-			</div>
-			{#if mediaUser}
-				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0 flex-1">
-							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
-								Connect Account · {viewerName}
-							</Dialog.Title>
-							<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
-								Link this media-server user to an existing Miru login or create a new one
-							</Dialog.Description>
-						</div>
-					</div>
-				</div>
-
-				<!-- Single Scrollable Body -->
-				<div class="relative flex min-h-0 flex-1 flex-col">
-					<div
-						bind:this={bodyScrollEl}
-						class="miru-overlay-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
-					>
-						<div class="flex flex-col gap-4">
+<Sheet
+	{open}
+	onOpenChange={handleOpenChange}
+	desktopLayout="center"
+	title={mediaUser ? `Connect Account · ${viewerName}` : 'Connect Account'}
+	titleClass="truncate"
+	description="Link this media-server user to an existing Miru login or create a new one"
+	contentClass="md:w-[min(640px,calc(100vw-2rem))]"
+>
+	{#if mediaUser}
+		<div class="flex flex-col gap-4">
 							<!-- Viewer Hero -->
 							<div
 								class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-elevated px-3.5 py-3"
@@ -337,26 +296,18 @@
 									</div>
 								{/if}
 							</div>
-						</div>
-					</div>
-					<OverlayScrollbar target={bodyScrollEl} />
-				</div>
+		</div>
+	{/if}
 
-				<!-- Fixed Footer -->
-				<div
-					class="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-surface px-5 py-3.5"
-				>
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						onclick={() => handleOpenChange(false)}
-						class="min-h-11 sm:min-h-8"
-					>
-						Cancel
-					</Button>
-				</div>
-			{/if}
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+	{#snippet footer()}
+		<Button
+			type="button"
+			variant="ghost"
+			size="sm"
+			onclick={() => handleOpenChange(false)}
+			class="min-h-11 sm:min-h-8"
+		>
+			Cancel
+		</Button>
+	{/snippet}
+</Sheet>

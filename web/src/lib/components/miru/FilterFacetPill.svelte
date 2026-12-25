@@ -1,6 +1,7 @@
 <script lang="ts" generics="T extends string">
 	import { tick } from 'svelte';
-	import { Popover, Select as BitsSelect } from 'bits-ui';
+	import { Select as BitsSelect } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
@@ -191,71 +192,68 @@
 	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-accent/25' : 'bg-border')}></span>
 
 	{#if isSearchable}
-		<Popover.Root {open} onOpenChange={handleOpenChange}>
-			<Popover.Trigger>
-				{#snippet child({ props })}
-					<button
-						{...props}
-						bind:this={triggerEl}
-						type="button"
-						aria-label={ariaLabel}
-						aria-haspopup="listbox"
-						aria-expanded={open}
-						title={selectedLabels.length > 1 ? selectedLabels.join(', ') : undefined}
-						class={cn(
-							'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
-							hasSelection
-								? 'font-semibold text-accent-hi hover:bg-accent/15'
-								: 'font-medium text-fg-muted hover:bg-elevated',
-							mono && 'font-mono tabular-nums'
-						)}
-					>
-						<span class="truncate">
-							{selectedLabels[0] ?? placeholder}
-						</span>
-						{#if selectedLabels.length > 1}
-							<span
-								class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
-							>
-								+{selectedLabels.length - 1}
-							</span>
-						{/if}
-						<ChevronDown
-							aria-hidden="true"
-							class={cn(
-								'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
-								open && 'rotate-180'
-							)}
-						/>
-					</button>
-				{/snippet}
-			</Popover.Trigger>
-
-			<Popover.Portal>
-				<Popover.Content
-					bind:ref={popoverContentEl}
-					side="bottom"
-					align="start"
-					sideOffset={6}
-					collisionPadding={12}
-					avoidCollisions
+		<Popover
+			{open}
+			onOpenChange={handleOpenChange}
+			bind:contentRef={popoverContentEl}
+			side="bottom"
+			align="start"
+			sideOffset={6}
+			showArrow={false}
+			ariaLabel={ariaLabel}
+			onOpenAutoFocus={(e) => {
+				e.preventDefault();
+				if (shouldAutoFocusInput()) {
+					searchInputEl?.focus();
+				} else {
+					popoverContentEl?.focus();
+				}
+			}}
+			onCloseAutoFocus={(e) => {
+				e.preventDefault();
+				triggerEl?.focus();
+			}}
+			onkeydown={handleSearchKeydown}
+			class="z-[60] min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden p-1"
+		>
+			{#snippet trigger({ props })}
+				<button
+					{...props}
+					bind:this={triggerEl}
+					type="button"
 					aria-label={ariaLabel}
-					onOpenAutoFocus={(e) => {
-						e.preventDefault();
-						if (shouldAutoFocusInput()) {
-							searchInputEl?.focus();
-						} else {
-							popoverContentEl?.focus();
-						}
-					}}
-					onCloseAutoFocus={(e) => {
-						e.preventDefault();
-						triggerEl?.focus();
-					}}
-					onkeydown={handleSearchKeydown}
-					class="miru-popover z-[60] min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none"
+					aria-haspopup="listbox"
+					aria-expanded={open}
+					title={selectedLabels.length > 1 ? selectedLabels.join(', ') : undefined}
+					class={cn(
+						'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
+						hasSelection
+							? 'font-semibold text-accent-hi hover:bg-accent/15'
+							: 'font-medium text-fg-muted hover:bg-elevated',
+						mono && 'font-mono tabular-nums'
+					)}
 				>
+					<span class="truncate">
+						{selectedLabels[0] ?? placeholder}
+					</span>
+					{#if selectedLabels.length > 1}
+						<span
+							class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
+						>
+							+{selectedLabels.length - 1}
+						</span>
+					{/if}
+					<ChevronDown
+						aria-hidden="true"
+						class={cn(
+							'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
+							open && 'rotate-180'
+						)}
+					/>
+				</button>
+			{/snippet}
+
 					<div class="relative mb-1 border-b border-border px-1 pt-0.5 pb-1.5">
 						<Search
 							aria-hidden="true"
@@ -322,9 +320,7 @@
 							{/each}
 						{/if}
 					</div>
-				</Popover.Content>
-			</Popover.Portal>
-		</Popover.Root>
+		</Popover>
 	{:else}
 		<BitsSelect.Root
 			type="multiple"

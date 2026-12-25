@@ -449,7 +449,7 @@ test.describe('Live Activity SSE music tracking (ENABLE_MUSIC=true)', () => {
 
 		// Open Media Details modal directly from the live music card
 		await trackCard.getByRole('button', { name: /Feather/ }).first().click();
-		const mediaDialog = page.locator('dialog.media-details-dialog');
+		const mediaDialog = page.locator('[role="dialog"].media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Feather' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Nujabes · Modal Soul · 2005');

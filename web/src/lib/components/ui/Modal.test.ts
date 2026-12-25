@@ -1,8 +1,8 @@
 import { createRawSnippet } from 'svelte';
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Modal from './Modal.svelte';
-import Sheet from './Sheet.svelte';
+import Sheet, { type SheetCloseReason } from './Sheet.svelte';
 
 describe('Modal & Sheet close button visibility', () => {
 	afterEach(() => {
@@ -134,5 +134,69 @@ describe('Modal & Sheet exit transition state preservation', () => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 			expect(onOpenChangeComplete).toHaveBeenCalledWith(false);
 		});
+	});
+});
+
+describe('Sheet upgraded slots, dirty-guard, and centered desktop layout', () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it('renders banner and footer snippets, hides default close X when footer is present, and supports desktopLayout="center"', () => {
+		const banner = createRawSnippet(() => ({
+			render: () => '<div role="alert">Unsaved warning</div>'
+		}));
+		const footer = createRawSnippet(() => ({
+			render: () => '<button type="button">Save changes</button>'
+		}));
+		const children = createRawSnippet(() => ({
+			render: () => '<p>Sheet body</p>'
+		}));
+
+		render(Sheet, {
+			open: true,
+			onOpenChange: vi.fn(),
+			desktopLayout: 'center',
+			title: 'Edit Webhook',
+			banner,
+			footer,
+			children
+		});
+
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.className).toContain('md:top-1/2');
+		expect(dialog.querySelector('[data-sheet-drag-handle]')).not.toBeNull();
+		expect(screen.getByRole('alert').textContent).toBe('Unsaved warning');
+		expect(screen.getByText('Sheet body')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull();
+	});
+
+	it('blocks close-button and Escape dismissal when onBeforeClose returns false and passes the close reason', async () => {
+		const onOpenChange = vi.fn();
+		const reasons: SheetCloseReason[] = [];
+		let allowClose = false;
+
+		render(Sheet, {
+			open: true,
+			onOpenChange,
+			onBeforeClose: (reason) => {
+				reasons.push(reason);
+				return allowClose;
+			},
+			title: 'Manage Account'
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+		expect(reasons).toEqual(['close-button']);
+		expect(onOpenChange).not.toHaveBeenCalled();
+
+		await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+		expect(reasons).toEqual(['close-button', 'escape']);
+		expect(onOpenChange).not.toHaveBeenCalled();
+
+		allowClose = true;
+		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+		expect(onOpenChange).toHaveBeenCalledWith(false);
 	});
 });

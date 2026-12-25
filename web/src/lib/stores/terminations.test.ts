@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	TERMINATION_COMPLETED_MS,
 	TERMINATION_OVERDUE_MS,
-	TerminationTracker
+	TerminationTracker,
+	terminationsStore
 } from './terminations.svelte';
 
 describe('TerminationTracker', () => {
@@ -82,6 +83,19 @@ describe('TerminationTracker', () => {
 
 		tracker.dispose();
 		expect(tracker.items).toEqual([]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('persists active termination notices on the shared terminationsStore singleton and clears on dispose', () => {
+		terminationsStore.dispose();
+		terminationsStore.start('srv-1:sess-1', 'Alice — Akira', 'Maintenance');
+		expect(terminationsStore.isTerminating('srv-1:sess-1')).toBe(true);
+		expect(terminationsStore.notices).toHaveLength(1);
+
+		terminationsStore.dispose();
+		expect(terminationsStore.items).toEqual([]);
+		expect(terminationsStore.notices).toEqual([]);
+		expect(terminationsStore.completedNotices).toEqual([]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });

@@ -1,37 +1,116 @@
+<script lang="ts" module>
+	export type SheetCloseReason = 'escape' | 'outside' | 'swipe' | 'close-button' | 'programmatic';
+	export type SheetDesktopLayout = 'drawer' | 'center';
+</script>
+
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		open: boolean;
-		onOpenChange: (open: boolean) => void;
+		onOpenChange?: (open: boolean) => void;
 		/** Fired after enter/exit animations complete and closed content has unmounted. */
 		onOpenChangeComplete?: (open: boolean) => void;
+		/**
+		 * Optional dirty-guard hook invoked before dismissal (`escape`, `outside`, `swipe`, `close-button`).
+		 * Return `false` to block closing (e.g. to reveal an inline discard confirmation banner).
+		 */
+		onBeforeClose?: (reason: SheetCloseReason) => boolean;
+		/** When true, prevents dismissal via Escape, backdrop press, swipe, or header close button. */
+		busy?: boolean;
+		/** When true, bypasses Escape/outside interception so a nested overlay handles the interaction. */
+		ignoreOutsideAndEscape?: boolean;
+		/** Desktop layout: right-edge slide-over `'drawer'` (default) or centered `'center'` sheet. */
+		desktopLayout?: SheetDesktopLayout;
+		/** Enable mobile swipe-to-dismiss gesture (default true). */
+		draggable?: boolean;
+		/** Smoothly animate vertical height changes on the body container (default false). */
+		smoothBodyResize?: boolean;
+		/** Wrap `children` in a single scrollable container with `OverlayScrollbar` (default true). */
+		scrollableBody?: boolean;
 		title: string;
 		description?: string;
+		titleClass?: string;
+		descriptionClass?: string;
+		contentClass?: string;
+		headerClass?: string;
+		bodyClass?: string;
+		footerClass?: string;
+		/** Optional leading element rendered to the left of the title/description (e.g. avatar). */
+		headerLeading?: Snippet;
+		/** Optional metadata row rendered directly beneath title/description inside the header. */
+		headerMeta?: Snippet;
 		/** Optional controls rendered in the header next to the close button (e.g. Prev/Next stepping). */
 		headerActions?: Snippet;
-		/** Show the header close (`X`) button (default true; pass false when the sheet already provides a Close or Cancel button). */
+		/** Optional full-width section rendered at the bottom of the fixed header (e.g. tabs or stepper). */
+		headerExtra?: Snippet;
+		/** Optional fixed banners rendered between the header and body (discard guard, errors, notices). */
+		banner?: Snippet;
+		/** Optional fixed strip rendered directly above the footer (e.g. inline test delivery outcome). */
+		beforeFooter?: Snippet;
+		/** Optional fixed footer rendered at the bottom of the sheet. */
+		footer?: Snippet;
+		/** Show the header close (`X`) button; defaults to true when no footer is provided, false otherwise. */
 		showCloseButton?: boolean;
+		/** Optional form submit handler wrapping header, banner, body, and footer in a single `<form>`. */
+		onsubmit?: (e: SubmitEvent) => void;
+		novalidate?: boolean;
+		onkeydown?: (e: KeyboardEvent) => void;
+		onOpenAutoFocus?: (e: Event) => void;
+		onCloseAutoFocus?: (e: Event) => void;
+		/** Bindable ref to the `Dialog.Content` root element. */
+		contentRef?: HTMLDivElement | null;
+		/** Bindable ref to the scrollable body container (`[data-sheet-body]`). */
+		bodyScrollRef?: HTMLDivElement | undefined;
 		children?: Snippet;
 	};
 
 	let {
-		open = $bindable(),
+		open = $bindable(false),
 		onOpenChange,
 		onOpenChangeComplete,
+		onBeforeClose,
+		busy = false,
+		ignoreOutsideAndEscape = false,
+		desktopLayout = 'drawer',
+		draggable = true,
+		smoothBodyResize = false,
+		scrollableBody = true,
 		title,
 		description,
+		titleClass,
+		descriptionClass,
+		contentClass,
+		headerClass,
+		bodyClass,
+		footerClass,
+		headerLeading,
+		headerMeta,
 		headerActions,
-		showCloseButton = true,
+		headerExtra,
+		banner,
+		beforeFooter,
+		footer,
+		showCloseButton,
+		onsubmit,
+		novalidate = false,
+		onkeydown,
+		onOpenAutoFocus,
+		onCloseAutoFocus,
+		contentRef = $bindable<HTMLDivElement | null>(null),
+		bodyScrollRef = $bindable<HTMLDivElement | undefined>(undefined),
 		children
 	}: Props = $props();
-	let contentEl = $state<HTMLDivElement | null>(null);
+
+	const resolvedShowCloseButton = $derived(showCloseButton ?? !footer);
+
 	let overlayEl = $state<HTMLDivElement | null>(null);
-	let bodyScrollEl = $state<HTMLDivElement | undefined>(undefined);
 	let renderedTitle = $state(untrack(() => title));
 	let renderedDescription = $state(untrack(() => description));
 
@@ -42,69 +121,193 @@
 		}
 	});
 
+	function applyOpen(next: boolean) {
+		if (onOpenChange) {
+			onOpenChange(next);
+		} else {
+			open = next;
+		}
+	}
+
+	function requestClose(reason: SheetCloseReason): boolean {
+		if (busy) return false;
+		if (onBeforeClose && !onBeforeClose(reason)) return false;
+		applyOpen(false);
+		return true;
+	}
+
+	function handleDialogOpenChange(next: boolean) {
+		if (next) {
+			applyOpen(true);
+			return;
+		}
+		requestClose('programmatic');
+	}
+
 	$effect(() => {
-		if (!contentEl) return;
-		const drag = sheetDrag(contentEl, {
+		if (!draggable || !contentRef) return;
+		const drag = sheetDrag(contentRef, {
 			getOverlay: () => overlayEl,
-			onDismiss: () => onOpenChange(false)
+			onDismiss: () => {
+				requestClose('swipe');
+			}
 		});
 		return () => drag.destroy();
 	});
 </script>
 
-<Dialog.Root {open} {onOpenChange} {onOpenChangeComplete}>
-	<Dialog.Portal>
-		<Dialog.Overlay
-			bind:ref={overlayEl}
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out"
-		/>
-		<Dialog.Content
-			bind:ref={contentEl}
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left md:data-[state=closed]:animate-sheet-right"
-		>
-			<div
-				data-sheet-drag-handle
-				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
-			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
-			</div>
-			<div class="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 pt-3.5 pb-3.5 md:pt-5">
-				<div class="min-w-0">
-					<Dialog.Title class="font-heading text-base font-semibold text-fg-primary">
+{#snippet innerContent()}
+	<div
+		class={cn(
+			'shrink-0 border-b border-border px-5',
+			desktopLayout === 'center' ? 'pt-2 pb-3.5 md:pt-4' : 'pt-3.5 pb-3.5 md:pt-5',
+			headerClass
+		)}
+	>
+		<div class="flex items-start justify-between gap-3">
+			<div class={cn('min-w-0 flex-1', headerLeading && 'flex items-start gap-3')}>
+				{#if headerLeading}
+					{@render headerLeading()}
+				{/if}
+				<div class="min-w-0 flex-1">
+					<Dialog.Title class={cn('font-heading text-base font-semibold text-fg-primary', titleClass)}>
 						{renderedTitle}
 					</Dialog.Title>
 					{#if renderedDescription}
-						<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
+						<Dialog.Description class={cn('mt-0.5 text-xs text-fg-secondary', descriptionClass)}>
 							{renderedDescription}
 						</Dialog.Description>
 					{/if}
+					{#if headerMeta}
+						{@render headerMeta()}
+					{/if}
 				</div>
-				{#if headerActions || showCloseButton}
-					<div class="flex shrink-0 items-center gap-1">
-						{#if headerActions}
-							{@render headerActions()}
-						{/if}
-						{#if showCloseButton}
-							<Dialog.Close
-								aria-label="Close panel"
-								class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-9 sm:w-9"
-							>
-								<X class="h-4 w-4" aria-hidden="true" />
-							</Dialog.Close>
-						{/if}
-					</div>
-				{/if}
 			</div>
-			<div class="relative flex min-h-0 flex-auto flex-col">
+			{#if headerActions || resolvedShowCloseButton}
+				<div class="flex shrink-0 items-center gap-1">
+					{#if headerActions}
+						{@render headerActions()}
+					{/if}
+					{#if resolvedShowCloseButton}
+						<button
+							type="button"
+							aria-label="Close panel"
+							disabled={busy}
+							onclick={() => requestClose('close-button')}
+							class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 disabled:pointer-events-none disabled:opacity-45 motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-9 sm:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<X class="h-4 w-4" aria-hidden="true" />
+						</button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+		{#if headerExtra}
+			<div class="mt-3">
+				{@render headerExtra()}
+			</div>
+		{/if}
+	</div>
+
+	{#if banner}
+		{@render banner()}
+	{/if}
+
+	{#if scrollableBody}
+		<div
+			use:smoothResize={{ duration: 240, enabled: smoothBodyResize }}
+			class="relative flex min-h-0 flex-auto flex-col"
+		>
+			<div
+				bind:this={bodyScrollRef}
+				data-sheet-body
+				class={cn(
+					'miru-overlay-scroll min-h-0 flex-auto overflow-y-auto overscroll-contain px-5',
+					desktopLayout === 'center' ? 'py-4' : 'pt-4 pb-5 safe-pb md:pb-5',
+					bodyClass
+				)}
+			>
+				{@render children?.()}
+			</div>
+			<OverlayScrollbar target={bodyScrollRef} />
+		</div>
+	{:else}
+		<div
+			use:smoothResize={{ duration: 240, enabled: smoothBodyResize }}
+			class="relative flex min-h-0 flex-1 flex-col"
+		>
+			{@render children?.()}
+		</div>
+	{/if}
+
+	{#if beforeFooter}
+		{@render beforeFooter()}
+	{/if}
+
+	{#if footer}
+		<div
+			class={cn(
+				'flex shrink-0 items-center justify-end gap-2 border-t border-border bg-surface px-5 py-3.5',
+				desktopLayout === 'drawer' && 'safe-pb md:pb-3.5',
+				footerClass
+			)}
+		>
+			{@render footer()}
+		</div>
+	{/if}
+{/snippet}
+
+<Dialog.Root {open} onOpenChange={handleDialogOpenChange} {onOpenChangeComplete}>
+	<Dialog.Portal>
+		<Dialog.Overlay
+			bind:ref={overlayEl}
+			class={cn(
+				'miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out',
+				desktopLayout === 'center' && 'md:data-[state=closed]:animate-fade-out'
+			)}
+		/>
+		<Dialog.Content
+			bind:ref={contentRef}
+			{onkeydown}
+			{onOpenAutoFocus}
+			{onCloseAutoFocus}
+			onEscapeKeydown={(e) => {
+				if (ignoreOutsideAndEscape) return;
+				if (busy || onBeforeClose) {
+					e.preventDefault();
+					requestClose('escape');
+				}
+			}}
+			onInteractOutside={(e) => {
+				if (ignoreOutsideAndEscape) return;
+				if (busy || onBeforeClose) {
+					e.preventDefault();
+					requestClose('outside');
+				}
+			}}
+			class={cn(
+				'fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down',
+				desktopLayout === 'center'
+					? 'max-h-[92dvh] safe-pb md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out'
+					: 'max-h-[88dvh] md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left md:data-[state=closed]:animate-sheet-right',
+				contentClass
+			)}
+		>
+			{#if draggable}
 				<div
-					bind:this={bodyScrollEl}
-					data-sheet-body
-					class="miru-overlay-scroll min-h-0 flex-auto overflow-y-auto overscroll-contain px-5 pt-4 pb-5 safe-pb md:pb-5"
+					data-sheet-drag-handle
+					class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
 				>
-					{@render children?.()}
+					<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 				</div>
-				<OverlayScrollbar target={bodyScrollEl} />
-			</div>
+			{/if}
+			{#if onsubmit}
+				<form {onsubmit} {novalidate} class="flex min-h-0 flex-1 flex-col md:flex-auto">
+					{@render innerContent()}
+				</form>
+			{:else}
+				{@render innerContent()}
+			{/if}
 		</Dialog.Content>
 	</Dialog.Portal>
 </Dialog.Root>

@@ -228,7 +228,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 
 		// Open Media Details Modal by clicking the media title button inside the row
 		await desktopRows.first().getByRole('button', { name: 'Akira', exact: true }).click();
-		const mediaDialog = page.locator('dialog.media-details-dialog');
+		const mediaDialog = page.locator('[role="dialog"].media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog).toBeFocused();
 		await expect(mediaDialog.getByRole('button', { name: 'Close media details' })).toHaveCount(0);
@@ -250,7 +250,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(recentPlaysSection).toContainText('Session Timing');
 
 		const axeResults = await new AxeBuilder({ page })
-			.include('dialog.media-details-dialog')
+			.include('[role="dialog"].media-details-dialog')
 			.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
 			.analyze();
 		expect(axeResults.violations).toEqual([]);
@@ -325,7 +325,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 
 		// 4. Media Details Modal uses Artist / Listen Time / Last played for music tracks
 		await featherRow.getByRole('button', { name: 'Feather', exact: true }).click();
-		const mediaDialog = page.locator('dialog.media-details-dialog');
+		const mediaDialog = page.locator('[role="dialog"].media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Feather' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Nujabes · Modal Soul · 2005');

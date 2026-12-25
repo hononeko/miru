@@ -10,7 +10,7 @@
 </script>
 
 <script lang="ts">
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { formatStatPercent, statBarWidth } from '$lib/format/numbers';
 	import { cn } from '$lib/utils';
@@ -117,7 +117,7 @@
 	</div>
 {/if}
 
-<Popover.Root
+<Popover
 	open={openSegment !== null}
 	onOpenChange={(next) => {
 		if (!next) {
@@ -126,52 +126,44 @@
 			popoverTriggerEl = null;
 		}
 	}}
+	customAnchor={popoverAnchor}
+	side="top"
+	ariaLabel={openSegment ? `${openSegment.name} share details` : undefined}
+	onInteractOutside={(e) => {
+		if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) {
+			e.preventDefault();
+		}
+	}}
+	onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
+	onCloseAutoFocus={(e) => {
+		e.preventDefault();
+		refocusAnchor?.focus();
+		refocusAnchor = null;
+	}}
+	class="w-64"
 >
-	<Popover.Portal>
-		<Popover.Content
-			customAnchor={popoverAnchor}
-			side="top"
-			sideOffset={8}
-			collisionPadding={12}
-			aria-label={openSegment ? `${openSegment.name} share details` : undefined}
-			onInteractOutside={(e) => {
-				if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) {
-					e.preventDefault();
-				}
-			}}
-			onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
-			onCloseAutoFocus={(e) => {
-				e.preventDefault();
-				refocusAnchor?.focus();
-				refocusAnchor = null;
-			}}
-			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-		>
-			<Popover.Arrow class="text-border-strong" width={10} height={5} />
-			{#if openSegment}
-				<div class="flex flex-col gap-2 text-xs" data-testid="segmented-bar-popover">
-					<div class="flex items-center justify-between gap-2">
-						<span class="inline-flex items-center gap-1.5 font-heading font-semibold text-fg-primary">
-							<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', openSegment.colorClass)}></span>
-							{openSegment.name}
-						</span>
-						<span class="font-mono font-semibold text-accent-hi tabular-nums">
-							{formatStatPercent(openSegment.percent)}
-						</span>
-					</div>
-					<p class="font-mono text-xs text-fg-secondary tabular-nums">{openSegment.title}</p>
-					{#if openSegment.items && openSegment.items.length > 0}
-						<ul class="flex flex-col gap-1 border-t border-border pt-2">
-							{#each openSegment.items as item (item.name)}
-								<li class="flex items-center justify-between gap-2 text-xs">
-									<span class="truncate font-medium text-fg-primary">{item.name}</span>
-									<span class="shrink-0 font-mono text-fg-secondary tabular-nums">{item.summary}</span>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				</div>
+	{#if openSegment}
+		<div class="flex flex-col gap-2 text-xs" data-testid="segmented-bar-popover">
+			<div class="flex items-center justify-between gap-2">
+				<span class="inline-flex items-center gap-1.5 font-heading font-semibold text-fg-primary">
+					<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', openSegment.colorClass)}></span>
+					{openSegment.name}
+				</span>
+				<span class="font-mono font-semibold text-accent-hi tabular-nums">
+					{formatStatPercent(openSegment.percent)}
+				</span>
+			</div>
+			<p class="font-mono text-xs text-fg-secondary tabular-nums">{openSegment.title}</p>
+			{#if openSegment.items && openSegment.items.length > 0}
+				<ul class="flex flex-col gap-1 border-t border-border pt-2">
+					{#each openSegment.items as item (item.name)}
+						<li class="flex items-center justify-between gap-2 text-xs">
+							<span class="truncate font-medium text-fg-primary">{item.name}</span>
+							<span class="shrink-0 font-mono text-fg-secondary tabular-nums">{item.summary}</span>
+						</li>
+					{/each}
+				</ul>
 			{/if}
-		</Popover.Content>
-	</Popover.Portal>
-</Popover.Root>
+		</div>
+	{/if}
+</Popover>

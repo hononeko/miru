@@ -1,13 +1,11 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { Dialog } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
-	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
+	import Sheet, { type SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
 	import { sameIdSet } from '$lib/accounts';
-	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { modalBanner } from '$lib/motion';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
@@ -37,23 +35,12 @@
 	let error = $state<string | null>(null);
 	let invalidField = $state<'displayName' | 'mediaUsers' | null>(null);
 	let confirmDiscardOpen = $state(false);
-	let bodyScrollEl: HTMLDivElement | undefined = $state();
 	let dialogContentEl: HTMLDivElement | null = $state(null);
-	let overlayEl: HTMLDivElement | null = $state(null);
 	let nameInputEl: HTMLInputElement | undefined = $state();
 	let mediaPickerContainerEl: HTMLDivElement | undefined = $state();
 	let keepEditingBtnEl: HTMLButtonElement | null = $state(null);
 	let lastFocusedBeforeDiscard: HTMLElement | null = null;
 	let wasOpen = false;
-
-	$effect(() => {
-		if (!dialogContentEl) return;
-		const drag = sheetDrag(dialogContentEl, {
-			getOverlay: () => overlayEl,
-			onDismiss: () => requestClose()
-		});
-		return () => drag.destroy();
-	});
 
 	/** Set of media user IDs already owned by any account or unclaimed profile. */
 	const claimedMediaUserIds = $derived.by(() => {
@@ -145,12 +132,29 @@
 		closeImmediate();
 	}
 
+	function handleBeforeClose(reason: SheetCloseReason): boolean {
+		if (submitting) return false;
+		if (reason === 'escape' && confirmDiscardOpen) {
+			void dismissDiscardConfirm();
+			return false;
+		}
+		if (reason === 'outside' && confirmDiscardOpen) {
+			keepEditingBtnEl?.focus();
+			return false;
+		}
+		if (hasUnsavedChanges) {
+			void openDiscardConfirm();
+			return false;
+		}
+		return true;
+	}
+
 	function handleOpenChange(v: boolean) {
 		if (v) {
 			open = true;
 			return;
 		}
-		requestClose();
+		closeImmediate();
 	}
 
 	function handleDialogKeydown(e: KeyboardEvent) {
@@ -227,121 +231,80 @@
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
-	<Dialog.Portal>
-		<Dialog.Overlay
-			bind:ref={overlayEl}
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
-		/>
-		<Dialog.Content
-			bind:ref={dialogContentEl}
-			onkeydown={handleDialogKeydown}
-			onEscapeKeydown={(e) => {
-				if (confirmDiscardOpen) {
-					e.preventDefault();
-					void dismissDiscardConfirm();
-					return;
-				}
-				if (submitting || hasUnsavedChanges) {
-					e.preventDefault();
-					requestClose();
-				}
-			}}
-			onInteractOutside={(e) => {
-				if (submitting || hasUnsavedChanges || confirmDiscardOpen) {
-					e.preventDefault();
-					if (confirmDiscardOpen) {
-						keepEditingBtnEl?.focus();
-					} else {
-						requestClose();
-					}
-				}
-			}}
-			onOpenAutoFocus={(e) => {
-				if (!shouldAutoFocusInput()) {
-					e.preventDefault();
-					dialogContentEl?.focus({ preventScroll: true });
-					return;
-				}
-				if (nameInputEl) {
-					e.preventDefault();
-					nameInputEl.focus();
-				}
-			}}
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
-		>
+<Sheet
+	{open}
+	onOpenChange={handleOpenChange}
+	onBeforeClose={handleBeforeClose}
+	busy={submitting}
+	desktopLayout="center"
+	title="Create Unclaimed Profile"
+	titleClass="truncate"
+	description="Link media-server users across servers under one shared name and avatar without creating a Miru sign-in"
+	contentClass="md:w-[min(760px,calc(100vw-2rem))]"
+	footerClass="flex-col sm:flex-row sm:items-center sm:justify-between"
+	onsubmit={handleSubmit}
+	novalidate
+	onkeydown={handleDialogKeydown}
+	onOpenAutoFocus={(e) => {
+		if (!shouldAutoFocusInput()) {
+			e.preventDefault();
+			dialogContentEl?.focus({ preventScroll: true });
+			return;
+		}
+		if (nameInputEl) {
+			e.preventDefault();
+			nameInputEl.focus();
+		}
+	}}
+	bind:contentRef={dialogContentEl}
+>
+	{#snippet banner()}
+		{#if confirmDiscardOpen}
 			<div
-				data-sheet-drag-handle
-				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+				transition:modalBanner={{ duration: 200 }}
+				role="alert"
+				class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
 			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
-			</div>
-			<form onsubmit={handleSubmit} novalidate class="flex min-h-0 flex-1 flex-col">
-				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0 flex-1">
-							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
-								Create Unclaimed Profile
-							</Dialog.Title>
-							<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
-								Link media-server users across servers under one shared name and avatar without creating a Miru sign-in
-							</Dialog.Description>
-						</div>
-					</div>
+				<span class="font-heading font-semibold text-warning">
+					Discard this unclaimed profile draft?
+				</span>
+				<div class="flex items-center gap-2">
+					<Button
+						bind:ref={keepEditingBtnEl}
+						type="button"
+						variant="ghost"
+						size="sm"
+						onclick={() => void dismissDiscardConfirm()}
+						class="min-h-11 sm:min-h-8"
+					>
+						Keep editing
+					</Button>
+					<Button
+						type="button"
+						variant="destructive"
+						size="sm"
+						onclick={closeImmediate}
+						class="min-h-11 sm:min-h-8"
+					>
+						Discard
+					</Button>
 				</div>
+			</div>
+		{/if}
 
-				{#if confirmDiscardOpen}
-					<div
-						transition:modalBanner={{ duration: 200 }}
-						role="alert"
-						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
-					>
-						<span class="font-heading font-semibold text-warning">
-							Discard this unclaimed profile draft?
-						</span>
-						<div class="flex items-center gap-2">
-							<Button
-								bind:ref={keepEditingBtnEl}
-								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => void dismissDiscardConfirm()}
-								class="min-h-11 sm:min-h-8"
-							>
-								Keep editing
-							</Button>
-							<Button
-								type="button"
-								variant="destructive"
-								size="sm"
-								onclick={closeImmediate}
-								class="min-h-11 sm:min-h-8"
-							>
-								Discard
-							</Button>
-						</div>
-					</div>
-				{/if}
+		{#if error}
+			<div
+				id="create-unclaimed-error"
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{error}
+			</div>
+		{/if}
+	{/snippet}
 
-				{#if error}
-					<div
-						id="create-unclaimed-error"
-						transition:modalBanner={{ duration: 220 }}
-						role="alert"
-						class="shrink-0 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
-					>
-						{error}
-					</div>
-				{/if}
-
-				<!-- Single Scrollable Body (Zero Nested Scrollbars) -->
-				<div class="relative flex min-h-0 flex-1 flex-col">
-					<div
-						bind:this={bodyScrollEl}
-						class="miru-overlay-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
-					>
-						<div class="flex flex-col gap-4">
+	<div class="flex flex-col gap-4">
 							<div class="flex flex-col gap-1">
 								<label for="create-unclaimed-display-name" class="font-heading text-xs font-semibold text-fg-primary">
 									Display Name
@@ -394,42 +357,33 @@
 									searchLabel="Filter available media-server users"
 								/>
 							</div>
-						</div>
-					</div>
-					<OverlayScrollbar target={bodyScrollEl} />
-				</div>
+	</div>
 
-				<!-- Fixed Footer -->
-				<div
-					class="flex shrink-0 flex-col gap-2 border-t border-border bg-surface px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-				>
-					<span class="text-xs text-fg-muted">
-						<span class="font-mono tabular-nums">{selectedMediaUserIds.length}</span>
-						{selectedMediaUserIds.length === 1 ? 'media-server user' : 'media-server users'} selected
-					</span>
-					<div class="flex items-center justify-end gap-2">
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							disabled={submitting}
-							onclick={requestClose}
-							class="min-h-11 sm:min-h-8"
-						>
-							Cancel
-						</Button>
-						<Button
-							type="submit"
-							variant="primary"
-							size="sm"
-							disabled={submitting}
-							class="min-h-11 sm:min-h-8"
-						>
-							{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
-						</Button>
-					</div>
-				</div>
-			</form>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+	{#snippet footer()}
+		<span class="text-xs text-fg-muted">
+			<span class="font-mono tabular-nums">{selectedMediaUserIds.length}</span>
+			{selectedMediaUserIds.length === 1 ? 'media-server user' : 'media-server users'} selected
+		</span>
+		<div class="flex items-center justify-end gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={submitting}
+				onclick={requestClose}
+				class="min-h-11 sm:min-h-8"
+			>
+				Cancel
+			</Button>
+			<Button
+				type="submit"
+				variant="primary"
+				size="sm"
+				disabled={submitting}
+				class="min-h-11 sm:min-h-8"
+			>
+				{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
+			</Button>
+		</div>
+	{/snippet}
+</Sheet>

@@ -337,3 +337,49 @@
 		</span>
 	{/if}
 </button>
+
+<style>
+	@keyframes miru-progress-flow {
+		0% {
+			opacity: 0;
+			transform: translateX(-110%);
+		}
+		15% {
+			opacity: 1;
+		}
+		75% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+			transform: translateX(120%);
+		}
+	}
+
+	.hold-confirm-busy::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		pointer-events: none;
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			var(--hold-confirm-shimmer) 50%,
+			transparent 100%
+		);
+		animation: miru-progress-flow 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+	}
+
+	:global(:root[data-motion='reduced']) .hold-confirm-busy::after {
+		animation: none !important;
+		display: none !important;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(:root:not([data-motion='full'])) .hold-confirm-busy::after {
+			animation: none !important;
+			display: none !important;
+		}
+	}
+</style>

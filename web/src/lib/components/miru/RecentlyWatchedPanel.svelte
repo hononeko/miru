@@ -133,3 +133,72 @@
 		</div>
 	{/if}
 </section>
+
+<style>
+	@keyframes -global-miru-recent-border-glow {
+		0% {
+			border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+			box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+		}
+		100% {
+			border-color: var(--border);
+			box-shadow: 0 0 0 0 transparent;
+		}
+	}
+
+	@keyframes -global-miru-recent-sheen {
+		0% {
+			opacity: 0;
+			transform: translateX(-110%) skewX(-16deg);
+		}
+		20% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+			transform: translateX(130%) skewX(-16deg);
+		}
+	}
+
+	div[data-arrived='true'] :global(.miru-recent-arrived) {
+		position: relative;
+		overflow: hidden;
+		isolation: isolate;
+		animation: miru-recent-border-glow 720ms var(--ease-out-quart) both;
+	}
+
+	div[data-arrived='true'] :global(.miru-recent-arrived::after) {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		opacity: 0;
+		background: linear-gradient(
+			105deg,
+			transparent 24%,
+			color-mix(in srgb, var(--accent) 16%, transparent) 50%,
+			transparent 76%
+		);
+		animation: miru-recent-sheen 520ms var(--ease-out-quart) 40ms both;
+	}
+
+	:global(:root[data-motion='reduced']) div[data-arrived='true'] :global(.miru-recent-arrived) {
+		animation: none !important;
+	}
+
+	:global(:root[data-motion='reduced']) div[data-arrived='true'] :global(.miru-recent-arrived::after) {
+		animation: none !important;
+		display: none !important;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(:root:not([data-motion='full'])) div[data-arrived='true'] :global(.miru-recent-arrived) {
+			animation: none !important;
+		}
+
+		:global(:root:not([data-motion='full'])) div[data-arrived='true'] :global(.miru-recent-arrived::after) {
+			animation: none !important;
+			display: none !important;
+		}
+	}
+</style>

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { prefersReducedMotion } from '$lib/motion';
@@ -566,54 +566,46 @@
 		</div>
 	</div>
 
-	<Popover.Root
+	<Popover
 		open={openEntry !== null}
 		onOpenChange={(next) => {
 			if (!next) closePopover();
 		}}
+		customAnchor={openEntry && openAnchorKey === openEntry.key ? openAnchor : openTriggerEl}
+		side="top"
+		ariaLabel={openEntry
+			? `${openEntry.point.label}${openEntry.point.subLabel ? ` ${openEntry.point.subLabel}` : ''} details`
+			: 'Bar details'}
+		onInteractOutside={(e) => {
+			if (openTriggerEl && e.target instanceof Node && openTriggerEl.contains(e.target)) {
+				e.preventDefault();
+			}
+		}}
+		onEscapeKeydown={() => {
+			refocusTriggerEl = openTriggerEl;
+		}}
+		onCloseAutoFocus={(e) => {
+			e.preventDefault();
+			refocusTriggerEl?.focus();
+			refocusTriggerEl = null;
+		}}
+		class="w-72"
 	>
-		<Popover.Portal>
-			<Popover.Content
-				customAnchor={openEntry && openAnchorKey === openEntry.key ? openAnchor : openTriggerEl}
-				side="top"
-				sideOffset={8}
-				collisionPadding={12}
-				aria-label={openEntry
-					? `${openEntry.point.label}${openEntry.point.subLabel ? ` ${openEntry.point.subLabel}` : ''} details`
-					: 'Bar details'}
-				onInteractOutside={(e) => {
-					if (openTriggerEl && e.target instanceof Node && openTriggerEl.contains(e.target)) {
-						e.preventDefault();
-					}
-				}}
-				onEscapeKeydown={() => {
-					refocusTriggerEl = openTriggerEl;
-				}}
-				onCloseAutoFocus={(e) => {
-					e.preventDefault();
-					refocusTriggerEl?.focus();
-					refocusTriggerEl = null;
-				}}
-				class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-			>
-				<Popover.Arrow class="text-border-strong" width={10} height={5} />
-				{#if openEntry}
-					{#if detail}
-						{@render detail(openEntry.point, openEntry.idx, closePopover)}
-					{:else}
-						<div class="flex flex-col gap-1">
-							<span class="font-mono text-xs font-semibold text-accent-hi">
-								{openEntry.point.label}{openEntry.point.subLabel ? ` · ${openEntry.point.subLabel}` : ''}
-							</span>
-							<p class="text-xs text-fg-secondary">
-								{openEntry.point.tooltip ?? String(openEntry.point.value)}
-							</p>
-						</div>
-					{/if}
-				{/if}
-			</Popover.Content>
-		</Popover.Portal>
-	</Popover.Root>
+		{#if openEntry}
+			{#if detail}
+				{@render detail(openEntry.point, openEntry.idx, closePopover)}
+			{:else}
+				<div class="flex flex-col gap-1">
+					<span class="font-mono text-xs font-semibold text-accent-hi">
+						{openEntry.point.label}{openEntry.point.subLabel ? ` · ${openEntry.point.subLabel}` : ''}
+					</span>
+					<p class="text-xs text-fg-secondary">
+						{openEntry.point.tooltip ?? String(openEntry.point.value)}
+					</p>
+				</div>
+			{/if}
+		{/if}
+	</Popover>
 
 	{#if canScrollLeft || canScrollRight}
 		<p data-testid="bar-chart-scroll-cue" class="mt-1 px-1 text-right text-xs text-fg-muted">

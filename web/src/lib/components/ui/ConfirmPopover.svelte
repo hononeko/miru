@@ -1,10 +1,11 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Dialog, Popover } from 'bits-ui';
+	import { Dialog } from 'bits-ui';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { cn } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import Confirmation from './Confirmation.svelte';
+	import Popover from './Popover.svelte';
 
 	/**
 	 * Shared responsive confirmation overlay:
@@ -157,52 +158,39 @@
 		</Dialog.Portal>
 	</Dialog.Root>
 {:else}
-	<Popover.Root bind:open={() => open, onOpenChange}>
-		{#if trigger}
-			<Popover.Trigger>
-				{#snippet child({ props })}
-					{@render trigger({ props })}
-				{/snippet}
-			</Popover.Trigger>
-		{/if}
-		<Popover.Portal>
-			<Popover.Content
-				bind:ref={popoverEl}
-				customAnchor={trigger ? undefined : customAnchor}
-				{side}
-				{align}
-				sideOffset={8}
-				collisionPadding={12}
-				escapeKeydownBehavior={busy ? 'ignore' : 'close'}
-				interactOutsideBehavior={busy ? 'ignore' : 'close'}
-				aria-labelledby={titleId}
-				aria-describedby={description ? `${titleId}-description` : undefined}
-				onOpenAutoFocus={(e) => focusCancel(popoverEl, e)}
-				onCloseAutoFocus={trigger ? undefined : restoreTriggerFocus}
-				class={cn(
-					'miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none',
-					className
-				)}
-			>
-				<Popover.Arrow class="text-surface" width={10} height={5} />
-				<Confirmation
-					{titleId}
-					{title}
-					{target}
-					{targetMeta}
-					{description}
-					{descriptionTone}
-					{confirmLabel}
-					{busyLabel}
-					{busy}
-					{error}
-					{holdToConfirm}
-					{holdLabel}
-					{holdDurationMs}
-					oncancel={() => onOpenChange(false)}
-					{onconfirm}
-				/>
-			</Popover.Content>
-		</Popover.Portal>
-	</Popover.Root>
+	<Popover
+		{open}
+		{onOpenChange}
+		{trigger}
+		customAnchor={trigger ? undefined : customAnchor}
+		{side}
+		{align}
+		arrowClass="text-surface"
+		escapeKeydownBehavior={busy ? 'ignore' : 'close'}
+		interactOutsideBehavior={busy ? 'ignore' : 'close'}
+		ariaLabelledby={titleId}
+		ariaDescribedby={description ? `${titleId}-description` : undefined}
+		onOpenAutoFocus={(e) => focusCancel(popoverEl, e)}
+		onCloseAutoFocus={trigger ? undefined : restoreTriggerFocus}
+		bind:contentRef={popoverEl}
+		class={cn('w-72 rounded-2xl', className)}
+	>
+		<Confirmation
+			{titleId}
+			{title}
+			{target}
+			{targetMeta}
+			{description}
+			{descriptionTone}
+			{confirmLabel}
+			{busyLabel}
+			{busy}
+			{error}
+			{holdToConfirm}
+			{holdLabel}
+			{holdDurationMs}
+			oncancel={() => onOpenChange(false)}
+			{onconfirm}
+		/>
+	</Popover>
 {/if}

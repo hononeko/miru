@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE, normalizePaletteId, PALETTE_BY_ID, PALETTES, type PaletteId } from './palettes';
+import { renderAppHtmlPalettesMap, renderPalettesCss } from './paletteTokens';
 
 const WEB_ROOT = resolve(import.meta.dirname, '../../..');
-const APP_CSS = readFileSync(resolve(WEB_ROOT, 'src/app.css'), 'utf8');
 const PALETTES_CSS = readFileSync(resolve(WEB_ROOT, 'src/lib/styles/palettes.css'), 'utf8');
 const APP_HTML = readFileSync(resolve(WEB_ROOT, 'src/app.html'), 'utf8');
 
@@ -251,7 +251,7 @@ function resolveRgbAlpha(expr: string): { hex: string; alpha: number } {
 
 function getTokensFor(id: PaletteId, mode: 'light' | 'dark'): Record<string, string> {
 	if (id === DEFAULT_PALETTE) {
-		return parseCssBlock(APP_CSS, mode === 'light' ? ':root' : '.dark');
+		return parseCssBlock(PALETTES_CSS, mode === 'light' ? ':root' : '.dark');
 	}
 	return parseCssBlock(
 		PALETTES_CSS,
@@ -260,6 +260,11 @@ function getTokensFor(id: PaletteId, mode: 'light' | 'dark'): Record<string, str
 }
 
 describe('Theme engine palette contract & perceptual gates (MRU-38)', () => {
+	it('keeps generated palettes.css and app.html anti-FOUC map in byte-for-byte sync with paletteTokens.ts', () => {
+		expect(PALETTES_CSS).toBe(renderPalettesCss());
+		const mapMatch = APP_HTML.match(/var palettes = (\{[\s\S]*?\});/);
+		expect(mapMatch?.[1]).toBe(renderAppHtmlPalettesMap());
+	});
 	it('normalizes unknown palette IDs safely to hononeko', () => {
 		expect(normalizePaletteId('oled-cobalt')).toBe('oled-cobalt');
 		expect(normalizePaletteId('  nord  ')).toBe('nord');

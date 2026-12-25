@@ -99,3 +99,6 @@ export class TerminationTracker {
 		}
 	}
 }
+
+/** Persistent session-scoped termination tracker cleared via `resetSessionStores()`. */
+export const terminationsStore = new TerminationTracker();

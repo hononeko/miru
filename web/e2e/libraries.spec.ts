@@ -115,7 +115,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 
 		// Open Movie Media Details modal from Recently Added poster
 		await page.getByRole('button', { name: /Spirited Away/ }).click();
-		const mediaDialog = page.locator('dialog.media-details-dialog');
+		const mediaDialog = page.locator('[role="dialog"].media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Spirited Away' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Hayao Miyazaki');

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import type {
 		AnalyticsMetricPreference,
 		ClientBreakdownItemDto,
@@ -440,7 +440,7 @@
 	</div>
 {/if}
 
-<Popover.Root
+<Popover
 	open={openRow !== null}
 	onOpenChange={(next) => {
 		if (!next) {
@@ -449,65 +449,58 @@
 			rowTriggerEl = null;
 		}
 	}}
+	customAnchor={rowAnchor}
+	side="top"
+	sideOffset={6}
+	ariaLabel={openRow ? `${openRow.item.name} playback breakdown` : undefined}
+	onInteractOutside={(e) => {
+		if (rowTriggerEl && e.target instanceof Node && rowTriggerEl.contains(e.target)) {
+			e.preventDefault();
+		}
+	}}
+	onEscapeKeydown={() => (refocusAnchor = rowTriggerEl)}
+	onCloseAutoFocus={(e) => {
+		e.preventDefault();
+		refocusAnchor?.focus();
+		refocusAnchor = null;
+	}}
+	class="w-64"
 >
-	<Popover.Portal>
-		<Popover.Content
-			customAnchor={rowAnchor}
-			side="top"
-			sideOffset={6}
-			collisionPadding={12}
-			aria-label={openRow ? `${openRow.item.name} playback breakdown` : undefined}
-			onInteractOutside={(e) => {
-				if (rowTriggerEl && e.target instanceof Node && rowTriggerEl.contains(e.target)) {
-					e.preventDefault();
-				}
-			}}
-			onEscapeKeydown={() => (refocusAnchor = rowTriggerEl)}
-			onCloseAutoFocus={(e) => {
-				e.preventDefault();
-				refocusAnchor?.focus();
-				refocusAnchor = null;
-			}}
-			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-		>
-			<Popover.Arrow class="text-border-strong" width={10} height={5} />
-			{#if openRow}
-				{@const item = openRow.item}
-				<div class="flex flex-col gap-2 text-xs" data-testid="breakdown-row-popover">
-					<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
-						<span class="truncate font-heading font-semibold text-fg-primary">{item.name}</span>
-						<span class="shrink-0 font-mono font-semibold text-accent-hi tabular-nums">
-							{formatStatPercent(item.percent)}
-						</span>
-					</div>
-					<dl class="grid grid-cols-2 gap-2">
-						<div>
-							<dt class="text-fg-muted">Plays</dt>
-							<dd class="font-mono font-semibold text-fg-primary tabular-nums">
-								{item.playCount.toLocaleString()}
-							</dd>
-						</div>
-						<div>
-							<dt class="text-fg-muted">Watch time</dt>
-							<dd class="font-mono font-semibold text-fg-primary tabular-nums">
-								{formatDurationSec(item.watchDurationSec)}
-							</dd>
-						</div>
-					</dl>
-					{#if canInspectOpenRow}
-						<div class="border-t border-border pt-2">
-							<button
-								type="button"
-								onclick={inspectOpenRow}
-								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								<span>Filter in Playback Log</span>
-								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-							</button>
-						</div>
-					{/if}
+	{#if openRow}
+		{@const item = openRow.item}
+		<div class="flex flex-col gap-2 text-xs" data-testid="breakdown-row-popover">
+			<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+				<span class="truncate font-heading font-semibold text-fg-primary">{item.name}</span>
+				<span class="shrink-0 font-mono font-semibold text-accent-hi tabular-nums">
+					{formatStatPercent(item.percent)}
+				</span>
+			</div>
+			<dl class="grid grid-cols-2 gap-2">
+				<div>
+					<dt class="text-fg-muted">Plays</dt>
+					<dd class="font-mono font-semibold text-fg-primary tabular-nums">
+						{item.playCount.toLocaleString()}
+					</dd>
+				</div>
+				<div>
+					<dt class="text-fg-muted">Watch time</dt>
+					<dd class="font-mono font-semibold text-fg-primary tabular-nums">
+						{formatDurationSec(item.watchDurationSec)}
+					</dd>
+				</div>
+			</dl>
+			{#if canInspectOpenRow}
+				<div class="border-t border-border pt-2">
+					<button
+						type="button"
+						onclick={inspectOpenRow}
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						<span>Filter in Playback Log</span>
+						<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
 				</div>
 			{/if}
-		</Popover.Content>
-	</Popover.Portal>
-</Popover.Root>
+		</div>
+	{/if}
+</Popover>

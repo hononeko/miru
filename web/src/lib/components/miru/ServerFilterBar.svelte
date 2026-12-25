@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
@@ -545,35 +545,36 @@
 					{@render pickerContent()}
 				</Sheet>
 			{:else}
-				<Popover.Root open={pickerOpen} onOpenChange={handlePickerOpenChange}>
-					<Popover.Trigger
-						type="button"
-						aria-haspopup="listbox"
-						aria-expanded={pickerOpen}
-						data-testid="server-filter-trigger"
-						class={cn(
-							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
-							selectedServer
-								? 'border-accent/60 bg-accent-soft/75 hover:border-accent'
-								: 'border-border bg-surface hover:border-border-strong'
-						)}
-					>
-						{@render triggerBody()}
-					</Popover.Trigger>
-					<Popover.Portal>
-						<Popover.Content
-							side="bottom"
-							align="start"
-							sideOffset={6}
-							collisionPadding={12}
-							aria-label="Filter by media server"
-							onOpenAutoFocus={focusPickerContent}
-							class="miru-popover z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-2 text-fg-primary shadow-xl outline-none"
+				<Popover
+					open={pickerOpen}
+					onOpenChange={handlePickerOpenChange}
+					side="bottom"
+					align="start"
+					sideOffset={6}
+					showArrow={false}
+					ariaLabel="Filter by media server"
+					onOpenAutoFocus={focusPickerContent}
+					class="w-80 p-2"
+				>
+					{#snippet trigger({ props })}
+						<button
+							{...props}
+							type="button"
+							aria-haspopup="listbox"
+							aria-expanded={pickerOpen}
+							data-testid="server-filter-trigger"
+							class={cn(
+								'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
+								selectedServer
+									? 'border-accent/60 bg-accent-soft/75 hover:border-accent'
+									: 'border-border bg-surface hover:border-border-strong'
+							)}
 						>
-							{@render pickerContent()}
-						</Popover.Content>
-					</Popover.Portal>
-				</Popover.Root>
+							{@render triggerBody()}
+						</button>
+					{/snippet}
+					{@render pickerContent()}
+				</Popover>
 			{/if}
 		</div>
 	{:else}

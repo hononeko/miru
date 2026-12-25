@@ -46,8 +46,8 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository

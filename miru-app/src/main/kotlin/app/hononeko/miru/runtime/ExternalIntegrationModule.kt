@@ -8,7 +8,7 @@ import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.leadership.LeadershipState
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository

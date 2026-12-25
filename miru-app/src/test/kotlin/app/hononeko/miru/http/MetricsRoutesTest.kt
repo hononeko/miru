@@ -1,7 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.cleanupOnStartupFailure
@@ -18,9 +18,9 @@ import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.runtime.testLifecycleBundle
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeout
 import java.net.ServerSocket
 import java.nio.file.Files
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 class MetricsRoutesTest :
     FunSpec({
@@ -70,7 +71,7 @@ class MetricsRoutesTest :
                     application {
                         miruModule(
                             config = baseConfig(MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080)),
-                            metricsService = metricsService,
+                            operations = OperationsRouteDeps(metricsService = metricsService),
                         )
                     }
 
@@ -89,7 +90,7 @@ class MetricsRoutesTest :
                     application {
                         miruModule(
                             config = baseConfig(MetricsConfig(enabled = true, host = "127.0.0.1", port = 9090)),
-                            metricsService = metricsService,
+                            operations = OperationsRouteDeps(metricsService = metricsService),
                         )
                     }
 
@@ -101,7 +102,7 @@ class MetricsRoutesTest :
                     application {
                         miruModule(
                             config = baseConfig(MetricsConfig(enabled = false, host = "127.0.0.1", port = 8080)),
-                            metricsService = metricsService,
+                            operations = OperationsRouteDeps(metricsService = metricsService),
                         )
                     }
 

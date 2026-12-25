@@ -5,7 +5,7 @@ import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.service.AnalyticsMetric
@@ -27,15 +27,14 @@ import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.createCacheInvalidator
 import app.hononeko.miru.createLeaderElectionCoordinator
 import app.hononeko.miru.createServerRuntime
-import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
@@ -46,7 +45,7 @@ import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
-import io.ktor.server.application.Application
+import app.hononeko.miru.http.SseShutdownController
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +64,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
 
 private class FakeSharedLeaderLock {
     private val holder = AtomicReference<OwnerToken?>(null)
@@ -359,14 +360,14 @@ class LeaderElectionCoordinatorTest :
                         tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("imports").toString()),
                         leaderElection = LeaderElectionConfig(enabled = false),
                     )
-                val runtime = createServerRuntime(appConfig = appConfig, appVersion = "test", databaseHandle = handle)
+                val runtime =
+                    createServerRuntime(appConfig = appConfig, appVersion = "test", databaseHandle = handle).shouldBeRight()
                 val bundles = runtime.bundles
 
                 // Disabled config returns null coordinator
                 createLeaderElectionCoordinator(
                     appConfig = appConfig,
                     bundles = bundles,
-                    applicationProvider = { null },
                 ) shouldBe null
 
                 // Enabled config without Postgres throws IllegalArgumentException
@@ -374,7 +375,6 @@ class LeaderElectionCoordinatorTest :
                     createLeaderElectionCoordinator(
                         appConfig = appConfig.copy(leaderElection = LeaderElectionConfig(enabled = true)),
                         bundles = bundles,
-                        applicationProvider = { null },
                     )
                 }
 
@@ -441,33 +441,36 @@ class LeaderElectionCoordinatorTest :
                             ),
                         leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
                     )
-                val appRef = AtomicReference<Application?>(null)
+                val sseController = SseShutdownController()
                 val coordinator =
                     createLeaderElectionCoordinator(
                         appConfig = pgAppConfig,
                         bundles = bundles,
-                        applicationProvider = { appRef.get() },
+                        sseShutdownController = sseController,
                         leaderLockFactory = { _, _ -> fakeToken },
                     )!!
 
                 testApplication {
                     application {
-                        appRef.set(this)
                         registerLifecycleHandlers(
                             bundles = bundles,
                             leaderElectionCoordinator = coordinator,
                         )
                         miruModule(
                             config = pgAppConfig,
-                            realtime = runtime.coreRuntime.mediaServerRegistry,
-                            authService = runtime.authService,
-                            leadershipState = coordinator,
+                            serverOptions =
+                                HttpServerOptions(
+                                    realtime = runtime.coreRuntime.mediaServerRegistry,
+                                    leadershipState = coordinator,
+                                    sseShutdownController = sseController,
+                                ),
+                            auth = AuthRouteDeps(authService = runtime.authService),
                         )
                     }
                     startApplication()
                     pollUntil { coordinator.isLeader }
                     // Active SSE job is reset on leadership acquisition and valid until stop
-                    appRef.get()!!.ensureSseShutdownJob().isCancelled.shouldBeFalse()
+                    sseController.current().isCancelled.shouldBeFalse()
                 }
                 coordinator.isLeader.shouldBeFalse()
                 fakeToken.releaseCalls.get() shouldBe 1
@@ -484,7 +487,7 @@ class LeaderElectionCoordinatorTest :
                         appVersion = "test",
                         databaseHandle = handle2,
                         leaderLockFactory = { _, _ -> fakeToken2 },
-                    )
+                    ).shouldBeRight()
                 cleanupOnStartupFailure(
                     bundles = runtime2.bundles,
                     leaderElectionCoordinator = runtime2.leaderElectionCoordinator,
@@ -531,7 +534,7 @@ class LeaderElectionCoordinatorTest :
                         appVersion = "test",
                         databaseHandle = handle,
                         leaderLockFactory = { _, _ -> fakeToken },
-                    )
+                    ).shouldBeRight()
                 val coordinator = runtime.leaderElectionCoordinator!!
                 coordinator.isLeader.shouldBeFalse()
                 runtime.statsCache.enabled.shouldBeFalse()
@@ -559,7 +562,7 @@ class LeaderElectionCoordinatorTest :
                             ),
                         appVersion = "test",
                         databaseHandle = handle2,
-                    )
+                    ).shouldBeRight()
                 singleRuntime.leaderElectionCoordinator shouldBe null
                 singleRuntime.statsCache.enabled.shouldBeTrue()
                 singleRuntime.server.start(wait = false)

@@ -7,8 +7,8 @@ import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.TopStatsQueryParams
 import app.hononeko.miru.analytics.service.WrappedStatsService
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.http.respondCachedStats
 import app.hononeko.miru.http.respondEither
 import app.hononeko.miru.http.respondEitherStreaming

@@ -5,7 +5,6 @@ plugins {
 
 dependencies {
     implementation(project(":miru-core"))
-    implementation(project(":miru-analytics"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.arrow.core)
@@ -17,6 +16,7 @@ dependencies {
     testFixturesImplementation(libs.testcontainers)
     testFixturesImplementation(libs.testcontainers.postgresql)
 
+    testImplementation(project(":miru-analytics"))
     testImplementation(testFixtures(project(":miru-core")))
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)

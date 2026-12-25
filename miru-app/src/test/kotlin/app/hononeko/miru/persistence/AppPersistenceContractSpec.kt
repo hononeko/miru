@@ -3,13 +3,13 @@ package app.hononeko.miru.persistence
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.service.StatsOverviewService
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.PasswordHasher
+import app.hononeko.miru.auth.service.PasswordHasher
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
@@ -28,12 +28,12 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.Either
 import arrow.core.left
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -553,9 +553,9 @@ private fun FunSpecRootScope.authServiceDualDbTests(handleProvider: () -> Databa
                     ).shouldBeRight()
 
             findLinkedCalls.set(0)
-            val listed = authService.listAccountResponses().shouldBeRight()
-            listed.any { it.id == admin.account.id && it.linkedMediaUserIds == listOf(user1.id) } shouldBe true
-            listed.any { it.id == member.account.id && it.linkedMediaUserIds == listOf(user2.id) } shouldBe true
+            val listed = authService.listAccounts().shouldBeRight()
+            listed.any { it.account.id == admin.account.id && it.linkedMediaUserIds == setOf(user1.id) } shouldBe true
+            listed.any { it.account.id == member.account.id && it.linkedMediaUserIds == setOf(user2.id) } shouldBe true
             findLinkedCalls.get() shouldBe 0
 
             val login = authService.login("member_$suffix", "StrongPassword123!").shouldBeRight()

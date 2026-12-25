@@ -2,8 +2,8 @@
 
 package app.hononeko.miru.persistence.rollup
 
-import app.hononeko.miru.analytics.persistence.getNullableInt
-import app.hononeko.miru.analytics.persistence.getNullableLong
+import app.hononeko.miru.persistence.exposed.getNullableInt
+import app.hononeko.miru.persistence.exposed.getNullableLong
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
 import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR

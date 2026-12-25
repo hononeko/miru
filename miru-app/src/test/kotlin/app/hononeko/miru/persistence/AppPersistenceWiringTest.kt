@@ -1,6 +1,6 @@
 package app.hononeko.miru.persistence
 
-import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
+import app.hononeko.miru.persistence.exposed.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.importer.core.CanonicalImportMedia
 import app.hononeko.miru.importer.core.CanonicalImportOptions
@@ -17,12 +17,12 @@ import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe

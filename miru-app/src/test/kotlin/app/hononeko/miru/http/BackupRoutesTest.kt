@@ -1,11 +1,11 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.backup.S3BackupClient
 import app.hononeko.miru.backup.S3BackupObject
 import app.hononeko.miru.backup.S3ConnectionTestResult
@@ -23,17 +23,17 @@ import app.hononeko.miru.createDatabaseBackupService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
-import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseDialect
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.scheduler.BuiltInScheduledJobs
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.ScheduledJobService
-import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
+import app.hononeko.miru.scheduler.builtin.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.service.DatabaseBackupService
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -71,6 +71,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class BackupRoutesHarness(
     val tempDir: Path,
@@ -260,10 +263,13 @@ class BackupRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            databaseBackupService = harness.backupService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                scheduledJobService = harness.scheduledJobService,
+                                databaseBackupService = harness.backupService,
+                                ),
                         )
                     }
 
@@ -427,10 +433,13 @@ class BackupRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            databaseBackupService = harness.backupService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                scheduledJobService = harness.scheduledJobService,
+                                databaseBackupService = harness.backupService,
+                                ),
                         )
                     }
 
@@ -492,10 +501,13 @@ class BackupRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            databaseBackupService = harness.backupService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                scheduledJobService = harness.scheduledJobService,
+                                databaseBackupService = harness.backupService,
+                                ),
                         )
                     }
 

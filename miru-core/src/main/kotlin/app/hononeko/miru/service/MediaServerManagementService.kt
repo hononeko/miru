@@ -8,7 +8,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.isUniqueConstraintError
+import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug

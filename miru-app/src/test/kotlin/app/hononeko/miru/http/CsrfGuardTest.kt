@@ -1,9 +1,9 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.PasswordHasher
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.auth.service.PasswordHasher
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -13,11 +13,11 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.ExposedTransactionRunner
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -32,6 +32,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
+import app.hononeko.miru.runtime.AuthRouteDeps
 
 class CsrfGuardTest :
     FunSpec({
@@ -108,7 +109,7 @@ class CsrfGuardTest :
                     }
 
                 testApplication {
-                    application { miruModule(config = harness.config, authService = harness.authService) }
+                    application { miruModule(config = harness.config, auth = AuthRouteDeps(authService = harness.authService)) }
 
                     // 1. OIDC logout returns 405 on GET and 409 when OIDC is disabled on POST
                     client.get("/api/v1/auth/oidc/logout") { cookie(SESSION_COOKIE_NAME, sessionCookie) }.status shouldBe
@@ -199,7 +200,7 @@ class CsrfGuardTest :
                 trustProxyHeaders = true,
             ).use { harness ->
                 testApplication {
-                    application { miruModule(config = harness.config, authService = harness.authService) }
+                    application { miruModule(config = harness.config, auth = AuthRouteDeps(authService = harness.authService)) }
 
                     // Cross-site request from disallowed origin is blocked even in AUTH_MODE=NONE
                     client
@@ -227,7 +228,7 @@ class CsrfGuardTest :
                 trustProxyHeaders = true,
             ).use { harness ->
                 testApplication {
-                    application { miruModule(config = harness.config, authService = harness.authService) }
+                    application { miruModule(config = harness.config, auth = AuthRouteDeps(authService = harness.authService)) }
 
                     // Same-origin behind trusted reverse proxy (no Sec-Fetch-Site, Origin matches X-Forwarded-Proto/Host) succeeds
                     client

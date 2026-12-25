@@ -1,6 +1,6 @@
 package app.hononeko.miru.analytics.cache
 
-import app.hononeko.miru.logging.kv
+import app.hononeko.miru.domain.logging.kv
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicReference
@@ -27,8 +27,9 @@ fun interface AnalyticsQueryTelemetryListener {
 class AnalyticsQueryTelemetry(
     val slowQueryThresholdMs: Long = DEFAULT_SLOW_QUERY_THRESHOLD_MS,
     private val slowQueryLogger: Logger = LoggerFactory.getLogger("app.hononeko.miru.analytics.SlowQuery"),
+    listener: AnalyticsQueryTelemetryListener? = null,
 ) {
-    private val listenerRef = AtomicReference<AnalyticsQueryTelemetryListener?>(null)
+    private val listenerRef = AtomicReference<AnalyticsQueryTelemetryListener?>(listener)
 
     fun attachListener(listener: AnalyticsQueryTelemetryListener?) {
         listenerRef.set(listener)

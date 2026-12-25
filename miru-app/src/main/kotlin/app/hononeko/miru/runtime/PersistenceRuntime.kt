@@ -3,14 +3,14 @@ package app.hononeko.miru.runtime
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
-import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedAnalyticsQueryRepository
+import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.accountViewerScopeKey
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -18,30 +18,36 @@ import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
+import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
-import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
-import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
-import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
-import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
-import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
-import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
-import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedBackupS3ConfigRepository
+import app.hononeko.miru.persistence.exposed.ExposedBackupSettingsRepository
+import app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryBundleRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository
+import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
@@ -97,6 +103,10 @@ internal class PersistenceRuntime(
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val externalIntegrationRepository: ExternalIntegrationRepository,
     val seerrRequestRepository: SeerrRequestRepository,
+    val guardrailRuleRepository: CachingGuardrailRuleRepository,
+    val streamTerminationAuditRepository: ExposedStreamTerminationAuditRepository,
+    val webhookTargetRepository: CachingWebhookTargetRepository,
+    val webhookDeliveryRepository: ExposedWebhookDeliveryRepository,
     val identityCache: MediaUserIdentityCache,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
@@ -197,6 +207,8 @@ internal class PersistenceRuntime(
         cachingLibraryBundleRepository.invalidateCache()
         cachingAccountLinksRepository.invalidateCache()
         cachingUserPreferencesRepository.invalidateCache()
+        guardrailRuleRepository.invalidateCache()
+        webhookTargetRepository.invalidateCache()
     }
 
     override fun close() {
@@ -234,21 +246,17 @@ internal fun createPersistenceRuntime(
             isCacheActive = singleReplicaCacheActive,
         )
     val mediaServerRepository =
-        CachingMediaServerRepository(
-            delegate =
-                ExposedMediaServerRepository(databaseHandle).invalidatingStats(
-                    cache = statsCache,
-                    onServerDeleted = {
-                        wrappedSnapshotRepository.deleteAll()
-                        personalHighlightsSnapshotRepository.deleteAll()
-                        exposedLibraryRepository.invalidateDeepSyncCache()
-                        cachingLibraryExclusionRepository.invalidateCache()
-                        cachingLibraryBundleRepository.invalidateCache()
-                        cachingAccountLinksRepository.invalidateCache()
-                    },
-                    onMutated = { identityCache.invalidate() },
-                ),
-            isCacheActive = isLeader,
+        createCachingMediaServerRepository(
+            databaseHandle = databaseHandle,
+            statsCache = statsCache,
+            isLeader = isLeader,
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+            exposedLibraryRepository = exposedLibraryRepository,
+            cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
+            cachingLibraryBundleRepository = cachingLibraryBundleRepository,
+            cachingAccountLinksRepository = cachingAccountLinksRepository,
+            identityCache = identityCache,
         )
     val userRepository =
         ExposedUserRepository(databaseHandle).invalidatingStats(
@@ -269,22 +277,21 @@ internal fun createPersistenceRuntime(
             },
             onMutated = { identityCache.invalidate() },
         )
-    val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
-    val apiKeyRepository = ExposedApiKeyRepository(databaseHandle)
     val cachingUserPreferencesRepository =
         CachingUserPreferencesRepository(
             delegate = ExposedUserPreferencesRepository(databaseHandle),
             isCacheActive = singleReplicaCacheActive,
         )
-    val libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache)
-    val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
-    val scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle)
-    val releaseCheckStateRepository = ExposedReleaseCheckStateRepository(databaseHandle)
-    val telemetryStateRepository = ExposedTelemetryStateRepository(databaseHandle)
-    val backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle)
-    val backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle)
-    val externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle)
-    val seerrRequestRepository = ExposedSeerrRequestRepository(databaseHandle)
+    val guardrailRuleRepository =
+        CachingGuardrailRuleRepository(
+            delegate = ExposedGuardrailRuleRepository(databaseHandle),
+            isCacheActive = isLeader,
+        )
+    val webhookTargetRepository =
+        CachingWebhookTargetRepository(
+            delegate = ExposedWebhookTargetRepository(databaseHandle),
+            isCacheActive = isLeader,
+        )
 
     return PersistenceRuntime(
         databaseHandle = databaseHandle,
@@ -295,23 +302,27 @@ internal fun createPersistenceRuntime(
         playbackWriteRepository = playbackWriteRepository,
         historyReadRepository = historyReadRepository,
         analyticsQueryRepository = analyticsQueryRepository,
-        libraryRepository = libraryRepository,
+        libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache),
         libraryExclusionRepository = libraryExclusionRepository,
         libraryBundleRepository = libraryBundleRepository,
         accountRepository = accountRepository,
-        sessionRepository = sessionRepository,
-        apiKeyRepository = apiKeyRepository,
+        sessionRepository = ExposedAuthSessionRepository(databaseHandle),
+        apiKeyRepository = ExposedApiKeyRepository(databaseHandle),
         userPreferencesRepository = cachingUserPreferencesRepository,
         wrappedSnapshotRepository = wrappedSnapshotRepository,
         personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-        activeSessionRepository = activeSessionRepository,
-        scheduledJobRepository = scheduledJobRepository,
-        releaseCheckStateRepository = releaseCheckStateRepository,
-        telemetryStateRepository = telemetryStateRepository,
-        backupSettingsRepository = backupSettingsRepository,
-        backupS3ConfigRepository = backupS3ConfigRepository,
-        externalIntegrationRepository = externalIntegrationRepository,
-        seerrRequestRepository = seerrRequestRepository,
+        activeSessionRepository = ExposedActiveSessionRepository(databaseHandle),
+        scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
+        releaseCheckStateRepository = ExposedReleaseCheckStateRepository(databaseHandle),
+        telemetryStateRepository = ExposedTelemetryStateRepository(databaseHandle),
+        backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle),
+        backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle),
+        externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle),
+        seerrRequestRepository = ExposedSeerrRequestRepository(databaseHandle),
+        guardrailRuleRepository = guardrailRuleRepository,
+        streamTerminationAuditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
+        webhookTargetRepository = webhookTargetRepository,
+        webhookDeliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle),
         identityCache = identityCache,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
@@ -322,3 +333,32 @@ internal fun createPersistenceRuntime(
         onRollupsRebuilt = { statsCache.invalidateAll() },
     )
 }
+
+private fun createCachingMediaServerRepository(
+    databaseHandle: DatabaseHandle,
+    statsCache: StatsResultCache,
+    isLeader: () -> Boolean,
+    wrappedSnapshotRepository: ExposedWrappedSnapshotRepository,
+    personalHighlightsSnapshotRepository: ExposedPersonalHighlightsSnapshotRepository,
+    exposedLibraryRepository: ExposedLibraryRepository,
+    cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
+    cachingLibraryBundleRepository: CachingLibraryBundleRepository,
+    cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
+    identityCache: MediaUserIdentityCache,
+): CachingMediaServerRepository =
+    CachingMediaServerRepository(
+        delegate =
+            ExposedMediaServerRepository(databaseHandle).invalidatingStats(
+                cache = statsCache,
+                onServerDeleted = {
+                    wrappedSnapshotRepository.deleteAll()
+                    personalHighlightsSnapshotRepository.deleteAll()
+                    exposedLibraryRepository.invalidateDeepSyncCache()
+                    cachingLibraryExclusionRepository.invalidateCache()
+                    cachingLibraryBundleRepository.invalidateCache()
+                    cachingAccountLinksRepository.invalidateCache()
+                },
+                onMutated = { identityCache.invalidate() },
+            ),
+        isCacheActive = isLeader,
+    )

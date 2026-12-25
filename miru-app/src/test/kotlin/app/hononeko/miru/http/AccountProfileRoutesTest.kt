@@ -6,13 +6,13 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
-import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.AvatarImageValidator
 import app.hononeko.miru.artwork.DnsResolver
-import app.hononeko.miru.artwork.createAvatarHttpClient
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.artwork.runtime.createAvatarHttpClient
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -28,11 +28,11 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
@@ -68,6 +68,9 @@ import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val PROFILE_PLEX_URL = "http://plex.local:32400"
 private const val PROFILE_JELLYFIN_URL = "http://jellyfin.local:8096"
@@ -266,9 +269,12 @@ private fun ApplicationTestBuilder.setupProfileApp(harness: ProfileHarness) {
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            artworkProxyService = harness.artworkProxyService,
-            syncServerUsers = harness.syncServerUsers,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media =
+                MediaRouteDeps(
+                artworkProxyService = harness.artworkProxyService,
+                syncServerUsers = harness.syncServerUsers,
+                ),
         )
     }
 }

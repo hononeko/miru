@@ -33,6 +33,8 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.domain.error.toProblemDetails
 
 @Serializable
 private data class ProblemTestPayload(

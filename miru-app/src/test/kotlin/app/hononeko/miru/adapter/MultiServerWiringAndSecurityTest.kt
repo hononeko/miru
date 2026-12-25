@@ -1,23 +1,23 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.artwork.ArtworkKind
-import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.BoundedArtworkCache
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -46,16 +46,16 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.TerminationAuditFilter
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.runtime.testLifecycleBundle
@@ -91,6 +91,11 @@ import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private data class ArtworkRbacContext(
     val dir: Path,
@@ -588,28 +593,37 @@ class MultiServerWiringAndSecurityTest :
                         registerLifecycleHandlers(bundles = listOf(wiringBundle))
                         miruModule(
                             config = appConfig,
-                            appVersion = "test-1.0",
-                            realtime = wiring.mediaServerRegistry,
-                            authService = authService,
-                            artworkProxyService = wiring.artworkProxyService,
-                            streamsAndUsersService = wiring.streamsAndUsersService,
-                            streamControlService = wiring.streamControlService,
-                            webhookService = wiring.webhookBundle.service,
-                            sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                            analyticsServices =
+                            serverOptions =
+                                HttpServerOptions(
+                                appVersion = "test-1.0",
+                                realtime = wiring.mediaServerRegistry,
+                                ),
+                            auth = AuthRouteDeps(authService = authService),
+                            media =
+                                MediaRouteDeps(
+                                artworkProxyService = wiring.artworkProxyService,
+                                libraryQueryService = wiring.libraryQueryService,
+                                librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
+                                mediaDetailsService = wiring.mediaDetailsService,
+                                plexOAuthService = wiring.plexOAuthService,
+                                jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
+                                mediaServerRegistry = wiring.mediaServerRegistry,
+                                mediaServerStatusService = wiring.mediaServerStatusService,
+                                ),
+                            streaming =
+                                StreamingRouteDeps(
+                                streamsAndUsersService = wiring.streamsAndUsersService,
+                                streamControlService = wiring.streamControlService,
+                                sessionEvents = wiring.mediaServerRegistry.sessionEvents,
+                                analyticsServices =
                                 createAnalyticsServices(
                                     playbackHistoryRepository = historyRepo,
                                     userRepository = userRepo,
                                     mediaServerRepository = serverRepo,
                                 ),
-                            libraryQueryService = wiring.libraryQueryService,
-                            librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-                            mediaDetailsService = wiring.mediaDetailsService,
-                            tautulliCompatService = wiring.tautulliCompatService,
-                            plexOAuthService = wiring.plexOAuthService,
-                            jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
-                            mediaServerRegistry = wiring.mediaServerRegistry,
-                            mediaServerStatusService = wiring.mediaServerStatusService,
+                                tautulliCompatService = wiring.tautulliCompatService,
+                                ),
+                            operations = OperationsRouteDeps(webhookService = wiring.webhookBundle.service),
                         )
                     }
 

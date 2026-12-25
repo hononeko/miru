@@ -2,10 +2,10 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireFeatureFlag
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireFeatureFlag
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError

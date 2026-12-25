@@ -6,10 +6,10 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.Locale
 import java.util.Random
+import app.hononeko.miru.persistence.port.DatabaseDialect
 
 private const val BENCH_PLAY_COUNT = 100_000
 private const val BENCH_COPY_CHUNK_ROWS = 5_000

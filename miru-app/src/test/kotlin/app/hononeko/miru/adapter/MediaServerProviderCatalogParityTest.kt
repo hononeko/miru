@@ -1,11 +1,11 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
-import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
+import app.hononeko.miru.adapter.providers.createBuiltInMediaServerProviders
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloWebSocketClient
-import app.hononeko.miru.artwork.ArtworkProxyService
-import app.hononeko.miru.artwork.AvatarTarget
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.AvatarTarget
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError

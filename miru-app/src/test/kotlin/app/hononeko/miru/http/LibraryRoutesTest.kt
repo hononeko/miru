@@ -5,11 +5,11 @@ import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -34,16 +34,16 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.LibraryQueryService
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
-import app.hononeko.miru.service.normalizeStorageRoiTier
+import app.hononeko.miru.analytics.service.normalizeStorageRoiTier
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -66,6 +66,8 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val SECRET_PLEX_TOKEN = "secret-plex-token-never-expose"
 private const val SECRET_PLEX_URL = "http://internal-plex.lan:32400"
@@ -286,9 +288,12 @@ private fun ApplicationTestBuilder.setupLibraryApp(
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            libraryQueryService = harness.queryService,
-            librarySyncTrigger = syncTrigger,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media =
+                MediaRouteDeps(
+                libraryQueryService = harness.queryService,
+                librarySyncTrigger = syncTrigger,
+                ),
         )
     }
 }
@@ -1403,8 +1408,8 @@ class LibraryRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            libraryQueryService = roiQueryService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(libraryQueryService = roiQueryService),
                         )
                     }
 
@@ -1731,8 +1736,8 @@ class LibraryRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            libraryQueryService = harness.queryService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(libraryQueryService = harness.queryService),
                         )
                     }
 

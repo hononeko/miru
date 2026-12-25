@@ -3,8 +3,8 @@ package app.hononeko.miru.auth
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
@@ -49,14 +49,14 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -87,6 +87,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.PasswordHasher
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
 
 private val MINIMAL_PNG_BYTES =
     byteArrayOf(
@@ -476,7 +482,7 @@ class UnclaimedProfilesTest :
 
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                     }
                     val client = createClient { followRedirects = false }
 
@@ -542,7 +548,7 @@ class UnclaimedProfilesTest :
                     // ViewerIdentityResolver + StreamsAndUsersService unify both servers under the unclaimed profile.
                     val streamsAndUsers =
                         StreamsAndUsersService(
-                            activeSessionRepository = app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository(h.dbHandle),
+                            activeSessionRepository = app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository(h.dbHandle),
                             userRepository = h.userRepo,
                             playbackHistoryRepository = h.historyRepo,
                             mediaServerRepository = h.serverRepo,
@@ -718,7 +724,7 @@ class UnclaimedProfilesTest :
 
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                     }
                     val client = createClient { followRedirects = false }
 
@@ -772,7 +778,11 @@ class UnclaimedProfilesTest :
                 // Standby follower returns 503 on unclaimed mutations (and 409 for /activate when LOCAL_LOGIN is disabled).
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService, leadershipState = FOLLOWER_STATE)
+                        miruModule(
+                            config = h.appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = FOLLOWER_STATE),
+                            auth = AuthRouteDeps(authService = h.authService),
+                        )
                     }
                     val client = createClient { followRedirects = false }
                     client
@@ -798,7 +808,11 @@ class UnclaimedProfilesTest :
                 val adminLogin = h.authService.setupInitialAdmin("admin", "AdminStrongPass123!").shouldBeRight()
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService, leadershipState = FOLLOWER_STATE)
+                        miruModule(
+                            config = h.appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = FOLLOWER_STATE),
+                            auth = AuthRouteDeps(authService = h.authService),
+                        )
                     }
                     val client = createClient { followRedirects = false }
                     client

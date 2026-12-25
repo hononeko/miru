@@ -12,12 +12,30 @@ import process from 'node:process';
 
 const CONTEXT_DIR = '.context';
 const AGENTS_FILE = 'AGENTS.md';
-const BACKEND_MODULES = ['miru-core', 'miru-analytics', 'miru-persistence', 'miru-api', 'miru-app'];
+const BACKEND_MODULES = [
+	'miru-core',
+	'miru-auth',
+	'miru-analytics',
+	'miru-persistence',
+	'miru-adapters',
+	'miru-importers',
+	'miru-api',
+	'miru-app'
+];
 const KOTLIN_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru`);
 const HTTP_DIR = 'miru-api/src/main/kotlin/app/hononeko/miru/http';
-const SERVICE_DIRS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru/service`);
+const SERVICE_DIRS = [
+	'miru-core/src/main/kotlin/app/hononeko/miru/service',
+	'miru-auth/src/main/kotlin/app/hononeko/miru/auth/service',
+	'miru-analytics/src/main/kotlin/app/hononeko/miru/analytics/service',
+	'miru-app/src/main/kotlin/app/hononeko/miru/service/http'
+];
 const TABLE_DIR = 'miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/table';
-const REPO_DIRS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru/persistence/repository`);
+const REPO_DIRS = [
+	'miru-core/src/main/kotlin/app/hononeko/miru/persistence/repository',
+	'miru-core/src/main/kotlin/app/hononeko/miru/analytics/persistence',
+	'miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/exposed'
+];
 const SQLITE_MIG_DIR = 'miru-persistence/src/main/resources/db/migration/sqlite';
 const POSTGRES_MIG_DIR = 'miru-persistence/src/main/resources/db/migration/postgres';
 const WEB_ROUTES_DIR = 'web/src/routes';
@@ -29,8 +47,11 @@ const MAX_LINES = 150;
 const PATH_PREFIXES = [
 	'src/',
 	'miru-core/',
+	'miru-auth/',
 	'miru-analytics/',
 	'miru-persistence/',
+	'miru-adapters/',
+	'miru-importers/',
 	'miru-api/',
 	'miru-app/',
 	'build-logic/',

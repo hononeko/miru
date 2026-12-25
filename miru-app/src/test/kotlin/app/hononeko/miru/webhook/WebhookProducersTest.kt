@@ -15,15 +15,15 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.toRealtimeConnectionSignal
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthRateLimiter
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthRateLimiter
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.auth.oidc.OidcDiscoveryDocument
 import app.hononeko.miru.auth.oidc.OidcIdTokenClaims
 import app.hononeko.miru.auth.oidc.OidcTokenResponse
@@ -51,15 +51,15 @@ import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.StreamControlService
 import arrow.core.Either
@@ -94,6 +94,8 @@ import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class ProducerStubAdapter(
     override val serverType: String = "plex",
@@ -512,9 +514,12 @@ class WebhookProducersTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            authRateLimiter = AuthRateLimiter(authConfig.rateLimit),
-                            webhookEmitter = emitter,
+                            auth =
+                                AuthRouteDeps(
+                                authService = authService,
+                                authRateLimiter = AuthRateLimiter(authConfig.rateLimit),
+                                ),
+                            operations = OperationsRouteDeps(webhookEmitter = emitter),
                         )
                     }
                     // 1st setup succeeds, 2nd trips setup IP rate limit

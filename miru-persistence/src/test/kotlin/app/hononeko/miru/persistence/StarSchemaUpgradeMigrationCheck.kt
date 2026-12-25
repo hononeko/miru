@@ -2,7 +2,7 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe

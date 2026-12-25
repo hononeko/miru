@@ -18,9 +18,9 @@ import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MetricsScraper
 import app.hononeko.miru.library.LibrarySyncSummary
-import app.hononeko.miru.persistence.CoreWriteOperation
-import app.hononeko.miru.persistence.DatabaseTelemetryListener
-import app.hononeko.miru.persistence.WritePriority
+import app.hononeko.miru.persistence.port.CoreWriteOperation
+import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.port.WritePriority
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.domain.EffectiveStreamDecision
@@ -33,14 +33,9 @@ import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MultiGauge
 import io.micrometer.core.instrument.Tags
-import io.micrometer.core.instrument.Timer
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
-import java.time.Duration
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +77,7 @@ class MiruMetricsService(
     private val statsCacheBytesProvider: (() -> Long)? = null,
     private val statsCacheEntriesProvider: (() -> Int)? = null,
     private val scope: CoroutineScope? = null,
+    val telemetry: MiruMetricsTelemetry = MiruMetricsTelemetry(registry),
 ) : RealtimeLifecycle,
     MetricsScraper,
     AutoCloseable {
@@ -117,26 +113,6 @@ class MiruMetricsService(
     private val serverNameCache = linkedMapOf<String, String>()
     private val trackedWebsocketStates = linkedMapOf<String, ServerWebsocketStateEvent>()
     private val statsCacheGaugesRegistered = AtomicBoolean(false)
-    private val rollupDriftPending = AtomicInteger(0)
-    private val backupLastSuccessTimestampSeconds = AtomicLong(0L)
-    private val backupLastSizeBytes = AtomicLong(0L)
-    private val backupStoredCount = AtomicInteger(0)
-    private val backupStoredBytes = AtomicLong(0L)
-    private val busyRetriesCounter: Counter =
-        Counter
-            .builder(METRIC_DB_BUSY_RETRIES_TOTAL)
-            .description("Total SQLite busy/lock retry attempts on write transactions")
-            .register(registry)
-    private val backupPrunedCounter: Counter =
-        Counter
-            .builder(METRIC_BACKUP_PRUNED_TOTAL)
-            .description("Total expired scheduled database backups deleted by retention pruning")
-            .register(registry)
-    private val backupS3PrunedCounter: Counter =
-        Counter
-            .builder(METRIC_BACKUP_S3_PRUNED_TOTAL)
-            .description("Total expired scheduled database backups deleted from S3 by retention pruning")
-            .register(registry)
     private var collectorJob: Job? = null
     private var lastWebsocketConnected: Boolean = websocketConnected.value
     private val useMultiServerWebsocket: Boolean =
@@ -187,26 +163,6 @@ class MiruMetricsService(
                     .register(registry)
             }
         }
-        Gauge
-            .builder(METRIC_ROLLUP_DRIFT_PENDING) { rollupDriftPending.get().toDouble() }
-            .description("Whether playback stats rollup reconciliation drift is pending (1=pending, 0=in sync)")
-            .register(registry)
-        Gauge
-            .builder(METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS) { backupLastSuccessTimestampSeconds.get().toDouble() }
-            .description("Unix epoch timestamp in seconds of the most recent successful database backup")
-            .register(registry)
-        Gauge
-            .builder(METRIC_BACKUP_LAST_SIZE_BYTES) { backupLastSizeBytes.get().toDouble() }
-            .description("Compressed size in bytes of the most recent successful database backup")
-            .register(registry)
-        Gauge
-            .builder(METRIC_BACKUP_STORED_COUNT) { backupStoredCount.get().toDouble() }
-            .description("Number of database backup archives currently stored on disk")
-            .register(registry)
-        Gauge
-            .builder(METRIC_BACKUP_STORED_BYTES) { backupStoredBytes.get().toDouble() }
-            .description("Total compressed size in bytes of database backups currently stored on disk")
-            .register(registry)
         if (statsCacheBytesProvider != null && statsCacheEntriesProvider != null) {
             registerStatsCacheGauges(statsCacheBytesProvider, statsCacheEntriesProvider)
         }
@@ -229,103 +185,10 @@ class MiruMetricsService(
     }
 
     /** Returns a [DatabaseTelemetryListener] wired directly to this registry's core write & rollup metrics. */
-    fun databaseTelemetryListener(): DatabaseTelemetryListener =
-        object : DatabaseTelemetryListener {
-            override fun onCoreWrite(
-                operation: CoreWriteOperation,
-                durationNanos: Long,
-            ) {
-                recordCoreWriteDuration(operation.label, durationNanos)
-            }
-
-            override fun onWriteWait(
-                priority: WritePriority,
-                durationNanos: Long,
-            ) {
-                recordDbWriteWaitDuration(priority.name.lowercase(), durationNanos)
-            }
-
-            override fun onBusyRetry() {
-                recordDbBusyRetry()
-            }
-
-            override fun onRollupMaintenance(
-                durationNanos: Long,
-                rebuilt: Boolean,
-            ) {
-                recordRollupMaintenanceDuration(durationNanos, rebuilt)
-            }
-
-            override fun onRollupDriftState(pending: Boolean) {
-                setRollupDriftPending(pending)
-            }
-
-            override fun onSessionReconcile(
-                trigger: String,
-                durationNanos: Long,
-            ) {
-                recordSessionReconcileDuration(trigger, durationNanos)
-            }
-        }
+    fun databaseTelemetryListener(): DatabaseTelemetryListener = telemetry.databaseTelemetryListener()
 
     /** Returns a [BackupMetricsListener] wired directly to this registry's backup metrics. */
-    fun backupMetricsListener(): BackupMetricsListener =
-        object : BackupMetricsListener {
-            override fun onBackupCompleted(
-                trigger: BackupTrigger,
-                durationNanos: Long,
-                compressedSizeBytes: Long,
-                completedAtEpochSeconds: Long,
-            ) {
-                recordBackupRun(
-                    trigger = trigger.wireValue,
-                    success = true,
-                    durationNanos = durationNanos,
-                    compressedSizeBytes = compressedSizeBytes,
-                    completedAtEpochSeconds = completedAtEpochSeconds,
-                )
-            }
-
-            override fun onBackupFailed(
-                trigger: BackupTrigger,
-                durationNanos: Long,
-            ) {
-                recordBackupRun(
-                    trigger = trigger.wireValue,
-                    success = false,
-                    durationNanos = durationNanos,
-                )
-            }
-
-            override fun onStoredInventoryUpdated(
-                storedCount: Int,
-                storedBytes: Long,
-            ) {
-                updateBackupStoredInventory(storedCount = storedCount, storedBytes = storedBytes)
-            }
-
-            override fun onBackupsPruned(count: Int) {
-                recordBackupsPruned(count)
-            }
-
-            override fun onS3UploadCompleted(
-                trigger: BackupTrigger,
-                durationNanos: Long,
-            ) {
-                recordBackupS3Upload(trigger = trigger.wireValue, success = true, durationNanos = durationNanos)
-            }
-
-            override fun onS3UploadFailed(
-                trigger: BackupTrigger,
-                durationNanos: Long,
-            ) {
-                recordBackupS3Upload(trigger = trigger.wireValue, success = false, durationNanos = durationNanos)
-            }
-
-            override fun onS3BackupsPruned(count: Int) {
-                recordBackupS3Pruned(count)
-            }
-        }
+    fun backupMetricsListener(): BackupMetricsListener = telemetry.backupMetricsListener()
 
     override fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
 
@@ -609,123 +472,44 @@ class MiruMetricsService(
     fun recordStatsCacheLookup(
         endpoint: String,
         hit: Boolean,
-    ) {
-        val builder =
-            if (hit) {
-                Counter
-                    .builder(METRIC_STATS_CACHE_HITS_TOTAL)
-                    .description("Stats requests served without scanning playback history, including ones that joined a running scan")
-            } else {
-                Counter
-                    .builder(METRIC_STATS_CACHE_MISSES_TOTAL)
-                    .description("Stats requests that scanned playback history because no cached result was available")
-            }
-        builder.tag(TAG_ENDPOINT, normalizeStatsEndpoint(endpoint)).register(registry).increment()
-    }
+    ) = telemetry.recordStatsCacheLookup(endpoint, hit)
 
     /** Counts a stale-while-revalidate (SWR) hit for a coarse stats [endpoint]. */
-    fun recordStatsCacheStaleHit(endpoint: String) {
-        Counter
-            .builder(METRIC_STATS_CACHE_STALE_HITS_TOTAL)
-            .description("Coarse stats requests served stale within SWR grace while triggering background refresh")
-            .tag(TAG_ENDPOINT, normalizeStatsEndpoint(endpoint))
-            .register(registry)
-            .increment()
-    }
+    fun recordStatsCacheStaleHit(endpoint: String) = telemetry.recordStatsCacheStaleHit(endpoint)
 
     /** Counts a stats cache eviction by bounded [reason] (`capacity`, `expired`). */
-    fun recordStatsCacheEviction(reason: StatsCacheEvictionReason) {
-        Counter
-            .builder(METRIC_STATS_CACHE_EVICTIONS_TOTAL)
-            .description("Total StatsResultCache evictions by reason (capacity, expired)")
-            .tag(TAG_REASON, reason.label)
-            .register(registry)
-            .increment()
-    }
+    fun recordStatsCacheEviction(reason: StatsCacheEvictionReason) = telemetry.recordStatsCacheEviction(reason)
 
     /** Counts a stats cache invalidation by bounded [scope] (`all`, `playback`, `library`, `user`). */
-    fun recordStatsCacheInvalidation(scope: StatsCacheInvalidationScope) {
-        Counter
-            .builder(METRIC_STATS_CACHE_INVALIDATIONS_TOTAL)
-            .description("Total StatsResultCache invalidations by scope (all, playback, library, user)")
-            .tag(TAG_SCOPE, scope.label)
-            .register(registry)
-            .increment()
-    }
-
-    @Suppress("SpreadOperator")
-    private fun latencyTimerBuilder(
-        name: String,
-        description: String,
-    ): Timer.Builder =
-        Timer
-            .builder(name)
-            .description(description)
-            .serviceLevelObjectives(*LATENCY_SLOS)
+    fun recordStatsCacheInvalidation(scope: StatsCacheInvalidationScope) = telemetry.recordStatsCacheInvalidation(scope)
 
     /** Records core database write duration for a strictly bounded [operation] label. */
     fun recordCoreWriteDuration(
         operation: String,
         durationNanos: Long,
-    ) {
-        if (durationNanos < 0L) return
-        latencyTimerBuilder(
-            METRIC_CORE_WRITE_DURATION_SECONDS,
-            "Core database write transaction duration in seconds by bounded operation",
-        ).tag(TAG_OPERATION, normalizeCoreWriteOperation(operation))
-            .register(registry)
-            .record(durationNanos, TimeUnit.NANOSECONDS)
-    }
+    ) = telemetry.recordCoreWriteDuration(operation, durationNanos)
 
     /** Records SQLite writer gate / lock wait duration in seconds by bounded [priority] (`high`, `background`). */
     fun recordDbWriteWaitDuration(
         priority: String,
         durationNanos: Long,
-    ) {
-        if (durationNanos < 0L) return
-        latencyTimerBuilder(
-            METRIC_DB_WRITE_WAIT_DURATION_SECONDS,
-            "Time spent waiting to acquire the database write gate in seconds",
-        ).tag(TAG_PRIORITY, normalizeWritePriority(priority))
-            .register(registry)
-            .record(durationNanos, TimeUnit.NANOSECONDS)
-    }
+    ) = telemetry.recordDbWriteWaitDuration(priority, durationNanos)
 
     /** Increments the SQLite busy/lock retry counter. */
-    fun recordDbBusyRetry() {
-        busyRetriesCounter.increment()
-    }
+    fun recordDbBusyRetry() = telemetry.recordDbBusyRetry()
 
     /** Records per-server session reconciliation cycle duration by bounded [trigger] label. */
     fun recordSessionReconcileDuration(
         trigger: String,
         durationNanos: Long,
-    ) {
-        if (durationNanos < 0L) return
-        latencyTimerBuilder(
-            METRIC_SESSION_RECONCILE_DURATION_SECONDS,
-            "Active session reconciliation cycle duration in seconds by trigger",
-        ).tag(TAG_TRIGGER, normalizeReconcileTrigger(trigger))
-            .register(registry)
-            .record(durationNanos, TimeUnit.NANOSECONDS)
-    }
+    ) = telemetry.recordSessionReconcileDuration(trigger, durationNanos)
 
     /** Records analytics read query duration by strictly bounded [endpoint] and [range] labels. */
     fun recordAnalyticsQueryDuration(
         endpoint: String,
         range: String?,
         durationNanos: Long,
-    ) {
-        if (durationNanos < 0L) return
-        val normalizedEndpoint = AnalyticsQueryTelemetry.normalizeEndpoint(endpoint)
-        val normalizedRange = AnalyticsQueryTelemetry.normalizeRange(normalizedEndpoint, range)
-        latencyTimerBuilder(
-            METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
-            "Analytics read query duration in seconds by endpoint and range",
-        ).tags(TAG_ENDPOINT, normalizedEndpoint, TAG_RANGE, normalizedRange)
-            .register(registry)
-            .record(durationNanos, TimeUnit.NANOSECONDS)
-    }
+    ) = telemetry.recordAnalyticsQueryDuration(endpoint, range, durationNanos)
 
     /** Records a database backup run outcome and duration by bounded [trigger] (`manual`, `scheduled`). */
     fun recordBackupRun(
@@ -734,107 +518,41 @@ class MiruMetricsService(
         durationNanos: Long,
         compressedSizeBytes: Long? = null,
         completedAtEpochSeconds: Long? = null,
-    ) {
-        val normalizedTrigger = normalizeBackupTrigger(trigger)
-        val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
-        Counter
-            .builder(METRIC_BACKUPS_TOTAL)
-            .description("Total database backup attempts by trigger and outcome status")
-            .tags(TAG_TRIGGER, normalizedTrigger, TAG_STATUS, status)
-            .register(registry)
-            .increment()
-        if (durationNanos >= 0L) {
-            latencyTimerBuilder(
-                METRIC_BACKUP_DURATION_SECONDS,
-                "Database backup execution duration in seconds by trigger",
-            ).tag(TAG_TRIGGER, normalizedTrigger)
-                .register(registry)
-                .record(durationNanos, TimeUnit.NANOSECONDS)
-        }
-        if (success) {
-            compressedSizeBytes?.let { backupLastSizeBytes.set(it.coerceAtLeast(0L)) }
-            completedAtEpochSeconds?.let { backupLastSuccessTimestampSeconds.set(it.coerceAtLeast(0L)) }
-        }
-    }
+    ) = telemetry.recordBackupRun(trigger, success, durationNanos, compressedSizeBytes, completedAtEpochSeconds)
 
     /** Updates stored database backup count and total compressed byte footprint gauges. */
     fun updateBackupStoredInventory(
         storedCount: Int,
         storedBytes: Long,
-    ) {
-        backupStoredCount.set(storedCount.coerceAtLeast(0))
-        backupStoredBytes.set(storedBytes.coerceAtLeast(0L))
-    }
+    ) = telemetry.updateBackupStoredInventory(storedCount, storedBytes)
 
     /** Increments the pruned scheduled backups counter by [count]. */
-    fun recordBackupsPruned(count: Int) {
-        if (count > 0) {
-            backupPrunedCounter.increment(count.toDouble())
-        }
-    }
+    fun recordBackupsPruned(count: Int) = telemetry.recordBackupsPruned(count)
 
     /** Records an S3 off-site backup upload outcome and duration by bounded [trigger] (`manual`, `scheduled`). */
     fun recordBackupS3Upload(
         trigger: String,
         success: Boolean,
         durationNanos: Long,
-    ) {
-        val normalizedTrigger = normalizeBackupTrigger(trigger)
-        val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
-        Counter
-            .builder(METRIC_BACKUP_S3_UPLOADS_TOTAL)
-            .description("Total S3 off-site database backup upload attempts by trigger and outcome status")
-            .tags(TAG_TRIGGER, normalizedTrigger, TAG_STATUS, status)
-            .register(registry)
-            .increment()
-        if (durationNanos >= 0L) {
-            latencyTimerBuilder(
-                METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
-                "S3 off-site database backup upload duration in seconds by trigger",
-            ).tag(TAG_TRIGGER, normalizedTrigger)
-                .register(registry)
-                .record(durationNanos, TimeUnit.NANOSECONDS)
-        }
-    }
+    ) = telemetry.recordBackupS3Upload(trigger, success, durationNanos)
 
     /** Increments the pruned S3 scheduled backups counter by [count]. */
-    fun recordBackupS3Pruned(count: Int) {
-        if (count > 0) {
-            backupS3PrunedCounter.increment(count.toDouble())
-        }
-    }
+    fun recordBackupS3Pruned(count: Int) = telemetry.recordBackupS3Pruned(count)
 
     /** Updates the rollup drift pending gauge (`true` -> 1, `false` -> 0). */
-    fun setRollupDriftPending(pending: Boolean) {
-        rollupDriftPending.set(if (pending) 1 else 0)
-    }
+    fun setRollupDriftPending(pending: Boolean) = telemetry.setRollupDriftPending(pending)
 
     /** Records playback stats rollup maintenance duration by whether a rebuild occurred. */
     fun recordRollupMaintenanceDuration(
         durationNanos: Long,
         rebuilt: Boolean,
-    ) {
-        if (durationNanos < 0L) return
-        latencyTimerBuilder(
-            METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
-            "Duration of playback stats rollup reconciliation/maintenance runs in seconds",
-        ).tag(TAG_REBUILT, rebuilt.toString())
-            .register(registry)
-            .record(durationNanos, TimeUnit.NANOSECONDS)
-    }
+    ) = telemetry.recordRollupMaintenanceDuration(durationNanos, rebuilt)
 
     /** Counts an artwork cache lookup outcome for a fixed cache [tier] and [result]. */
     fun recordArtworkCacheLookup(
         tier: ArtworkCacheTier,
         result: ArtworkCacheLookupResult,
-    ) {
-        Counter
-            .builder(METRIC_ARTWORK_CACHE_REQUESTS_TOTAL)
-            .description("Artwork cache lookups by tier and outcome (hit, miss, negative_hit, error)")
-            .tags(TAG_TIER, tier.label, TAG_RESULT, result.label)
-            .register(registry)
-            .increment()
-    }
+    ) = telemetry.recordArtworkCacheLookup(tier, result)
 
     private suspend fun updateActiveSessionGaugesLocked() {
         if (trackedSessions.isEmpty()) {
@@ -1123,28 +841,10 @@ class MiruMetricsService(
         const val TAG_RESULT = "result"
         const val TAG_STATUS = "status"
 
-        private val LATENCY_SLOS: Array<Duration> =
-            arrayOf(
-                Duration.ofMillis(1),
-                Duration.ofMillis(5),
-                Duration.ofMillis(10),
-                Duration.ofMillis(25),
-                Duration.ofMillis(50),
-                Duration.ofMillis(100),
-                Duration.ofMillis(250),
-                Duration.ofMillis(500),
-                Duration.ofSeconds(1),
-                Duration.ofMillis(2_500),
-                Duration.ofSeconds(5),
-                Duration.ofSeconds(10),
-            )
-
         private val VALID_CORE_WRITE_OPERATIONS = CoreWriteOperation.entries.map { it.label }.toSet()
         private val VALID_WRITE_PRIORITIES = WritePriority.entries.map { it.name.lowercase() }.toSet()
         private val VALID_RECONCILE_TRIGGERS = ReconcileTrigger.entries.map { it.name.lowercase() }.toSet()
         private val VALID_BACKUP_TRIGGERS = BackupTrigger.entries.map { it.wireValue }.toSet()
-        private const val BACKUP_STATUS_SUCCESS = "success"
-        private const val BACKUP_STATUS_FAILURE = "failure"
         private val VALID_STATS_ENDPOINTS: Set<String> = AnalyticsQueryTelemetry.ALL_STATS_CACHE_ENDPOINT_LABELS
 
         internal fun normalizeCoreWriteOperation(raw: String?): String {

@@ -10,9 +10,9 @@ import app.hononeko.miru.analytics.service.RequestFunnelRequestersResult
 import app.hononeko.miru.analytics.service.RequestFunnelResult
 import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -41,17 +41,17 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
-import app.hononeko.miru.service.LibraryQueryService
+import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.ZombieRequestService
@@ -82,6 +82,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.file.Files
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.IntegrationRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val ROUTE_TEST_SESSION_SECRET = "seerr-routes-test-session-secret-32-chars!!"
 private const val ROUTE_TEST_ENCRYPTION_KEY = "seerr-routes-test-encryption-key-32-chars!!"
@@ -250,11 +254,14 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            libraryQueryService = env.libraryQueryService,
-                            seerrIntegrationService = env.seerrService,
-                            zombieRequestService = env.zombieService,
-                            requestFunnelService = env.requestFunnelService,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            media = MediaRouteDeps(libraryQueryService = env.libraryQueryService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                zombieRequestService = env.zombieService,
+                                requestFunnelService = env.requestFunnelService,
+                                ),
                         )
                     }
 
@@ -342,9 +349,12 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            seerrIntegrationService = env.seerrService,
-                            integrationProbeRateLimiter = env.probeRateLimiter,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                integrationProbeRateLimiter = env.probeRateLimiter,
+                                ),
                         )
                     }
 
@@ -445,9 +455,9 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            seerrIntegrationService = env.seerrService,
-                            leadershipState = FOLLOWER_LEADERSHIP,
+                            serverOptions = HttpServerOptions(leadershipState = FOLLOWER_LEADERSHIP),
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations = IntegrationRouteDeps(seerrIntegrationService = env.seerrService),
                         )
                     }
 
@@ -488,11 +498,14 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            libraryQueryService = env.libraryQueryService,
-                            seerrIntegrationService = env.seerrService,
-                            zombieRequestService = env.zombieService,
-                            requestFunnelService = env.requestFunnelService,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            media = MediaRouteDeps(libraryQueryService = env.libraryQueryService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                zombieRequestService = env.zombieService,
+                                requestFunnelService = env.requestFunnelService,
+                                ),
                         )
                     }
 
@@ -626,11 +639,14 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            libraryQueryService = env.libraryQueryService,
-                            seerrIntegrationService = env.seerrService,
-                            zombieRequestService = env.zombieService,
-                            requestFunnelService = env.requestFunnelService,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            media = MediaRouteDeps(libraryQueryService = env.libraryQueryService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                zombieRequestService = env.zombieService,
+                                requestFunnelService = env.requestFunnelService,
+                                ),
                         )
                     }
 
@@ -847,10 +863,13 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            seerrIntegrationService = env.seerrService,
-                            zombieRequestService = env.zombieService,
-                            integrationProbeRateLimiter = env.probeRateLimiter,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                zombieRequestService = env.zombieService,
+                                integrationProbeRateLimiter = env.probeRateLimiter,
+                                ),
                         )
                     }
 
@@ -1116,11 +1135,14 @@ class ExternalIntegrationRoutesTest :
                     application {
                         miruModule(
                             config = env.appConfig,
-                            authService = env.authService,
-                            libraryQueryService = env.libraryQueryService,
-                            seerrIntegrationService = env.seerrService,
-                            zombieRequestService = env.zombieService,
-                            requestFunnelService = env.requestFunnelService,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            media = MediaRouteDeps(libraryQueryService = env.libraryQueryService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                seerrIntegrationService = env.seerrService,
+                                zombieRequestService = env.zombieService,
+                                requestFunnelService = env.requestFunnelService,
+                                ),
                         )
                     }
 

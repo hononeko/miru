@@ -12,11 +12,11 @@ import app.hononeko.miru.adapter.silo.SiloConfig
 import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -37,14 +37,14 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.MediaDetailsService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -70,6 +70,9 @@ import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val PLEX_SECRET_URL = "http://plex-internal.secret:32400"
 private const val PLEX_SECRET_TOKEN = "plex-secret-token-should-never-leak"
@@ -173,8 +176,8 @@ private fun ApplicationTestBuilder.setupApp(harness: MediaDetailsHarness) {
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            mediaDetailsService = harness.mediaDetailsService,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media = MediaRouteDeps(mediaDetailsService = harness.mediaDetailsService),
         )
     }
 }
@@ -661,8 +664,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = serviceWithRepo,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = serviceWithRepo),
                         )
                     }
 
@@ -2367,8 +2370,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = restrictedService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = restrictedService),
                         )
                     }
                     client
@@ -2667,8 +2670,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = siloService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = siloService),
                         )
                     }
 
@@ -2861,8 +2864,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = service,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = service),
                         )
                     }
 
@@ -3013,8 +3016,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = clockedService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = clockedService),
                         )
                     }
 
@@ -3158,11 +3161,11 @@ class MediaDetailsRoutesTest :
                 seedMediaHistory(harness)
                 val nowMs = FIXED_NOW_MS
                 val externalIntegrationRepo =
-                    app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository(harness.dbHandle)
+                    app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository(harness.dbHandle)
                 val seerrRepo =
-                    app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository(harness.dbHandle)
+                    app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository(harness.dbHandle)
                 val accountRepo =
-                    app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository(harness.dbHandle)
+                    app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository(harness.dbHandle)
 
                 // Seed media_items_cache so Canonical Media Graph resolves movie (12345) & show (54000) -> episode (54321)
                 harness.libraryRepo
@@ -3308,8 +3311,8 @@ class MediaDetailsRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            mediaDetailsService = enabledService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(mediaDetailsService = enabledService),
                         )
                     }
 

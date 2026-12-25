@@ -1,7 +1,7 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
@@ -9,9 +9,9 @@ import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
@@ -29,7 +29,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.RemoveServerResponse
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.miruModule
@@ -46,20 +46,20 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.createAnalyticsServices
-import app.hononeko.miru.service.LibraryQueryService
+import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerStatusService
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.ReconcileTrigger
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
@@ -94,6 +94,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 internal const val MGMT_ENCRYPTION_KEY = "mgmt-test-encryption-key-32-chars!"
 private const val MGMT_SESSION_SECRET = "mgmt-test-session-secret-32-chars!!"
@@ -269,19 +272,25 @@ internal class DisconnectHarness(
         builder.application {
             miruModule(
                 config = appConfig,
-                authService = authService,
-                streamsAndUsersService =
+                auth = AuthRouteDeps(authService = authService),
+                media =
+                    MediaRouteDeps(
+                    libraryQueryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
+                    mediaServerRegistry = registry,
+                    mediaServerStatusService = statusService,
+                    mediaServerManagementService = managementService,
+                    ),
+                streaming =
+                    StreamingRouteDeps(
+                    streamsAndUsersService =
                     StreamsAndUsersService(
                         activeSessionRepository = activeSessionRepo,
                         userRepository = userRepo,
                         playbackHistoryRepository = historyRepo,
                         mediaServerRepository = serverRepo,
                     ),
-                analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo),
-                libraryQueryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
-                mediaServerRegistry = registry,
-                mediaServerStatusService = statusService,
-                mediaServerManagementService = managementService,
+                    analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo),
+                    ),
             )
         }
     }

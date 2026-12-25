@@ -3,11 +3,11 @@ package app.hononeko.miru.importer
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.artwork.DnsResolver
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -30,12 +30,12 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -76,6 +76,9 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private val LAN_DNS_RESOLVER = DnsResolver { listOf(InetAddress.getByName("10.0.10.25")) }
 private val JSON_HEADERS = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
@@ -842,9 +845,12 @@ class TautulliApiImportTest :
                         application {
                             miruModule(
                                 config = harness.appConfig,
-                                authService = harness.authService,
-                                tautulliImporterService = importer,
-                                tautulliImportJobManager = jobManager,
+                                auth = AuthRouteDeps(authService = harness.authService),
+                                operations =
+                                    OperationsRouteDeps(
+                                    tautulliImporterService = importer,
+                                    tautulliImportJobManager = jobManager,
+                                    ),
                             )
                         }
 
@@ -960,14 +966,20 @@ class TautulliApiImportTest :
                         application {
                             miruModule(
                                 config = harness.appConfig,
-                                authService = harness.authService,
-                                tautulliImporterService = importer,
-                                tautulliImportJobManager = jobManager,
-                                leadershipState =
+                                serverOptions =
+                                    HttpServerOptions(
+                                    leadershipState =
                                     object : LeadershipState {
                                         override val isLeader: Boolean = false
                                         override val state = MutableStateFlow(false).asStateFlow()
                                     },
+                                    ),
+                                auth = AuthRouteDeps(authService = harness.authService),
+                                operations =
+                                    OperationsRouteDeps(
+                                    tautulliImporterService = importer,
+                                    tautulliImportJobManager = jobManager,
+                                    ),
                             )
                         }
                         client

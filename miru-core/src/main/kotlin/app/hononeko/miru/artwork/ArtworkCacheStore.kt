@@ -1,5 +1,6 @@
 package app.hononeko.miru.artwork
 
+
 /**
  * Tier identifier used for artwork cache telemetry and metrics labels.
  */

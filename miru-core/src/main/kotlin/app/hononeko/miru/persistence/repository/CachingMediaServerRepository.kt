@@ -5,7 +5,7 @@ import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
-import app.hononeko.miru.persistence.runAfterTransactionCommit
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 import java.util.Locale
 

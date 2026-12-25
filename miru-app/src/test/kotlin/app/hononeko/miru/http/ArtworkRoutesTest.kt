@@ -4,20 +4,20 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkKind
-import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.BoundedArtworkCache
-import app.hononeko.miru.artwork.DiskArtworkCache
+import app.hononeko.miru.artwork.runtime.DiskArtworkCache
 import app.hononeko.miru.artwork.DnsResolver
-import app.hononeko.miru.artwork.TieredArtworkCache
-import app.hononeko.miru.artwork.createAvatarHttpClient
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.artwork.runtime.TieredArtworkCache
+import app.hononeko.miru.artwork.runtime.createAvatarHttpClient
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -38,12 +38,12 @@ import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -74,6 +74,9 @@ import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val TEST_PLEX_URL = "http://plex.local:32400"
 private const val TEST_PLEX_TOKEN = "super-secret-plex-token-mru9"
@@ -267,8 +270,8 @@ private fun ApplicationTestBuilder.setupArtworkApp(harness: ArtworkTestHarness) 
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            artworkProxyService = harness.artworkProxyService,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media = MediaRouteDeps(artworkProxyService = harness.artworkProxyService),
         )
     }
 }
@@ -1309,8 +1312,8 @@ class ArtworkRoutesTest :
                             application {
                                 miruModule(
                                     config = harness.appConfig,
-                                    authService = harness.authService,
-                                    artworkProxyService = service,
+                                    auth = AuthRouteDeps(authService = harness.authService),
+                                    media = MediaRouteDeps(artworkProxyService = service),
                                 )
                             }
 

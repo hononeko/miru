@@ -9,7 +9,7 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.integration.SeerrConfigJson
 import app.hononeko.miru.integration.SeerrConfigSettings
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import arrow.core.Either
 import arrow.core.raise.either

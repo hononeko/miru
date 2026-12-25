@@ -621,9 +621,13 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - name: core-analytics-api
-            tasks: ":miru-core:test :miru-analytics:test :miru-api:test"
-            modules: "miru-core miru-analytics miru-api"
+          - name: core-auth-analytics-api
+            tasks: ":miru-core:test :miru-auth:test :miru-analytics:test :miru-api:test"
+            modules: "miru-core miru-auth miru-analytics miru-api"
+            write-shared-cache: false
+          - name: adapters-importers
+            tasks: ":miru-adapters:test :miru-importers:test"
+            modules: "miru-adapters miru-importers"
             write-shared-cache: false
           - name: persistence
             tasks: ":miru-persistence:test"
@@ -652,7 +656,7 @@ jobs:
           java-distribution: zulu
           cache-read-only: "true"
 
-      # The `app` shard compiles all 5 modules, so on `main` pushes it refreshes the shared
+      # The `app` shard compiles all 8 modules, so on `main` pushes it refreshes the shared
       # `gradle-build-cache-v5` reused by build-jar, detekt, integration, and PR builds.
       - name: Cache shared Gradle build cache (write on main)
         id: shared-cache-write
@@ -790,7 +794,7 @@ jobs:
       - name: Restore shard outputs into workspace
         run: |
           set -euo pipefail
-          for mod in miru-core miru-analytics miru-persistence miru-api miru-app; do
+          for mod in miru-core miru-auth miru-analytics miru-persistence miru-adapters miru-importers miru-api miru-app; do
             src="$RUNNER_TEMP/backend-unit-shards/$mod/build"
             if [ ! -f "$src/kover/bin-reports/test.ic" ] || [ ! -d "$src/classes/kotlin/main" ]; then
               echo "::error::Missing Kover shard output for $mod"
@@ -829,7 +833,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -n "$BASE_SHA" ] && git diff --quiet "$BASE_SHA" HEAD -- miru-core/ miru-analytics/ miru-persistence/ miru-api/ miru-app/ build-logic/ build.gradle.kts settings.gradle.kts; then
+          if [ -n "$BASE_SHA" ] && git diff --quiet "$BASE_SHA" HEAD -- miru-core/ miru-auth/ miru-analytics/ miru-persistence/ miru-adapters/ miru-importers/ miru-api/ miru-app/ build-logic/ build.gradle.kts settings.gradle.kts; then
             echo "Pull request changes no source or build files; skipping changed-line coverage."
             echo "source=false" >> "$GITHUB_OUTPUT"
           else

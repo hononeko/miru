@@ -46,7 +46,7 @@ class SessionCleanupLifecycleTest :
                         persistenceRuntime = persistenceRuntime,
                         principalCacheActive = { true },
                         enablePeriodicSessionCleanupLoop = true,
-                    )
+                    ).shouldBeRight()
                 testApplication {
                     application {
                         registerLifecycleHandlers(bundles = listOf(authRuntime, persistenceRuntime))
@@ -71,7 +71,7 @@ class SessionCleanupLifecycleTest :
                         persistenceRuntime = persistenceRuntime2,
                         principalCacheActive = { true },
                         enablePeriodicSessionCleanupLoop = true,
-                    )
+                    ).shouldBeRight()
                 cleanupOnStartupFailure(bundles = listOf(authRuntime2, persistenceRuntime2))
                 authRuntime2.sessionCleanupScope.isActive.shouldBeFalse()
                 authRuntime2.authActivityScope.isActive.shouldBeFalse()

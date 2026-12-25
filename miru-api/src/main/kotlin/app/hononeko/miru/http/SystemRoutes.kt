@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.publicApi
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireAuth
+import app.hononeko.miru.http.auth.publicApi
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireAuth
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.HealthResponse

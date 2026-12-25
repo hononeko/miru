@@ -1,9 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.publicApi
-import app.hononeko.miru.auth.requireApiKey
-import app.hononeko.miru.auth.requireFeatureFlag
+import app.hononeko.miru.http.auth.publicApi
+import app.hononeko.miru.http.auth.requireApiKey
+import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistorySortDirection
@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
+import app.hononeko.miru.domain.error.toProblemDetails
 
 private val tautulliLogger = LoggerFactory.getLogger("app.hononeko.miru.http.TautulliCompatRoutes")
 

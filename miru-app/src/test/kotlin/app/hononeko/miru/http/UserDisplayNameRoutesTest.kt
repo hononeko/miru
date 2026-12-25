@@ -1,15 +1,16 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.UpdateOwnProfileCommand
 import app.hononeko.miru.auth.AuthSource
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -28,19 +29,19 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.createAnalyticsServices
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -62,6 +63,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val NOW_MS = 1_800_000_000_000L
 
@@ -215,9 +218,12 @@ private fun ApplicationTestBuilder.setupNameApp(harness: NameHarness) {
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            streamsAndUsersService = harness.streamsAndUsers,
-            analyticsServices = harness.analytics,
+            auth = AuthRouteDeps(authService = harness.authService),
+            streaming =
+                StreamingRouteDeps(
+                streamsAndUsersService = harness.streamsAndUsers,
+                analyticsServices = harness.analytics,
+                ),
         )
     }
 }
@@ -407,8 +413,8 @@ class UserDisplayNameRoutesTest :
 
                 // Renaming herself renames her everywhere
                 val mom = harness.authService.login("mom", "Mom-password-123").shouldBeRight()
-                harness.authService
-                    .updateOwnProfile(mom.principal, UpdateProfileRequest(displayName = "Mum"))
+                harness.authService.accountProfiles
+                    .updateOwnProfile(mom.principal, UpdateOwnProfileCommand(displayName = "Mum"))
                     .shouldBeRight()
                 streamNames() shouldBe listOf("Mum", "Mum")
                 harness.streamsAndUsers

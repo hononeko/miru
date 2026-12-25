@@ -1,9 +1,9 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.PasswordHasher
-import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.auth.service.PasswordHasher
+import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -17,14 +17,15 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.ExposedTransactionRunner
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.scheduler.CronExpression
 import app.hononeko.miru.scheduler.sanitizeJobErrorDetail
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -57,6 +58,9 @@ import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
 
 class SecurityDefenseInDepthTest :
     FunSpec({
@@ -179,7 +183,11 @@ class SecurityDefenseInDepthTest :
                 // Follower rejects first-run setup with 503 + Retry-After
                 testApplication {
                     application {
-                        miruModule(config = appConfig, authService = authService, leadershipState = follower)
+                        miruModule(
+                            config = appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = follower),
+                            auth = AuthRouteDeps(authService = authService),
+                        )
                     }
                     val resp =
                         client.post("/api/v1/auth/setup") {

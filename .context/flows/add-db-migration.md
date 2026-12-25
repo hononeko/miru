@@ -34,8 +34,8 @@ indexes, use `CREATE INDEX CONCURRENTLY` with Flyway `executeInTransaction=false
 |---|---|---|
 | Table object | `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt` (or `AuthTables.kt` / `WebhookTables.kt`) | Mirror column names, nullability, defaults, PKs, FKs, and indexes exactly |
 | Persistence model | `miru-core/src/main/kotlin/app/hononeko/miru/persistence/model/` | Pure Kotlin data classes; redact secrets in `toString()` if storing credentials |
-| Row mapper | `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Map `ResultRow` cleanly without swallowing nullability |
-| Repository | `miru-core/src/main/kotlin/app/hononeko/miru/persistence/repository/*Repository.kt` & `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/repository/Exposed*Repository.kt` | Define pure port interface in `:miru-core` + `Exposed*Repository(handle: DatabaseHandle)` in `:miru-persistence` returning `Either<MiruError, T>` via `handle.database.exposedQuery("op_name") { ... }` |
+| Row mapper | `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/exposed/RowMappers.kt` | Map `ResultRow` cleanly without swallowing nullability |
+| Repository | `miru-core/src/main/kotlin/app/hononeko/miru/persistence/repository/*Repository.kt` & `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/exposed/Exposed*Repository.kt` | Define pure port interface in `:miru-core` + `Exposed*Repository(handle: DatabaseHandle)` in `:miru-persistence` returning `Either<MiruError, T>` via `handle.database.exposedQuery("op_name") { ... }` |
 
 ## 3. Dual-DB Verification & Tests
 

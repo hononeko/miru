@@ -2,8 +2,8 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
-import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryBundleRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.matchers.collections.shouldBeEmpty

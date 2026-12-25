@@ -3,7 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
+import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -25,6 +25,9 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.minutes
+import app.hononeko.miru.service.http.DEFAULT_MAX_RELEASE_RESPONSE_BYTES
+import app.hononeko.miru.service.http.ReleaseCheckService
+import app.hononeko.miru.service.http.createReleaseCheckHttpClient
 
 class ReleaseCheckServiceTest :
     FunSpec({

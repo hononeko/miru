@@ -35,16 +35,16 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -78,6 +78,34 @@ import io.ktor.server.sse.sse
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.http.auth.AuditedApiRoute
+import app.hononeko.miru.http.auth.AuditedMutatingApiRoute
+import app.hononeko.miru.http.auth.AuthAccess
+import app.hononeko.miru.http.auth.AuthCapability
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.http.auth.RouteAuthPolicy
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.inspectApiRouteAuthPolicies
+import app.hononeko.miru.http.auth.inspectApiRouteLeadershipPolicies
+import app.hononeko.miru.http.auth.installMiruAuth
+import app.hononeko.miru.http.auth.installMiruAuthForTests
+import app.hononeko.miru.http.auth.miruPrincipalOrNull
+import app.hononeko.miru.http.auth.publicApi
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireApiKey
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireFeatureFlag
+import app.hononeko.miru.http.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.verifyApiRouteAuthPolicies
+import app.hononeko.miru.http.auth.verifyApiRouteLeadershipPolicies
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val TEST_SESSION_SECRET = "route-auth-policy-test-secret-32-chars!!"
 
@@ -232,29 +260,41 @@ class RouteAuthPolicyTest :
                         application {
                             miruModule(
                                 config = appConfig,
-                                appVersion = "test",
-                                authService = authService,
-                                oidcAuthService = oidcAuthService,
-                                artworkProxyService = wiring.artworkProxyService,
-                                streamsAndUsersService = wiring.streamsAndUsersService,
-                                streamControlService = wiring.streamControlService,
-                                webhookService = wiring.webhookBundle.service,
-                                sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                                analyticsServices = analyticsServices,
-                                libraryQueryService = wiring.libraryQueryService,
-                                librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-                                mediaDetailsService = wiring.mediaDetailsService,
-                                tautulliImporterService = importerService,
-                                tautulliCompatService = wiring.tautulliCompatService,
-                                plexOAuthService = wiring.plexOAuthService,
-                                jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
-                                metricsService = metricsRuntime?.service,
-                                mediaServerRegistry = wiring.mediaServerRegistry,
-                                mediaServerStatusService = wiring.mediaServerStatusService,
-                                mediaServerManagementService = serverManagement,
-                                mediaServerOnboardingService = wiring.mediaServerOnboardingService,
-                                releaseCheckService = wiring.releaseCheckService,
-                                scheduledJobService = wiring.syncServices.scheduledJobService,
+                                serverOptions = HttpServerOptions(appVersion = "test"),
+                                auth =
+                                    AuthRouteDeps(
+                                    authService = authService,
+                                    oidcAuthService = oidcAuthService,
+                                    ),
+                                media =
+                                    MediaRouteDeps(
+                                    artworkProxyService = wiring.artworkProxyService,
+                                    libraryQueryService = wiring.libraryQueryService,
+                                    librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
+                                    mediaDetailsService = wiring.mediaDetailsService,
+                                    plexOAuthService = wiring.plexOAuthService,
+                                    jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
+                                    mediaServerRegistry = wiring.mediaServerRegistry,
+                                    mediaServerStatusService = wiring.mediaServerStatusService,
+                                    mediaServerManagementService = serverManagement,
+                                    mediaServerOnboardingService = wiring.mediaServerOnboardingService,
+                                    ),
+                                streaming =
+                                    StreamingRouteDeps(
+                                    streamsAndUsersService = wiring.streamsAndUsersService,
+                                    streamControlService = wiring.streamControlService,
+                                    sessionEvents = wiring.mediaServerRegistry.sessionEvents,
+                                    analyticsServices = analyticsServices,
+                                    tautulliCompatService = wiring.tautulliCompatService,
+                                    ),
+                                operations =
+                                    OperationsRouteDeps(
+                                    webhookService = wiring.webhookBundle.service,
+                                    tautulliImporterService = importerService,
+                                    metricsService = metricsRuntime?.service,
+                                    releaseCheckService = wiring.releaseCheckService,
+                                    scheduledJobService = wiring.syncServices.scheduledJobService,
+                                    ),
                             )
                             audited = verifyApiRouteAuthPolicies(this)
                             auditedLeadership = verifyApiRouteLeadershipPolicies(this)
@@ -628,7 +668,7 @@ class RouteAuthPolicyTest :
             createPolicyHarness(mode = AuthMode.NONE, allowLocalLogin = false, oidcEnabled = false).use { h ->
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                         routing {
                             requireAuth(AuthCapability.AUTH_ENABLED) {
                                 get("/api/v1/test/auth-enabled-only") { call.respondText("ok") }
@@ -718,7 +758,7 @@ class RouteAuthPolicyTest :
 
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                         routing {
                             requireAuth(AuthCapability.AUTH_ENABLED) {
                                 get("/api/v1/test/auth-enabled-only") { call.respondText("ok") }
@@ -800,7 +840,7 @@ class RouteAuthPolicyTest :
                 // 1. Features disabled by default: 401/403 run before 409 Conflict
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                         routing {
                             publicApi(features = setOf(MiruFeature.TAUTULLI_COMPAT)) {
                                 get("/api/v1/test/public-feature") { call.respondText("public-ok") }
@@ -866,7 +906,7 @@ class RouteAuthPolicyTest :
                     )
                 testApplication {
                     application {
-                        miruModule(config = enabledConfig, authService = h.authService)
+                        miruModule(config = enabledConfig, auth = AuthRouteDeps(authService = h.authService))
                         routing {
                             publicApi(features = setOf(MiruFeature.TAUTULLI_COMPAT)) {
                                 get("/api/v1/test/public-feature") { call.respondText("public-ok") }
@@ -1012,7 +1052,7 @@ class RouteAuthPolicyTest :
                 // 2. Properly nested requireFeatureFlag inside auth enforces 401/403 before 409 RFC 7807 Problem Details
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService)
+                        miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))
                         routing {
                             requireAdmin {
                                 requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT) {

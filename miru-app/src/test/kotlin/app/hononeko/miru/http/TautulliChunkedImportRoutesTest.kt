@@ -1,11 +1,11 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -28,12 +28,12 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -59,6 +59,8 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.zip.GZIPOutputStream
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class ChunkedRoutesHarness(
     val tempDir: Path,
@@ -188,8 +190,8 @@ class TautulliChunkedImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(tautulliImporterService = harness.importerService),
                         )
                     }
 
@@ -258,8 +260,8 @@ class TautulliChunkedImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(tautulliImporterService = harness.importerService),
                         )
                     }
 
@@ -364,8 +366,8 @@ class TautulliChunkedImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(tautulliImporterService = harness.importerService),
                         )
                     }
 

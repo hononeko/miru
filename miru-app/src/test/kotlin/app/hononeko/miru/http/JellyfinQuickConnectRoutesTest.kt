@@ -3,16 +3,16 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
@@ -30,12 +30,12 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -80,6 +80,9 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val JF_TEST_SESSION_SECRET = "jellyfin-qc-routes-session-secret-32c"
 private const val JF_TEST_ENCRYPTION_KEY = "jellyfin-qc-routes-encryption-key-32c"
@@ -457,11 +460,14 @@ private fun ApplicationTestBuilder.setupQcApp(harness: QuickConnectTestHarness) 
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            jellyfinQuickConnectService = harness.quickConnectService,
-            mediaServerRegistry = harness.registry,
-            mediaServerStatusService = harness.statusService,
-            mediaServerOnboardingService = harness.onboardingService,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media =
+                MediaRouteDeps(
+                jellyfinQuickConnectService = harness.quickConnectService,
+                mediaServerRegistry = harness.registry,
+                mediaServerStatusService = harness.statusService,
+                mediaServerOnboardingService = harness.onboardingService,
+                ),
         )
     }
 }

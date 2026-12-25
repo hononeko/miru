@@ -2,9 +2,9 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.RealtimeLifecycle
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -21,16 +21,16 @@ import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessResponse
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.resolveAppVersion
-import app.hononeko.miru.service.ReleaseCheckService
-import app.hononeko.miru.service.StreamsAndUsersService
-import app.hononeko.miru.service.createReleaseCheckHttpClient
+import app.hononeko.miru.service.http.ReleaseCheckService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
+import app.hononeko.miru.service.http.createReleaseCheckHttpClient
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -63,6 +63,11 @@ import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 class SystemRoutesTest :
     FunSpec({
@@ -77,7 +82,7 @@ class SystemRoutesTest :
         test("healthz returns 200 OK with service metadata") {
             testApplication {
                 application {
-                    miruModule(config = testConfig, appVersion = "0.1.0-test")
+                    miruModule(config = testConfig, serverOptions = HttpServerOptions(appVersion = "0.1.0-test"))
                 }
 
                 val response = client.get("/healthz")
@@ -94,10 +99,13 @@ class SystemRoutesTest :
                 application {
                     miruModule(
                         config = testConfig,
-                        readinessChecks =
+                        serverOptions =
+                            HttpServerOptions(
+                            readinessChecks =
                             listOf(
                                 NamedReadinessCheck("database") { Either.Right(Unit) },
                                 NamedReadinessCheck("plex") { Either.Right(Unit) },
+                            ),
                             ),
                     )
                 }
@@ -116,7 +124,9 @@ class SystemRoutesTest :
                 application {
                     miruModule(
                         config = testConfig,
-                        readinessChecks =
+                        serverOptions =
+                            HttpServerOptions(
+                            readinessChecks =
                             listOf(
                                 NamedReadinessCheck("database") { Either.Right(Unit) },
                                 NamedReadinessCheck("plex") {
@@ -130,6 +140,7 @@ class SystemRoutesTest :
                                 NamedReadinessCheck("exploding") {
                                     error("unexpected boom")
                                 },
+                            ),
                             ),
                     )
                 }
@@ -182,7 +193,14 @@ class SystemRoutesTest :
 
             testApplication {
                 application {
-                    miruModule(config = testConfig, appVersion = "0.1.0-test", realtime = realtime)
+                    miruModule(
+                        config = testConfig,
+                        serverOptions =
+                            HttpServerOptions(
+                            appVersion = "0.1.0-test",
+                            realtime = realtime,
+                            ),
+                    )
                 }
 
                 client.get("/healthz").status shouldBe HttpStatusCode.OK
@@ -246,8 +264,8 @@ class SystemRoutesTest :
                     application {
                         miruModule(
                             config = testConfig,
-                            authService = authService,
-                            streamsAndUsersService = streamsService,
+                            auth = AuthRouteDeps(authService = authService),
+                            streaming = StreamingRouteDeps(streamsAndUsersService = streamsService),
                         )
                         routing {
                             get("/api/v1/test-image") {
@@ -371,9 +389,9 @@ class SystemRoutesTest :
                     application {
                         miruModule(
                             config = localConfig,
-                            appVersion = "1.6.0",
-                            authService = authService,
-                            releaseCheckService = releaseService,
+                            serverOptions = HttpServerOptions(appVersion = "1.6.0"),
+                            auth = AuthRouteDeps(authService = authService),
+                            operations = OperationsRouteDeps(releaseCheckService = releaseService),
                         )
                     }
 
@@ -451,7 +469,7 @@ class SystemRoutesTest :
                     application {
                         miruModule(
                             config = testConfig.copy(auth = localAuthConfig),
-                            authService = authService,
+                            auth = AuthRouteDeps(authService = authService),
                         )
                     }
 
@@ -482,7 +500,7 @@ class SystemRoutesTest :
                                     tautulliCompat = TautulliCompatConfig(enabled = true),
                                     integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true)),
                                 ),
-                            authService = authService,
+                            auth = AuthRouteDeps(authService = authService),
                         )
                     }
 

@@ -18,7 +18,7 @@ import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
-import app.hononeko.miru.persistence.withBackgroundWritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -46,7 +46,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
-import app.hononeko.miru.logging.kv
+import app.hononeko.miru.domain.logging.kv
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.UUID

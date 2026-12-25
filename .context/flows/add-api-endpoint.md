@@ -7,7 +7,7 @@ End-to-end checklist for any `/api/v1` endpoint change. Domain maps: `domains/ht
 
 | Step | Where | Contract |
 |---|---|---|
-| Business logic | `miru-core/src/main/kotlin/app/hononeko/miru/service/` (or `miru-analytics/src/main/kotlin/app/hononeko/miru/service/`) | Return `Either<MiruError, T>` using `either { ... }` (`Raise<MiruError>`); never throw domain exceptions |
+| Business logic | `miru-core/src/main/kotlin/app/hononeko/miru/service/` (or `miru-analytics/src/main/kotlin/app/hononeko/miru/analytics/service/`) | Return `Either<MiruError, T>` using `either { ... }` (`Raise<MiruError>`); never throw domain exceptions |
 | RBAC scoping | `miru-core/src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | Use `principal.requireAdmin()`, `principal.scopedMediaUserIds()`, or `principal.requireMediaUserAccess(...)` |
 | Library/media access | `miru-core/src/main/kotlin/app/hononeko/miru/service/MediaSectionAccessChecker.kt` | Enforce section-level access for `USER` principals on any direct media metadata or artwork lookup (fail closed) |
 | Multi-server filtering | `serverId` query param | Support optional `serverId` where queries span servers; resolve per-server adapters through `MediaServerRegistry.adapterForServer(serverId)` |

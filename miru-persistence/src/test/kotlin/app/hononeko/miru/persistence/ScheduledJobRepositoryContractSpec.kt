@@ -5,7 +5,7 @@ import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
-import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.scopes.FunSpecContainerScope
 import io.kotest.core.spec.style.scopes.FunSpecRootScope

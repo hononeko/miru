@@ -14,6 +14,9 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.sql.DriverManager
 import java.sql.SQLException
+import app.hononeko.miru.persistence.port.DatabaseDialect
+import app.hononeko.miru.persistence.port.SqliteWritePriorityGate
+import app.hononeko.miru.persistence.port.WritePriority
 
 private const val SQLITE_BACKUP_BUSY_TIMEOUT_MS = 5_000
 private const val SQLITE_BACKUP_CACHE_SIZE_KIB = -16_000

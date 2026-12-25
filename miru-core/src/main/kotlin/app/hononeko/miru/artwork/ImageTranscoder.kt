@@ -8,7 +8,7 @@ import arrow.core.left
  * Output image encodings supported by [ImageTranscoder].
  */
 enum class ImageOutputFormat(
-    internal val nativeCode: Byte,
+    val nativeCode: Byte,
     val contentType: String,
     val cacheKeyToken: String,
 ) {

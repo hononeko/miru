@@ -5,15 +5,15 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.PersonalHighlightsResponse
 import app.hononeko.miru.analytics.http.WrappedStatsResponse
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.auth.oidc.OidcDiscoveryDocument
 import app.hononeko.miru.auth.oidc.OidcIdTokenClaims
 import app.hononeko.miru.auth.oidc.OidcTokenResponse
@@ -56,13 +56,13 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.isLoginAccount
 import app.hononeko.miru.persistence.model.isNoAuth
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -98,6 +98,14 @@ import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.UpdateOwnProfileCommand
+import app.hononeko.miru.auth.service.UpdateUserPreferencesCommand
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val NOAUTH_TEST_SECRET = "noauth-test-session-secret-0123456789abcdef0123456789abcdef"
 
@@ -436,8 +444,8 @@ class NoAuthAdminTest :
                     application {
                         miruModule(
                             config = h.appConfig(noneConfig),
-                            authService = noneService,
-                            analyticsServices = analytics,
+                            auth = AuthRouteDeps(authService = noneService),
+                            streaming = StreamingRouteDeps(analyticsServices = analytics),
                         )
                     }
 
@@ -640,13 +648,15 @@ class NoAuthAdminTest :
 
                 // Customize everything in AUTH_MODE=none.
                 val noAuthPrincipal = noneService.resolveNoAuthAdmin().shouldBeRight()
-                noneService.updateOwnProfile(noAuthPrincipal, UpdateProfileRequest(displayName = "Home Admin")).shouldBeRight()
-                noneService.uploadOwnAvatar(noAuthPrincipal, NOAUTH_VALID_PNG, "image/png").shouldBeRight()
+                noneService.accountProfiles
+                    .updateOwnProfile(noAuthPrincipal, UpdateOwnProfileCommand(displayName = "Home Admin"))
+                    .shouldBeRight()
+                noneService.accountProfiles.uploadOwnAvatar(noAuthPrincipal, NOAUTH_VALID_PNG, "image/png").shouldBeRight()
                 noneService.setLinkedMediaUsers(SYSTEM_NOAUTH_ADMIN_ID, setOf("mu-owner")).shouldBeRight()
-                noneService
+                noneService.preferences
                     .updatePreferences(
                         noAuthPrincipal,
-                        UpdateUserPreferencesRequest(
+                        UpdateUserPreferencesCommand(
                             theme = "dark",
                             timeFormat = "12h",
                             dateFormat = "mdy",
@@ -665,7 +675,7 @@ class NoAuthAdminTest :
                 val localService = h.authService(localConfig)
 
                 testApplication {
-                    application { miruModule(config = h.appConfig(localConfig), authService = localService) }
+                    application { miruModule(config = h.appConfig(localConfig), auth = AuthRouteDeps(authService = localService)) }
 
                     // Reserved internal usernames are rejected.
                     client
@@ -728,7 +738,9 @@ class NoAuthAdminTest :
                 h.seedMediaAndHistory()
                 val noneService = h.authService(h.authConfig(AuthMode.NONE))
                 val noAuthPrincipal = noneService.resolveNoAuthAdmin().shouldBeRight()
-                noneService.updateOwnProfile(noAuthPrincipal, UpdateProfileRequest(displayName = "Bootstrapped Owner")).shouldBeRight()
+                noneService.accountProfiles
+                    .updateOwnProfile(noAuthPrincipal, UpdateOwnProfileCommand(displayName = "Bootstrapped Owner"))
+                    .shouldBeRight()
                 noneService.setLinkedMediaUsers(SYSTEM_NOAUTH_ADMIN_ID, setOf("mu-owner")).shouldBeRight()
                 val apiKey =
                     noneService
@@ -764,7 +776,9 @@ class NoAuthAdminTest :
                 h.seedMediaAndHistory()
                 val noneService = h.authService(h.authConfig(AuthMode.NONE))
                 val noAuthPrincipal = noneService.resolveNoAuthAdmin().shouldBeRight()
-                noneService.updateOwnProfile(noAuthPrincipal, UpdateProfileRequest(displayName = "SSO Home Admin")).shouldBeRight()
+                noneService.accountProfiles
+                    .updateOwnProfile(noAuthPrincipal, UpdateOwnProfileCommand(displayName = "SSO Home Admin"))
+                    .shouldBeRight()
                 noneService.setLinkedMediaUsers(SYSTEM_NOAUTH_ADMIN_ID, setOf("mu-owner")).shouldBeRight()
                 val apiKey =
                     noneService
@@ -872,7 +886,7 @@ class NoAuthAdminTest :
 
                 // Edits made in AUTH_MODE=none persist when switching back to AUTH_MODE=local, and /me/password stays 409 in NONE.
                 testApplication {
-                    application { miruModule(config = h.appConfig(noneConfig), authService = noneService) }
+                    application { miruModule(config = h.appConfig(noneConfig), auth = AuthRouteDeps(authService = noneService)) }
                     client
                         .patch("/api/v1/auth/me/profile") {
                             contentType(ContentType.Application.Json)

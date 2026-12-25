@@ -26,13 +26,13 @@ import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.table.UsersTable
@@ -41,7 +41,7 @@ import app.hononeko.miru.analytics.cache.StatsInvalidatingPlaybackHistoryReposit
 import app.hononeko.miru.analytics.cache.StatsInvalidatingUserRepository
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
@@ -70,6 +70,8 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 
 private val TX_ADMIN = MiruPrincipal(accountId = "tx-admin", username = "txadmin", role = MiruRole.ADMIN)
 

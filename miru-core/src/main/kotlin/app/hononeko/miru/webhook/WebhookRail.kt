@@ -1,7 +1,7 @@
 package app.hononeko.miru.webhook
 
 import app.hononeko.miru.adapter.ServerSummary
-import app.hononeko.miru.logging.kv
+import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.UserRepository

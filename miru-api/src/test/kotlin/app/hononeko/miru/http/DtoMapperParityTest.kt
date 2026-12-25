@@ -49,7 +49,7 @@ import app.hononeko.miru.library.LibraryStorageRoi
 import app.hononeko.miru.library.SectionStorageRoi
 import app.hononeko.miru.library.SectionStorageRoiSummary
 import app.hononeko.miru.library.StorageRoiQualityTier
-import app.hononeko.miru.persistence.isUniqueConstraintError
+import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.TerminationAuditAction

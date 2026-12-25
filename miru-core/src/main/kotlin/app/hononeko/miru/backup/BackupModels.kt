@@ -1,6 +1,6 @@
 package app.hononeko.miru.backup
 
-import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseDialect
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.scheduler.ScheduledJobView
 import kotlinx.serialization.SerialName

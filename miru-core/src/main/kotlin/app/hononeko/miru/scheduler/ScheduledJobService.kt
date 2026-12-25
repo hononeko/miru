@@ -2,7 +2,7 @@ package app.hononeko.miru.scheduler
 
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.logging.kv
+import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.ScheduledJobRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
 import app.hononeko.miru.persistence.model.ScheduledJobRunPage
@@ -10,7 +10,7 @@ import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
-import app.hononeko.miru.persistence.withBackgroundWritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

@@ -8,7 +8,7 @@ import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Job
 import java.util.concurrent.atomic.AtomicBoolean
 
-private class SseShutdownController {
+class SseShutdownController {
     private val lock = Any()
     private val appStopping = AtomicBoolean(false)
 
@@ -39,20 +39,32 @@ private class SseShutdownController {
 private val SseShutdownControllerKey = AttributeKey<SseShutdownController>("MiruSseShutdownJob")
 
 /**
+ * Installs a pre-constructed [SseShutdownController] on this [Application] and binds its stop hooks
+ * to Ktor lifecycle events so callers such as leader election can cancel/reset SSE streams directly
+ * without retaining a back-reference to [Application].
+ */
+fun Application.installSseShutdownController(controller: SseShutdownController): SseShutdownController {
+    attributes.put(SseShutdownControllerKey, controller)
+    monitor.subscribe(ApplicationStopPreparing) {
+        controller.cancelCurrent(markAppStopping = true)
+    }
+    monitor.subscribe(ApplicationStopping) {
+        controller.cancelCurrent(markAppStopping = true)
+    }
+    return controller
+}
+
+/**
  * Returns the active SSE shutdown [CompletableJob] for this [Application], cancelling it when
  * shutdown begins (`ApplicationStopPreparing` on Netty, `ApplicationStopping` in Ktor/test hosts) or on leadership loss.
  */
-fun Application.ensureSseShutdownJob(): CompletableJob =
-    attributes.computeIfAbsent(SseShutdownControllerKey) {
-        val controller = SseShutdownController()
-        monitor.subscribe(ApplicationStopPreparing) {
-            controller.cancelCurrent(markAppStopping = true)
-        }
-        monitor.subscribe(ApplicationStopping) {
-            controller.cancelCurrent(markAppStopping = true)
-        }
-        controller
-    }.current()
+fun Application.ensureSseShutdownJob(): CompletableJob {
+    val existing = attributes.getOrNull(SseShutdownControllerKey)
+    if (existing != null) {
+        return existing.current()
+    }
+    return installSseShutdownController(SseShutdownController()).current()
+}
 
 fun Application.cancelSseStreams() {
     attributes.getOrNull(SseShutdownControllerKey)?.cancelCurrent(markAppStopping = false)

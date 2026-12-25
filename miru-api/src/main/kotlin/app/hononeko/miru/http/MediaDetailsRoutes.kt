@@ -1,7 +1,7 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.service.MediaDetailsService
 import arrow.core.raise.either

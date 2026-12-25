@@ -1,7 +1,6 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.importer.core.HistoryBatchImportSink
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
@@ -18,15 +17,15 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
-import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
@@ -48,6 +47,10 @@ import kotlinx.coroutines.launch
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.port.SqliteWritePriorityGate
+import app.hononeko.miru.persistence.port.WritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 
 class SqliteWritePriorityGateTest :
     FunSpec({
@@ -169,40 +172,40 @@ class SqliteWritePriorityGateTest :
                     coroutineScope {
                         val importJob =
                             async(Dispatchers.IO) {
-                                val sink =
-                                    HistoryBatchImportSink(
-                                        playbackHistoryRepository = writer,
-                                        dryRun = false,
-                                        batchSize = 20,
-                                    )
+                                var imported = 0
+                                val batch = ArrayList<PlaybackHistoryRecord>(20)
                                 for (i in 1..200) {
-                                    sink
-                                        .add(
-                                            PlaybackHistoryRecord(
-                                                id = "imp-prio-$i",
-                                                serverId = "srv-prio",
-                                                userId = "u-prio",
-                                                externalImportKey = "tautulli:srv-prio:$i",
-                                                media =
-                                                    MediaMetadataRecord(
-                                                        ratingKey = "rk-$i",
-                                                        mediaType = "movie",
-                                                        title = "Movie $i",
-                                                        durationMs = 3_600_000L,
-                                                    ),
-                                                player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
-                                                streamTech = StreamTechRecord(streamDecision = "direct_play"),
-                                                viewOffsetMs = 3_500_000L,
-                                                watchedDurationSec = 3_500,
-                                                completionPercent = 97.2,
-                                                isWatched = true,
-                                                startedAtMs = 1_750_000_000_000L + i * 1_000L,
-                                                stoppedAtMs = 1_750_003_500_000L + i * 1_000L,
-                                            ),
-                                        ).shouldBeRight()
+                                    batch +=
+                                        PlaybackHistoryRecord(
+                                            id = "imp-prio-$i",
+                                            serverId = "srv-prio",
+                                            userId = "u-prio",
+                                            externalImportKey = "tautulli:srv-prio:$i",
+                                            media =
+                                                MediaMetadataRecord(
+                                                    ratingKey = "rk-$i",
+                                                    mediaType = "movie",
+                                                    title = "Movie $i",
+                                                    durationMs = 3_600_000L,
+                                                ),
+                                            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                                            viewOffsetMs = 3_500_000L,
+                                            watchedDurationSec = 3_500,
+                                            completionPercent = 97.2,
+                                            isWatched = true,
+                                            startedAtMs = 1_750_000_000_000L + i * 1_000L,
+                                            stoppedAtMs = 1_750_003_500_000L + i * 1_000L,
+                                        )
+                                    if (batch.size == 20) {
+                                        imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                        batch.clear()
+                                    }
                                 }
-                                sink.flush().shouldBeRight()
-                                sink.importedCount
+                                if (batch.isNotEmpty()) {
+                                    imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                }
+                                imported
                             }
 
                         val liveJobs =
@@ -596,41 +599,41 @@ class SqliteWritePriorityGateTest :
                         // 4) BACKGROUND-priority bulk history import
                         val importJob =
                             async(Dispatchers.IO) {
-                                val sink =
-                                    HistoryBatchImportSink(
-                                        playbackHistoryRepository = writer,
-                                        dryRun = false,
-                                        batchSize = 24,
-                                    )
+                                var imported = 0
+                                val batch = ArrayList<PlaybackHistoryRecord>(24)
                                 for (i in 1..importPlayCount) {
-                                    sink
-                                        .add(
-                                            PlaybackHistoryRecord(
-                                                id = "imp-stress-$i",
-                                                serverId = "srv-stress",
-                                                userId = "u-stress",
-                                                externalImportKey = "tautulli:srv-stress:$i",
-                                                media =
-                                                    MediaMetadataRecord(
-                                                        ratingKey = "imp-rk-$i",
-                                                        mediaType = "movie",
-                                                        title = "Imported Movie $i",
-                                                        durationMs = 3_600_000L,
-                                                        librarySectionKey = "1",
-                                                    ),
-                                                player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome"),
-                                                streamTech = StreamTechRecord(streamDecision = "direct_play"),
-                                                viewOffsetMs = 3_500_000L,
-                                                watchedDurationSec = 3_500,
-                                                completionPercent = 97.2,
-                                                isWatched = true,
-                                                startedAtMs = 1_740_000_000_000L + i * 1_000L,
-                                                stoppedAtMs = 1_740_003_500_000L + i * 1_000L,
-                                            ),
-                                        ).shouldBeRight()
+                                    batch +=
+                                        PlaybackHistoryRecord(
+                                            id = "imp-stress-$i",
+                                            serverId = "srv-stress",
+                                            userId = "u-stress",
+                                            externalImportKey = "tautulli:srv-stress:$i",
+                                            media =
+                                                MediaMetadataRecord(
+                                                    ratingKey = "imp-rk-$i",
+                                                    mediaType = "movie",
+                                                    title = "Imported Movie $i",
+                                                    durationMs = 3_600_000L,
+                                                    librarySectionKey = "1",
+                                                ),
+                                            player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome"),
+                                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                                            viewOffsetMs = 3_500_000L,
+                                            watchedDurationSec = 3_500,
+                                            completionPercent = 97.2,
+                                            isWatched = true,
+                                            startedAtMs = 1_740_000_000_000L + i * 1_000L,
+                                            stoppedAtMs = 1_740_003_500_000L + i * 1_000L,
+                                        )
+                                    if (batch.size == 24) {
+                                        imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                        batch.clear()
+                                    }
                                 }
-                                sink.flush().shouldBeRight()
-                                sink.importedCount
+                                if (batch.isNotEmpty()) {
+                                    imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                }
+                                imported
                             }
 
                         // 5) Lock-free concurrent WAL reads across history, library, and webhook delivery tables

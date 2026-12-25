@@ -1,13 +1,13 @@
 package app.hononeko.miru.auth.oidc
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.RoleMode
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -23,7 +23,7 @@ import app.hononeko.miru.http.AccountResponse
 import app.hononeko.miru.http.AuthProvidersResponse
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.PrincipalResponse
-import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.SetMediaUserLinkModeRequest
 import app.hononeko.miru.http.SetupAdminRequest
@@ -32,11 +32,11 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
@@ -90,6 +90,8 @@ import java.security.Signature
 import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.oidc.client.OidcClient
+import app.hononeko.miru.runtime.AuthRouteDeps
 
 private val urlEnc = Base64.getUrlEncoder().withoutPadding()
 
@@ -527,8 +529,11 @@ private fun ApplicationTestBuilder.setupApp(
                 } else {
                     harness.appConfig
                 },
-            authService = harness.authService,
-            oidcAuthService = harness.oidcAuthService,
+            auth =
+                AuthRouteDeps(
+                authService = harness.authService,
+                oidcAuthService = harness.oidcAuthService,
+                ),
         )
     }
 }
@@ -1657,8 +1662,11 @@ class OidcAuthRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            oidcAuthService = restartedOidcService,
+                            auth =
+                                AuthRouteDeps(
+                                authService = harness.authService,
+                                oidcAuthService = restartedOidcService,
+                                ),
                         )
                     }
                     val client = createClient { followRedirects = false }
@@ -1694,7 +1702,7 @@ class OidcAuthRoutesTest :
         test("GET /api/v1/auth/oidc/login and /callback enforce per-IP rate limits using rightmost multi-header XFF") {
             createOidcHarness(mode = AuthMode.OIDC, allowLocalLogin = false, oidcEnabled = true).use { harness ->
                 val rateLimiter =
-                    app.hononeko.miru.auth.AuthRateLimiter(
+                    app.hononeko.miru.auth.service.AuthRateLimiter(
                         config =
                             app.hononeko.miru.config.AuthRateLimitConfig(
                                 enabled = true,
@@ -1714,9 +1722,12 @@ class OidcAuthRoutesTest :
                     application {
                         miruModule(
                             config = configWithProxy,
-                            authService = harness.authService,
-                            oidcAuthService = harness.oidcAuthService,
-                            authRateLimiter = rateLimiter,
+                            auth =
+                                AuthRouteDeps(
+                                authService = harness.authService,
+                                oidcAuthService = harness.oidcAuthService,
+                                authRateLimiter = rateLimiter,
+                                ),
                         )
                     }
                     val noRedirectClient = createClient { followRedirects = false }

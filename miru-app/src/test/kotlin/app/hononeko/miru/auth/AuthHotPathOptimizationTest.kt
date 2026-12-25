@@ -1,7 +1,7 @@
 package app.hononeko.miru.auth
 
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.auth.oidc.OidcDiscoveryDocument
 import app.hononeko.miru.auth.oidc.OidcIdTokenClaims
 import app.hononeko.miru.auth.oidc.OidcTokenResponse
@@ -22,11 +22,11 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -50,6 +50,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.BoundedPrincipalCache
+import app.hononeko.miru.auth.service.CachedAuthEntry
+import app.hononeko.miru.auth.service.CachedCredentialKind
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.PrincipalCacheLookup
+import app.hononeko.miru.auth.service.SessionCleanupService
 
 private class CountingAuthAccountRepository(
     private val delegate: AuthAccountRepository,

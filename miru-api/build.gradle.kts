@@ -5,14 +5,15 @@ plugins {
 
 dependencies {
     implementation(project(":miru-core"))
+    implementation(project(":miru-auth"))
     implementation(project(":miru-analytics"))
+    implementation(project(":miru-importers"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.arrow.core)
     implementation(libs.arrow.fx.coroutines)
     implementation(libs.slf4j.api)
     implementation(libs.bundles.ktor.server)
-    implementation(libs.bouncycastle.bcprov)
 
     testFixturesImplementation(project(":miru-core"))
     testFixturesImplementation(libs.kotlinx.serialization.json)

@@ -9,7 +9,7 @@ import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.integration.SeerrConfigSpec
 import app.hononeko.miru.integration.seerr.KtorSeerrClient
 import app.hononeko.miru.leadership.LeadershipState
-import app.hononeko.miru.scheduler.BuiltInScheduledJobs
+import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.SeerrIntegrationService

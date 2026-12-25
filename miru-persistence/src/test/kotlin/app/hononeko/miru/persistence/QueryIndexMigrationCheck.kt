@@ -2,13 +2,14 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import org.flywaydb.core.Flyway
 import java.sql.DriverManager
+import app.hononeko.miru.persistence.port.DatabaseDialect
 
 private data class MigrationTarget(
     val url: String,

@@ -1,7 +1,7 @@
 package app.hononeko.miru.backup
 
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseDialect
 import arrow.core.Either
 import java.nio.file.Path
 

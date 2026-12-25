@@ -19,7 +19,7 @@ import app.hononeko.miru.http.CreateApiKeyRequest
 import app.hononeko.miru.http.CreateApiKeyResponse
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.PrincipalResponse
-import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.RotateApiKeyRequest
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.SetupAdminRequest
@@ -38,12 +38,12 @@ import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
 import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -84,6 +84,18 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthRateLimiter
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.UpdateUserPreferencesCommand
+import app.hononeko.miru.auth.service.UserPreferences
+import app.hononeko.miru.auth.service.LoginResult
+import app.hononeko.miru.auth.service.PasswordHasher
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireMiruPrincipal
+import app.hononeko.miru.runtime.AuthRouteDeps
 
 private class TestAuthHarness(
     val tempDir: Path,
@@ -213,7 +225,7 @@ private suspend fun seedMediaUser(
 
 private fun ApplicationTestBuilder.setupAuthApp(harness: TestAuthHarness) {
     application {
-        miruModule(config = harness.appConfig, authService = harness.authService)
+        miruModule(config = harness.appConfig, auth = AuthRouteDeps(authService = harness.authService))
     }
 }
 
@@ -1036,7 +1048,7 @@ class AuthRoutesTest :
             createHarness().use { harness ->
                 testApplication {
                     application {
-                        miruModule(config = harness.appConfig, authService = harness.authService)
+                        miruModule(config = harness.appConfig, auth = AuthRouteDeps(authService = harness.authService))
                     }
 
                     val baseNow = harness.nowMs.get()
@@ -1192,7 +1204,7 @@ class AuthRoutesTest :
             createHarness(mode = AuthMode.NONE, sessionSecret = "").use { harness ->
                 testApplication {
                     application {
-                        miruModule(config = harness.appConfig, authService = harness.authService)
+                        miruModule(config = harness.appConfig, auth = AuthRouteDeps(authService = harness.authService))
                         routing {
                             requireAdmin {
                                 get("/test/protected") {
@@ -1728,8 +1740,8 @@ class AuthRoutesTest :
                         role = MiruRole.USER,
                         authSource = AuthSource.SESSION_COOKIE,
                     )
-                harness.authService.getPreferences(syntheticPrincipal).shouldBeRight() shouldBe
-                    UserPreferencesResponse(
+                harness.authService.preferences.getPreferences(syntheticPrincipal).shouldBeRight() shouldBe
+                    UserPreferences(
                         theme = "system",
                         timeFormat = "24h",
                         dateFormat = "iso",
@@ -1738,10 +1750,10 @@ class AuthRoutesTest :
                         updatedAtMs = null,
                     )
                 val updatedMissing =
-                    harness.authService
+                    harness.authService.preferences
                         .updatePreferences(
                             syntheticPrincipal,
-                            UpdateUserPreferencesRequest(
+                            UpdateUserPreferencesCommand(
                                 theme = "dark",
                                 timeFormat = "24h",
                                 dateFormat = "iso",
@@ -1761,12 +1773,12 @@ class AuthRoutesTest :
                         passwordHasher = harness.hasher,
                         authConfig = harness.appConfig.auth,
                     )
-                serviceWithoutRepo.getPreferences(syntheticPrincipal).shouldBeRight().theme shouldBe "system"
+                serviceWithoutRepo.preferences.getPreferences(syntheticPrincipal).shouldBeRight().theme shouldBe "system"
                 val invalidErr =
-                    serviceWithoutRepo
+                    serviceWithoutRepo.preferences
                         .updatePreferences(
                             syntheticPrincipal,
-                            UpdateUserPreferencesRequest(theme = "sepia"),
+                            UpdateUserPreferencesCommand(theme = "sepia"),
                         ).shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
                 invalidErr.fieldErrors.keys shouldContainExactly setOf("theme")
@@ -1784,7 +1796,7 @@ class AuthRoutesTest :
 
                 // AUTO mode with trustProxyHeaders=false ignores spoofed X-Forwarded-Proto
                 testApplication {
-                    application { miruModule(config = harness.appConfig, authService = harness.authService) }
+                    application { miruModule(config = harness.appConfig, auth = AuthRouteDeps(authService = harness.authService)) }
 
                     val httpLogin =
                         client.post("/api/v1/auth/login") {
@@ -1806,7 +1818,7 @@ class AuthRoutesTest :
                 testApplication {
                     val trustedConfig =
                         harness.appConfig.copy(server = harness.appConfig.server.copy(trustProxyHeaders = true))
-                    application { miruModule(config = trustedConfig, authService = harness.authService) }
+                    application { miruModule(config = trustedConfig, auth = AuthRouteDeps(authService = harness.authService)) }
 
                     val rightmostHttp =
                         client.post("/api/v1/auth/login") {
@@ -1842,7 +1854,7 @@ class AuthRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig.copy(auth = harness.appConfig.auth.copy(cookieSecure = CookieSecureMode.ALWAYS)),
-                            authService = harness.authService,
+                            auth = AuthRouteDeps(authService = harness.authService),
                         )
                     }
                     val login =
@@ -1858,7 +1870,7 @@ class AuthRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig.copy(auth = harness.appConfig.auth.copy(cookieSecure = CookieSecureMode.NEVER)),
-                            authService = harness.authService,
+                            auth = AuthRouteDeps(authService = harness.authService),
                         )
                     }
                     val login =
@@ -1893,7 +1905,14 @@ class AuthRoutesTest :
 
                 testApplication {
                     application {
-                        miruModule(config = trustedConfig, authService = harness.authService, authRateLimiter = limiter)
+                        miruModule(
+                            config = trustedConfig,
+                            auth =
+                                AuthRouteDeps(
+                                authService = harness.authService,
+                                authRateLimiter = limiter,
+                                ),
+                        )
                     }
 
                     // Setup endpoint limited after 2 attempts from same client IP
@@ -2505,8 +2524,11 @@ class AuthRoutesTest :
                     application {
                         miruModule(
                             config = configWithProxy,
-                            authService = harness.authService,
-                            authRateLimiter = rateLimiter,
+                            auth =
+                                AuthRouteDeps(
+                                authService = harness.authService,
+                                authRateLimiter = rateLimiter,
+                                ),
                         )
                     }
 

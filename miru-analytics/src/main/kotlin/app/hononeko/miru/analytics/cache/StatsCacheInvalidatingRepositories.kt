@@ -54,7 +54,7 @@ import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.persistence.runAfterTransactionCommit
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /*

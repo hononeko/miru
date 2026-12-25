@@ -3,19 +3,19 @@ package app.hononeko.miru.http
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
 import app.hononeko.miru.analytics.http.toDto
-import app.hononeko.miru.service.ActiveStreamItem
-import app.hononeko.miru.service.ActiveStreamsResult
-import app.hononeko.miru.service.ActiveStreamsSummary
+import app.hononeko.miru.analytics.service.ActiveStreamItem
+import app.hononeko.miru.analytics.service.ActiveStreamsResult
+import app.hononeko.miru.analytics.service.ActiveStreamsSummary
 import app.hononeko.miru.service.LinkedUserProfileItem
-import app.hononeko.miru.service.StreamMediaInfo
-import app.hononeko.miru.service.StreamPlayerInfo
-import app.hononeko.miru.service.StreamTechnicalInfoView
-import app.hononeko.miru.service.StreamUserInfo
-import app.hononeko.miru.service.UserDetailResult
-import app.hononeko.miru.service.UserRecentPlayItem
+import app.hononeko.miru.analytics.service.StreamMediaInfo
+import app.hononeko.miru.analytics.service.StreamPlayerInfo
+import app.hononeko.miru.analytics.service.StreamTechnicalInfoView
+import app.hononeko.miru.analytics.service.StreamUserInfo
+import app.hononeko.miru.analytics.service.UserDetailResult
+import app.hononeko.miru.analytics.service.UserRecentPlayItem
 import app.hononeko.miru.service.UserSummaryItem
-import app.hononeko.miru.service.UserUsageStatItem
-import app.hononeko.miru.service.UsersListResult
+import app.hononeko.miru.analytics.service.UserUsageStatItem
+import app.hononeko.miru.analytics.service.UsersListResult
 import kotlinx.serialization.Serializable
 
 @Serializable

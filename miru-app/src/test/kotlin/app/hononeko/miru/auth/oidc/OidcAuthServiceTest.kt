@@ -1,12 +1,12 @@
 package app.hononeko.miru.auth.oidc
 
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
-import app.hononeko.miru.auth.EmailMediaUserLinker
-import app.hononeko.miru.auth.LoginResult
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.LoginResult
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.AuthSource
@@ -24,10 +24,10 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.right
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
@@ -55,6 +55,7 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.oidc.client.OidcClient
 
 private const val TEST_SESSION_SECRET = "super-secret-session-signing-key-32-chars"
 private const val TEST_ENCRYPTION_KEY = "miru-test-encryption-key-at-least-32-chars"
@@ -268,7 +269,7 @@ class OidcAuthServiceTest :
                                 encryptionKey = TEST_ENCRYPTION_KEY,
                                 purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
                             ).shouldBeRight()
-                    val decodedPayload = app.hononeko.miru.MiruJson.decodeFromString<OidcStatelessTransaction>(decryptedJson)
+                    val decodedPayload = app.hononeko.miru.domain.MiruJson.decodeFromString<OidcStatelessTransaction>(decryptedJson)
 
                     val payloadPart = start.txCookieValue.removePrefix("v2:")
                     val dotIdx = payloadPart.indexOf('.')
@@ -645,7 +646,7 @@ class OidcAuthServiceTest :
                     val wrongKeyCookie =
                         CredentialCrypto
                             .encrypt(
-                                plaintext = app.hononeko.miru.MiruJson.encodeToString(payload),
+                                plaintext = app.hononeko.miru.domain.MiruJson.encodeToString(payload),
                                 encryptionKey = OTHER_ENCRYPTION_KEY,
                                 purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
                             ).shouldBeRight()
@@ -666,7 +667,7 @@ class OidcAuthServiceTest :
                     val validKeyCookie =
                         CredentialCrypto
                             .encrypt(
-                                plaintext = app.hononeko.miru.MiruJson.encodeToString(payload),
+                                plaintext = app.hononeko.miru.domain.MiruJson.encodeToString(payload),
                                 encryptionKey = TEST_ENCRYPTION_KEY,
                                 purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
                             ).shouldBeRight()

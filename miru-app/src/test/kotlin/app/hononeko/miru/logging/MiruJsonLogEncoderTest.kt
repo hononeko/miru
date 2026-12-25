@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.slf4j.event.KeyValuePair
+import app.hononeko.miru.domain.logging.kv
 
 class MiruJsonLogEncoderTest :
     FunSpec({

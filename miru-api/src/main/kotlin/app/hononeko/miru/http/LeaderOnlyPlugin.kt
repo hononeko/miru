@@ -12,7 +12,7 @@ import io.ktor.util.AttributeKey
 
 /**
  * Explicit high-availability leadership policy attached to every non-`GET`/`HEAD` API route subtree
- * and verified fail-closed at startup by [app.hononeko.miru.auth.verifyApiRouteLeadershipPolicies].
+ * and verified fail-closed at startup by [app.hononeko.miru.http.auth.verifyApiRouteLeadershipPolicies].
  */
 enum class RouteLeadershipPolicy {
     LEADER_ONLY,

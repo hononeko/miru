@@ -1,14 +1,13 @@
 package app.hononeko.miru.importer
 
-import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
-import app.hononeko.miru.config.loadEnabledMediaFeatures
-import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
-import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.importer.core.CliArgScanner
+import app.hononeko.miru.importer.core.ImportCliBootstrap
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.nio.file.Path
+
+private const val TAUTULLI_SUMMARY_LABEL_WIDTH = 25
 
 /**
  * CLI entrypoint for importing historical data (`miru import tautulli --file <path> [--dry-run] [--server-id <id>]`).
@@ -18,9 +17,10 @@ object TautulliCli {
         "Usage: import tautulli --file <path> [--dry-run] [--server-id <id>] [--no-upgrade-sparse] [--no-semantic-dedup]"
 
     private data class ParsedCliArgs(
-        val filePath: String,
-        val dryRun: Boolean,
-        val serverId: String?,
+        val help: Boolean = false,
+        val filePath: String = "",
+        val dryRun: Boolean = false,
+        val serverId: String? = null,
         val upgradeSparsePlays: Boolean = true,
         val deduplicateExistingPlays: Boolean = true,
     )
@@ -48,60 +48,16 @@ object TautulliCli {
         }
 
         val parsed = parseArgs(args.drop(1), err) ?: return 1
-        if (parsed.filePath.isEmpty()) {
+        if (parsed.help) {
             out.println(USAGE)
             return 0
         }
 
-        val config =
-            AppConfigLoader
-                .loadDatabaseAndSessionConfig(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        val enabledFeatures =
-            loadEnabledMediaFeatures(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-        val featurePolicy = MediaFeaturePolicy(enabledFeatures)
-
-        val dbHandle =
-            DatabaseFactory
-                .createAndMigrate(config.database)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Database initialization failed: ${error.message}")
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        return dbHandle.use { handle ->
+        return ImportCliBootstrap.withDatabase(env = env, hocon = hocon, err = err) { ctx ->
             val importer =
                 TautulliImporterService(
-                    importPort =
-                        createCanonicalHistoryImportPort(
-                            handle = handle,
-                            includeAuthAccounts = true,
-                            featurePolicy = featurePolicy,
-                        ),
-                    defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
+                    importPort = ctx.createImportPort(includeAuthAccounts = true),
+                    defaultWatchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
                 )
 
             val reportResult =
@@ -112,7 +68,7 @@ object TautulliCli {
                             TautulliImportOptions(
                                 dryRun = parsed.dryRun,
                                 serverId = parsed.serverId,
-                                watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                watchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
                                 upgradeSparsePlays = parsed.upgradeSparsePlays,
                                 deduplicateExistingPlays = parsed.deduplicateExistingPlays,
                             ),
@@ -120,10 +76,7 @@ object TautulliCli {
                 }
 
             reportResult.fold(
-                ifLeft = { error ->
-                    err.println("Tautulli import failed: ${error.message}")
-                    1
-                },
+                ifLeft = { ImportCliBootstrap.failOperation("Tautulli import failed", it, err) },
                 ifRight = { report ->
                     printSummary(report, out)
                     0
@@ -141,62 +94,24 @@ object TautulliCli {
         var serverId: String? = null
         var upgradeSparsePlays = true
         var deduplicateExistingPlays = true
-        var index = 0
+        val scanner = CliArgScanner(args, USAGE, err)
 
-        while (index < args.size) {
-            val arg = args[index]
+        while (scanner.hasNext()) {
+            val arg = scanner.peek()
             when {
-                arg == "--help" || arg == "-h" -> return ParsedCliArgs(filePath = "", dryRun = false, serverId = null)
-                arg == "--dry-run" -> dryRun = true
-                arg == "--no-upgrade-sparse" -> upgradeSparsePlays = false
-                arg == "--no-semantic-dedup" -> deduplicateExistingPlays = false
-                arg == "-f" || arg == "--file" -> {
-                    val value = args.getOrNull(index + 1)
-                    if (value.isNullOrBlank()) {
-                        err.println("Option '$arg' requires a file path.")
-                        return null
-                    }
-                    filePath = value
-                    index++
-                }
-                arg.startsWith("--file=") -> {
-                    val value = arg.removePrefix("--file=").trim()
-                    if (value.isEmpty()) {
-                        err.println("Option '--file=' requires a non-empty file path.")
-                        return null
-                    }
-                    filePath = value
-                }
-                arg == "--server-id" -> {
-                    val value = args.getOrNull(index + 1)
-                    if (value.isNullOrBlank()) {
-                        err.println("Option '--server-id' requires a server ID.")
-                        return null
-                    }
-                    serverId = value.trim()
-                    index++
-                }
-                arg.startsWith("--server-id=") -> {
-                    val value = arg.removePrefix("--server-id=").trim()
-                    if (value.isEmpty()) {
-                        err.println("Option '--server-id=' requires a non-empty server ID.")
-                        return null
-                    }
-                    serverId = value
-                }
-                else -> {
-                    err.println("Unknown option '$arg'.")
-                    err.println(USAGE)
-                    return null
-                }
+                scanner.isHelpFlag(arg) -> return ParsedCliArgs(help = true)
+                scanner.consumeFlag("--dry-run") { dryRun = true } -> Unit
+                scanner.consumeFlag("--no-upgrade-sparse") { upgradeSparsePlays = false } -> Unit
+                scanner.consumeFlag("--no-semantic-dedup") { deduplicateExistingPlays = false } -> Unit
+                scanner.consumeValue("--file", shortFlag = "-f", valueDescription = "a file path") { filePath = it } -> Unit
+                scanner.consumeValue("--server-id", valueDescription = "a server ID") { serverId = it } -> Unit
+                else -> return scanner.failUnknownOption(arg)
             }
-            index++
+            if (scanner.failed) return null
         }
 
         if (filePath.isNullOrBlank()) {
-            err.println("Missing required --file <path> option.")
-            err.println(USAGE)
-            return null
+            return scanner.fail("Missing required --file <path> option.", includeUsage = true)
         }
 
         return ParsedCliArgs(
@@ -214,21 +129,22 @@ object TautulliCli {
     ) {
         val modeLabel = if (report.dryRun) "DRY-RUN" else "IMPORT"
         out.println("Tautulli $modeLabel complete:")
-        out.println("  serverId:                ${report.serverId}")
-        out.println("  usersDiscovered:         ${report.usersDiscovered}")
-        out.println("  usersUpserted:           ${report.usersUpserted}")
-        out.println("  historyRowsRead:         ${report.historyRowsRead}")
-        out.println("  historyImported:         ${report.historyImported}")
-        out.println("  historyUpgraded:         ${report.historyUpgraded}")
-        out.println("  historySkippedDuplicate: ${report.historySkippedDuplicate}")
-        out.println("  historySkippedSemantic:  ${report.historySkippedSemanticDuplicate}")
-        out.println("  malformedRows:           ${report.malformedRows}")
-        if (report.warnings.isNotEmpty()) {
-            out.println("  warnings (${report.warnings.size}):")
-            report.warnings.forEach { warning ->
-                out.println("    - $warning")
-            }
-        }
+        ImportCliBootstrap.printAlignedFields(
+            out = out,
+            labelWidth = TAUTULLI_SUMMARY_LABEL_WIDTH,
+            fields =
+                listOf(
+                    "serverId:" to report.serverId,
+                    "usersDiscovered:" to report.usersDiscovered,
+                    "usersUpserted:" to report.usersUpserted,
+                    "historyRowsRead:" to report.historyRowsRead,
+                    "historyImported:" to report.historyImported,
+                    "historyUpgraded:" to report.historyUpgraded,
+                    "historySkippedDuplicate:" to report.historySkippedDuplicate,
+                    "historySkippedSemantic:" to report.historySkippedSemanticDuplicate,
+                    "malformedRows:" to report.malformedRows,
+                ),
+        )
+        ImportCliBootstrap.printWarnings(report.warnings, out)
     }
-
 }

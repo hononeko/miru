@@ -1,19 +1,16 @@
 package app.hononeko.miru.importer.tracearr
 
-import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
-import app.hononeko.miru.config.loadEnabledMediaFeatures
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
-import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.importer.core.CliArgScanner
+import app.hononeko.miru.importer.core.ImportCliBootstrap
 import arrow.core.Either
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
-import java.time.Instant
 
 private const val PLACEHOLDER_TARGET = "placeholder"
 private const val DEFAULT_TOKEN_ENV_VAR = "TRACEARR_API_TOKEN"
+private const val TRACEARR_SUMMARY_LABEL_WIDTH = 32
 
 /**
  * CLI subcommand for importing historical users and playback chains from Tracearr Public API v2:
@@ -40,7 +37,6 @@ object TracearrCli {
         val mappings: List<TracearrServerMappingRequest> = emptyList(),
     )
 
-    @Suppress("LongMethod")
     fun run(
         args: List<String>,
         out: PrintStream = System.out,
@@ -57,65 +53,21 @@ object TracearrCli {
 
         val resolvedToken = resolveToken(parsed, env, err) ?: return 1
 
-        val config =
-            AppConfigLoader
-                .loadDatabaseAndSessionConfig(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        val enabledFeatures =
-            loadEnabledMediaFeatures(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-        val featurePolicy = MediaFeaturePolicy(enabledFeatures)
-
-        val dbHandle =
-            DatabaseFactory
-                .createAndMigrate(config.database)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Database initialization failed: ${error.message}")
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        return dbHandle.use { handle ->
+        return ImportCliBootstrap.withDatabase(env = env, hocon = hocon, err = err) { ctx ->
             val importer =
                 TracearrImporterService(
                     dataSourceFactory = dataSourceFactory,
-                    importPort =
-                        createCanonicalHistoryImportPort(
-                            handle = handle,
-                            includeAuthAccounts = true,
-                            featurePolicy = featurePolicy,
-                        ),
-                    defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
+                    importPort = ctx.createImportPort(includeAuthAccounts = true),
+                    defaultWatchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
                 )
 
             if (parsed.listServers) {
-                return runInspectCommand(importer, parsed.baseUrl, resolvedToken, out, err)
+                return@withDatabase runInspectCommand(importer, parsed.baseUrl, resolvedToken, out, err)
             }
 
             val effectiveMappings =
                 resolveMappings(importer, parsed, resolvedToken, err)
-                    ?: return 1
+                    ?: return@withDatabase 1
 
             val reportResult =
                 runBlocking {
@@ -127,7 +79,7 @@ object TracearrCli {
                                 dryRun = parsed.dryRun,
                                 sinceMs = parsed.sinceMs,
                                 serverMappings = effectiveMappings,
-                                watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                watchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
                                 upgradeSparsePlays = parsed.upgradeSparsePlays,
                                 deduplicateExistingPlays = parsed.deduplicateExistingPlays,
                             ),
@@ -135,10 +87,7 @@ object TracearrCli {
                 }
 
             reportResult.fold(
-                ifLeft = { error ->
-                    err.println("Tracearr import failed: ${error.message}")
-                    1
-                },
+                ifLeft = { ImportCliBootstrap.failOperation("Tracearr import failed", it, err) },
                 ifRight = { report ->
                     printSummary(report, out)
                     0
@@ -157,10 +106,7 @@ object TracearrCli {
         val result: Either<MiruError, InspectTracearrResponse> =
             runBlocking { importer.inspect(baseUrl = baseUrl, apiToken = token) }
         return result.fold(
-            ifLeft = { error ->
-                err.println("Tracearr inspect failed: ${error.message}")
-                1
-            },
+            ifLeft = { ImportCliBootstrap.failOperation("Tracearr inspect failed", it, err) },
             ifRight = { inspect ->
                 out.println("Tracearr version: ${inspect.tracearrVersion ?: "unknown"}")
                 out.println("Discovered Tracearr servers (${inspect.servers.size}):")
@@ -258,7 +204,6 @@ object TracearrCli {
         return null
     }
 
-    @Suppress("CyclomaticComplexMethod", "LongMethod")
     private fun parseArgs(
         args: List<String>,
         err: PrintStream,
@@ -273,67 +218,37 @@ object TracearrCli {
         var deduplicateExistingPlays = true
         var sinceMs: Long? = null
         val mappings = mutableListOf<TracearrServerMappingRequest>()
-        var index = 0
+        val scanner = CliArgScanner(args, USAGE, err)
 
-        while (index < args.size) {
-            val arg = args[index]
+        while (scanner.hasNext()) {
+            val arg = scanner.peek()
             when {
-                arg == "--help" || arg == "-h" -> return ParsedCliArgs(help = true)
-                arg == "--list-servers" -> listServers = true
-                arg == "--auto-map" -> autoMap = true
-                arg == "--dry-run" -> dryRun = true
-                arg == "--no-upgrade-sparse" -> upgradeSparsePlays = false
-                arg == "--no-semantic-dedup" -> deduplicateExistingPlays = false
-                arg == "--url" -> {
-                    baseUrl = nextValue(args, index, arg, err) ?: return null
-                    index++
-                }
-                arg.startsWith("--url=") -> baseUrl = inlineValue(arg, "--url=", err) ?: return null
-                arg == "--token" -> {
-                    token = nextValue(args, index, arg, err) ?: return null
-                    index++
-                }
-                arg.startsWith("--token=") -> token = inlineValue(arg, "--token=", err) ?: return null
-                arg == "--token-env" -> {
-                    tokenEnvVar = nextValue(args, index, arg, err) ?: return null
-                    index++
-                }
-                arg.startsWith("--token-env=") -> tokenEnvVar = inlineValue(arg, "--token-env=", err) ?: return null
-                arg == "--since" -> {
-                    val raw = nextValue(args, index, arg, err) ?: return null
-                    sinceMs = parseSinceOption(raw, err) ?: return null
-                    index++
-                }
-                arg.startsWith("--since=") -> {
-                    val raw = inlineValue(arg, "--since=", err) ?: return null
-                    sinceMs = parseSinceOption(raw, err) ?: return null
-                }
-                arg == "--map" -> {
-                    val raw = nextValue(args, index, arg, err) ?: return null
-                    mappings += parseMappingOption(raw, err) ?: return null
-                    index++
-                }
-                arg.startsWith("--map=") -> {
-                    val raw = inlineValue(arg, "--map=", err) ?: return null
-                    mappings += parseMappingOption(raw, err) ?: return null
-                }
-                else -> {
-                    err.println("Unknown option '$arg'.")
-                    err.println(USAGE)
-                    return null
-                }
+                scanner.isHelpFlag(arg) -> return ParsedCliArgs(help = true)
+                scanner.consumeFlag("--list-servers") { listServers = true } -> Unit
+                scanner.consumeFlag("--auto-map") { autoMap = true } -> Unit
+                scanner.consumeFlag("--dry-run") { dryRun = true } -> Unit
+                scanner.consumeFlag("--no-upgrade-sparse") { upgradeSparsePlays = false } -> Unit
+                scanner.consumeFlag("--no-semantic-dedup") { deduplicateExistingPlays = false } -> Unit
+                scanner.consumeValue("--url") { baseUrl = it } -> Unit
+                scanner.consumeValue("--token") { token = it } -> Unit
+                scanner.consumeValue("--token-env") { tokenEnvVar = it } -> Unit
+                scanner.consumeParsedValue("--since") { raw ->
+                    ImportCliBootstrap.parseTimestampOption(raw, "--since", err)?.also { sinceMs = it } != null
+                } -> Unit
+                scanner.consumeParsedValue("--map") { raw ->
+                    parseMappingOption(raw, err)?.also { mappings += it } != null
+                } -> Unit
+                else -> return scanner.failUnknownOption(arg)
             }
-            index++
+            if (scanner.failed) return null
         }
 
         if (baseUrl.isNullOrBlank()) {
-            err.println("Missing required --url <baseUrl> option.")
-            err.println(USAGE)
-            return null
+            return scanner.fail("Missing required --url <baseUrl> option.", includeUsage = true)
         }
 
         return ParsedCliArgs(
-            baseUrl = baseUrl.trim(),
+            baseUrl = baseUrl,
             token = token,
             tokenEnvVar = tokenEnvVar,
             listServers = listServers,
@@ -344,47 +259,6 @@ object TracearrCli {
             sinceMs = sinceMs,
             mappings = mappings,
         )
-    }
-
-    private fun nextValue(
-        args: List<String>,
-        index: Int,
-        flag: String,
-        err: PrintStream,
-    ): String? {
-        val value = args.getOrNull(index + 1)?.trim()
-        if (value.isNullOrEmpty()) {
-            err.println("Option '$flag' requires a value.")
-            return null
-        }
-        return value
-    }
-
-    private fun inlineValue(
-        arg: String,
-        prefix: String,
-        err: PrintStream,
-    ): String? {
-        val value = arg.removePrefix(prefix).trim()
-        if (value.isEmpty()) {
-            err.println("Option '$prefix' requires a non-empty value.")
-            return null
-        }
-        return value
-    }
-
-    private fun parseSinceOption(
-        raw: String,
-        err: PrintStream,
-    ): Long? {
-        val parsed =
-            raw.toLongOrNull()?.takeIf { it > 0L }
-                ?: Either.catch { Instant.parse(raw).toEpochMilli() }.getOrNull()?.takeIf { it > 0L }
-        if (parsed == null) {
-            err.println("Invalid --since value '$raw'. Expected ISO-8601 timestamp (e.g. 2025-01-01T00:00:00Z) or epoch ms.")
-            return null
-        }
-        return parsed
     }
 
     private fun parseMappingOption(
@@ -423,18 +297,22 @@ object TracearrCli {
     ) {
         val modeLabel = if (report.dryRun) "DRY-RUN" else "IMPORT"
         out.println("Tracearr $modeLabel complete:")
-        report.tracearrVersion?.let { out.println("  tracearrVersion:                $it") }
-        out.println("  serversImported:                ${report.servers.size}")
-        out.println("  usersDiscovered:                ${report.usersDiscovered}")
-        out.println("  usersUpserted:                  ${report.usersUpserted}")
-        out.println("  historyRowsRead:                ${report.historyRowsRead}")
-        out.println("  historyImported:                ${report.historyImported}")
-        out.println("  historyUpgraded:                ${report.historyUpgraded}")
-        out.println("  historySkippedDuplicate:        ${report.historySkippedDuplicate}")
-        out.println("  historySkippedSemantic:         ${report.historySkippedSemanticDuplicate}")
-        out.println("  historySkippedUnsupportedMedia: ${report.historySkippedUnsupportedMedia}")
-        out.println("  historySkippedActive:           ${report.historySkippedActive}")
-        out.println("  malformedRows:                  ${report.malformedRows}")
+        val fields =
+            buildList {
+                report.tracearrVersion?.let { add("tracearrVersion:" to it) }
+                add("serversImported:" to report.servers.size)
+                add("usersDiscovered:" to report.usersDiscovered)
+                add("usersUpserted:" to report.usersUpserted)
+                add("historyRowsRead:" to report.historyRowsRead)
+                add("historyImported:" to report.historyImported)
+                add("historyUpgraded:" to report.historyUpgraded)
+                add("historySkippedDuplicate:" to report.historySkippedDuplicate)
+                add("historySkippedSemantic:" to report.historySkippedSemanticDuplicate)
+                add("historySkippedUnsupportedMedia:" to report.historySkippedUnsupportedMedia)
+                add("historySkippedActive:" to report.historySkippedActive)
+                add("malformedRows:" to report.malformedRows)
+            }
+        ImportCliBootstrap.printAlignedFields(out = out, labelWidth = TRACEARR_SUMMARY_LABEL_WIDTH, fields = fields)
         for (srv in report.servers) {
             val placeholderSuffix = if (srv.createdPlaceholder) " (placeholder)" else ""
             out.println(
@@ -445,12 +323,6 @@ object TracearrCli {
                     "malformed=${srv.malformedRows}",
             )
         }
-        if (report.warnings.isNotEmpty()) {
-            out.println("  warnings (${report.warnings.size}):")
-            report.warnings.forEach { warning ->
-                out.println("    - $warning")
-            }
-        }
+        ImportCliBootstrap.printWarnings(report.warnings, out)
     }
-
 }

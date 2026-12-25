@@ -1,0 +1,666 @@
+package app.hononeko.miru.importer
+
+import app.hononeko.miru.config.TautulliImportConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.formatBinarySize
+import app.hononeko.miru.http.tautulliUploadTooLarge
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+
+private const val STREAM_BUFFER_SIZE = 16 * 1024
+private const val STAGED_FILE_PREFIX = "miru-tautulli-staged-"
+
+/**
+ * Manages temporary staged chunked Tautulli SQLite uploads (identity or gzip-compressed):
+ * creation, ordered chunk streaming, zip-bomb-safe decompression, SQLite magic-header validation,
+ * idle TTL purging, crash-orphan sweeping, and safe temp-file teardown.
+ */
+class TautulliUploadStager(
+    private val stagingDir: Path,
+    private val maxUncompressedBytes: Long = TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES,
+    private val maxChunkBytes: Long = TAUTULLI_MAX_CHUNK_BYTES,
+    private val maxActiveStagedUploads: Int = TautulliImportJobManager.MAX_ACTIVE_STAGED_UPLOADS,
+    private val uploadIdleTtlMs: Long = TautulliImportJobManager.UPLOAD_IDLE_TTL_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val stateLock: Any = Any(),
+    private val isStopped: () -> Boolean = { false },
+) {
+    private val logger = LoggerFactory.getLogger(TautulliUploadStager::class.java)
+    private val uploads = ConcurrentHashMap<String, StagedUploadEntry>()
+
+    private enum class UploadEncoding {
+        IDENTITY,
+        GZIP,
+        ;
+
+        companion object {
+            fun parse(raw: String): UploadEncoding? =
+                when (raw.trim().lowercase()) {
+                    "identity" -> IDENTITY
+                    "gzip" -> GZIP
+                    else -> null
+                }
+        }
+    }
+
+    private class StagedUploadEntry(
+        val uploadId: String,
+        val encoding: UploadEncoding,
+        @Volatile var gzFile: Path?,
+        @Volatile var dbFile: Path?,
+        @Volatile var expiresAtMs: Long,
+    ) {
+        val mutex = Mutex()
+
+        @Volatile
+        var expectedChunkIndex: Int = 0
+
+        @Volatile
+        var receivedBytes: Long = 0L
+
+        @Volatile
+        var uncompressedBytes: Long = 0L
+
+        @Volatile
+        var ready: Boolean = false
+
+        @Volatile
+        var activeJobId: String? = null
+
+        @Volatile
+        var deleted: Boolean = false
+    }
+
+    /** Creates a new staged upload session in [stagingDir] after purging expired sessions. */
+    suspend fun createUpload(
+        fileName: String,
+        contentEncoding: String = "identity",
+        totalSizeBytes: Long? = null,
+    ): Either<MiruError, CreateTautulliUploadResponse> =
+        either {
+            ensure(!isStopped()) { MiruError.Conflict("Tautulli import manager is shutting down") }
+            ensure(fileName.trim().isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "fileName must not be blank",
+                    fieldErrors = mapOf("fileName" to "must not be blank"),
+                )
+            }
+            val parsedEncoding =
+                UploadEncoding.parse(contentEncoding)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Unsupported contentEncoding '$contentEncoding'; expected 'identity' or 'gzip'",
+                            fieldErrors = mapOf("contentEncoding" to "must be 'identity' or 'gzip'"),
+                        ),
+                    )
+            if (totalSizeBytes != null) {
+                ensure(totalSizeBytes > 0L) {
+                    MiruError.ValidationError(
+                        message = "totalSizeBytes must be greater than 0",
+                        fieldErrors = mapOf("totalSizeBytes" to "must be > 0"),
+                    )
+                }
+                ensure(totalSizeBytes <= maxUncompressedBytes) {
+                    tautulliUploadTooLarge(maxUncompressedBytes, receivedBytes = totalSizeBytes)
+                }
+            }
+
+            purgeExpiredUploads()
+
+            val uploadId = idGenerator()
+            val nowMs = clock()
+            val expiresAtMs = nowMs + uploadIdleTtlMs
+
+            val tempFile =
+                withContext(Dispatchers.IO) {
+                    Files.createDirectories(stagingDir)
+                    val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".db.gz" else ".db"
+                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
+                }
+
+            val entry =
+                StagedUploadEntry(
+                    uploadId = uploadId,
+                    encoding = parsedEncoding,
+                    gzFile = if (parsedEncoding == UploadEncoding.GZIP) tempFile else null,
+                    dbFile = if (parsedEncoding == UploadEncoding.IDENTITY) tempFile else null,
+                    expiresAtMs = expiresAtMs,
+                )
+
+            val registered =
+                synchronized(stateLock) {
+                    if (isStopped() || uploads.size >= maxActiveStagedUploads) {
+                        false
+                    } else {
+                        uploads[uploadId] = entry
+                        true
+                    }
+                }
+            if (!registered) {
+                deleteFileQuietly(tempFile)
+                if (isStopped()) {
+                    raise(MiruError.Conflict("Tautulli import manager is shutting down"))
+                }
+                raise(
+                    MiruError.Conflict(
+                        "Maximum of $maxActiveStagedUploads active Tautulli staged uploads reached; " +
+                            "complete or cancel an existing upload first.",
+                    ),
+                )
+            }
+
+            CreateTautulliUploadResponse(
+                uploadId = uploadId,
+                maxChunkBytes = maxChunkBytes,
+                maxUncompressedBytes = maxUncompressedBytes,
+                expiresAtMs = expiresAtMs,
+            )
+        }
+
+    /** Appends an ordered binary chunk to the staged upload [uploadId]. */
+    @Suppress("CyclomaticComplexMethod")
+    suspend fun appendChunk(
+        uploadId: String,
+        chunkIndex: Int,
+        channel: ByteReadChannel,
+        declaredLength: Long?,
+    ): Either<MiruError, TautulliUploadChunkResponse> =
+        either {
+            ensure(chunkIndex >= 0) {
+                MiruError.ValidationError(
+                    message = "Chunk index must be >= 0",
+                    fieldErrors = mapOf("index" to "must be >= 0"),
+                )
+            }
+
+            purgeExpiredUploads()
+            val entry = uploads[uploadId] ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+
+            entry.mutex.withLock {
+                ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound("TautulliUpload", uploadId) }
+                ensure(!entry.ready) { MiruError.Conflict("Upload '$uploadId' has already been finalized") }
+                ensure(chunkIndex == entry.expectedChunkIndex) {
+                    MiruError.ValidationError(
+                        message = "Expected chunk index ${entry.expectedChunkIndex}, got $chunkIndex",
+                        fieldErrors = mapOf("index" to "expected ${entry.expectedChunkIndex}"),
+                    )
+                }
+                validateDeclaredLength(entry, declaredLength).bind()
+
+                val targetPath =
+                    entry.gzFile ?: entry.dbFile
+                        ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+
+                val previousBytes = entry.receivedBytes
+                when (val outcome = streamChunkToFile(entry, targetPath, previousBytes, channel)) {
+                    is ChunkWriteOutcome.Success -> {
+                        entry.receivedBytes = previousBytes + outcome.bytesWritten
+                        entry.expectedChunkIndex += 1
+                        entry.expiresAtMs = clock() + uploadIdleTtlMs
+                        TautulliUploadChunkResponse(
+                            uploadId = uploadId,
+                            chunkIndex = chunkIndex,
+                            receivedBytes = entry.receivedBytes,
+                        )
+                    }
+
+                    is ChunkWriteOutcome.Error -> {
+                        if (outcome.deleteUpload) {
+                            removeAndDeleteEntry(entry)
+                        }
+                        raise(outcome.error)
+                    }
+                }
+            }
+        }
+
+    /** Finalizes a staged upload: gunzips if gzip-encoded (enforcing zip-bomb limit) and checks SQLite header. */
+    suspend fun finalizeUpload(uploadId: String): Either<MiruError, FinalizeTautulliUploadResponse> =
+        either {
+            purgeExpiredUploads()
+            val entry = uploads[uploadId] ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+
+            entry.mutex.withLock {
+                ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound("TautulliUpload", uploadId) }
+                ensure(!entry.ready) { MiruError.Conflict("Upload '$uploadId' has already been finalized") }
+                ensure(entry.receivedBytes > 0L) {
+                    MiruError.ValidationError(
+                        message = "No upload chunks have been received for upload '$uploadId'",
+                        fieldErrors = mapOf("uploadId" to "must have at least one uploaded chunk"),
+                    )
+                }
+
+                if (entry.encoding == UploadEncoding.GZIP) {
+                    decompressAndSwap(entry).bind()
+                }
+
+                val dbPath = entry.dbFile ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+                val headerResult = withContext(Dispatchers.IO) { TautulliSqliteReader.validateSqliteHeader(dbPath) }
+                if (headerResult is Either.Left) {
+                    removeAndDeleteEntry(entry)
+                    raise(headerResult.value)
+                }
+
+                val dbSize = withContext(Dispatchers.IO) { Files.size(dbPath) }
+                if (dbSize > maxUncompressedBytes) {
+                    removeAndDeleteEntry(entry)
+                    raise(tautulliUploadTooLarge(maxUncompressedBytes, receivedBytes = dbSize))
+                }
+
+                entry.ready = true
+                entry.uncompressedBytes = dbSize
+                entry.expiresAtMs = clock() + uploadIdleTtlMs
+
+                FinalizeTautulliUploadResponse(
+                    uploadId = uploadId,
+                    ready = true,
+                    uncompressedBytes = dbSize,
+                )
+            }
+        }
+
+    /**
+     * Cancels any active job for [uploadId] via [cancelActiveJob], removes the staged upload, and
+     * deletes temp files (deferring deletion until job completion if cancellation timed out).
+     */
+    suspend fun deleteUpload(
+        uploadId: String,
+        cancelActiveJob: suspend (jobId: String) -> Job? = { null },
+    ): Either<MiruError, Unit> =
+        either {
+            val entry = uploads[uploadId] ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+            entry.deleted = true
+            val incompleteJob = entry.activeJobId?.let { cancelActiveJob(it) }
+
+            if (incompleteJob != null) {
+                val gzFile = entry.gzFile
+                val dbFile = entry.dbFile
+                entry.mutex.withLock {
+                    entry.deleted = true
+                    entry.activeJobId = null
+                    entry.gzFile = null
+                    entry.dbFile = null
+                    uploads.remove(entry.uploadId, entry)
+                }
+                incompleteJob.invokeOnCompletion {
+                    deleteFileQuietly(gzFile)
+                    deleteFileQuietly(dbFile)
+                }
+            } else {
+                entry.mutex.withLock {
+                    removeAndDeleteEntry(entry)
+                }
+            }
+        }
+
+    /**
+     * Locks [uploadId], verifies it is finalized and idle, and executes [block] with its staged
+     * SQLite path so a job can be registered atomically against the upload.
+     */
+    suspend fun <T> withReadyUpload(
+        uploadId: String,
+        block: suspend (stagedDbPath: Path) -> Either<MiruError, T>,
+    ): Either<MiruError, T> =
+        either {
+            purgeExpiredUploads()
+            val entry = uploads[uploadId] ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+            entry.mutex.withLock {
+                ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound("TautulliUpload", uploadId) }
+                ensure(entry.ready) { MiruError.Conflict("Upload '$uploadId' must be finalized before starting an import") }
+                ensure(entry.activeJobId == null) { MiruError.Conflict("An import job is already running for upload '$uploadId'") }
+                val stagedDbPath = entry.dbFile ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
+                block(stagedDbPath).bind()
+            }
+        }
+
+    /** Records [jobId] as actively consuming [uploadId] (called under `stateLock` on job start). */
+    fun bindActiveJob(
+        uploadId: String,
+        jobId: String,
+        nowMs: Long = clock(),
+    ) {
+        val entry = uploads[uploadId] ?: return
+        entry.activeJobId = jobId
+        entry.expiresAtMs = nowMs + uploadIdleTtlMs
+    }
+
+    /** Completes a job using [uploadId]: deletes staged files on commit or unlocks for reuse on dry-run. */
+    suspend fun completeUploadJob(
+        uploadId: String,
+        jobId: String,
+        deleteAfterCommit: Boolean,
+    ) {
+        val entry = uploads[uploadId] ?: return
+        if (deleteAfterCommit) {
+            entry.mutex.withLock {
+                removeAndDeleteEntry(entry)
+            }
+        } else {
+            releaseActiveJob(uploadId, jobId)
+        }
+    }
+
+    /** Unbinds [jobId] from [uploadId] (if still bound) and refreshes its idle expiration TTL. */
+    fun releaseActiveJob(
+        uploadId: String,
+        jobId: String,
+        nowMs: Long = clock(),
+    ) {
+        synchronized(stateLock) {
+            val entry = uploads[uploadId] ?: return
+            if (entry.activeJobId == jobId) {
+                entry.activeJobId = null
+                if (!entry.deleted) {
+                    entry.expiresAtMs = nowMs + uploadIdleTtlMs
+                }
+            }
+        }
+    }
+
+    /** Purges idle expired staged uploads and deletes their temporary files. */
+    fun purgeExpiredUploads() {
+        val nowMs = clock()
+        for (entry in uploads.values.toList()) {
+            if (entry.activeJobId != null || nowMs < entry.expiresAtMs) continue
+            if (entry.mutex.tryLock()) {
+                try {
+                    if (!entry.deleted && entry.activeJobId == null && clock() >= entry.expiresAtMs) {
+                        removeAndDeleteEntry(entry)
+                    }
+                } finally {
+                    entry.mutex.unlock()
+                }
+            }
+        }
+    }
+
+    /** Deletes any `miru-tautulli-staged-*` files in [stagingDir] not owned by an active staged upload. */
+    fun sweepOrphanedStagedFiles(): Int {
+        if (!Files.isDirectory(stagingDir)) return 0
+        val activePaths =
+            synchronized(stateLock) {
+                uploads.values
+                    .flatMap { entry -> listOfNotNull(entry.gzFile, entry.dbFile) }
+                    .map { it.toAbsolutePath().normalize() }
+                    .toSet()
+            }
+        var deletedCount = 0
+        Either
+            .catch {
+                Files.list(stagingDir).use { stream ->
+                    for (candidate in stream.toList()) {
+                        val fileName = candidate.fileName?.toString() ?: continue
+                        val isOrphan =
+                            fileName.startsWith(STAGED_FILE_PREFIX) &&
+                                Files.isRegularFile(candidate) &&
+                                candidate.toAbsolutePath().normalize() !in activePaths
+                        if (isOrphan && Either.catch { Files.deleteIfExists(candidate) }.getOrNull() == true) {
+                            deletedCount++
+                        }
+                    }
+                }
+            }.onLeft { ex ->
+                logger.warn("Failed to sweep orphaned Tautulli staging files in '{}': {}", stagingDir, ex.message)
+            }
+        if (deletedCount > 0) {
+            logger.info("Swept {} orphaned Tautulli staged file(s) from '{}'", deletedCount, stagingDir)
+        }
+        return deletedCount
+    }
+
+    /** Clears all staged uploads on shutdown, deferring deletion for any [incompleteJobs] still running. */
+    fun cleanupAllOnStop(incompleteJobs: Map<String, Job>) {
+        val uploadsToDelete =
+            synchronized(stateLock) {
+                if (!isStopped()) {
+                    emptyList()
+                } else {
+                    val snapshot = uploads.values.toList()
+                    snapshot.forEach { it.deleted = true }
+                    uploads.clear()
+                    val immediate = ArrayList<StagedUploadEntry>(snapshot.size)
+                    for (entry in snapshot) {
+                        val runningJob = entry.activeJobId?.let { incompleteJobs[it] }
+                        if (runningJob != null && !runningJob.isCompleted) {
+                            val gzFile = entry.gzFile
+                            val dbFile = entry.dbFile
+                            runningJob.invokeOnCompletion {
+                                deleteFileQuietly(gzFile)
+                                deleteFileQuietly(dbFile)
+                            }
+                        } else {
+                            immediate += entry
+                        }
+                    }
+                    immediate
+                }
+            }
+        uploadsToDelete.forEach { entry ->
+            deleteFileQuietly(entry.gzFile)
+            deleteFileQuietly(entry.dbFile)
+        }
+    }
+
+    private fun validateDeclaredLength(
+        entry: StagedUploadEntry,
+        declaredLength: Long?,
+    ): Either<MiruError, Unit> =
+        either {
+            if (declaredLength == null) return@either
+            ensure(declaredLength > 0L) {
+                MiruError.ValidationError(
+                    message = "Chunk body must not be empty",
+                    fieldErrors = mapOf("chunk" to "must not be empty"),
+                )
+            }
+            ensure(declaredLength <= maxChunkBytes) { chunkTooLargeError() }
+            val total = entry.receivedBytes + declaredLength
+            if (total > maxUncompressedBytes) {
+                removeAndDeleteEntry(entry)
+                raise(tautulliUploadTooLarge(maxUncompressedBytes, receivedBytes = total))
+            }
+        }
+
+    private suspend fun decompressAndSwap(entry: StagedUploadEntry): Either<MiruError, Unit> =
+        either {
+            val gzPath = entry.gzFile ?: raise(MiruError.NotFound("TautulliUpload", entry.uploadId))
+            val decompressedPath =
+                withContext(Dispatchers.IO) {
+                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX${entry.uploadId}-", ".db")
+                }
+            val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
+            if (decompressResult is Either.Left) {
+                deleteFileQuietly(decompressedPath)
+                removeAndDeleteEntry(entry)
+                raise(decompressResult.value)
+            }
+            entry.dbFile = decompressedPath
+            entry.gzFile = null
+            deleteFileQuietly(gzPath)
+        }
+
+    private sealed interface ChunkWriteOutcome {
+        data class Success(
+            val bytesWritten: Long,
+        ) : ChunkWriteOutcome
+
+        data class Error(
+            val error: MiruError,
+            val deleteUpload: Boolean = false,
+        ) : ChunkWriteOutcome
+    }
+
+    private suspend fun streamChunkToFile(
+        entry: StagedUploadEntry,
+        targetPath: Path,
+        previousBytes: Long,
+        channel: ByteReadChannel,
+    ): ChunkWriteOutcome =
+        withContext(Dispatchers.IO) {
+            var chunkBytes = 0L
+            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+            try {
+                FileChannel
+                    .open(targetPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+                    .use { fileChannel ->
+                        fileChannel.position(previousBytes)
+                        while (!channel.isClosedForRead) {
+                            currentCoroutineContext().ensureActive()
+                            if (entry.deleted) {
+                                return@withContext ChunkWriteOutcome.Error(
+                                    error = MiruError.NotFound("TautulliUpload", entry.uploadId),
+                                    deleteUpload = true,
+                                )
+                            }
+                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read == 0) continue
+
+                            chunkBytes += read
+                            if (chunkBytes > maxChunkBytes) {
+                                fileChannel.truncate(previousBytes)
+                                return@withContext ChunkWriteOutcome.Error(error = chunkTooLargeError(), deleteUpload = false)
+                            }
+                            val cumulative = previousBytes + chunkBytes
+                            if (cumulative > maxUncompressedBytes) {
+                                return@withContext ChunkWriteOutcome.Error(
+                                    error = tautulliUploadTooLarge(maxUncompressedBytes, receivedBytes = cumulative),
+                                    deleteUpload = true,
+                                )
+                            }
+
+                            val byteBuffer = ByteBuffer.wrap(buffer, 0, read)
+                            while (byteBuffer.hasRemaining()) {
+                                fileChannel.write(byteBuffer)
+                            }
+                        }
+                    }
+                if (chunkBytes == 0L) {
+                    ChunkWriteOutcome.Error(
+                        error =
+                            MiruError.ValidationError(
+                                message = "Chunk body must not be empty",
+                                fieldErrors = mapOf("chunk" to "must not be empty"),
+                            ),
+                        deleteUpload = false,
+                    )
+                } else {
+                    ChunkWriteOutcome.Success(chunkBytes)
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: IOException) {
+                Either.catch {
+                    FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
+                }
+                ChunkWriteOutcome.Error(
+                    error = MiruError.InternalError("Failed to write Tautulli upload chunk: ${ex.message ?: "I/O error"}", ex),
+                    deleteUpload = false,
+                )
+            }
+        }
+
+    private suspend fun decompressGzipUpload(
+        entry: StagedUploadEntry,
+        gzPath: Path,
+        decompressedPath: Path,
+    ): Either<MiruError, Long> =
+        withContext(Dispatchers.IO) {
+            var totalUncompressed = 0L
+            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+            try {
+                Files.newInputStream(gzPath).buffered().use { rawInput ->
+                    GZIPInputStream(rawInput, STREAM_BUFFER_SIZE).use { gzipInput ->
+                        Files.newOutputStream(decompressedPath).use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                if (entry.deleted) {
+                                    return@withContext Either.Left(MiruError.NotFound("TautulliUpload", entry.uploadId))
+                                }
+                                val read = gzipInput.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+
+                                totalUncompressed += read
+                                if (totalUncompressed > maxUncompressedBytes) {
+                                    return@withContext Either.Left(
+                                        tautulliUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed),
+                                    )
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                }
+                if (totalUncompressed <= 0L) {
+                    Either.Left(
+                        MiruError.ValidationError(
+                            message = "Uploaded Tautulli database is empty",
+                            fieldErrors = mapOf("file" to "must not be empty"),
+                        ),
+                    )
+                } else {
+                    Either.Right(totalUncompressed)
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: IOException) {
+                Either.Left(
+                    MiruError.ValidationError(
+                        message = "Invalid gzip-compressed Tautulli upload: ${ex.message ?: "corrupt gzip stream"}",
+                        fieldErrors = mapOf("file" to "must be a valid gzip stream"),
+                    ),
+                )
+            }
+        }
+
+    private fun chunkTooLargeError(): MiruError.PayloadTooLarge {
+        val limit = formatBinarySize(maxChunkBytes)
+        return MiruError.PayloadTooLarge(
+            maxBytes = maxChunkBytes,
+            field = "chunk",
+            message = "Upload chunk exceeds the maximum chunk size of $limit",
+        )
+    }
+
+    private fun removeAndDeleteEntry(entry: StagedUploadEntry) {
+        entry.deleted = true
+        entry.activeJobId = null
+        deleteFileQuietly(entry.gzFile)
+        deleteFileQuietly(entry.dbFile)
+        entry.gzFile = null
+        entry.dbFile = null
+        uploads.remove(entry.uploadId, entry)
+    }
+
+    private fun deleteFileQuietly(path: Path?) {
+        if (path == null) return
+        Either
+            .catch { Files.deleteIfExists(path) }
+            .onLeft { ex ->
+                logger.warn("Failed to delete staged Tautulli temp file '{}': {}", path.fileName, ex.message)
+            }
+    }
+}

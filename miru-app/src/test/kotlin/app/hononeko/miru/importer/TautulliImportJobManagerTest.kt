@@ -1,14 +1,18 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.persistence.DbWritePriorityContext
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -18,10 +22,13 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.utils.io.ByteReadChannel
+import io.mockk.coEvery
+import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
@@ -30,6 +37,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPOutputStream
 import kotlin.time.Duration.Companion.seconds
 
@@ -486,6 +494,59 @@ class TautulliImportJobManagerTest :
                     Files.exists(orphanGz) shouldBe false
                     Files.exists(unrelated) shouldBe true
                     activeFilesBefore.all { Files.exists(it) } shouldBe true
+                } finally {
+                    manager.stop()
+                }
+            }
+        }
+
+        test("executes both staged upload and live API import jobs with BACKGROUND SQLite write priority") {
+            createJobManagerHarness().use { harness ->
+                val dbBytes = buildTautulliDbBytes(harness.tempDir, fileName = "prio.db", rowCount = 1)
+                val uploadPriority = AtomicReference<WritePriority?>(null)
+                val apiPriority = AtomicReference<WritePriority?>(null)
+                val mockService = mockk<TautulliImporterService>()
+                val stubReport =
+                    TautulliImportReport(
+                        dryRun = true,
+                        serverId = "srv-1",
+                        usersDiscovered = 1,
+                        usersUpserted = 0,
+                        historyRowsRead = 1,
+                        historyImported = 1,
+                        historySkippedDuplicate = 0,
+                        malformedRows = 0,
+                        warnings = emptyList(),
+                    )
+                coEvery { mockService.import(any(), any(), any()) } coAnswers {
+                    uploadPriority.set(currentCoroutineContext()[DbWritePriorityContext]?.priority)
+                    Either.Right(stubReport)
+                }
+                coEvery { mockService.importFromApi(any(), any(), any(), any(), any()) } coAnswers {
+                    apiPriority.set(currentCoroutineContext()[DbWritePriorityContext]?.priority)
+                    Either.Right(stubReport)
+                }
+
+                val manager = TautulliImportJobManager(tautulliImporterService = mockService, stagingDir = harness.stagingDir)
+                try {
+                    val upload = manager.createUpload("prio.db", "identity", dbBytes.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload.uploadId, 0, ByteReadChannel(dbBytes), dbBytes.size.toLong()).shouldBeRight()
+                    manager.finalizeUpload(upload.uploadId).shouldBeRight()
+                    val uploadJob = manager.startJob(upload.uploadId, dryRun = true).shouldBeRight()
+                    awaitTerminalJob(manager, uploadJob.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
+                    uploadPriority.get() shouldBe WritePriority.BACKGROUND
+
+                    val apiJob =
+                        manager
+                            .startApiJob(
+                                StartTautulliApiImportRequest(
+                                    baseUrl = "http://10.0.0.5:8181",
+                                    apiKey = TestCredentials.apiKey(prefix = "tautulli", seed = "prio-api"),
+                                    dryRun = true,
+                                ),
+                            ).shouldBeRight()
+                    awaitTerminalJob(manager, apiJob.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
+                    apiPriority.get() shouldBe WritePriority.BACKGROUND
                 } finally {
                     manager.stop()
                 }

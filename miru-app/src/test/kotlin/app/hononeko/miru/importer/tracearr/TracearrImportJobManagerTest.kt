@@ -4,6 +4,8 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DbWritePriorityContext
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -21,9 +23,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
 class TracearrImportJobManagerTest :
@@ -33,6 +37,7 @@ class TracearrImportJobManagerTest :
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             val emitted = CopyOnWriteArrayList<WebhookEvent>()
             val gate = CompletableDeferred<Unit>()
+            val observedPriority = AtomicReference<WritePriority?>(null)
 
             val blockingSource =
                 object : TracearrDataSource {
@@ -47,6 +52,7 @@ class TracearrImportJobManagerTest :
                     override suspend fun fetchUsers(
                         onRateLimitWait: (Long) -> Unit,
                     ): Either<MiruError, List<TracearrSourceUserIdentity>> {
+                        observedPriority.set(currentCoroutineContext()[DbWritePriorityContext]?.priority)
                         gate.await()
                         return Either.Right(emptyList())
                     }
@@ -116,6 +122,7 @@ class TracearrImportJobManagerTest :
 
                 val finished = manager.getJob(job.jobId).shouldBeRight()
                 finished.report?.historyImported shouldBe 1
+                observedPriority.get() shouldBe WritePriority.BACKGROUND
                 val webhook = emitted.filterIsInstance<WebhookEvent.ImportCompleted>().single()
                 webhook.source shouldBe "tracearr"
                 webhook.historyImported shouldBe 1

@@ -272,7 +272,7 @@
 	const profileRouteActive = $derived(isNavRouteActive('/profile', page.url.pathname));
 	const settingsRouteActive = $derived(isNavRouteActive('/settings', page.url.pathname));
 	const wrappedRouteActive = $derived(isNavRouteActive('/wrapped', page.url.pathname));
-	const mobileProfileActive = $derived(profileRouteActive || settingsRouteActive);
+	const mobileProfileActive = $derived(profileRouteActive || settingsRouteActive || wrappedRouteActive);
 
 	let lastPathname = page.url.pathname;
 	$effect(() => {
@@ -529,15 +529,11 @@
 		{mobileNavItems}
 		{liveUpdatesDisplay}
 		{singleServerDisplay}
-		showMobileWrappedLink={wrappedSeason}
-		{wrappedSeasonYear}
-		{wrappedRouteActive}
 		{manageRouteActive}
 		{manageSheetOpen}
 		{updateAvailable}
 		{updateTitle}
 		{profileRouteActive}
-		{settingsRouteActive}
 		{mobileProfileActive}
 		{principalLabel}
 		onOpenManageSheet={() => (manageSheetOpen = true)}
@@ -561,6 +557,8 @@
 		{updateAvailable}
 		{availableUpdateVersion}
 		{updateTitle}
+		showWrappedLink={wrappedSeason}
+		{wrappedSeasonYear}
 		onOpenChange={(next) => (manageSheetOpen = next)}
 	/>
 {/if}

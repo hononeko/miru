@@ -67,20 +67,20 @@
 	);
 
 	const configuredServers = $derived(availableServers.filter((s) => s.configured));
+	const historicalServerCount = $derived(availableServers.length - configuredServers.length);
 	const allServersStatusSummary = $derived.by(() => {
 		if (configuredServers.length === 0) {
-			return `${availableServers.length} servers`;
+			return `${availableServers.length} historical`;
 		}
 		const statuses = configuredServers.map((s) => getServerStatus(s, { stale: serversStore.stale }));
 		const allUnknown =
 			serversStore.stale || statuses.every((status) => status.kind === 'unknown');
-		if (allUnknown) {
-			return `?/${configuredServers.length} unknown`;
-		}
-		const upCount = statuses.filter(
-			(status) => status.kind !== 'offline' && status.kind !== 'unknown'
-		).length;
-		return `${upCount}/${configuredServers.length} up`;
+		const activeSummary = allUnknown
+			? `?/${configuredServers.length} unknown`
+			: `${statuses.filter((status) => status.kind !== 'offline' && status.kind !== 'unknown').length}/${configuredServers.length} up`;
+		return historicalServerCount > 0
+			? `${activeSummary} · ${historicalServerCount} historical`
+			: activeSummary;
 	});
 
 	const showSearch = $derived(availableServers.length > SEARCH_THRESHOLD);
@@ -321,7 +321,14 @@
 	<span class="flex shrink-0 items-center gap-2">
 		{#if !selectedServer}
 			<span class="text-xs font-medium text-fg-muted">
-				<span class="font-mono tabular-nums">{availableServers.length}</span> servers
+				{#if configuredServers.length > 0 && historicalServerCount > 0}
+					<span class="font-mono tabular-nums">{configuredServers.length}</span> active ·
+					<span class="font-mono tabular-nums">{historicalServerCount}</span> historical
+				{:else if configuredServers.length === 0}
+					<span class="font-mono tabular-nums">{availableServers.length}</span> historical
+				{:else}
+					<span class="font-mono tabular-nums">{availableServers.length}</span> servers
+				{/if}
 			</span>
 		{/if}
 		<ChevronDown

@@ -147,7 +147,8 @@ describe('ServerFilterBar', () => {
 
 		const trigger = screen.getByTestId('server-filter-trigger');
 		expect(trigger.textContent).toContain('All Servers');
-		expect(trigger.textContent).toContain('4 servers');
+		expect(trigger.textContent).toContain('3 active ·');
+		expect(trigger.textContent).toContain('1 historical');
 		expect(trigger.getAttribute('aria-expanded')).toBe('false');
 
 		await fireEvent.click(trigger);
@@ -157,7 +158,7 @@ describe('ServerFilterBar', () => {
 
 		const allOption = within(listbox).getByRole('option', { name: /All Servers/ });
 		expect(allOption.getAttribute('aria-selected')).toBe('true');
-		expect(allOption.textContent).toContain('2/3 up');
+		expect(allOption.textContent).toContain('2/3 up · 1 historical');
 		// Opening the Popover hands focus into the selected listbox option
 		await waitFor(() => expect(document.activeElement).toBe(allOption));
 
@@ -177,6 +178,29 @@ describe('ServerFilterBar', () => {
 		await waitFor(() => {
 			expect(screen.queryByRole('listbox', { name: 'Media servers' })).toBeNull();
 		});
+	});
+
+	it('shows plain server count when all servers are configured and historical count when none are configured', () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin', 'jellyfin'),
+			makeServer('srv-3', 'Remote Plex', 'plex'),
+			makeServer('srv-4', 'Backup Jellyfin', 'jellyfin')
+		];
+		serversStore.loaded = true;
+
+		const allConfigured = render(ServerFilterBar, { props: { selectedServerId: null, onchange: vi.fn() } });
+		expect(screen.getByTestId('server-filter-trigger').textContent).toContain('4 servers');
+		allConfigured.unmount();
+
+		mockViewport(true);
+		serversStore.servers = [
+			makeServer('srv-old-1', 'Old Plex', 'plex', { configured: false, reachable: false }),
+			makeServer('srv-old-2', 'Old Silo', 'jellyfin', { configured: false, reachable: false })
+		];
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange: vi.fn() } });
+		expect(screen.getByTestId('server-filter-trigger').textContent).toContain('2 historical');
 	});
 
 	it('displays the active server name and status dot on the compact trigger when filtered', () => {

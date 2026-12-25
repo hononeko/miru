@@ -10,7 +10,6 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
-	import { smoothResize } from '$lib/actions/smoothResize';
 	import { runThemeTransition } from '$lib/motion';
 	import type { ServerStatusKind } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
@@ -266,7 +265,7 @@
 							{:else if item.updateAvailable}
 								<span
 									data-testid="admin-update-badge"
-									class="shrink-0 rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+									class="shrink-0 rounded-full border border-primary/35 bg-primary-soft px-2 py-0.5 font-heading text-xs font-semibold text-primary-text"
 								>
 									Update
 								</span>
@@ -295,11 +294,7 @@
 		</nav>
 	</div>
 
-	<div
-		data-testid="sidebar-footer"
-		use:smoothResize={{ duration: 220, enabled: !isTabletOverlay, animateOnWidthChange: true }}
-		class="flex w-full flex-col justify-end"
-	>
+	<div data-testid="sidebar-footer" class="flex w-full flex-col justify-end">
 		{#if isCollapsed}
 			<div class="animate-panel-in flex flex-col items-center gap-2 px-2 motion-reduce:animate-none">
 				<Popover

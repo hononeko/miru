@@ -1,5 +1,5 @@
 import type { WebhookEventType, WebhookServerScope } from '$api/types';
-import { getProviderDisplayName } from '$lib/providers/registry';
+import { getProviderDisplayName } from '$lib/providers/core';
 
 export type ScopeableServer = {
 	id?: string | null;

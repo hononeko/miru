@@ -760,7 +760,7 @@ describe('Live Activity page', () => {
 		expect(screen.getByRole('heading', { name: 'Active Streams (1)' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'Music Streams (1)' })).toBeTruthy();
 		const musicSection = screen.getByTestId('music-streams-section');
-		const musicCard = within(musicSection).getByTestId('music-stream-card');
+		const musicCard = await within(musicSection).findByTestId('music-stream-card');
 		expect(musicCard.textContent).toContain('Feather');
 		expect(musicCard.textContent).toContain('Nujabes · Modal Soul');
 		expect(musicCard.textContent).toContain('Audio Transcode');
@@ -822,7 +822,7 @@ describe('Live Activity page', () => {
 		expect(screen.getByRole('heading', { name: 'Music Streams (1)' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: /^Active Streams/i })).toBeNull();
 		expect(screen.queryByText('No active streams right now')).toBeNull();
-		expect(screen.getByTestId('music-stream-card').textContent).toContain('Aruarian Dance');
+		expect((await screen.findByTestId('music-stream-card')).textContent).toContain('Aruarian Dance');
 	});
 
 	it('hides Music Streams section and track streams when music feature is disabled', () => {

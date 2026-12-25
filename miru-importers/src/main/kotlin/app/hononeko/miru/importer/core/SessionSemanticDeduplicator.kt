@@ -49,6 +49,11 @@ internal class SessionSemanticDeduplicator(
         either {
             if (records.isEmpty()) return@either emptySet()
             ensureViewerScopesLoaded(records).bind()
+            // Zero-cost fast path: when intra-import deduplication is disabled and no existing plays
+            // exist across any loaded viewer scope, no record can match or populate the index.
+            if (!deduplicateWithinImport && index.entryCount == 0) {
+                return@either emptySet()
+            }
 
             val lookupInputs =
                 records.map { record ->

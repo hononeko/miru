@@ -88,11 +88,27 @@ class DatabaseHandle(
         return writeGate?.withPermit(WritePriority.BACKGROUND) { runOptimize() } ?: runOptimize()
     }
 
+    private enum class WalCheckpointMode(
+        val sql: String,
+    ) {
+        PASSIVE("PASSIVE"),
+        TRUNCATE("TRUNCATE"),
+    }
+
     /**
      * Runs a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on the SQLite write connection to keep
      * WAL file size bounded during chunked rollup rebuilds and bulk imports. No-op for PostgreSQL.
      */
-    suspend fun checkpointWalPassive(): Either<MiruError.PersistenceError, Unit> {
+    suspend fun checkpointWalPassive(): Either<MiruError.PersistenceError, Unit> = checkpointWal(WalCheckpointMode.PASSIVE)
+
+    /**
+     * Runs `PRAGMA wal_checkpoint(TRUNCATE)` on the SQLite write connection after bulk imports so
+     * committed WAL frames are folded back into the main database file and `-wal` is truncated to
+     * zero bytes instead of remaining pinned in OS page cache. No-op for PostgreSQL.
+     */
+    suspend fun checkpointWalTruncate(): Either<MiruError.PersistenceError, Unit> = checkpointWal(WalCheckpointMode.TRUNCATE)
+
+    private suspend fun checkpointWal(mode: WalCheckpointMode): Either<MiruError.PersistenceError, Unit> {
         if (dialect != DatabaseDialect.SQLITE) return Either.Right(Unit)
         val runCheckpoint: suspend () -> Either<MiruError.PersistenceError, Unit> = {
             withContext(Dispatchers.IO) {
@@ -100,14 +116,14 @@ class DatabaseHandle(
                     .catch {
                         dataSource.connection.use { conn ->
                             conn.createStatement().use { stmt ->
-                                stmt.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                                stmt.execute("PRAGMA wal_checkpoint(${mode.sql})")
                             }
                         }
                         Unit
                     }.mapLeft { ex ->
                         MiruError.PersistenceError(
                             operation = "sqlite_wal_checkpoint",
-                            message = "Failed to checkpoint SQLite WAL: ${ex.message ?: ex.javaClass.simpleName}",
+                            message = "Failed to checkpoint SQLite WAL (${mode.sql}): ${ex.message ?: ex.javaClass.simpleName}",
                             cause = ex,
                         )
                     }

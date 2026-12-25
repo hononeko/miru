@@ -29,7 +29,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { modalBanner } from '$lib/motion';
-	import { providerSupportsTautulliCompat } from '$lib/providers/registry';
+	import { providerSupportsTautulliCompat } from '$lib/providers/core';
 	import {
 		cancelTracearrImportJob,
 		inspectTracearrInstance,

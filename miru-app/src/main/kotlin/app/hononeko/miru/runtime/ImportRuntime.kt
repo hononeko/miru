@@ -161,6 +161,12 @@ internal fun createImportRuntime(
             },
             ifRight = {},
         )
+        databaseHandle.checkpointWalTruncate().fold(
+            ifLeft = { error ->
+                importRuntimeLogger.warn("Failed to truncate SQLite WAL after import: {}", error.message)
+            },
+            ifRight = {},
+        )
     }
     val onHistoryImported =
         createPostImportInvalidator(

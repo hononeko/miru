@@ -1,6 +1,6 @@
 import { api } from '$api/client';
 import type { MediaServerCapabilitiesDto, MediaServerSummaryDto } from '$api/types';
-import { getProviderFallbackCapability } from '$lib/providers/registry';
+import { getProviderFallbackCapability } from '$lib/providers/core';
 import { formatDisambiguatedServerName } from '$lib/serverLabels';
 
 /** How often the shell refreshes server status while the app is visible */

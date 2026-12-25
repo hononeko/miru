@@ -7,7 +7,7 @@ Miru's web client is a SvelteKit 5 SPA (`ssr = false`, `prerender = false`) buil
 * **Bun only:** Always use `bun` and `bunx` inside `web/`—never `npm`, `npx`, `pnpm`, or `yarn`.
 * **Path aliases:** Use `$lib` (`src/lib`), `$components` (`src/lib/components`), `$api` (`src/lib/api`), `$stores` (`src/lib/stores`), and `$testing` (`src/testing`).
 * **Generated OpenAPI types:** Consume endpoints through `$api/client` (`api`, `unwrap()`, `MiruApiError`) and `$api/types`. Never hand-edit `src/lib/api/schema.d.ts`—regenerate from `../miru-api/src/main/resources/openapi/openapi.yaml` with `bun run api:gen` (enforced by `bun run api:check`).
-* **Generated palette tokens:** Edit `src/lib/theme/paletteTokens.ts` and regenerate `src/lib/styles/palettes.css` + the anti-FOUC map in `src/app.html` with `bun run palettes:gen` (verify with `bun run palettes:check`).
+* **Generated palette tokens:** Edit `src/lib/theme/paletteTokens.ts` and regenerate `src/lib/styles/palettes.css`, `src/lib/theme/paletteCatalog.generated.ts`, and the anti-FOUC map in `src/app.html` with `bun run palettes:gen` (verify with `bun run palettes:check`).
 
 ## 2. Svelte 5 Runes & Data Fetching
 

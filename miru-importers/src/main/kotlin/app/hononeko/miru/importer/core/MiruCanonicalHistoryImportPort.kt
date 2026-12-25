@@ -142,10 +142,17 @@ class MiruCanonicalHistoryImportPort(
                     existingByExternalId = existingByExternalId,
                 )
 
+            val serverHasExistingHistory = playbackHistoryRepository.hasAnyForServer(serverId).bind()
+            val hasLinkedCrossServerUser = existingByExternalId.values.any { it.id in mediaUserToAccount }
+            val needsSemanticDeduplicator =
+                options.deduplicateCrossServer &&
+                    historyReadRepository != null &&
+                    (serverHasExistingHistory || hasLinkedCrossServerUser || options.deduplicateWithinImport)
+
             val pendingExternalGuids = HashMap<String, List<String>>()
             val pendingGrandparentExternalGuids = HashMap<String, List<String>>()
             val semanticDeduplicator: BatchSemanticDeduplicator? =
-                if (options.deduplicateCrossServer && historyReadRepository != null) {
+                if (needsSemanticDeduplicator) {
                     SessionSemanticDeduplicator(
                         historyReadRepository = historyReadRepository,
                         mediaUserToAccount = mediaUserToAccount,
@@ -159,8 +166,9 @@ class MiruCanonicalHistoryImportPort(
                     null
                 }
             val incomingSourceIsSparse = PlayRichness.isSparseNativeImportKey("$normalizedSource:$serverId:probe")
+            val canUpgradeSparsePlays = serverHasExistingHistory && options.upgradeSparsePlays && !incomingSourceIsSparse
             val sparsePlayUpgrader: BatchSparsePlayUpgrader? =
-                if (options.upgradeSparsePlays && !incomingSourceIsSparse && historyReadRepository != null) {
+                if (canUpgradeSparsePlays && historyReadRepository != null) {
                     SessionSparsePlayUpgrader(
                         serverId = serverId,
                         historyReadRepository = historyReadRepository,
@@ -179,9 +187,10 @@ class MiruCanonicalHistoryImportPort(
                     playbackHistoryRepository = playbackHistoryRepository,
                     dryRun = options.dryRun,
                     batchSize = batchSize,
-                    legacyKeyResolver = options.legacyKeyResolver,
+                    legacyKeyResolver = if (serverHasExistingHistory) options.legacyKeyResolver else null,
                     semanticDeduplicator = semanticDeduplicator,
                     sparsePlayUpgrader = sparsePlayUpgrader,
+                    skipDbKeyPrecheck = !options.dryRun && !serverHasExistingHistory && !options.deduplicateWithinImport,
                     onWarning = { warnings.addCanonicalWarning(it) },
                     onBatchFlushed = { delta ->
                         pendingExternalGuids.clear()

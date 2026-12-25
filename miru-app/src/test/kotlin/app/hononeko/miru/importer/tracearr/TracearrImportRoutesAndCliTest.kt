@@ -324,6 +324,7 @@ class TracearrImportRoutesAndCliTest :
                 ) shouldBe 0
                 cliHelp.toString() shouldContain "--url"
 
+                val dbOnlyEnv = mapOf("DB_ENGINE" to "sqlite", "SQLITE_PATH" to dbPath)
                 val tokenRunOut = ByteArrayOutputStream()
                 TracearrCli.run(
                     args =
@@ -338,7 +339,7 @@ class TracearrImportRoutesAndCliTest :
                             "--dry-run",
                         ),
                     out = PrintStream(tokenRunOut),
-                    env = emptyMap(),
+                    env = dbOnlyEnv,
                     hocon = null,
                     dataSourceFactory = factory,
                 ) shouldBe 0
@@ -348,7 +349,7 @@ class TracearrImportRoutesAndCliTest :
                 TracearrCli.run(
                     args = listOf("--url=http://tracearr:3000", "--list-servers"),
                     out = PrintStream(defaultEnvOut),
-                    env = mapOf("TRACEARR_API_TOKEN" to "env-default-token"),
+                    env = dbOnlyEnv + ("TRACEARR_API_TOKEN" to "env-default-token"),
                     hocon = null,
                     dataSourceFactory = factory,
                 ) shouldBe 0

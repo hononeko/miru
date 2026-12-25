@@ -930,3 +930,60 @@ export function renderAppHtmlPalettesMap(indent = '\t\t\t\t\t'): string {
 	});
 	return `{\n${lines.join(',\n')}\n${indent}}`;
 }
+
+/**
+ * Deterministically renders `web/src/lib/theme/paletteCatalog.generated.ts` containing only the
+ * lightweight runtime catalog (IDs, labels, 4-color swatches, and theme-color hexes) so the full
+ * CSS variable tables in `paletteTokens.ts` stay out of the browser JS bundle.
+ */
+export function renderPaletteCatalogTs(): string {
+	const header = [
+		'// ==========================================================================',
+		'// Miru (見る) Runtime Theme Palette Catalog — GENERATED FILE',
+		'// Single source of truth: src/lib/theme/paletteTokens.ts',
+		'// Regenerate via: bun run palettes:gen (verified by palettes.test.ts)',
+		'// =========================================================================='
+	].join('\n');
+	const quote = (value: string) =>
+		`'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
+	const formatSwatches = (tokens: Readonly<Record<string, string>>, indent: string) =>
+		[
+			`{`,
+			`${indent}\tcanvas: ${quote(tokens['--background'].toUpperCase())},`,
+			`${indent}\tcard: ${quote(tokens['--card'].toUpperCase())},`,
+			`${indent}\tprimary: ${quote(tokens['--primary'].toUpperCase())},`,
+			`${indent}\taccent: ${quote(tokens['--accent'].toUpperCase())}`,
+			`${indent}}`
+		].join('\n');
+	const entries = PALETTE_TOKEN_SPECS.map((spec) =>
+		[
+			`\t{`,
+			`\t\tid: ${quote(spec.id)},`,
+			`\t\tname: ${quote(spec.name)},`,
+			`\t\tgroup: ${quote(spec.group)},`,
+			`\t\tvariantLabel: { light: ${quote(spec.variantLabel.light)}, dark: ${quote(spec.variantLabel.dark)} },`,
+			`\t\tdescription: ${quote(spec.description)},`,
+			`\t\tswatches: {`,
+			`\t\t\tlight: ${formatSwatches(spec.tokens.light, '\t\t\t')},`,
+			`\t\t\tdark: ${formatSwatches(spec.tokens.dark, '\t\t\t')}`,
+			`\t\t},`,
+			`\t\tthemeColor: {`,
+			`\t\t\tlight: ${quote(spec.tokens.light['--background'].toUpperCase())},`,
+			`\t\t\tdark: ${quote(spec.tokens.dark['--background'].toUpperCase())}`,
+			`\t\t}`,
+			`\t}`
+		].join('\n')
+	);
+	return [
+		header,
+		`import type { PaletteDefinition } from './palettes';`,
+		`import type { PaletteId } from './paletteTokens';`,
+		'',
+		`export const DEFAULT_PALETTE_ID: PaletteId = ${quote(DEFAULT_PALETTE_ID)};`,
+		'',
+		`export const GENERATED_PALETTES: readonly PaletteDefinition[] = [`,
+		entries.join(',\n'),
+		`];`,
+		''
+	].join('\n');
+}

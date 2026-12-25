@@ -1,11 +1,15 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE, normalizePaletteId, PALETTE_BY_ID, PALETTES, type PaletteId } from './palettes';
-import { renderAppHtmlPalettesMap, renderPalettesCss } from './paletteTokens';
+import { renderAppHtmlPalettesMap, renderPaletteCatalogTs, renderPalettesCss } from './paletteTokens';
 
 const WEB_ROOT = resolve(import.meta.dirname, '../../..');
 const PALETTES_CSS = readFileSync(resolve(WEB_ROOT, 'src/lib/styles/palettes.css'), 'utf8');
+const PALETTE_CATALOG_TS = readFileSync(
+	resolve(WEB_ROOT, 'src/lib/theme/paletteCatalog.generated.ts'),
+	'utf8'
+);
 const APP_HTML = readFileSync(resolve(WEB_ROOT, 'src/app.html'), 'utf8');
 
 const REQUIRED_TOKENS = [
@@ -260,10 +264,39 @@ function getTokensFor(id: PaletteId, mode: 'light' | 'dark'): Record<string, str
 }
 
 describe('Theme engine palette contract & perceptual gates (MRU-38)', () => {
-	it('keeps generated palettes.css and app.html anti-FOUC map in byte-for-byte sync with paletteTokens.ts', () => {
+	it('keeps generated palettes.css, paletteCatalog.generated.ts, and app.html anti-FOUC map in byte-for-byte sync with paletteTokens.ts', () => {
 		expect(PALETTES_CSS).toBe(renderPalettesCss());
+		expect(PALETTE_CATALOG_TS).toBe(renderPaletteCatalogTs());
 		const mapMatch = APP_HTML.match(/var palettes = (\{[\s\S]*?\});/);
 		expect(mapMatch?.[1]).toBe(renderAppHtmlPalettesMap());
+	});
+
+	it('forbids runtime imports of paletteTokens.ts from non-test browser source files', () => {
+		const srcRoot = resolve(WEB_ROOT, 'src');
+		const offenders: string[] = [];
+		const walk = (dir: string) => {
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const full = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					walk(full);
+				} else if (
+					(entry.name.endsWith('.ts') || entry.name.endsWith('.svelte')) &&
+					!entry.name.endsWith('.test.ts') &&
+					!entry.name.endsWith('.spec.ts')
+				) {
+					const rel = relative(srcRoot, full).replace(/\\/g, '/');
+					if (rel === 'lib/theme/paletteTokens.ts') continue;
+					const content = readFileSync(full, 'utf8');
+					const runtimeImportRe =
+						/(?:^|\n)\s*import\s+(?!type\b)[\s\S]*?\bfrom\s+['"][^'"]*paletteTokens(?:\.ts)?['"]|\bimport\s*\(\s*['"][^'"]*paletteTokens(?:\.ts)?['"]\s*\)/;
+					if (runtimeImportRe.test(content)) {
+						offenders.push(rel);
+					}
+				}
+			}
+		};
+		walk(srcRoot);
+		expect(offenders).toEqual([]);
 	});
 	it('normalizes unknown palette IDs safely to hononeko', () => {
 		expect(normalizePaletteId('oled-cobalt')).toBe('oled-cobalt');

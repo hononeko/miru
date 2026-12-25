@@ -20,6 +20,9 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
@@ -716,6 +719,251 @@ class MiruCanonicalHistoryImportPortSemanticDedupTest :
                 result.playsImported shouldBe 2
                 result.playsSkippedSemanticDuplicate shouldBe 1
                 readRepo.query(HistoryFilter(serverId = "srv-silo")).shouldBeRight().totalCount shouldBe 2L
+            } finally {
+                handle.close()
+            }
+        }
+
+        test("empty-server import skips read-pool prechecks and entity lookups while keeping exact-key dedup intact") {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(createTempDbPath())).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+                val delegateWrite = ExposedPlaybackWriteRepository(handle)
+                val delegateRead = ExposedHistoryReadRepository(handle)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-fresh",
+                            name = "Fresh Plex",
+                            serverType = "plex",
+                            machineId = "mach-fresh",
+                            baseUrl = "http://plex-fresh.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                var keyPrecheckCalls = 0
+                var legacyKeyCalls = 0
+                var sparseLookupCalls = 0
+                var entityResolveCalls = 0
+                var dedupListCalls = 0
+
+                val countingWrite =
+                    object : PlaybackWriteRepository by delegateWrite {
+                        override suspend fun findExistingImportKeys(keys: Set<String>) =
+                            delegateWrite.findExistingImportKeys(keys).also { keyPrecheckCalls++ }
+
+                        override suspend fun findExistingImportKeysForServer(
+                            serverId: String,
+                            keys: Set<String>,
+                        ) = delegateWrite.findExistingImportKeysForServer(serverId, keys).also { legacyKeyCalls++ }
+                    }
+                val countingRead =
+                    object : ImportHistoryQueryRepository by delegateRead {
+                        override suspend fun listSemanticDedupPlays(
+                            userIds: Set<String>,
+                            minStoppedAtMs: Long?,
+                        ) = delegateRead.listSemanticDedupPlays(userIds, minStoppedAtMs).also { dedupListCalls++ }
+
+                        override suspend fun resolveExistingMediaEntityIds(
+                            inputs: List<CanonicalMediaEntityLookupInput>,
+                        ) = delegateRead.resolveExistingMediaEntityIds(inputs).also { entityResolveCalls++ }
+
+                        override suspend fun listSparseNativeUpgradeCandidates(
+                            serverId: String,
+                            minStoppedAtMs: Long?,
+                        ) = delegateRead.listSparseNativeUpgradeCandidates(serverId, minStoppedAtMs).also {
+                            sparseLookupCalls++
+                        }
+                    }
+
+                val port =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = countingWrite,
+                        authAccountRepository = accountRepo,
+                        historyReadRepository = countingRead,
+                    )
+
+                val media = CanonicalImportMedia(ratingKey = "rk-1", mediaType = "movie", title = "Spirited Away", durationMs = 7_500_000L)
+                val result =
+                    port
+                        .importRecords(
+                            records =
+                                sequenceOf(
+                                    CanonicalImportRecord.Manifest(source = "tautulli", exportedAtMs = T0),
+                                    CanonicalImportRecord.User(externalUserId = "u-1", username = "alice"),
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "100",
+                                        userExternalId = "u-1",
+                                        userName = "alice",
+                                        media = media,
+                                        startedAtMs = T0,
+                                        stoppedAtMs = T0 + 60 * MIN_MS,
+                                        watchedDurationSec = 3_600,
+                                    ),
+                                    // Repeated exact key in a second batch must still deduplicate via insertBatchIfAbsentByImportKey
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "100",
+                                        userExternalId = "u-1",
+                                        userName = "alice",
+                                        media = media,
+                                        startedAtMs = T0,
+                                        stoppedAtMs = T0 + 60 * MIN_MS,
+                                        watchedDurationSec = 3_600,
+                                    ),
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "101",
+                                        userExternalId = "u-1",
+                                        userName = "alice",
+                                        media = media,
+                                        startedAtMs = T0 + 120 * MIN_MS,
+                                        stoppedAtMs = T0 + 180 * MIN_MS,
+                                        watchedDurationSec = 3_600,
+                                    ),
+                                ),
+                            options =
+                                CanonicalImportOptions(
+                                    serverId = "srv-fresh",
+                                    batchSize = 1,
+                                    legacyKeyResolver = LegacyImportKeyResolver { _, k -> "legacy:$k" },
+                                    upgradeSparsePlays = true,
+                                    deduplicateCrossServer = true,
+                                    deduplicateWithinImport = false,
+                                ),
+                        ).shouldBeRight()
+
+                result.playsImported shouldBe 2
+                result.playsSkippedDuplicate shouldBe 1
+                result.playsSkippedSemanticDuplicate shouldBe 0
+                keyPrecheckCalls shouldBe 0
+                legacyKeyCalls shouldBe 0
+                sparseLookupCalls shouldBe 0
+                dedupListCalls shouldBe 0
+                entityResolveCalls shouldBe 0
+            } finally {
+                handle.close()
+            }
+        }
+
+        test("SessionSemanticDeduplicator skips resolveExistingMediaEntityIds when viewer scopes have zero existing plays") {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(createTempDbPath())).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+                val delegateWrite = ExposedPlaybackWriteRepository(handle)
+                val delegateRead = ExposedHistoryReadRepository(handle)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-linked-empty",
+                            name = "Empty Linked Plex",
+                            serverType = "plex",
+                            machineId = "mach-linked-empty",
+                            baseUrl = "http://plex-empty.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-linked-1",
+                            serverId = "srv-linked-empty",
+                            externalUserId = "ext-1",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accountRepo
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acc-linked-1",
+                            username = "alice",
+                            usernameNormalized = "alice",
+                            role = "USER",
+                            authProvider = "LOCAL",
+                            passwordHash = "hash",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accountRepo
+                    .replaceLinkedMediaUserIds(
+                        accountId = "acc-linked-1",
+                        mediaUserIds = setOf("u-linked-1"),
+                        createdAtMs = 1_000L,
+                    ).shouldBeRight()
+
+                var entityResolveCalls = 0
+                var dedupListCalls = 0
+                val countingRead =
+                    object : ImportHistoryQueryRepository by delegateRead {
+                        override suspend fun listSemanticDedupPlays(
+                            userIds: Set<String>,
+                            minStoppedAtMs: Long?,
+                        ) = delegateRead.listSemanticDedupPlays(userIds, minStoppedAtMs).also { dedupListCalls++ }
+
+                        override suspend fun resolveExistingMediaEntityIds(
+                            inputs: List<CanonicalMediaEntityLookupInput>,
+                        ) = delegateRead.resolveExistingMediaEntityIds(inputs).also { entityResolveCalls++ }
+                    }
+
+                val port =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = delegateWrite,
+                        authAccountRepository = accountRepo,
+                        historyReadRepository = countingRead,
+                    )
+
+                val media = CanonicalImportMedia(ratingKey = "rk-2", mediaType = "movie", title = "Akira", durationMs = 7_440_000L)
+                val result =
+                    port
+                        .importRecords(
+                            records =
+                                sequenceOf(
+                                    CanonicalImportRecord.Manifest(source = "tautulli", exportedAtMs = T0),
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "200",
+                                        userExternalId = "ext-1",
+                                        userName = "alice",
+                                        media = media,
+                                        startedAtMs = T0,
+                                        stoppedAtMs = T0 + 60 * MIN_MS,
+                                        watchedDurationSec = 3_600,
+                                    ),
+                                    CanonicalImportRecord.Play(
+                                        sourcePlayId = "201",
+                                        userExternalId = "ext-1",
+                                        userName = "alice",
+                                        media = media,
+                                        startedAtMs = T0 + 120 * MIN_MS,
+                                        stoppedAtMs = T0 + 180 * MIN_MS,
+                                        watchedDurationSec = 3_600,
+                                    ),
+                                ),
+                            options =
+                                CanonicalImportOptions(
+                                    serverId = "srv-linked-empty",
+                                    batchSize = 1,
+                                    deduplicateCrossServer = true,
+                                    deduplicateWithinImport = false,
+                                ),
+                        ).shouldBeRight()
+
+                result.playsImported shouldBe 2
+                dedupListCalls shouldBe 1
+                entityResolveCalls shouldBe 0
             } finally {
                 handle.close()
             }

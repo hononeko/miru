@@ -52,26 +52,32 @@ describe('PlayRow', () => {
 		expect(row.className).not.toContain('border-border');
 	});
 
-	it('offers the play’s details with a concise title-scoped label when it can open them', async () => {
+	it('offers the play’s details with a button affordance and concise title-scoped label when it can open them', async () => {
 		const onopen = vi.fn();
 		render(PlayRow, { props: { play, onopen } });
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Details for Severance' }));
+		const detailsBtn = screen.getByRole('button', { name: 'Details for Severance' });
+		expect(detailsBtn.className).toContain('border-border');
+		expect(detailsBtn.className).toContain('bg-elevated/70');
+		await fireEvent.click(detailsBtn);
 		expect(onopen).toHaveBeenCalledOnce();
 	});
 
-	it('renders a clickable poster when showPoster is true and omits it by default', async () => {
+	it('renders a clickable non-tab-stop poster when showPoster is true and omits it by default', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const { container, rerender } = render(PlayRow, {
 			props: { play: { ...play, thumbUrl: '/api/v1/media/201/thumb' } }
 		});
-		expect(screen.queryByRole('button', { name: 'View media details for Severance' })).toBeNull();
+		expect(screen.queryByTestId('play-row-poster-button')).toBeNull();
 		expect(container.querySelector('img')).toBeNull();
 
 		rerender({
 			play: { ...play, thumbUrl: '/api/v1/media/201/thumb' },
 			showPoster: true
 		});
+		const posterBtn = screen.getByTestId('play-row-poster-button');
+		expect(posterBtn.getAttribute('tabindex')).toBe('-1');
+		expect(posterBtn.getAttribute('aria-hidden')).toBe('true');
 		const img = container.querySelector('img');
 		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1&w=160');
 		expect(img?.getAttribute('loading')).toBe('lazy');
@@ -82,16 +88,18 @@ describe('PlayRow', () => {
 		expect(img?.getAttribute('sizes')).toBe('(min-width: 640px) 56px, 52px');
 		expect(img?.getAttribute('srcset')).toContain('w=160 160w');
 		expect(img?.getAttribute('srcset')).toContain('w=320 320w');
-		await fireEvent.click(screen.getByRole('button', { name: 'View media details for Severance' }));
+		await fireEvent.click(posterBtn);
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 
-		// Fallback poster when thumbUrl is absent
+		// Compact icon fallback when thumbUrl is absent (56px thumbnail avoids clipped display text)
 		rerender({
 			play: { ...play, thumbUrl: null },
 			showPoster: true
 		});
 		expect(container.querySelector('img')).toBeNull();
-		expect(screen.getByRole('button', { name: 'View media details for Severance' }).textContent).toContain('Severance');
+		expect(
+			screen.getByTestId('play-row-poster-button').querySelector('[data-compact-poster-fallback]')
+		).toBeTruthy();
 		vi.restoreAllMocks();
 	});
 

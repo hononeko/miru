@@ -504,25 +504,21 @@ describe('AppShell media server status', () => {
 				expect(dot.className).toContain('sm:inline-block');
 			}
 
-			// Multi-server seasonal pill remains visible on mobile Live Activity with shimmer + sparkle
-			const wrappedLink = screen.getByTestId('mobile-header-wrapped-link');
-			expect(wrappedLink.className).toContain('inline-flex');
-			expect(wrappedLink.className).not.toContain('hidden');
-			expect(wrappedLink.className).toContain('miru-seasonal-shimmer');
-			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+			// Mobile operational header stays focused on live status + server status (no seasonal pill)
+			expect(document.querySelector('header')?.className).toContain('px-4');
+			expect(document.querySelector('header')?.className).not.toContain('px-3');
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 
-			// Partial outage still keeps the seasonal pill accessible on mobile header
+			// Partial outage still keeps the mobile header clean
 			serversStore.servers = [plex, jellyfin];
 			await tick();
-			expect(screen.getByTestId('mobile-header-wrapped-link').className).toContain('inline-flex');
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 
-			// Single-server healthy also omits "· 3" and keeps the seasonal pill visible
+			// Single-server healthy also omits "· 3" and omits the seasonal header pill
 			serversStore.servers = [plex];
 			await tick();
 			expect(document.querySelector('header [data-badge="status"]')?.textContent?.trim()).toBe('Live');
-			const singleWrapped = screen.getByTestId('mobile-header-wrapped-link');
-			expect(singleWrapped.className).toContain('inline-flex');
-			expect(singleWrapped.className).not.toContain('hidden');
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -589,10 +585,10 @@ describe('AppShell sign out', () => {
 		expect(within(mobileNav).getByRole('link', { name: /^Profile$/ })).toBeTruthy();
 	});
 
-	it('shows the Year in Review button in desktop sidebar and mobile header during Dec 1–Jan 7 and omits both off-season', () => {
+	it('shows the Year in Review button in desktop sidebar during Dec 1–Jan 7 while keeping the mobile operational header uncluttered', () => {
 		vi.useFakeTimers();
 		try {
-			// In-season (Dec 15, 2026) -> visible in desktop sidebar and mobile header with year pill & seasonal sparkle
+			// In-season (Dec 15, 2026) -> visible in desktop sidebar with year pill & sparkle; omitted from mobile header
 			vi.setSystemTime(new Date(2026, 11, 15));
 			render(AppShell);
 			const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
@@ -600,25 +596,17 @@ describe('AppShell sign out', () => {
 			expect(wrappedLink.getAttribute('href')).toBe('/wrapped');
 			expect(within(wrappedLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
 			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
-			const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
-			expect(mobileHeaderWrapped.getAttribute('href')).toBe('/wrapped');
-			expect(mobileHeaderWrapped.getAttribute('aria-label')).toBe('2026 Review — Year in Review');
-			expect(mobileHeaderWrapped.textContent?.replace(/\s+/g, ' ').trim()).toBe('2026 Review');
-			expect(mobileHeaderWrapped.className).toContain('min-h-11');
-			expect(mobileHeaderWrapped.className).toContain('miru-seasonal-shimmer');
-			expect(mobileHeaderWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 			expect(screen.queryByText(/Wrapped/i)).toBeNull();
 
-			// Early January (Jan 5, 2027) -> still in season and spotlights just-completed 2026
+			// Early January (Jan 5, 2027) -> still in season on desktop and spotlights just-completed 2026
 			cleanup();
 			vi.setSystemTime(new Date(2027, 0, 5));
 			render(AppShell);
 			const janNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 			const janLink = within(janNav).getByRole('link', { name: /Year in Review/ });
 			expect(within(janLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
-			expect(screen.getByTestId('mobile-header-wrapped-link').textContent?.replace(/\s+/g, ' ').trim()).toBe(
-				'2026 Review'
-			);
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 
 			// Off-season (Jul 15, 2026) -> omitted from both desktop sidebar and mobile header
 			cleanup();
@@ -1022,7 +1010,7 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(within(mobileNav).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
 	});
 
-	it('marks Profile active on /profile across sidebar and mobile nav, and marks the mobile header Year in Review button active on /wrapped', () => {
+	it('marks Profile active on /profile across sidebar and mobile nav, and keeps mobile Profile active on /wrapped without a header pill', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 11, 10));
 		authStore.principal = {
@@ -1068,18 +1056,14 @@ describe('AppShell mobile Manage sheet', () => {
 		});
 		expect(sidebarProfileOnWrapped.getAttribute('aria-current')).toBeNull();
 
-		const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
-		expect(mobileHeaderWrapped.getAttribute('aria-current')).toBe('page');
-		expect(mobileHeaderWrapped.className).toContain('bg-primary-soft');
-		expect(mobileHeaderWrapped.className).toContain('text-primary-text');
-		expect(mobileHeaderWrapped.className).not.toContain('miru-seasonal-shimmer');
+		expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 
 		const mobileProfileOnWrapped = within(screen.getByRole('navigation', { name: 'Mobile navigation' })).getByRole(
 			'link',
 			{ name: 'Profile' }
 		);
-		expect(mobileProfileOnWrapped.getAttribute('aria-current')).toBeNull();
-		expect(mobileProfileOnWrapped.getAttribute('data-active')).toBe('false');
+		expect(mobileProfileOnWrapped.getAttribute('aria-current')).toBe('true');
+		expect(mobileProfileOnWrapped.getAttribute('data-active')).toBe('true');
 	});
 });
 
@@ -1133,11 +1117,14 @@ describe('AppShell admin update indicator', () => {
 			signal: expect.any(AbortSignal)
 		});
 
-		// Desktop sidebar (expanded): Update pill on Admin link with version tooltip
+		// Desktop sidebar (expanded): soft tinted Update pill on Admin link with version tooltip
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: /^Admin Update$/ });
 		expect(desktopAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
-		expect(within(desktopAdmin).getByTestId('admin-update-badge').textContent?.trim()).toBe('Update');
+		const desktopBadge = within(desktopAdmin).getByTestId('admin-update-badge');
+		expect(desktopBadge.textContent?.trim()).toBe('Update');
+		expect(desktopBadge.className).toContain('bg-primary-soft');
+		expect(desktopBadge.className).toContain('text-primary-text');
 
 		// Collapsed icon rail: update dot + accessible label + version tooltip on Admin link
 		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
@@ -1151,11 +1138,12 @@ describe('AppShell admin update indicator', () => {
 		window.localStorage.removeItem('miru-sidebar-collapsed');
 		delete document.documentElement.dataset.sidebarCollapsed;
 
-		// Mobile bottom bar: update dot on Manage trigger + Update pill on Admin row inside Manage sheet
+		// Mobile bottom bar: omits unlabeled dot on Manage trigger, surfacing explicit Update badge + labeled theme toggle inside Manage sheet
+		const toggleThemeSpy = vi.spyOn(preferencesStore, 'toggleTheme').mockResolvedValue(preferencesStore.prefs);
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 		const manageBtn = within(mobileNav).getByRole('button', { name: /^Manage Update available: v1\.7\.0$/ });
 		expect(manageBtn.getAttribute('title')).toBe('Update available: v1.7.0');
-		expect(within(manageBtn).getByTestId('mobile-manage-update-dot')).toBeTruthy();
+		expect(within(manageBtn).queryByTestId('mobile-manage-update-dot')).toBeNull();
 
 		await fireEvent.click(manageBtn);
 		const dialog = await screen.findByRole('dialog');
@@ -1163,9 +1151,15 @@ describe('AppShell admin update indicator', () => {
 		const manageAdmin = within(manageNav).getByRole('link', { name: /Admin.*Update/ });
 		expect(manageAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
 		expect(manageAdmin.textContent).toContain('Miru v1.7.0 available');
-		expect(within(manageAdmin).getByTestId('manage-sheet-admin-update-badge').textContent?.trim()).toBe('Update');
+		const manageBadge = within(manageAdmin).getByTestId('manage-sheet-admin-update-badge');
+		expect(manageBadge.textContent?.trim()).toBe('Update');
+		expect(manageBadge.className).toContain('bg-primary-soft');
 		const manageUsers = within(manageNav).getByRole('link', { name: /Users/ });
 		expect(within(manageUsers).queryByTestId('manage-sheet-admin-update-badge')).toBeNull();
+		const themeToggle = within(dialog).getByTestId('manage-sheet-theme-toggle');
+		expect(themeToggle.className).toContain('min-h-11');
+		await fireEvent.click(themeToggle);
+		expect(toggleThemeSpy).toHaveBeenCalledOnce();
 		const footer = within(dialog).getByTestId('manage-sheet-footer');
 		expect(footer.textContent).toContain('v1.7.0 available');
 	});

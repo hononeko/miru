@@ -5,13 +5,19 @@
 <script lang="ts">
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Moon from '@lucide/svelte/icons/moon';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Sun from '@lucide/svelte/icons/sun';
 	import Users from '@lucide/svelte/icons/users';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import { getVisibleAdminSections, resolveActiveAdminSection } from '$lib/admin/sections';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
+	import { runThemeTransition } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
+	import { preferencesStore } from '$stores/preferences.svelte';
+	import { themeStore } from '$stores/theme.svelte';
 	import { isNavRouteActive } from './navTypes';
 
 	type Props = {
@@ -21,6 +27,8 @@
 		updateAvailable: boolean;
 		availableUpdateVersion: string | null;
 		updateTitle: string | undefined;
+		showWrappedLink?: boolean;
+		wrappedSeasonYear?: number;
 		onOpenChange: (open: boolean) => void;
 	};
 
@@ -31,6 +39,8 @@
 		updateAvailable,
 		availableUpdateVersion,
 		updateTitle,
+		showWrappedLink = false,
+		wrappedSeasonYear,
 		onOpenChange
 	}: Props = $props();
 
@@ -80,7 +90,7 @@
 		{open}
 		{onOpenChange}
 		title="Manage"
-		description="People, access, and server settings"
+		description="Users, access, and server settings"
 	>
 		<nav aria-label="Manage navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-4">
 			<div class="flex flex-col gap-1 rounded-xl bg-elevated/70 p-1">
@@ -126,7 +136,7 @@
 							{#if showUpdate}
 								<span
 									data-testid="manage-sheet-admin-update-badge"
-									class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+									class="rounded-full border border-primary/35 bg-primary-soft px-2 py-0.5 font-heading text-xs font-semibold text-primary-text"
 								>
 									Update
 								</span>
@@ -139,6 +149,52 @@
 						</span>
 					</a>
 				{/each}
+				{#if showWrappedLink && wrappedSeasonYear}
+					{@const wrappedActive = isNavRouteActive('/wrapped', url.pathname)}
+					<a
+						href="/wrapped"
+						aria-current={wrappedActive ? 'page' : undefined}
+						data-testid="manage-sheet-wrapped-link"
+						onclick={() => onOpenChange(false)}
+						class={cn(
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							wrappedActive
+								? 'bg-primary-soft text-fg-primary'
+								: 'text-fg-primary hover:bg-surface/80'
+						)}
+					>
+						<span class="flex min-w-0 items-center gap-3">
+							<span
+								class={cn(
+									'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+									wrappedActive
+										? 'bg-primary/15 text-primary-text'
+										: 'bg-primary-soft/70 text-primary-text'
+								)}
+							>
+								<Sparkles aria-hidden="true" class="h-[18px] w-[18px]" />
+							</span>
+							<span class="flex min-w-0 flex-col gap-0.5">
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									Year in Review
+								</span>
+								<span class="truncate text-xs text-fg-secondary">
+									{wrappedSeasonYear} recap across your servers
+								</span>
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-2">
+							<span class="rounded-full border border-primary/25 bg-primary-soft px-2 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums">
+								{wrappedSeasonYear}
+							</span>
+							{#if wrappedActive}
+								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+							{:else}
+								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+							{/if}
+						</span>
+					</a>
+				{/if}
 			</div>
 
 			<div class="flex flex-col gap-2">
@@ -168,6 +224,42 @@
 						</a>
 					{/each}
 				</div>
+			</div>
+
+			<div class="flex items-center justify-between gap-3 rounded-xl border border-border bg-elevated/50 px-3 py-2">
+				<span class="flex min-w-0 items-center gap-2.5">
+					<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface text-fg-secondary">
+						{#if themeStore.resolved === 'dark'}
+							<Moon aria-hidden="true" class="h-4 w-4" />
+						{:else}
+							<Sun aria-hidden="true" class="h-4 w-4" />
+						{/if}
+					</span>
+					<span class="flex min-w-0 flex-col">
+						<span class="font-heading text-xs font-semibold text-fg-primary">Color theme</span>
+						<span class="text-xs text-fg-secondary">
+							{themeStore.resolved === 'dark' ? 'Dark mode' : 'Light mode'}
+						</span>
+					</span>
+				</span>
+				<button
+					type="button"
+					data-testid="manage-sheet-theme-toggle"
+					aria-label={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+					onclick={(e) =>
+						runThemeTransition(() => void preferencesStore.toggleTheme(), {
+							origin: e.currentTarget
+						})}
+					class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-[border-color,background-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+				>
+					{#if themeStore.resolved === 'dark'}
+						<Sun aria-hidden="true" class="h-3.5 w-3.5 text-fg-secondary" />
+						<span>Light</span>
+					{:else}
+						<Moon aria-hidden="true" class="h-3.5 w-3.5 text-fg-secondary" />
+						<span>Dark</span>
+					{/if}
+				</button>
 			</div>
 
 			{#if serverVersion || (updateAvailable && availableUpdateVersion)}

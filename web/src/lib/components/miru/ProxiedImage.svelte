@@ -101,13 +101,20 @@
 	const intrinsic = $derived(resolveIntrinsicDimensions({ variant, aspect, width, height }));
 	const resolvedFetchPriority = $derived(fetchpriority ?? (eager ? 'high' : undefined));
 
-	const isCompactPoster = $derived(intrinsic.width < 44);
+	const isCompactPoster = $derived(intrinsic.width < 72);
 	const resolvedPlaceholderKind = $derived<'video' | 'music' | 'live_tv'>(
 		placeholderKind ?? (aspect === 'square' ? 'music' : 'video')
 	);
 	const posterPlaceholderIconClass = $derived(
-		intrinsic.width >= 120 ? 'h-7 w-7' : intrinsic.width >= 68 ? 'h-5 w-5' : 'h-4 w-4'
+		intrinsic.width >= 120
+			? 'h-7 w-7'
+			: intrinsic.width >= 68
+				? 'h-5 w-5'
+				: intrinsic.width >= 44
+					? 'h-4 w-4'
+					: 'h-3.5 w-3.5'
 	);
+	const compactFallbackIconClass = $derived(intrinsic.width >= 48 ? 'h-4.5 w-4.5' : 'h-3.5 w-3.5');
 
 	const initiallyCached = $derived(safeSrc !== null && isCachedImageUrl(safeSrc));
 	const shouldTransitionOpacity = $derived(
@@ -244,14 +251,12 @@
 				data-placeholder-kind={resolvedPlaceholderKind}
 				class="pointer-events-none absolute inset-0 flex h-full w-full items-center justify-center"
 			>
-				{#if !isCompactPoster}
-					{#if resolvedPlaceholderKind === 'live_tv'}
-						<Radio class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
-					{:else if resolvedPlaceholderKind === 'music'}
-						<Music class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
-					{:else}
-						<Film class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
-					{/if}
+				{#if resolvedPlaceholderKind === 'live_tv'}
+					<Radio class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
+				{:else if resolvedPlaceholderKind === 'music'}
+					<Music class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
+				{:else}
+					<Film class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
 				{/if}
 			</Skeleton>
 		{/if}
@@ -286,11 +291,11 @@
 		)}
 	>
 		{#if resolvedPlaceholderKind === 'live_tv'}
-			<Radio class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+			<Radio class={cn('text-fg-muted', compactFallbackIconClass)} aria-hidden="true" />
 		{:else if resolvedPlaceholderKind === 'music'}
-			<Music class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+			<Music class={cn('text-fg-muted', compactFallbackIconClass)} aria-hidden="true" />
 		{:else}
-			<Film class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+			<Film class={cn('text-fg-muted', compactFallbackIconClass)} aria-hidden="true" />
 		{/if}
 	</span>
 {:else}
@@ -301,12 +306,12 @@
 			className
 		)}
 	>
-		<span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[42%] bg-accent-soft/90"></span>
+		<span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[40%] bg-accent-soft/90"></span>
 		<span
 			aria-hidden="true"
-			class="pointer-events-none absolute left-1/2 top-[24%] h-7 w-7 -translate-x-1/2 rounded-full bg-primary/30"
+			class="pointer-events-none absolute left-1/2 top-[15%] h-6 w-6 -translate-x-1/2 rounded-full bg-primary/30"
 		></span>
-		<span class="relative line-clamp-2 font-display text-xs font-bold leading-tight text-fg-primary">
+		<span class="relative line-clamp-2 break-words font-display text-xs font-bold leading-tight text-fg-primary">
 			{fallbackLabel || alt}
 		</span>
 	</span>

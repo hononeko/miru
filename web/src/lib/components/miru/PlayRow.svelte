@@ -34,6 +34,7 @@
 </script>
 
 <script lang="ts">
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
@@ -195,9 +196,11 @@
 					type="button"
 					onclick={onopen}
 					title={`View play details for ${titles.primary}`}
-					class="-my-1.5 inline-flex min-h-11 cursor-pointer items-center rounded-sm px-1.5 font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1"
+					class="-my-1.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-md border border-border bg-elevated/70 px-2.5 py-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-elevated hover:text-accent-hi active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:my-0 sm:min-h-7 sm:px-2"
 				>
-					<span>Details</span><span class="sr-only"> for {titles.primary}</span>
+					<span>Details</span>
+					<ChevronRight aria-hidden="true" class="h-3 w-3 text-fg-muted" />
+					<span class="sr-only"> for {titles.primary}</span>
 				</button>
 			{/if}
 		</div>
@@ -227,9 +230,11 @@
 		{#if canOpenMediaDetails}
 			<button
 				type="button"
+				tabindex={-1}
+				aria-hidden="true"
+				data-testid="play-row-poster-button"
 				onclick={openMedia}
-				aria-label={`View media details for ${titles.primary}`}
-				class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
 			>
 				{@render posterImage()}
 			</button>

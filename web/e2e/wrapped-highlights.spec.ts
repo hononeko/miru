@@ -244,7 +244,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			});
 
 			await mobilePage.goto(`${miru.baseUrl}/wrapped?userId=${encodeURIComponent(aliceUserId)}&year=${year}`);
-			await expect(mobilePage.getByTestId('mobile-header-wrapped-link')).toBeVisible();
+			await expect(mobilePage.getByTestId('mobile-header-wrapped-link')).toHaveCount(0);
 			const deckRegion = mobilePage.getByRole('region', { name: 'Highlights & Patterns' });
 			await expect(deckRegion).toBeVisible();
 			await expect(deckRegion.getByRole('heading', { name: 'Highlights & Patterns' })).toBeVisible();

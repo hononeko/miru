@@ -391,6 +391,48 @@ describe('Live Activity page', () => {
 		expect(screen.getByRole('link', { name: 'Check in Admin' }).getAttribute('href')).toBe('/admin');
 	});
 
+	it('scopes Live Activity ServerFilterBar to configured live servers so counts match the page subtitle', async () => {
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-silo',
+				name: 'Archive Silo',
+				serverType: 'jellyfin',
+				configured: false,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED'
+			}
+		]);
+
+		render(LiveActivityPage);
+
+		expect(screen.getByText('Real-time playback across 2 servers')).toBeTruthy();
+		const filterGroup = await screen.findByRole('group', { name: 'Filter by media server' }, { timeout: 5_000 });
+		expect(within(filterGroup).getByRole('button', { name: /Home Plex/ })).toBeTruthy();
+		expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ })).toBeTruthy();
+		expect(within(filterGroup).queryByRole('button', { name: /Archive Silo/ })).toBeNull();
+	});
+
 	it('surfaces a partial-outage banner hoisted above Live metrics and shows an explicit offline badge when filtered to the offline server', async () => {
 		streamsStore.status = 'connected';
 		streamsStore.lastEventAtMs = Date.now();

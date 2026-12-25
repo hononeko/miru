@@ -361,7 +361,7 @@ describe('ProxiedImage', () => {
 		expect(container.querySelector('[data-poster-placeholder]')).toBeNull();
 	});
 
-	it('omits silhouette icon inside compact poster thumbnails (< 44px)', () => {
+	it('renders a compact silhouette icon inside small poster loading skeletons (< 44px)', () => {
 		const { container } = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/media/101/thumb',
@@ -374,7 +374,9 @@ describe('ProxiedImage', () => {
 
 		const placeholder = container.querySelector('[data-poster-placeholder]') as HTMLElement;
 		expect(placeholder).not.toBeNull();
-		expect(placeholder.querySelector('svg')).toBeNull();
+		const icon = placeholder.querySelector('svg');
+		expect(icon).not.toBeNull();
+		expect(icon?.getAttribute('class')).toContain('h-3.5');
 	});
 
 	it('falls back to poster card when a poster returns a 1x1 transparent placeholder', async () => {
@@ -397,7 +399,7 @@ describe('ProxiedImage', () => {
 		expect(container.textContent).toContain('Empty Poster');
 	});
 
-	it('renders a clean centered icon fallback for compact posters (< 44px) instead of mangled wrapped text', async () => {
+	it('renders a clean centered icon fallback for compact posters (< 72px) and word-wrapped text for larger posters (>= 72px)', async () => {
 		const { container, unmount } = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/media/103/thumb',
@@ -418,6 +420,22 @@ describe('ProxiedImage', () => {
 		expect(fallback?.textContent?.trim()).toBe('');
 		unmount();
 
+		const playRowSized = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: 'Futurama',
+				fallbackLabel: 'Futurama',
+				variant: 'poster',
+				width: 56,
+				height: 84
+			}
+		});
+		const playRowFallback = playRowSized.container.querySelector('[data-compact-poster-fallback]');
+		expect(playRowFallback).not.toBeNull();
+		expect(playRowFallback?.querySelector('svg')).not.toBeNull();
+		expect(playRowFallback?.textContent?.trim()).toBe('');
+		playRowSized.unmount();
+
 		const square = render(ProxiedImage, {
 			props: {
 				src: null,
@@ -433,6 +451,21 @@ describe('ProxiedImage', () => {
 		expect(squareFallback).not.toBeNull();
 		expect(squareFallback?.querySelector('svg')).not.toBeNull();
 		expect(squareFallback?.textContent?.trim()).toBe('');
+		square.unmount();
+
+		const large = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: 'Futurama',
+				fallbackLabel: 'Futurama',
+				variant: 'poster',
+				width: 72,
+				height: 108
+			}
+		});
+		expect(large.container.querySelector('[data-compact-poster-fallback]')).toBeNull();
+		const labelEl = large.getByText('Futurama');
+		expect(labelEl.className).toContain('break-words');
 	});
 
 	it('paints previously loaded poster URLs immediately without placeholder or fade on remount', async () => {

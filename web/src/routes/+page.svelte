@@ -106,8 +106,10 @@
 		}
 	});
 
+	const liveFilterServers = $derived(serversStore.configuredServers);
+
 	$effect(() => {
-		if (serversStore.servers.length > 1) {
+		if (liveFilterServers.length > 1) {
 			void serverFilterBarLoader.load();
 		}
 	});
@@ -395,7 +397,11 @@
 	});
 
 	$effect(() => {
-		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
+		if (
+			selectedServerId &&
+			serversStore.loaded &&
+			!liveFilterServers.some((server) => server.id === selectedServerId)
+		) {
 			selectServer(null);
 		}
 	});
@@ -793,8 +799,8 @@
 	{:else}
 		{#if serverFilterBarLoader.Component}
 			{@const ServerFilterBar = serverFilterBarLoader.Component}
-			<ServerFilterBar {selectedServerId} onchange={selectServer} />
-		{:else if serversStore.servers.length > 1 && serverFilterBarLoader.error}
+			<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} />
+		{:else if liveFilterServers.length > 1 && serverFilterBarLoader.error}
 			<LazyLoadFallback
 				variant="inline"
 				label="server filter"

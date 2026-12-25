@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
-	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusPopover from '$components/miru/ServerStatusPopover.svelte';
@@ -21,15 +20,11 @@
 		mobileNavItems: ReadonlyArray<AppShellNavItem>;
 		liveUpdatesDisplay: LiveUpdatesDisplay;
 		singleServerDisplay: SingleServerDisplay;
-		showMobileWrappedLink: boolean;
-		wrappedSeasonYear: number;
-		wrappedRouteActive: boolean;
 		manageRouteActive: boolean;
 		manageSheetOpen: boolean;
 		updateAvailable: boolean;
 		updateTitle: string | undefined;
 		profileRouteActive: boolean;
-		settingsRouteActive: boolean;
 		mobileProfileActive: boolean;
 		principalLabel: string;
 		onOpenManageSheet: () => void;
@@ -41,15 +36,11 @@
 		mobileNavItems,
 		liveUpdatesDisplay,
 		singleServerDisplay,
-		showMobileWrappedLink,
-		wrappedSeasonYear,
-		wrappedRouteActive,
 		manageRouteActive,
 		manageSheetOpen,
 		updateAvailable,
 		updateTitle,
 		profileRouteActive,
-		settingsRouteActive,
 		mobileProfileActive,
 		principalLabel,
 		onOpenManageSheet,
@@ -61,7 +52,7 @@
 <div class="flex min-w-0 flex-1 flex-col">
 	<!-- COMPACT MOBILE PWA TOP APP BAR (<768px) -->
 	<header
-		class="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:px-4 md:hidden"
+		class="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-surface px-4 md:hidden"
 	>
 		<div class="flex min-w-0 items-center gap-2">
 			<a href="/" class="group flex shrink-0 items-center gap-1.5">
@@ -88,35 +79,9 @@
 				</StatusBadge>
 			{/if}
 		</div>
-		{#if showMobileWrappedLink || serversStore.hasMultipleServers}
+		{#if serversStore.hasMultipleServers}
 			<div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-				{#if showMobileWrappedLink}
-					<a
-						href="/wrapped"
-						aria-current={wrappedRouteActive ? 'page' : undefined}
-						aria-label={`${wrappedSeasonYear} Review — Year in Review`}
-						title={`${wrappedSeasonYear} Year in Review`}
-						data-testid="mobile-header-wrapped-link"
-						class={cn(
-							'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:px-3 [-webkit-tap-highlight-color:transparent]',
-							wrappedRouteActive
-								? 'border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
-								: 'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80'
-						)}
-					>
-						<Sparkles
-							aria-hidden="true"
-							class={cn('h-3.5 w-3.5 shrink-0', !wrappedRouteActive && 'miru-seasonal-sparkle')}
-						/>
-						<span class="whitespace-nowrap">
-							<span class="font-mono tabular-nums">{wrappedSeasonYear}</span>
-							<span class="font-heading">Review</span>
-						</span>
-					</a>
-				{/if}
-				{#if serversStore.hasMultipleServers}
-					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
-				{/if}
+				<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 			</div>
 		{/if}
 	</header>
@@ -185,13 +150,6 @@
 					)}
 				>
 					<ShieldCheck aria-hidden="true" class="h-[18px] w-[18px]" />
-					{#if updateAvailable}
-						<span
-							aria-hidden="true"
-							data-testid="mobile-manage-update-dot"
-							class="absolute top-1 right-2.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface sm:right-3.5"
-						></span>
-					{/if}
 				</span>
 				<span
 					class={cn(
@@ -208,7 +166,7 @@
 		{/if}
 		<a
 			href="/profile"
-			aria-current={profileRouteActive ? 'page' : settingsRouteActive ? 'true' : undefined}
+			aria-current={profileRouteActive ? 'page' : mobileProfileActive ? 'true' : undefined}
 			title={authStore.principal ? principalLabel : 'Profile'}
 			data-testid="mobile-profile-link"
 			data-active={mobileProfileActive ? 'true' : 'false'}

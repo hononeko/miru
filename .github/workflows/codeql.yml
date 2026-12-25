@@ -125,6 +125,7 @@ jobs:
         if: matrix.language == 'java-kotlin'
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Initialize CodeQL

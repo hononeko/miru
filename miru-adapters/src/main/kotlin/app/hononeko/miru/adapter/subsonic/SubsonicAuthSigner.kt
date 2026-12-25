@@ -30,7 +30,7 @@ class SubsonicAuthSigner(
 
             is ServerCredentials.UsernamePassword -> {
                 val salt = saltGenerator()
-                val token = md5Hex(credentials.password + salt)
+                val token = computeSubsonicSaltedToken(credentials.password, salt)
                 listOf(
                     "u" to credentials.username,
                     "t" to token,
@@ -73,8 +73,19 @@ class SubsonicAuthSigner(
             return bytes.toHexLower()
         }
 
-        fun md5Hex(input: String): String {
-            val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        /**
+         * Computes the Subsonic 1.16.1 wire auth token `t = md5(password + salt)` for servers
+         * that do not support OpenSubsonic `apiKeyAuthentication`.
+         *
+         * Strictly `private` so MD5 cannot be reused as a general-purpose digest outside the
+         * `UsernamePassword` Subsonic auth path (enforced by `ArchitectureBoundaryTest`).
+         */
+        private fun computeSubsonicSaltedToken(
+            password: String,
+            salt: String,
+        ): String {
+            require(salt.isNotEmpty()) { "Subsonic authentication salt must not be empty" }
+            val digest = MessageDigest.getInstance("MD5").digest((password + salt).toByteArray(Charsets.UTF_8))
             return digest.toHexLower()
         }
 

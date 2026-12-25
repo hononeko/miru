@@ -740,11 +740,12 @@ interface AnalyticsQueryRepository {
         threshold: Int = BULK_IMPORT_MOVIE_DAY_THRESHOLD,
     ): Either<MiruError.PersistenceError, Set<MovieImportDayBucket>> = Either.Right(emptySet())
 
-    /** All personal plays across linked servers in `[fromMs, toMs]` for the Wrapped Patterns engine. */
+    /** All personal plays across linked servers in `[fromMs, toMs]` for the Wrapped Patterns & Highlights engines. */
     suspend fun listPersonalPlaysForPatterns(
         userIds: Set<String>,
         fromMs: Long,
         toMs: Long,
+        maxRows: Int? = null,
     ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> = Either.Right(emptyList())
 
     /** Lightweight prior-year plays (`stopped_at_ms < beforeMs`) for multi-year Wrapped pattern detectors. */

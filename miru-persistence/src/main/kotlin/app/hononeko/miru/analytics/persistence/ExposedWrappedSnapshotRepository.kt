@@ -134,6 +134,17 @@ class ExposedWrappedSnapshotRepository(
             }
         }
 
+    override suspend fun deleteByViewerScopeKeyAndYear(
+        viewerScopeKey: String,
+        utcYear: Int,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("wrapped_snapshot_delete_by_viewer_and_year") {
+            WrappedInsightsSnapshotsTable.deleteWhere {
+                (WrappedInsightsSnapshotsTable.viewerScopeKey eq viewerScopeKey) and
+                    (WrappedInsightsSnapshotsTable.utcYear eq utcYear)
+            }
+        }
+
     override suspend fun deleteByViewerScopeKeys(viewerScopeKeys: Collection<String>): Either<MiruError.PersistenceError, Int> {
         val keys = viewerScopeKeys.distinct()
         if (keys.isEmpty()) return Either.Right(0)

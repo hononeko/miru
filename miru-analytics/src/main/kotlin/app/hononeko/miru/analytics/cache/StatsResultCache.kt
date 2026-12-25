@@ -194,6 +194,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         LibraryStorageRoiResult::class.java,
         LibraryStorageRoiResult.serializer(),
         isLibraryBacked = true,
+        isPlaybackBacked = true,
     )
 
     object SectionStorageRoi : StatsCacheEndpoint<SectionStorageRoiResult>(
@@ -201,6 +202,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         SectionStorageRoiResult::class.java,
         SectionStorageRoiResult.serializer(),
         isLibraryBacked = true,
+        isPlaybackBacked = true,
     )
 
     object BundleStorageRoi : StatsCacheEndpoint<BundleStorageRoiResult>(
@@ -208,6 +210,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         BundleStorageRoiResult::class.java,
         BundleStorageRoiResult.serializer(),
         isLibraryBacked = true,
+        isPlaybackBacked = true,
     )
 
     object RequestFunnel : StatsCacheEndpoint<RequestFunnelResult>(
@@ -424,12 +427,12 @@ class StatsResultCache(
     )
 
     private class InFlightOutcome(
-        val payload: EncodedStatsPayload,
+        val payload: EncodedStatsPayload?,
         val value: Any,
     )
 
     private class LeadResult(
-        val payload: EncodedStatsPayload,
+        val payload: EncodedStatsPayload?,
         val value: Any?,
     )
 
@@ -485,9 +488,10 @@ class StatsResultCache(
     /**
      * Scoped invalidation for a playback commit affecting [serverId] and [userId].
      *
-     * Leaves unrelated servers, unrelated restricted viewers, and `StorageRoi` entries warm. When SWR is enabled,
-     * matching coarse entries (`365d`, `all`, `wrapped`) transition to stale within [staleWhileRevalidateMs] rather
-     * than hard-evicting; short rolling ranges are evicted immediately.
+     * Leaves unrelated servers and unrelated restricted viewers warm while invalidating matching playback-backed
+     * stats (including matching `StorageRoi` entries). When SWR is enabled, matching coarse entries (`365d`, `all`,
+     * `wrapped`, `storage-roi`) transition to stale within [staleWhileRevalidateMs] rather than hard-evicting;
+     * short rolling ranges are evicted immediately.
      */
     fun invalidatePlayback(
         serverId: String?,
@@ -580,29 +584,33 @@ class StatsResultCache(
 
     /**
      * Returns the decoded payload cached for [key] at [nowMs], or runs [compute] once for every caller waiting on
-     * [key] and caches the pre-serialized/pre-gzipped bytes. Errors are shared with waiting callers, never cached.
+     * [key] and caches the pre-serialized/pre-gzipped bytes when [enabled]. When [!enabled] (disabled cache or
+     * standby follower), concurrent identical requests still coalesce through [inFlight] without persisting entries.
+     * Errors are shared with waiting callers, never cached.
      */
     suspend fun <T : Any> getOrCompute(
         key: StatsCacheKey<T>,
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T> {
-        if (!enabled) return runGuarded(key.endpoint.label, compute)
         val logicalKey = key.canonical()
         val readGeneration = key.generation
         while (true) {
-            when (val found = lookup(logicalKey, nowMs)) {
-                is LookupResult.Fresh -> {
-                    listener?.onLookup(key.endpoint, true)
-                    return Either.Right(key.endpoint.decode(found.payload))
+            val cacheEnabled = enabled
+            if (cacheEnabled) {
+                when (val found = lookup(logicalKey, nowMs)) {
+                    is LookupResult.Fresh -> {
+                        listener?.onLookup(key.endpoint, true)
+                        return Either.Right(key.endpoint.decode(found.payload))
+                    }
+                    is LookupResult.Stale -> {
+                        listener?.onLookup(key.endpoint, true)
+                        listener?.onStaleHit(key.endpoint)
+                        scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
+                        return Either.Right(key.endpoint.decode(found.payload))
+                    }
+                    LookupResult.Miss -> Unit
                 }
-                is LookupResult.Stale -> {
-                    listener?.onLookup(key.endpoint, true)
-                    listener?.onStaleHit(key.endpoint)
-                    scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
-                    return Either.Right(key.endpoint.decode(found.payload))
-                }
-                LookupResult.Miss -> Unit
             }
             val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
             val running = inFlight.putIfAbsent(logicalKey, pending)
@@ -613,10 +621,12 @@ class StatsResultCache(
                     nowMs = nowMs,
                     pending = pending,
                     compute = compute,
-                    recordMiss = true,
+                    recordMiss = cacheEnabled,
                     allowStaleStore = false,
+                    encodeAndStore = cacheEnabled,
                 ).map { outcome ->
-                    outcome.value?.let { key.endpoint.cast(it) } ?: key.endpoint.decode(outcome.payload)
+                    outcome.value?.let { key.endpoint.cast(it) }
+                        ?: key.endpoint.decode(checkNotNull(outcome.payload))
                 }
             }
             val shared =
@@ -626,36 +636,41 @@ class StatsResultCache(
                     currentCoroutineContext().ensureActive()
                     continue
                 }
-            listener?.onLookup(key.endpoint, true)
+            if (cacheEnabled) {
+                listener?.onLookup(key.endpoint, true)
+            }
             return shared.map { key.endpoint.cast(it.value) }
         }
     }
 
     /**
      * HTTP fast path: returns pre-serialized/pre-gzipped [EncodedStatsPayload] directly on both hits and misses
-     * (encoding and compressing at most once), or [StatsHttpResponse.Direct] when the cache is disabled.
+     * (encoding and compressing at most once), or [StatsHttpResponse.Direct] when the cache is disabled while
+     * still coalescing concurrent identical requests through [inFlight].
      */
     suspend fun <T : Any> getOrComputeEncoded(
         key: StatsCacheKey<T>,
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        if (!enabled) return runGuarded(key.endpoint.label, compute).map { StatsHttpResponse.Direct(it) }
         val logicalKey = key.canonical()
         val readGeneration = key.generation
         while (true) {
-            when (val found = lookup(logicalKey, nowMs)) {
-                is LookupResult.Fresh -> {
-                    listener?.onLookup(key.endpoint, true)
-                    return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
+            val cacheEnabled = enabled
+            if (cacheEnabled) {
+                when (val found = lookup(logicalKey, nowMs)) {
+                    is LookupResult.Fresh -> {
+                        listener?.onLookup(key.endpoint, true)
+                        return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
+                    }
+                    is LookupResult.Stale -> {
+                        listener?.onLookup(key.endpoint, true)
+                        listener?.onStaleHit(key.endpoint)
+                        scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
+                        return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
+                    }
+                    LookupResult.Miss -> Unit
                 }
-                is LookupResult.Stale -> {
-                    listener?.onLookup(key.endpoint, true)
-                    listener?.onStaleHit(key.endpoint)
-                    scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
-                    return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
-                }
-                LookupResult.Miss -> Unit
             }
             val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
             val running = inFlight.putIfAbsent(logicalKey, pending)
@@ -666,9 +681,17 @@ class StatsResultCache(
                     nowMs = nowMs,
                     pending = pending,
                     compute = compute,
-                    recordMiss = true,
+                    recordMiss = cacheEnabled,
                     allowStaleStore = false,
-                ).map { StatsHttpResponse.PreEncoded(it.payload) }
+                    encodeAndStore = cacheEnabled,
+                ).map { outcome ->
+                    val payload = outcome.payload
+                    if (cacheEnabled && payload != null) {
+                        StatsHttpResponse.PreEncoded(payload)
+                    } else {
+                        StatsHttpResponse.Direct(key.endpoint.cast(checkNotNull(outcome.value)))
+                    }
+                }
             }
             val shared =
                 try {
@@ -677,8 +700,17 @@ class StatsResultCache(
                     currentCoroutineContext().ensureActive()
                     continue
                 }
-            listener?.onLookup(key.endpoint, true)
-            return shared.map { StatsHttpResponse.PreEncoded(it.payload) }
+            if (cacheEnabled) {
+                listener?.onLookup(key.endpoint, true)
+            }
+            return shared.map { outcome ->
+                val payload = outcome.payload
+                if (cacheEnabled && payload != null) {
+                    StatsHttpResponse.PreEncoded(payload)
+                } else {
+                    StatsHttpResponse.Direct(key.endpoint.cast(outcome.value))
+                }
+            }
         }
     }
 
@@ -691,27 +723,37 @@ class StatsResultCache(
         compute: suspend () -> Either<MiruError, T>,
         recordMiss: Boolean,
         allowStaleStore: Boolean,
+        encodeAndStore: Boolean,
     ): Either<MiruError, LeadResult> {
         var outcome: Either<MiruError, InFlightOutcome>? = null
         try {
-            // A previous run may have stored a fresh payload between this caller's lookup and taking the lead
-            val stored = lookup(logicalKey, nowMs)
-            if (stored is LookupResult.Fresh) {
-                if (recordMiss) listener?.onLookup(logicalKey.endpoint, true)
-                return Either.Right(LeadResult(payload = stored.payload, value = null))
+            val shouldCache = encodeAndStore && enabled
+            if (shouldCache) {
+                // A previous run may have stored a fresh payload between this caller's lookup and taking the lead
+                val stored = lookup(logicalKey, nowMs)
+                if (stored is LookupResult.Fresh) {
+                    if (recordMiss) listener?.onLookup(logicalKey.endpoint, true)
+                    return Either.Right(LeadResult(payload = stored.payload, value = null))
+                }
             }
             if (recordMiss) listener?.onLookup(logicalKey.endpoint, false)
             val computed = runGuarded(logicalKey.endpoint.label, compute)
             val storeNowMs = if (allowStaleStore) clock?.invoke() ?: nowMs else nowMs
-            val encodedOutcome =
+            val flightOutcome =
                 computed.map { value ->
-                    val payload = logicalKey.endpoint.encode(value)
-                    val weight = weigher?.invoke(logicalKey.endpoint, value) ?: payload.retainedBytes
-                    store(logicalKey, readGeneration, payload, weight, storeNowMs, allowStaleStore)
+                    val payload =
+                        if (shouldCache && enabled) {
+                            val encoded = logicalKey.endpoint.encode(value)
+                            val weight = weigher?.invoke(logicalKey.endpoint, value) ?: encoded.retainedBytes
+                            store(logicalKey, readGeneration, encoded, weight, storeNowMs, allowStaleStore)
+                            encoded
+                        } else {
+                            null
+                        }
                     InFlightOutcome(payload = payload, value = value)
                 }
-            outcome = encodedOutcome
-            return encodedOutcome.map { LeadResult(payload = it.payload, value = it.value) }
+            outcome = flightOutcome
+            return flightOutcome.map { LeadResult(payload = it.payload, value = it.value) }
         } finally {
             val finished = outcome
             if (finished != null) pending.complete(finished) else pending.cancel()
@@ -743,6 +785,7 @@ class StatsResultCache(
                             compute = compute,
                             recordMiss = false,
                             allowStaleStore = true,
+                            encodeAndStore = true,
                         )
                     } catch (ce: CancellationException) {
                         throw ce

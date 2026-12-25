@@ -1,6 +1,8 @@
 package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
+import app.hononeko.miru.persistence.model.PriorTitlePatternSummary
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -1121,5 +1123,60 @@ class TimelyHighlightsEngineTest :
             val undilutedFestivePool =
                 engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = plays + heavyLanFestiveTracks))
             undilutedFestivePool.seasonalCandidates.any { it.kind == "timely_festive_away_from_home" } shouldBe true
+        }
+
+        test("Evergreen highlights honor pre-aggregated priorSummary for AllTimeMilestone, LongTimeNoSee, and MultiYearSlowBurn") {
+            val today = LocalDate.of(2026, 5, 15)
+            val recentPlays =
+                listOf(
+                    timelyPlay("rk-ltns", "Inception", "2026-05-10T20:00:00Z", year = 2010),
+                    timelyPlay(
+                        ratingKey = "rk-sb-ep",
+                        title = "Season 3 Finale",
+                        stoppedAtIso = "2026-05-12T20:00:00Z",
+                        mediaType = "episode",
+                        grandparentTitle = "Slow Burn Show",
+                        parentIndex = 3,
+                        mediaIndex = 10,
+                    ),
+                )
+            val priorSummary =
+                PriorHistoryPatternSummary(
+                    hasAnyPriorPlays = true,
+                    completedMovieCount = 99,
+                    completedEpisodeCount = 10,
+                    totalWatchedDurationSec = 36_000L,
+                    titlesByKey =
+                        mapOf(
+                            "movie:inception\u001F2010" to
+                                PriorTitlePatternSummary(
+                                    mediaType = "movie",
+                                    mediaKey = "inception\u001F2010",
+                                    latestCompletedAtMs = Instant.parse("2022-01-10T20:00:00Z").toEpochMilli(),
+                                ),
+                            "show:slow burn show" to
+                                PriorTitlePatternSummary(
+                                    mediaType = "show",
+                                    mediaKey = "slow burn show",
+                                    episodeProgressYears = setOf(2023, 2024),
+                                    maxSeason = 2,
+                                    maxEpisode = 8,
+                                ),
+                        ),
+                )
+
+            val pool =
+                engine.evaluatePools(
+                    TimelyHighlightsContext(
+                        today = today,
+                        timeZone = nyZone,
+                        allPlays = recentPlays,
+                        priorSummary = priorSummary,
+                    ),
+                )
+            pool.window shouldBe CalendarHighlightWindow.EVERGREEN
+            pool.evergreenCandidates.any { it.kind == "all_time_milestone" && it.headline.contains("100th Movie") } shouldBe true
+            pool.evergreenCandidates.any { it.kind == "long_time_no_see" && it.headline.contains("Inception") } shouldBe true
+            pool.evergreenCandidates.any { it.kind == "multi_year_slow_burn" && it.headline.contains("Slow Burn Show") } shouldBe true
         }
     })

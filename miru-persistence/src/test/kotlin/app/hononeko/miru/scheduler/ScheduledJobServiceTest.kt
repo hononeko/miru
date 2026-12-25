@@ -3,6 +3,8 @@ package app.hononeko.miru.scheduler
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DbWritePriorityContext
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
@@ -489,6 +492,39 @@ class ScheduledJobServiceTest :
                 service.stop()
 
                 repo.findJobById("wrapped-patterns-refresh").shouldBeRight()?.nextRunAtMs shouldBe expectedNewNextMs
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
+        test("triggerManualRun executes job action under BACKGROUND write priority matching scheduled cron runs") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                var observedPriority: WritePriority? = null
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "bg_manual_job",
+                                    name = "Background Manual Job",
+                                    description = "Verifies background write priority",
+                                    category = "maintenance",
+                                    defaultCron = "0 4 * * *",
+                                    action = {
+                                        observedPriority = currentCoroutineContext()[DbWritePriorityContext]?.priority
+                                        "done".right()
+                                    },
+                                ),
+                            ),
+                        scope = scope,
+                    )
+                val run = service.triggerManualRun("bg_manual_job").shouldBeRight()
+                run.status shouldBe ScheduledJobRunStatus.SUCCEEDED
+                observedPriority shouldBe WritePriority.BACKGROUND
             } finally {
                 scope.cancel()
                 cleanup()

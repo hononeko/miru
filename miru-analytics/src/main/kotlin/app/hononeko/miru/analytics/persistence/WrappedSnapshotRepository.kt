@@ -26,6 +26,11 @@ interface WrappedSnapshotRepository {
 
     suspend fun deleteByViewerScopeKey(viewerScopeKey: String): Either<MiruError.PersistenceError, Int>
 
+    suspend fun deleteByViewerScopeKeyAndYear(
+        viewerScopeKey: String,
+        utcYear: Int,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
+
     suspend fun deleteByViewerScopeKeys(viewerScopeKeys: Collection<String>): Either<MiruError.PersistenceError, Int>
 
     suspend fun deleteAll(): Either<MiruError.PersistenceError, Int>

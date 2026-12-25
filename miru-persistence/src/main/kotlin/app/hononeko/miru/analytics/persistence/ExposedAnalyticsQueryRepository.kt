@@ -699,14 +699,17 @@ class ExposedAnalyticsQueryRepository(
         userIds: Set<String>,
         fromMs: Long,
         toMs: Long,
+        maxRows: Int?,
     ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> {
         if (userIds.isEmpty() || fromMs > toMs) return Either.Right(emptyList())
+        if (maxRows != null && maxRows <= 0) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_list_personal_plays_for_patterns") {
             queryPersonalPlaysForPatterns(
                 tx = this,
                 userIds = userIds,
                 fromMs = fromMs,
                 toMs = toMs,
+                maxRows = maxRows,
             )
         }
     }

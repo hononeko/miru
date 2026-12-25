@@ -341,6 +341,23 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
             .shouldBeInstanceOf<MiruError.Conflict>()
         servers.findById(rollbackNestedId).shouldBeRight().shouldBeNull()
 
+        // Inner write returning Left even when SWALLOWED by outer marks tx rollback-only and rolls back outer writes
+        val swallowedNestedId = "tx-nested-swallowed-$suffix"
+        val swallowedErr =
+            runner
+                .withTransaction("outer_swallowed_inner_left") {
+                    servers.upsert(testServer(swallowedNestedId)).bind()
+                    val innerOutcome =
+                        runner.withTransaction<Unit>("inner_swallowed_rb") {
+                            raise(MiruError.Conflict("swallowed inner failure"))
+                        }
+                    innerOutcome.shouldBeLeft()
+                    "caller-ignored-inner-left"
+                }.shouldBeLeft()
+        swallowedErr.shouldBeInstanceOf<MiruError.PersistenceError>()
+        swallowedErr.message shouldContain "rollback-only"
+        servers.findById(swallowedNestedId).shouldBeRight().shouldBeNull()
+
         // Nested read-in-read reuses outer read transaction
         val readTxIds = mutableListOf<String>()
         runner
@@ -437,6 +454,21 @@ private fun FunSpecRootScope.registerPostCommitCacheTests(handleProvider: () -> 
         var immediateRan = false
         runAfterTransactionCommit { immediateRan = true }
         immediateRan shouldBe true
+
+        // Throwing post-commit hook is logged/contained without masking committed result and still runs remaining hooks
+        val hookServerId = "tx-hook-err-$suffix"
+        val afterHookEvents = mutableListOf<String>()
+        val hookCommitRes =
+            runner.withTransaction("post_commit_hook_containment") {
+                rawServers.upsert(testServer(hookServerId)).bind()
+                runAfterTransactionCommit { afterHookEvents += "before-throw" }
+                runAfterTransactionCommit { error("post-commit boom") }
+                runAfterTransactionCommit { afterHookEvents += "after-throw" }
+                "committed-ok"
+            }
+        hookCommitRes.shouldBeRight() shouldBe "committed-ok"
+        afterHookEvents shouldContainExactly listOf("before-throw", "after-throw")
+        rawServers.findById(hookServerId).shouldBeRight().shouldNotBeNull()
 
         // On thrown exception from delegate, invalidatingAfter invalidates immediately
         val throwingInvalidations = AtomicInteger()

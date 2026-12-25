@@ -43,6 +43,10 @@ internal fun insertEntityGuids(
     for ((mediaType, guid, entityId) in rows) {
         unique.putIfAbsent(mediaType to guid, entityId)
     }
+    val sortedEntries =
+        unique.entries.sortedWith(
+            compareBy<Map.Entry<Pair<String, String>, Long>> { it.key.first }.thenBy { it.key.second },
+        )
     val sql =
         if (isPostgres) {
             "INSERT INTO media_entity_guids (media_type, provider_guid, entity_id) " +
@@ -51,7 +55,7 @@ internal fun insertEntityGuids(
             "INSERT OR IGNORE INTO media_entity_guids (media_type, provider_guid, entity_id) " +
                 "VALUES (?, ?, ?)"
         }
-    for (chunk in unique.entries.chunked(MERGER_CHUNK_SIZE)) {
+    for (chunk in sortedEntries.chunked(MERGER_CHUNK_SIZE)) {
         conn.prepareStatement(sql).use { stmt ->
             for ((key, entityId) in chunk) {
                 stmt.setString(1, key.first)
@@ -147,7 +151,7 @@ internal class EntityUnionFind {
 
     fun toMergeMap(): Map<Long, Long> {
         val result = LinkedHashMap<Long, Long>()
-        for (node in parent.keys) {
+        for (node in parent.keys.sorted()) {
             val root = find(node)
             if (node != root) {
                 result[node] = root
@@ -188,9 +192,14 @@ internal fun mergeDuplicateEntities(
     val mergeMap = uf.toMergeMap()
     if (mergeMap.isEmpty()) return emptySet()
 
+    // Lock the singleton stats_rollup_state row FIRST on PostgreSQL so entity-merge updates to
+    // history_media_dim and media rollup tables follow the exact same lock hierarchy as playback
+    // writes and server deletes (re-locking the same row inside a playback write tx is a no-op).
+    lockStatsRollupStateForWriteJdbc(conn, isPostgres)
+
     val allIds = LinkedHashSet<Long>(mergeMap.size * 2)
     allIds.addAll(mergeMap.keys)
-    allIds.addAll(mergeMap.values)
+    allIds.addAll(mergeMap.values.sorted())
 
     val metaById = loadMergeEntityMeta(conn, allIds)
     val guidsToEnsure = ArrayList<Triple<String, String, Long>>()
@@ -232,14 +241,34 @@ internal fun mergeDuplicateEntities(
 
     repointEntityReferences(conn, hasGuidsTable, hasSeerrRequestsTable, mergeMap)
     deleteEntitiesByIds(conn, mergeMap.keys)
-    applySurvivorEnrichments(conn, survivorMetadataFill, survivorPrimaryFill)
+    applySurvivorEnrichments(
+        conn = conn,
+        metadataFill = survivorMetadataFill.toSortedMap(),
+        primaryFill = survivorPrimaryFill.toSortedMap(),
+    )
     if (hasGuidsTable && guidsToEnsure.isNotEmpty()) {
         insertEntityGuids(conn, isPostgres, guidsToEnsure)
     }
 
-    val survivors = mergeMap.values.toSet()
+    val survivors = mergeMap.values.sorted().toCollection(LinkedHashSet())
     MediaGraphStore.refreshEntitiesLiveState(conn, isPostgres, survivors, nowMs)
     return survivors
+}
+
+private fun lockStatsRollupStateForWriteJdbc(
+    conn: Connection,
+    isPostgres: Boolean,
+) {
+    if (!isPostgres) return
+    conn
+        .prepareStatement("SELECT id FROM stats_rollup_state WHERE id = 1 FOR UPDATE")
+        .use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    // Drain row to keep JDBC statement/result lifecycle clean.
+                }
+            }
+        }
 }
 
 private fun loadMergeEntityMeta(

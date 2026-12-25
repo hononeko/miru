@@ -9,7 +9,9 @@ import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
+import app.hononeko.miru.persistence.model.PriorTitlePatternSummary
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -143,6 +145,7 @@ data class TimelyHighlightsContext(
     val timeZone: ZoneId?,
     val hemisphere: Hemisphere = inferHemisphere(timeZone),
     val allPlays: List<PersonalPatternPlayRow>,
+    val priorSummary: PriorHistoryPatternSummary? = null,
     val bulkImportedDays: Set<MovieImportDayBucket> = emptySet(),
     val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     val enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata> = emptyMap(),
@@ -1309,6 +1312,11 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
         ctx.orderedPlays
             .filter { it.stoppedAtMs < last90dStartMs }
             .map { it.toPriorMediaPlayRow() }
+    val mergedPriorSummary =
+        ctx.priorSummary?.let { older ->
+            val inWindowPrior = buildPriorHistorySummaryFromRows(priorBefore90d, zone, ctx.enrichedMetadata)
+            mergePriorHistorySummaries(older, inWindowPrior)
+        }
 
     val ctx90d =
         WrappedPatternContext(
@@ -1316,7 +1324,8 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
             timeZone = ctx.timeZone,
             hemisphere = ctx.hemisphere,
             plays = plays90d,
-            priorPlays = priorBefore90d,
+            priorPlays = if (mergedPriorSummary != null) emptyList() else priorBefore90d,
+            priorSummary = mergedPriorSummary,
             bulkImportedDays = ctx.bulkImportedDays,
             watchedThresholdPercent = ctx.watchedThresholdPercent,
             enrichedMetadata = ctx.enrichedMetadata,
@@ -1336,7 +1345,7 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
         )
 
     val candidates = ArrayList<WrappedPatternCandidate>()
-    AllTimeMilestoneDetector.detectRecent(ctx.orderedPlays, last30dStartMs)?.let { candidates += it }
+    AllTimeMilestoneDetector.detectRecent(ctx.orderedPlays, last30dStartMs, ctx.priorSummary)?.let { candidates += it }
     detectWatchPaceVsUsual(ctx.orderedPlays, ctx.today, zone)?.let { candidates += it }
     detectMovieVsShowMoodPhase(plays30d, plays12m)?.let { candidates += it }
     detectRecentGenreShift(
@@ -2254,6 +2263,71 @@ private fun detectBest24hMarathon(
         mediaRef = bestFirst?.toMediaRef(),
         dedupeKey = "$idPrefix:$bestCount",
     )
+}
+
+private fun mergePriorHistorySummaries(
+    older: PriorHistoryPatternSummary,
+    newer: PriorHistoryPatternSummary,
+): PriorHistoryPatternSummary {
+    if (!older.hasAnyPriorPlays) return newer
+    if (!newer.hasAnyPriorPlays) return older
+    val mergedYears = HashMap(older.watchedDurationSecByYear)
+    for ((year, sec) in newer.watchedDurationSecByYear) {
+        mergedYears[year] = (mergedYears[year] ?: 0L) + sec
+    }
+    val mergedTitles = HashMap(older.titlesByKey)
+    for ((key, newerTitle) in newer.titlesByKey) {
+        val existing = mergedTitles[key]
+        mergedTitles[key] = if (existing == null) newerTitle else mergePriorTitleSummary(existing, newerTitle)
+    }
+    val mergedGenres = LinkedHashMap(older.priorGenresByTitle)
+    for ((key, genres) in newer.priorGenresByTitle) {
+        mergedGenres.putIfAbsent(key, genres)
+    }
+    return PriorHistoryPatternSummary(
+        hasAnyPriorPlays = true,
+        completedMovieCount = older.completedMovieCount + newer.completedMovieCount,
+        completedEpisodeCount = older.completedEpisodeCount + newer.completedEpisodeCount,
+        totalWatchedDurationSec = older.totalWatchedDurationSec + newer.totalWatchedDurationSec,
+        watchedDurationSecByYear = mergedYears,
+        titlesByKey = mergedTitles,
+        priorGenresByTitle = mergedGenres,
+    )
+}
+
+private fun mergePriorTitleSummary(
+    older: PriorTitlePatternSummary,
+    newer: PriorTitlePatternSummary,
+): PriorTitlePatternSummary {
+    val olderMs = older.latestCompletedAtMs
+    val newerMs = newer.latestCompletedAtMs
+    val latestMs =
+        when {
+            olderMs == null -> newerMs
+            newerMs == null -> olderMs
+            else -> maxOf(olderMs, newerMs)
+        }
+    val (maxSeason, maxEpisode) = maxEpisodePosition(older.maxSeason, older.maxEpisode, newer.maxSeason, newer.maxEpisode)
+    return PriorTitlePatternSummary(
+        mediaType = older.mediaType,
+        mediaKey = older.mediaKey,
+        latestCompletedAtMs = latestMs,
+        completedDates = older.completedDates + newer.completedDates,
+        episodeProgressYears = older.episodeProgressYears + newer.episodeProgressYears,
+        maxSeason = maxSeason,
+        maxEpisode = maxEpisode,
+    )
+}
+
+private fun maxEpisodePosition(
+    s1: Int?,
+    e1: Int?,
+    s2: Int?,
+    e2: Int?,
+): Pair<Int?, Int?> {
+    if (s1 == null || e1 == null) return s2 to e2
+    if (s2 == null || e2 == null) return s1 to e1
+    return if (s2 > s1 || (s2 == s1 && e2 > e1)) s2 to e2 else s1 to e1
 }
 
 private fun PersonalPatternPlayRow.toPriorMediaPlayRow(): PriorMediaPlayRow =

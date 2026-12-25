@@ -6,6 +6,7 @@ import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -194,12 +195,13 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
     internal fun detectRecent(
         allOrderedPlays: List<PersonalPatternPlayRow>,
         recentStartMs: Long,
+        priorSummary: PriorHistoryPatternSummary? = null,
     ): WrappedPatternCandidate? {
         val watchedPlays = allOrderedPlays.filterNot { isMusicMediaType(it.mediaType) }
         if (watchedPlays.isEmpty()) return null
-        var priorMovies = 0
-        var priorEpisodes = 0
-        var priorWatchSec = 0L
+        var priorMovies = priorSummary?.completedMovieCount ?: 0
+        var priorEpisodes = priorSummary?.completedEpisodeCount ?: 0
+        var priorWatchSec = priorSummary?.totalWatchedDurationSec ?: 0L
         val recentPlays = ArrayList<PersonalPatternPlayRow>()
         for (play in watchedPlays) {
             if (play.stoppedAtMs < recentStartMs) {

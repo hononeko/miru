@@ -19,6 +19,7 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.slf4j.LoggerFactory
 import java.sql.SQLException
 import java.util.Collections
 import java.util.WeakHashMap
@@ -74,6 +75,7 @@ private const val MAX_SQLITE_BUSY_RETRIES = 2
 private const val SQLITE_BUSY_BASE_BACKOFF_MS = 25L
 private const val SQLITE_BUSY_ERROR_CODE = 5
 private const val SQLITE_LOCKED_ERROR_CODE = 6
+private val transactionLogger = LoggerFactory.getLogger(ExposedTransactionRunner::class.java)
 
 fun isSqliteBusyException(cause: Throwable?): Boolean {
     var current: Throwable? = cause
@@ -138,9 +140,9 @@ class ActiveDbTransactionContext(
  *
  * Nested behavior:
  * - [withTransaction] inside an active write transaction for the same [writeDatabase] reuses the
- *   outer transaction via `either { block() }`. Returning [Either.Left] and propagating via `.bind()`
- *   rolls back the outer transaction cleanly; any SQL error inside the transaction marks it
- *   rollback-only so the outer transaction will always roll back even if the error is caught.
+ *   outer transaction via `either { block() }`. Any [Either.Left] returned from a nested write
+ *   transaction or any SQL error marks the enclosing transaction `rollbackOnly = true` so the outer
+ *   transaction always rolls back even if the caller forgets to `.bind()` or swallows the error.
  * - [withReadTransaction] inside an active write or read transaction for the same handle reuses the
  *   outer transaction (reads inside a write transaction observe uncommitted writes without checking
  *   out a second connection).
@@ -169,7 +171,11 @@ class ExposedTransactionRunner(
                     ),
                 )
             }
-            return either { block() }
+            return either { block() }.also { outcome ->
+                if (outcome.isLeft()) {
+                    active.rollbackOnly = true
+                }
+            }
         }
         return runTopLevelTransaction(
             targetDb = writeDatabase,
@@ -288,7 +294,7 @@ class ExposedTransactionRunner(
                 )
             }
             if (shouldRunHooks && postCommitHooks.isNotEmpty()) {
-                runPostCommitHooks(postCommitHooks)
+                runPostCommitHooks(operation, postCommitHooks)
             }
         }
     }
@@ -319,21 +325,30 @@ class ExposedTransactionRunner(
             persistenceError(operation, ex)
         }
 
-    private fun runPostCommitHooks(hooks: List<() -> Unit>) {
-        var firstError: Throwable? = null
+    private fun runPostCommitHooks(
+        operation: String,
+        hooks: List<() -> Unit>,
+    ) {
+        var cancellation: CancellationException? = null
         for (hook in hooks) {
             try {
                 hook()
-            } catch (ex: Throwable) {
-                if (firstError == null) {
-                    firstError = ex
+            } catch (ex: CancellationException) {
+                if (cancellation == null) {
+                    cancellation = ex
                 } else {
-                    firstError.addSuppressed(ex)
+                    cancellation.addSuppressed(ex)
                 }
+            } catch (ex: Throwable) {
+                transactionLogger.error(
+                    "Post-commit hook failed after transaction '{}' committed; continuing remaining hooks",
+                    operation,
+                    ex,
+                )
             }
         }
-        if (firstError != null) {
-            throw firstError
+        if (cancellation != null) {
+            throw cancellation
         }
     }
 }

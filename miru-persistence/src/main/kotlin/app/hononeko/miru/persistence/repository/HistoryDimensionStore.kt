@@ -29,6 +29,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.or
@@ -40,9 +41,12 @@ import org.jetbrains.exposed.v1.jdbc.update
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.sql.Connection
-import java.util.concurrent.ConcurrentHashMap
 
 private const val DIM_QUERY_CHUNK_SIZE = 500
+private const val DEFAULT_MAX_DIMENSION_CACHE_ENTRIES = 4_096
+private const val ASCII_MAX_CODE = 127
+private const val LRU_INITIAL_CAPACITY = 16
+private const val LRU_LOAD_FACTOR = 0.75f
 private const val FTS5_TRIGRAM_MIN_CODE_POINTS = 3
 private const val INT_BYTES = 4
 private const val LONG_BYTES = 8
@@ -352,6 +356,59 @@ internal data class ResolvedBatchDimensions(
     val pendingUpdates: PendingDimensionCacheUpdates,
 )
 
+private class BoundedDimensionCache<V>(
+    private val maxEntries: Int,
+    private val idOf: (V) -> Int,
+    private val fingerprintOf: (V) -> String,
+) {
+    private val lock = Any()
+    private val idByFingerprint = HashMap<String, Int>()
+    private val byId =
+        object : LinkedHashMap<Int, V>(LRU_INITIAL_CAPACITY, LRU_LOAD_FACTOR, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, V>): Boolean {
+                if (size > maxEntries) {
+                    idByFingerprint.remove(fingerprintOf(eldest.value), eldest.key)
+                    return true
+                }
+                return false
+            }
+        }
+
+    fun getById(id: Int): V? = synchronized(lock) { byId[id] }
+
+    fun getIdByFingerprint(fingerprint: String): Int? =
+        synchronized(lock) {
+            val id = idByFingerprint[fingerprint] ?: return null
+            byId[id]
+            id
+        }
+
+    fun put(
+        value: V,
+        indexFingerprint: Boolean,
+    ) {
+        if (maxEntries <= 0) return
+        synchronized(lock) {
+            val id = idOf(value)
+            val fp = fingerprintOf(value)
+            val prev = byId.put(id, value)
+            if (prev != null) {
+                val prevFp = fingerprintOf(prev)
+                if (prevFp != fp) {
+                    idByFingerprint.remove(prevFp, id)
+                }
+            }
+            if (indexFingerprint) {
+                idByFingerprint[fp] = id
+            }
+        }
+    }
+
+    fun size(): Int = synchronized(lock) { byId.size }
+
+    fun fingerprintSize(): Int = synchronized(lock) { idByFingerprint.size }
+}
+
 /**
  * Content-addressed dimension lookup and write-through cache for [HistoryDeviceDimTable] and
  * [HistoryStreamProfileDimTable].
@@ -359,22 +416,40 @@ internal data class ResolvedBatchDimensions(
  * Write-side fingerprint -> id entries are only promoted into the in-memory cache via [cacheCommitted]
  * after the enclosing transaction commits so rolled-back transactions can never poison FK lookups.
  * Dimension rows are immutable once inserted; read-side misses always fall back to the database so
- * multi-replica deployments stay consistent across pods.
+ * multi-replica deployments stay consistent across pods, and in-memory maps are strictly LRU-bounded
+ * to protect container heap under high-cardinality device or stream-profile churn.
  */
-class HistoryDimensionStore {
-    private val deviceIdByFingerprint = ConcurrentHashMap<String, Int>()
-    private val deviceById = ConcurrentHashMap<Int, HistoryDeviceDimRow>()
-    private val profileIdByFingerprint = ConcurrentHashMap<String, Int>()
-    private val profileById = ConcurrentHashMap<Int, HistoryStreamProfileDimRow>()
+class HistoryDimensionStore(
+    maxDeviceCacheEntries: Int = DEFAULT_MAX_DIMENSION_CACHE_ENTRIES,
+    maxProfileCacheEntries: Int = DEFAULT_MAX_DIMENSION_CACHE_ENTRIES,
+) {
+    private val deviceCache =
+        BoundedDimensionCache<HistoryDeviceDimRow>(
+            maxEntries = maxDeviceCacheEntries,
+            idOf = { it.id },
+            fingerprintOf = { it.fingerprint },
+        )
+    private val profileCache =
+        BoundedDimensionCache<HistoryStreamProfileDimRow>(
+            maxEntries = maxProfileCacheEntries,
+            idOf = { it.id },
+            fingerprintOf = { it.fingerprint },
+        )
+
+    internal fun cachedDeviceCount(): Int = deviceCache.size()
+
+    internal fun cachedDeviceFingerprintCount(): Int = deviceCache.fingerprintSize()
+
+    internal fun cachedProfileCount(): Int = profileCache.size()
+
+    internal fun cachedProfileFingerprintCount(): Int = profileCache.fingerprintSize()
 
     internal fun cacheCommitted(updates: PendingDimensionCacheUpdates) {
         for (device in updates.devices) {
-            deviceIdByFingerprint[device.fingerprint] = device.id
-            deviceById[device.id] = device
+            deviceCache.put(device, indexFingerprint = true)
         }
         for (profile in updates.profiles) {
-            profileIdByFingerprint[profile.fingerprint] = profile.id
-            profileById[profile.id] = profile
+            profileCache.put(profile, indexFingerprint = true)
         }
     }
 
@@ -550,7 +625,7 @@ class HistoryDimensionStore {
         val resolved = HashMap<String, Int>(keys.size)
         for (key in keys) {
             val fp = key.fingerprint
-            val cached = deviceIdByFingerprint[fp]
+            val cached = deviceCache.getIdByFingerprint(fp)
             if (cached != null) {
                 resolved[fp] = cached
             } else {
@@ -599,7 +674,7 @@ class HistoryDimensionStore {
         val resolved = HashMap<String, Int>(keys.size)
         for (key in keys) {
             val fp = key.fingerprint
-            val cached = profileIdByFingerprint[fp]
+            val cached = profileCache.getIdByFingerprint(fp)
             if (cached != null) {
                 resolved[fp] = cached
             } else {
@@ -662,7 +737,7 @@ class HistoryDimensionStore {
         val result = HashMap<Int, HistoryDeviceDimRow>(ids.size)
         val missing = ArrayList<Int>()
         for (id in ids) {
-            val cached = deviceById[id]
+            val cached = deviceCache.getById(id)
             if (cached != null) {
                 result[id] = cached
             } else {
@@ -675,7 +750,7 @@ class HistoryDimensionStore {
                 .where { HistoryDeviceDimTable.id inList chunk }
                 .forEach { row ->
                     val mapped = row.toHistoryDeviceDimRow()
-                    deviceById[mapped.id] = mapped
+                    deviceCache.put(mapped, indexFingerprint = false)
                     result[mapped.id] = mapped
                 }
         }
@@ -687,7 +762,7 @@ class HistoryDimensionStore {
         val result = HashMap<Int, HistoryStreamProfileDimRow>(ids.size)
         val missing = ArrayList<Int>()
         for (id in ids) {
-            val cached = profileById[id]
+            val cached = profileCache.getById(id)
             if (cached != null) {
                 result[id] = cached
             } else {
@@ -700,7 +775,7 @@ class HistoryDimensionStore {
                 .where { HistoryStreamProfileDimTable.id inList chunk }
                 .forEach { row ->
                     val mapped = row.toHistoryStreamProfileDimRow()
-                    profileById[mapped.id] = mapped
+                    profileCache.put(mapped, indexFingerprint = false)
                     result[mapped.id] = mapped
                 }
         }
@@ -711,18 +786,46 @@ class HistoryDimensionStore {
         playerSets: List<Set<String>>,
         platformSets: List<Set<String>>,
     ): List<Int> {
-        val matching = ArrayList<Int>()
-        HistoryDeviceDimTable.selectAll().forEach { resultRow ->
-            val row = resultRow.toHistoryDeviceDimRow()
-            deviceById[row.id] = row
-            if (playerSets.isNotEmpty()) {
-                val player = row.normalizedPlayerKey().lowercase()
-                if (playerSets.any { player !in it }) return@forEach
-            }
+        val requiredPlatforms =
             if (platformSets.isNotEmpty()) {
-                val platform = row.normalizedPlatform.lowercase()
-                if (platformSets.any { platform !in it }) return@forEach
+                platformSets.reduce { acc, next -> acc.intersect(next) }
+            } else {
+                null
             }
+        if (requiredPlatforms != null && requiredPlatforms.isEmpty()) return emptyList()
+
+        val requiredPlayers =
+            if (playerSets.isNotEmpty()) {
+                playerSets.reduce { acc, next -> acc.intersect(next) }
+            } else {
+                null
+            }
+        if (requiredPlayers != null && requiredPlayers.isEmpty()) return emptyList()
+
+        val pushPlatformSql =
+            requiredPlatforms != null &&
+                requiredPlatforms.all { platform -> platform.all { ch -> ch.code <= ASCII_MAX_CODE } }
+        val query =
+            if (pushPlatformSql) {
+                HistoryDeviceDimTable
+                    .selectAll()
+                    .where { HistoryDeviceDimTable.normalizedPlatform.lowerCase() inList requiredPlatforms.toList() }
+            } else {
+                HistoryDeviceDimTable.selectAll()
+            }
+
+        val matching = ArrayList<Int>()
+        query.forEach { resultRow ->
+            val row = resultRow.toHistoryDeviceDimRow()
+            if (requiredPlayers != null) {
+                val player = row.normalizedPlayerKey().lowercase()
+                if (player !in requiredPlayers) return@forEach
+            }
+            if (requiredPlatforms != null && !pushPlatformSql) {
+                val platform = row.normalizedPlatform.lowercase()
+                if (platform !in requiredPlatforms) return@forEach
+            }
+            deviceCache.put(row, indexFingerprint = false)
             matching += row.id
         }
         return matching
@@ -732,10 +835,10 @@ class HistoryDimensionStore {
         val matching = ArrayList<Int>()
         HistoryStreamProfileDimTable.selectAll().forEach { resultRow ->
             val row = resultRow.toHistoryStreamProfileDimRow()
-            profileById[row.id] = row
             if (row.key.isDirectPlay()) return@forEach
             val actual = row.resolvedTranscodeCauses()
             if (causeSets.all { expected -> actual.any { it in expected } }) {
+                profileCache.put(row, indexFingerprint = false)
                 matching += row.id
             }
         }
@@ -743,24 +846,38 @@ class HistoryDimensionStore {
     }
 
     internal fun findDeviceIdsByMachineId(playerMachineId: String?): List<Int> {
-        val matching = ArrayList<Int>()
-        HistoryDeviceDimTable.selectAll().forEach { resultRow ->
-            val row = resultRow.toHistoryDeviceDimRow()
-            deviceById[row.id] = row
-            if (row.playerMachineId == playerMachineId) {
-                matching += row.id
+        val predicate =
+            if (playerMachineId == null) {
+                HistoryDeviceDimTable.playerMachineId.isNull()
+            } else {
+                HistoryDeviceDimTable.playerMachineId eq playerMachineId
             }
-        }
-        return matching
+        return HistoryDeviceDimTable
+            .select(HistoryDeviceDimTable.id)
+            .where { predicate }
+            .map { it[HistoryDeviceDimTable.id] }
     }
 
     internal fun findStreamProfileIdsForDecisions(decisionGroups: List<Set<String>>): List<Int> {
+        if (decisionGroups.isEmpty()) return emptyList()
+        val requiredRawDecisions = intersectRawStreamDecisions(decisionGroups)
+        if (requiredRawDecisions != null && requiredRawDecisions.isEmpty()) return emptyList()
+
+        val query =
+            if (requiredRawDecisions != null) {
+                HistoryStreamProfileDimTable
+                    .selectAll()
+                    .where { HistoryStreamProfileDimTable.streamDecision inList requiredRawDecisions.toList() }
+            } else {
+                HistoryStreamProfileDimTable.selectAll()
+            }
+
         val matching = ArrayList<Int>()
-        HistoryStreamProfileDimTable.selectAll().forEach { resultRow ->
+        query.forEach { resultRow ->
             val row = resultRow.toHistoryStreamProfileDimRow()
-            profileById[row.id] = row
             val matchesAll = decisionGroups.all { group -> group.any { matchesStreamDecisionFilter(row.key, it) } }
             if (matchesAll) {
+                profileCache.put(row, indexFingerprint = false)
                 matching += row.id
             }
         }
@@ -1002,6 +1119,25 @@ private class FingerprintHasher {
         intBuf.putInt(value)
         digest.update(intBuf.array(), 0, INT_BYTES)
     }
+}
+
+private fun intersectRawStreamDecisions(decisionGroups: List<Set<String>>): Set<String>? {
+    var allowed: Set<String>? = null
+    for (group in decisionGroups) {
+        val groupRaw = LinkedHashSet<String>()
+        for (decision in group) {
+            when (decision.trim().lowercase()) {
+                "direct_stream" -> {
+                    groupRaw += "direct_stream"
+                    groupRaw += "transcode"
+                }
+                "audio_transcode", "transcode", "hw_transcode", "sw_transcode" -> groupRaw += "transcode"
+                else -> groupRaw += decision
+            }
+        }
+        allowed = if (allowed == null) groupRaw else allowed.intersect(groupRaw)
+    }
+    return allowed
 }
 
 private fun matchesStreamDecisionFilter(

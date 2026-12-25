@@ -219,8 +219,12 @@ class ScheduledJobService(
                 MiruError.ValidationError("Scheduled job '$jobId' does not support manual execution")
             }
             logger.info("Scheduled job '{}' manually triggered by '{}'", jobId, actor ?: "system")
-            ensureSeeded(definition).bind()
-            executeJob(definition, ScheduledJobTriggerType.MANUAL, failOnConflict = true).bind()
+            withBackgroundWritePriority {
+                either {
+                    ensureSeeded(definition).bind()
+                    executeJob(definition, ScheduledJobTriggerType.MANUAL, failOnConflict = true).bind()
+                }
+            }.bind()
         }
 
     private suspend fun runSchedulerLoop() {

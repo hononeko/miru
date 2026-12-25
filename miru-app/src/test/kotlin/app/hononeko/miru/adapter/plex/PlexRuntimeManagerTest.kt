@@ -22,7 +22,6 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose

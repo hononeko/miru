@@ -90,7 +90,6 @@ import app.hononeko.miru.http.auth.RouteAuthPolicy
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.http.auth.inspectApiRouteAuthPolicies
 import app.hononeko.miru.http.auth.inspectApiRouteLeadershipPolicies
-import app.hononeko.miru.http.auth.installMiruAuth
 import app.hononeko.miru.http.auth.installMiruAuthForTests
 import app.hononeko.miru.http.auth.miruPrincipalOrNull
 import app.hononeko.miru.http.auth.publicApi

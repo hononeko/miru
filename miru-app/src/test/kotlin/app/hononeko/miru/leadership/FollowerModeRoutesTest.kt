@@ -96,9 +96,6 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.readLine
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.runtime.AuthRouteDeps
@@ -106,19 +103,6 @@ import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.MediaRouteDeps
 import app.hononeko.miru.runtime.OperationsRouteDeps
 import app.hononeko.miru.runtime.StreamingRouteDeps
-
-private class MutableLeadershipState(
-    initialLeader: Boolean = false,
-) : LeadershipState {
-    private val _state = MutableStateFlow(initialLeader)
-    override val state: StateFlow<Boolean> = _state.asStateFlow()
-    override val isLeader: Boolean
-        get() = _state.value
-
-    fun setLeader(leader: Boolean) {
-        _state.value = leader
-    }
-}
 
 private suspend fun HttpResponse.shouldBeStandby503() {
     status shouldBe HttpStatusCode.ServiceUnavailable

@@ -58,7 +58,6 @@ import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 

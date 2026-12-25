@@ -28,7 +28,6 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.Serializable
-import app.hononeko.miru.domain.error.ProblemDetails
 
 @Serializable
 private data class SampleCountPayload(

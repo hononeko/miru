@@ -43,7 +43,10 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          all_languages='[{"language":"actions","build-mode":"none"},{"language":"java-kotlin","build-mode":"manual"},{"language":"javascript-typescript","build-mode":"none"}]'
+          # Temporary (MRU-316): CodeQL 2.27.7 rejects Kotlin >= 2.4.30 (github/codeql#23167).
+          # Restore java-kotlin in all_languages and remove kotlin_codeql_enabled once CodeQL 2.27.8+ ships.
+          kotlin_codeql_enabled=false
+          all_languages='[{"language":"actions","build-mode":"none"},{"language":"javascript-typescript","build-mode":"none"}]'
 
           if [ "$EVENT_NAME" = "pull_request" ]; then
             diff_base="$BASE_SHA"
@@ -89,7 +92,7 @@ jobs:
 
           entries=()
           [ "$actions" = "true" ] && entries+=('{"language":"actions","build-mode":"none"}')
-          [ "$kotlin" = "true" ] && entries+=('{"language":"java-kotlin","build-mode":"manual"}')
+          [ "$kotlin" = "true" ] && [ "$kotlin_codeql_enabled" = "true" ] && entries+=('{"language":"java-kotlin","build-mode":"manual"}')
           [ "$js" = "true" ] && entries+=('{"language":"javascript-typescript","build-mode":"none"}')
 
           if [ "${#entries[@]}" -eq 0 ]; then

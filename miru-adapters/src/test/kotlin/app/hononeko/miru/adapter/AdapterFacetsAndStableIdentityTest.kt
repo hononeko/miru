@@ -155,12 +155,44 @@ class AdapterFacetsAndStableIdentityTest :
                 legacyIdA shouldNotBe legacyIdB
                 legacyA.onClose()
                 legacyB.onClose()
+
+                // 4. R16: persistedMachineId takes priority over newly-introduced upstream instance_id so
+                //    upgrading Dispatcharr never splits history or creates a duplicate media_servers row.
+                val upgradedProvider =
+                    DispatcharrMediaServerProvider(
+                        httpClientEngineFactory = {
+                            MockEngine { req ->
+                                when (req.url.encodedPath) {
+                                    "/api/core/version/" ->
+                                        respond(
+                                            """{"version":"0.16.0","instance_id":"disp-inst-newly-introduced"}""",
+                                            headers = jsonRespHeaders(),
+                                        )
+                                    "/proxy/ts/status" -> respond("""{"count":0,"channels":[]}""", headers = jsonRespHeaders())
+                                    else -> respond("[]", headers = jsonRespHeaders())
+                                }
+                            }
+                        },
+                    )
+                val upgraded =
+                    upgradedProvider.openConnection(
+                        ServerInstanceConnectionConfig(
+                            baseUrl = "http://host-a.local:9191",
+                            credentials = ServerCredentials.Token(apiKey),
+                            pollIntervalSeconds = 15,
+                            websocketEnabled = false,
+                            persistedMachineId = legacyIdA,
+                        ),
+                        scope,
+                    )
+                upgraded.adapter.checkHealth().shouldBeRight().machineIdentifier shouldBe legacyIdA
+                upgraded.onClose()
             } finally {
                 scope.cancel()
             }
         }
 
-        test("OpenSubsonic and Navidrome prefer upstream serverId or persistedMachineId over baseUrl hashing") {
+        test("OpenSubsonic and Navidrome prefer persistedMachineId over newly-introduced upstream serverId and baseUrl hashing") {
             val osToken = TestCredentials.apiKey(seed = "os-stable-id")
             val osWithServerId =
                 OpenSubsonicMediaServerAdapter(
@@ -257,6 +289,45 @@ class AdapterFacetsAndStableIdentityTest :
                 ndNativeAdapter.realtimeEvents.shouldNotBeNull()
                 ndNativeAdapter.sessionControl.shouldBeNull()
                 ndNativeAdapter.historyExport.shouldBeNull()
+
+                // R16: persistedMachineId wins over newly-introduced upstream serverId for existing OpenSubsonic & Navidrome servers
+                val upgradedOs =
+                    OpenSubsonicMediaServerAdapter(
+                        baseUrl = "http://music.local:4533",
+                        credentials = ServerCredentials.Token(osToken),
+                        httpClient =
+                            createSubsonicHttpClient(
+                                engine =
+                                    MockEngine {
+                                        respond(
+                                            """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"gonic",""" +
+                                                """"serverVersion":"0.18.0","serverId":"gonic-new-upstream-id"}}""",
+                                            headers = jsonRespHeaders(),
+                                        )
+                                    },
+                            ),
+                        stableMachineId = "gonic:legacy-persisted-id",
+                    )
+                upgradedOs.checkHealth().shouldBeRight().machineIdentifier shouldBe "gonic:legacy-persisted-id"
+
+                val upgradedNd =
+                    NavidromeMediaServerAdapter(
+                        baseUrl = "http://navidrome.local:4533",
+                        credentials = ServerCredentials.Token(TestCredentials.apiKey(seed = "nd-r16-upgrade")),
+                        httpClient =
+                            createNavidromeHttpClient(
+                                engine =
+                                    MockEngine {
+                                        respond(
+                                            """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome",""" +
+                                                """"serverVersion":"0.56.0","serverId":"nd-new-upstream-id"}}""",
+                                            headers = jsonRespHeaders(),
+                                        )
+                                    },
+                            ),
+                        stableMachineId = "navidrome:legacy-persisted-id",
+                    )
+                upgradedNd.checkHealth().shouldBeRight().machineIdentifier shouldBe "navidrome:legacy-persisted-id"
             } finally {
                 scope.cancel()
             }

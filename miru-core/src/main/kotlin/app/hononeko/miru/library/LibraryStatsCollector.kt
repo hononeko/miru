@@ -1,5 +1,6 @@
 package app.hononeko.miru.library
 
+import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
@@ -161,6 +162,7 @@ class LibraryStatsCollector(
         allowSkipDisabled: Boolean = false,
     ): Either<MiruError, LibrarySyncSummary> {
         var resolvedServerId: String? = null
+        var shouldNotifySynced = false
         val outcome =
             catalogSyncMutex.withLock {
                 withBackgroundWritePriority {
@@ -168,11 +170,15 @@ class LibraryStatsCollector(
                         sectionKeyFilter = sectionKeyFilter,
                         allowSkipDisabledSectionFilter = allowSkipDisabled,
                         onServerIdResolved = { resolvedServerId = it },
+                        deferSuccessNotification = { shouldNotifySynced = true },
                     )
                 }
             }
         if (outcome.isRight()) {
             resolvedServerId?.let { syncLibraryAccessBestEffort(it) }
+            if (shouldNotifySynced) {
+                onLibrarySynced?.invoke()
+            }
         }
         return outcome
     }
@@ -182,6 +188,7 @@ class LibraryStatsCollector(
         allowSkipDisabled: Boolean = false,
     ): Either<MiruError, LibrarySyncSummary> {
         var resolvedServerId: String? = null
+        var shouldNotifySynced = false
         val outcome =
             catalogSyncMutex.withLock {
                 withBackgroundWritePriority {
@@ -189,11 +196,15 @@ class LibraryStatsCollector(
                         sectionKeyFilter = sectionKeyFilter,
                         allowSkipDisabledSectionFilter = allowSkipDisabled,
                         onServerIdResolved = { resolvedServerId = it },
+                        deferSuccessNotification = { shouldNotifySynced = true },
                     )
                 }
             }
         if (outcome.isRight()) {
             resolvedServerId?.let { syncLibraryAccessBestEffort(it) }
+            if (shouldNotifySynced) {
+                onLibrarySynced?.invoke()
+            }
         }
         return outcome
     }
@@ -204,6 +215,7 @@ class LibraryStatsCollector(
      */
     suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> {
         var resolvedServerId: String? = null
+        var shouldNotifySynced = false
         val outcome: Either<MiruError, LibrarySyncSummary?> =
             catalogSyncMutex.withLock {
                 if (!adapter.capabilities.supportsLibraries || adapter.libraryCatalog == null) {
@@ -220,6 +232,7 @@ class LibraryStatsCollector(
                                 sectionKeyFilter = null,
                                 sectionKeysFilter = pendingSections,
                                 onServerIdResolved = { resolvedServerId = it },
+                                deferSuccessNotification = { shouldNotifySynced = true },
                             ).bind()
                         }
                     }
@@ -227,6 +240,9 @@ class LibraryStatsCollector(
             }
         if (outcome.getOrNull() != null) {
             resolvedServerId?.let { syncLibraryAccessBestEffort(it) }
+            if (shouldNotifySynced) {
+                onLibrarySynced?.invoke()
+            }
         }
         return outcome
     }
@@ -251,6 +267,7 @@ class LibraryStatsCollector(
      */
     suspend fun syncInitial(): Either<MiruError, LibrarySyncSummary> {
         var resolvedServerId: String? = null
+        var shouldNotifySynced = false
         val outcome: Either<MiruError, LibrarySyncSummary> =
             catalogSyncMutex.withLock {
                 if (!adapter.capabilities.supportsLibraries || adapter.libraryCatalog == null) {
@@ -262,6 +279,7 @@ class LibraryStatsCollector(
                             syncFastCountsLocked(
                                 sectionKeyFilter = null,
                                 onServerIdResolved = { resolvedServerId = it },
+                                deferSuccessNotification = { shouldNotifySynced = true },
                             ).bind()
                         val serverId = serverIdProvider().bind()
                         resolvedServerId = serverId
@@ -269,7 +287,10 @@ class LibraryStatsCollector(
                             libraryRepository.lacksGrandparentKeys(serverId).bind() ||
                                 (!adapter.capabilities.supportsMediaChildren && libraryRepository.lacksEpisodeIndices(serverId).bind())
                         if (needsDeepBackfill) {
-                            syncDeepLocked(sectionKeyFilter = null).bind()
+                            syncDeepLocked(
+                                sectionKeyFilter = null,
+                                deferSuccessNotification = { shouldNotifySynced = true },
+                            ).bind()
                         } else {
                             counted
                         }
@@ -278,6 +299,9 @@ class LibraryStatsCollector(
             }
         if (outcome.isRight()) {
             resolvedServerId?.let { syncLibraryAccessBestEffort(it) }
+            if (shouldNotifySynced) {
+                onLibrarySynced?.invoke()
+            }
         }
         return outcome
     }
@@ -347,10 +371,11 @@ class LibraryStatsCollector(
                             )
                         }
                     }
-                libraryRepository.replaceUserLibraryAccess(serverId, records).fold(
-                    ifLeft = { error -> logger.warn("Failed to persist shared library access: {}", error.message) },
-                    ifRight = { onLibrarySynced?.invoke() },
-                )
+                withBackgroundWritePriority {
+                    libraryRepository.replaceUserLibraryAccess(serverId, records)
+                }.onLeft { error ->
+                    logger.warn("Failed to persist shared library access: {}", error.message)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -363,6 +388,7 @@ class LibraryStatsCollector(
         sectionKeyFilter: String?,
         allowSkipDisabledSectionFilter: Boolean = false,
         onServerIdResolved: (String) -> Unit = {},
+        deferSuccessNotification: (() -> Unit)? = null,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
             val catalog = adapter.libraryCatalog
@@ -447,7 +473,11 @@ class LibraryStatsCollector(
                 raise(firstError)
             }
 
-            onLibrarySynced?.invoke()
+            if (deferSuccessNotification != null) {
+                deferSuccessNotification()
+            } else {
+                onLibrarySynced?.invoke()
+            }
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
@@ -458,6 +488,7 @@ class LibraryStatsCollector(
         sectionKeysFilter: Set<String>? = null,
         allowSkipDisabledSectionFilter: Boolean = false,
         onServerIdResolved: (String) -> Unit = {},
+        deferSuccessNotification: (() -> Unit)? = null,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
             val catalog = adapter.libraryCatalog
@@ -535,7 +566,11 @@ class LibraryStatsCollector(
             if (sectionKeyFilter == null && sectionKeysFilter == null) {
                 compactOldSnapshotsIfDue()
             }
-            onLibrarySynced?.invoke()
+            if (deferSuccessNotification != null) {
+                deferSuccessNotification()
+            } else {
+                onLibrarySynced?.invoke()
+            }
             if (syncedSections > 0) {
                 onDeepSyncCompleted?.invoke()
             }
@@ -839,6 +874,7 @@ class LibraryStatsCollector(
             val newlyAddedItems = mutableListOf<LibraryItemInfo>()
 
             val syncGenerationMs = nextSyncGenerationMs()
+            val seenRatingKeys = CompactRatingKeySet(initialCapacity = maxOf(64, counts.leafCount.coerceAtMost(4_096)))
             val byResolution = linkedMapOf<String, Int>()
             val byVideoCodec = linkedMapOf<String, Int>()
             val byAudioCodec = linkedMapOf<String, Int>()
@@ -863,7 +899,8 @@ class LibraryStatsCollector(
                 val pageSeenKeys = HashSet<String>(items.size)
                 val uniqueRawItems = ArrayList<LibraryItemInfo>(items.size)
                 for (item in items) {
-                    if (item.ratingKey.isBlank() || !pageSeenKeys.add(item.ratingKey)) continue
+                    if (item.ratingKey.isBlank() || !seenRatingKeys.add(item.ratingKey)) continue
+                    pageSeenKeys.add(item.ratingKey)
                     uniqueRawItems += item
                 }
 
@@ -1071,7 +1108,10 @@ class LibraryStatsCollector(
             val deepScanSignals = Channel<Unit>(Channel.CONFLATED)
 
             launch(CoroutineName("library-timeline-events")) {
-                val events = adapter.realtimeEvents?.events() ?: emptyFlow()
+                val events =
+                    (adapter as? DelegatingMediaServerAdapter)?.stableEvents()
+                        ?: adapter.realtimeEvents?.events()
+                        ?: emptyFlow()
                 events
                     .filterIsInstance<MediaServerEvent.TimelineEvent>()
                     .catch { e -> logger.warn("Timeline event stream failed: {}", e.message) }

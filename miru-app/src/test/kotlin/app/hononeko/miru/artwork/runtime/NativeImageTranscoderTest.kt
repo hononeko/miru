@@ -8,6 +8,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -29,8 +30,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
+import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.artwork.TranscodedImage
+import java.util.concurrent.CopyOnWriteArrayList
 
 private class FakeFfmEndpoints(
     private val backingArena: Arena,
@@ -39,6 +43,7 @@ private class FakeFfmEndpoints(
     private val reportedLength: Long = payload.size.toLong(),
     private val width: Int = 160,
     private val height: Int = 240,
+    private val returnNullOutPtr: Boolean = false,
 ) {
     val freeCalls = AtomicInteger(0)
 
@@ -58,10 +63,16 @@ private class FakeFfmEndpoints(
         outHSlot: MemorySegment,
     ): Int {
         if (returnCode != 0) return returnCode
-        val outBuf = backingArena.allocate(payload.size.toLong().coerceAtLeast(1L))
-        if (payload.isNotEmpty()) {
-            MemorySegment.copy(payload, 0, outBuf, ValueLayout.JAVA_BYTE, 0, payload.size)
-        }
+        val outBuf =
+            if (returnNullOutPtr) {
+                MemorySegment.NULL
+            } else {
+                backingArena.allocate(payload.size.toLong().coerceAtLeast(1L)).also { buf ->
+                    if (payload.isNotEmpty()) {
+                        MemorySegment.copy(payload, 0, buf, ValueLayout.JAVA_BYTE, 0, payload.size)
+                    }
+                }
+            }
         outPtrSlot.set(ValueLayout.ADDRESS, 0, outBuf)
         outLenSlot.set(ValueLayout.JAVA_LONG, 0, reportedLength)
         outWSlot.set(ValueLayout.JAVA_INT, 0, width)
@@ -361,5 +372,82 @@ class NativeImageTranscoderTest :
                 )
             transcoder.transcode(byteArrayOf(9, 8, 7), maxWidth = 160).shouldBeRight()
             captured?.maxInputPixels shouldBe 16_000_000L
+        }
+
+        test("R15: transcode records durationNanos inside semaphore permit and FfmResizeKernel guards null output pointer") {
+            val firstEntered = CountDownLatch(1)
+            val releaseFirst = CountDownLatch(1)
+            val callIndex = AtomicInteger(0)
+            val durations = CopyOnWriteArrayList<Long>()
+            val listener =
+                object : ImageTranscodeMetricsListener {
+                    override fun onSuccess(
+                        format: ImageOutputFormat,
+                        durationNanos: Long,
+                    ) {
+                        durations += durationNanos
+                    }
+
+                    override fun onFailure(
+                        format: ImageOutputFormat,
+                        reason: ImageTranscodeFailureReason,
+                        durationNanos: Long,
+                    ) = Unit
+                }
+
+            val transcoder =
+                NativeImageTranscoder(
+                    kernel = {
+                        if (callIndex.incrementAndGet() == 1) {
+                            firstEntered.countDown()
+                            releaseFirst.await(2, TimeUnit.SECONDS)
+                        }
+                        NativeResizeOutcome.Success(byteArrayOf(1, 2, 3), 100, 100)
+                    },
+                    maxConcurrency = 1,
+                    metricsListener = listener,
+                )
+
+            withContext(Dispatchers.Default) {
+                coroutineScope {
+                    val first = async { transcoder.transcode(byteArrayOf(1), maxWidth = 100).shouldBeRight() }
+                    firstEntered.await(2, TimeUnit.SECONDS).shouldBeTrue()
+                    val queued = async { transcoder.transcode(byteArrayOf(2), maxWidth = 100).shouldBeRight() }
+                    // Hold semaphore for 150ms while second request waits in queue
+                    kotlinx.coroutines.delay(150L)
+                    releaseFirst.countDown()
+                    first.await()
+                    queued.await()
+                }
+            }
+
+            durations.size shouldBe 2
+            // Second request waited >= 150ms on the semaphore, but its own kernel ran almost instantly (< 80ms)
+            durations[1] shouldBeLessThan 80_000_000L
+
+            // FfmResizeKernel must reject MemorySegment.NULL without calling reinterpret or miru_img_free
+            Arena.ofConfined().use { arena ->
+                val nullPtrStub =
+                    FakeFfmEndpoints(
+                        backingArena = arena,
+                        returnCode = 0,
+                        payload = ByteArray(0),
+                        reportedLength = 16L,
+                        returnNullOutPtr = true,
+                    )
+                val req =
+                    NativeResizeRequest(
+                        input = byteArrayOf(1, 2, 3, 4),
+                        maxWidth = 160,
+                        maxHeight = 0,
+                        maxInputPixels = 16_000_000L,
+                        maxInputDimension = 8_192,
+                        format = ImageOutputFormat.WEBP,
+                        quality = 80,
+                    )
+                val nullFail = nullPtrStub.toKernel().resize(req).shouldBeInstanceOf<NativeResizeOutcome.Failure>()
+                nullFail.errorCode shouldBe NATIVE_ERR_ENCODE_FAILED
+                nullPtrStub.freeCalls.get() shouldBe 0
+            }
         }
     })

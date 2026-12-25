@@ -27,6 +27,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
@@ -39,14 +40,17 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private val artworkAdmin =
@@ -446,6 +450,69 @@ class ArtworkDecompositionAndTranscodeTelemetryTest :
             } finally {
                 logbackLogger.detachAppender(appender)
                 appender.stop()
+            }
+        }
+
+        test("L4: ArtworkSingleflight does not spin-retry when fetch fails with TimeoutCancellationException") {
+            val cache = TieredArtworkCache(l1 = BoundedArtworkCache())
+            val singleflight = ArtworkSingleflight(tieredCache = cache)
+            val fetchAttempts = AtomicInteger(0)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+
+            try {
+                // Coalesced owner + waiter both receive TimeoutCancellationException after a single fetch attempt
+                coroutineScope {
+                    val owner =
+                        async {
+                            shouldThrow<TimeoutCancellationException> {
+                                singleflight.coalesceOriginal("orig:timeout") {
+                                    fetchAttempts.incrementAndGet()
+                                    entered.complete(Unit)
+                                    release.await()
+                                    withTimeout(15.milliseconds) {
+                                        delay(5.seconds)
+                                    }
+                                    ArtworkData(byteArrayOf(1), "image/jpeg").right()
+                                }
+                            }
+                        }
+                    withTimeout(2.seconds) { entered.await() }
+                    val waiter =
+                        async {
+                            shouldThrow<TimeoutCancellationException> {
+                                singleflight.coalesceOriginal("orig:timeout") {
+                                    fetchAttempts.incrementAndGet()
+                                    ArtworkData(byteArrayOf(2), "image/jpeg").right()
+                                }
+                            }
+                        }
+                    delay(20.milliseconds)
+                    release.complete(Unit)
+                    owner.await()
+                    waiter.await()
+                }
+                fetchAttempts.get() shouldBe 1
+
+                // Cached path also propagates TimeoutCancellationException without spin-retrying
+                val cachedAttempts = AtomicInteger(0)
+                shouldThrow<TimeoutCancellationException> {
+                    singleflight.coalesceCached(
+                        key = "cache:timeout",
+                        notFoundResource = "Artwork",
+                        notFoundId = "rk-timeout",
+                    ) {
+                        cachedAttempts.incrementAndGet()
+                        withTimeout(10.milliseconds) {
+                            delay(5.seconds)
+                        }
+                        error("unreachable")
+                    }
+                }
+                cachedAttempts.get() shouldBe 1
+            } finally {
+                singleflight.close()
+                cache.close()
             }
         }
     })

@@ -13,6 +13,9 @@ import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
+import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.domain.error.MiruError
@@ -118,6 +121,9 @@ class MiruMetricsService(
 
     /** Returns a [BackupMetricsListener] wired directly to this registry's backup metrics. */
     fun backupMetricsListener(): BackupMetricsListener = telemetry.backupMetricsListener()
+
+    /** Returns an [ImageTranscodeMetricsListener] wired directly to this registry's artwork transcode metrics. */
+    fun imageTranscodeMetricsListener(): ImageTranscodeMetricsListener = telemetry.imageTranscodeMetricsListener()
 
     override fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
 
@@ -402,6 +408,19 @@ class MiruMetricsService(
         result: ArtworkCacheLookupResult,
     ) = telemetry.recordArtworkCacheLookup(tier, result)
 
+    /** Records a successful local native artwork transcode by bounded output [format] and duration. */
+    fun recordArtworkTranscodeSuccess(
+        format: ImageOutputFormat,
+        durationNanos: Long,
+    ) = telemetry.recordArtworkTranscodeSuccess(format, durationNanos)
+
+    /** Records a failed local native artwork transcode by bounded output [format], [reason], and duration. */
+    fun recordArtworkTranscodeFailure(
+        format: ImageOutputFormat,
+        reason: ImageTranscodeFailureReason,
+        durationNanos: Long,
+    ) = telemetry.recordArtworkTranscodeFailure(format, reason, durationNanos)
+
     companion object {
         const val METRIC_ACTIVE_STREAMS = "miru_active_streams"
         const val METRIC_ACTIVE_BANDWIDTH_KBPS = "miru_active_bandwidth_kbps"
@@ -427,6 +446,9 @@ class MiruMetricsService(
         const val METRIC_ARTWORK_CACHE_REQUESTS_TOTAL = "miru_artwork_cache_requests_total"
         const val METRIC_ARTWORK_CACHE_BYTES = "miru_artwork_cache_bytes"
         const val METRIC_ARTWORK_CACHE_ENTRIES = "miru_artwork_cache_entries"
+        const val METRIC_ARTWORK_TRANSCODES_TOTAL = "miru_artwork_transcodes_total"
+        const val METRIC_ARTWORK_TRANSCODE_FAILURES_TOTAL = "miru_artwork_transcode_failures_total"
+        const val METRIC_ARTWORK_TRANSCODE_DURATION_SECONDS = "miru_artwork_transcode_duration_seconds"
         const val METRIC_BACKUPS_TOTAL = "miru_backups_total"
         const val METRIC_BACKUP_DURATION_SECONDS = "miru_backup_duration_seconds"
         const val METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS = "miru_backup_last_success_timestamp_seconds"
@@ -455,6 +477,8 @@ class MiruMetricsService(
         const val TAG_TIER = "tier"
         const val TAG_RESULT = "result"
         const val TAG_STATUS = "status"
+        const val TAG_OUTCOME = "outcome"
+        const val TAG_FORMAT = "format"
 
         private val VALID_CORE_WRITE_OPERATIONS = CoreWriteOperation.entries.map { it.label }.toSet()
         private val VALID_WRITE_PRIORITIES = WritePriority.entries.map { it.name.lowercase() }.toSet()

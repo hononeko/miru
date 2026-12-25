@@ -109,25 +109,39 @@ class JwtAuthSessionTest :
 
             val initial = session.currentLease().shouldBeRight()
             initial.accessToken shouldBe jwt1
+            initial.generation shouldBe 1L
 
-            // Valid rotation updates active token in place without bumping generation
+            // Valid rotation updates active token and bumps generation (1 -> 2) so concurrent 401s coalesce onto it
             session.rotateAccessToken(usedAccessToken = jwt1, newAccessToken = jwtRotated, usedGeneration = initial.generation)
-            session.currentLease().shouldBeRight().accessToken shouldBe jwtRotated
+            val rotated = session.currentLease().shouldBeRight()
+            rotated.accessToken shouldBe jwtRotated
+            rotated.generation shouldBe 2L
 
             // Out-of-order rotation with stale token/generation is ignored
             session.rotateAccessToken(usedAccessToken = jwt1, newAccessToken = staleRotated, usedGeneration = initial.generation)
-            session.currentLease().shouldBeRight().accessToken shouldBe jwtRotated
+            session.currentLease().shouldBeRight().let { current ->
+                current.accessToken shouldBe jwtRotated
+                current.generation shouldBe 2L
+            }
 
-            // Refresh fails -> falls back to full re-login, bumping generation to 2
-            val refreshed = session.refreshAfterUnauthorized(initial).shouldBeRight()
+            // Concurrent 401 caller holding the pre-rotation lease (gen=1) coalesces onto rotated lease (gen=2) with zero login/refresh
+            val coalescedOntoRotated = session.refreshAfterUnauthorized(initial).shouldBeRight()
+            coalescedOntoRotated.accessToken shouldBe jwtRotated
+            coalescedOntoRotated.generation shouldBe 2L
+            refreshCalls.get() shouldBe 0
+            loginCalls.get() shouldBe 1
+
+            // 401 on the rotated lease (gen=2) attempts refresh -> fails -> falls back to full re-login, bumping generation to 3
+            val refreshed = session.refreshAfterUnauthorized(rotated).shouldBeRight()
             refreshed.accessToken shouldBe jwtRelogin
-            refreshed.generation shouldBe 2L
+            refreshed.generation shouldBe 3L
             refreshCalls.get() shouldBe 1
             loginCalls.get() shouldBe 2
 
-            // A second caller reporting the older generation=1 gets generation=2 immediately without another login
-            val coalesced = session.refreshAfterUnauthorized(initial).shouldBeRight()
+            // A second caller reporting the older generation=2 gets generation=3 immediately without another login
+            val coalesced = session.refreshAfterUnauthorized(rotated).shouldBeRight()
             coalesced.accessToken shouldBe jwtRelogin
+            coalesced.generation shouldBe 3L
             loginCalls.get() shouldBe 2
             refreshCalls.get() shouldBe 1
 

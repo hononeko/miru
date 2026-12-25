@@ -27,6 +27,9 @@ class CachingMediaServerRepository(
     /** Changes after every write; see [ReferenceTableSnapshot.generation]. */
     fun snapshotGeneration(): Long = snapshot.generation()
 
+    /** Returns whether in-memory snapshot caching is enabled (`false` on HA standby followers). */
+    fun isCachingEnabled(): Boolean = snapshot.isCachingEnabled()
+
     fun invalidateCache() {
         snapshot.invalidate()
     }

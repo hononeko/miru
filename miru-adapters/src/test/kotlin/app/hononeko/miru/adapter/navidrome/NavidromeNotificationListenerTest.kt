@@ -455,7 +455,7 @@ class NavidromeNotificationListenerTest :
             }
         }
 
-        test("KtorNavidromeSseConnector re-authenticates on 401 even after a concurrent same-generation REST token rotation") {
+        test("KtorNavidromeSseConnector coalesces 401 onto concurrent rotated JWT and re-authenticates if rotated token fails") {
             val password = TestCredentials.password(seed = "nd-sse-gen-pw")
             val jwtGen1Initial = TestCredentials.jwt(subject = "alice", seed = "nd-sse-gen1-a")
             val jwtGen1Rotated = TestCredentials.jwt(subject = "alice", seed = "nd-sse-gen1-b")
@@ -524,13 +524,19 @@ class NavidromeNotificationListenerTest :
             connector.connect(onConnected = { connected = true }, onFrame = {})
 
             connected shouldBe true
-            loginCalls shouldBe 2
-            sseAuthHeaders shouldContainExactly listOf("Bearer $jwtGen1Initial", "Bearer $jwtGen2Fresh")
-            authSession.currentJwt().shouldBeRight() shouldBe jwtGen2Fresh
+            // Rotating jwtGen1Initial -> jwtGen1Rotated bumped generation (1 -> 2), so SSE retried with jwtGen1Rotated without re-login.
+            loginCalls shouldBe 1
+            sseAuthHeaders shouldContainExactly listOf("Bearer $jwtGen1Initial", "Bearer $jwtGen1Rotated")
+            authSession.currentJwtLease().shouldBeRight() shouldBe NavidromeJwtLease(jwtGen1Rotated, generation = 2L)
 
-            // A stale generation-1 lease refreshes by reusing generation 2 without another /auth/login.
+            // If the rotated token itself (gen 2) later receives 401, refreshJwtAfterUnauthorized triggers /auth/login (gen 3).
+            val relogged = authSession.refreshJwtAfterUnauthorized(NavidromeJwtLease(jwtGen1Rotated, generation = 2L)).shouldBeRight()
+            relogged shouldBe NavidromeJwtLease(jwtGen2Fresh, generation = 3L)
+            loginCalls shouldBe 2
+
+            // A stale generation-1 or generation-2 lease refreshes by reusing generation 3 without another /auth/login.
             val deduped = authSession.refreshJwtAfterUnauthorized(NavidromeJwtLease(jwtGen1Initial, generation = 1L)).shouldBeRight()
-            deduped shouldBe NavidromeJwtLease(jwtGen2Fresh, generation = 2L)
+            deduped shouldBe NavidromeJwtLease(jwtGen2Fresh, generation = 3L)
             loginCalls shouldBe 2
             client.close()
         }

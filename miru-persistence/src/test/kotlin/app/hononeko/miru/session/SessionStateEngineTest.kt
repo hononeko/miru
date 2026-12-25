@@ -2617,4 +2617,86 @@ class SessionStateEngineTest :
                 }
             }
         }
+
+        test("R13: new-user creation and reactivation roll back atomically on reconcile failure and use a single clock sample") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    env.users
+                        .upsert(
+                            UserRecord(
+                                id = "u-deactivated",
+                                serverId = DEFAULT_SERVER_ID,
+                                externalUserId = "ext-deactivated",
+                                username = "revoked",
+                                deactivatedAtMs = 5_000L,
+                                lastSeenAtMs = 4_000L,
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 5_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    var failNextBatch = false
+                    val flakySessions =
+                        object : ActiveSessionRepository by env.sessions {
+                            override suspend fun upsertBatch(
+                                sessions: List<ActiveSessionRecord>,
+                            ): Either<MiruError.PersistenceError, Unit> =
+                                if (failNextBatch) {
+                                    failNextBatch = false
+                                    MiruError.PersistenceError("active_session_upsert_batch", "injected rollback").left()
+                                } else {
+                                    env.sessions.upsertBatch(sessions)
+                                }
+                        }
+
+                    val tickingClock = java.util.concurrent.atomic.AtomicLong(100_000L)
+                    val engine =
+                        SessionStateEngine(
+                            serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                            userRepository = env.users,
+                            activeSessionRepository = flakySessions,
+                            playbackHistoryRepository = env.history,
+                            clock = { tickingClock.addAndGet(1_000L) },
+                            transactionRunner = ExposedTransactionRunner(env.handle),
+                        )
+
+                    // Establish recoveredFlag = true so preLookupNewUsersOutsideLock executes on subsequent reconciles
+                    engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight()
+
+                    // Fail transaction when brand-new user AND deactivated user start sessions -> BOTH user writes roll back!
+                    failNextBatch = true
+                    val brandNewSnap =
+                        sampleSnapshot(sessionKey = "s-brand-new", ratingKey = "rk-new").copy(
+                            user = StreamUser(externalId = "ext-brand-new", username = "brandnew"),
+                        )
+                    val reactivatedSnap =
+                        sampleSnapshot(sessionKey = "s-react", ratingKey = "rk-react").copy(
+                            user = StreamUser(externalId = "ext-deactivated", username = "revoked"),
+                        )
+                    engine.reconcile(listOf(brandNewSnap, reactivatedSnap), ReconcileTrigger.PERIODIC).shouldBeLeft()
+
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-brand-new").shouldBeRight().shouldBeNull()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-deactivated").shouldBeRight().shouldNotBeNull().let { u ->
+                        u.deactivatedAtMs shouldBe 5_000L
+                        u.lastSeenAtMs shouldBe 4_000L
+                    }
+
+                    // Succeeding reconcile samples clock() once so users.last_seen_at_ms == active_sessions.started_at_ms
+                    val events =
+                        engine.reconcile(listOf(brandNewSnap, reactivatedSnap), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    val startedBySession =
+                        events.filterIsInstance<SessionEvent.SessionStarted>().associateBy { it.key.sessionKey }
+                    val newStartedAt = startedBySession.getValue("s-brand-new").session.startedAtMs
+                    val reactStartedAt = startedBySession.getValue("s-react").session.startedAtMs
+                    newStartedAt shouldBe reactStartedAt
+
+                    val persistedNew = env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-brand-new").shouldBeRight().shouldNotBeNull()
+                    persistedNew.lastSeenAtMs shouldBe newStartedAt
+                    val persistedReact = env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-deactivated").shouldBeRight().shouldNotBeNull()
+                    persistedReact.deactivatedAtMs.shouldBeNull()
+                    persistedReact.lastSeenAtMs shouldBe reactStartedAt
+                }
+            }
+        }
     })

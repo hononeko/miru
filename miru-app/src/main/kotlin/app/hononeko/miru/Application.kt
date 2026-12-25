@@ -17,6 +17,7 @@ import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.artwork.runtime.ArtworkProxyService
@@ -469,7 +470,11 @@ internal fun createServerRuntime(
                 sectionAccessChecker = mediaInfra.sectionAccessChecker,
                 onCacheInvalidated = { statsCache.invalidateAll() },
             )
-        val imageTranscoder = NativeImageTranscoder.tryLoad(configuredPath = appConfig.artworkCache.imageLibPath)
+        val imageTranscoder =
+            NativeImageTranscoder.tryLoad(
+                configuredPath = appConfig.artworkCache.imageLibPath,
+                metricsListener = metricsTelemetry?.imageTranscodeMetricsListener() ?: ImageTranscodeMetricsListener.NO_OP,
+            )
         val artworkCache =
             TieredArtworkCache.fromConfig(
                 appConfig = appConfig,
@@ -513,6 +518,7 @@ internal fun createServerRuntime(
             ).onLeft {
                 userSyncScope.cancel()
                 webhookBundle.scope.cancel()
+                artworkProxyService.close()
                 artworkCache.close()
                 mediaInfra.jellyfinQuickConnectHttpClient.close()
                 mediaServerHttpEngine.close()
@@ -881,7 +887,11 @@ internal fun createCoreServiceWiring(
                 libraryRepository = libraryRepository,
                 sectionAccessChecker = sectionAccessChecker,
                 authAccountRepository = accountRepository,
-                imageTranscoder = NativeImageTranscoder.tryLoad(configuredPath = appConfig.artworkCache.imageLibPath),
+                imageTranscoder =
+                    NativeImageTranscoder.tryLoad(
+                        configuredPath = appConfig.artworkCache.imageLibPath,
+                        metricsListener = prebuilt.metricsTelemetry?.imageTranscodeMetricsListener() ?: ImageTranscodeMetricsListener.NO_OP,
+                    ),
                 tieredCache = artworkCache,
                 mediaServerRepository = mediaServerRepository,
             )

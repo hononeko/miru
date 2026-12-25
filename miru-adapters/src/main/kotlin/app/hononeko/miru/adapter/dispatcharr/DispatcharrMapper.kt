@@ -42,8 +42,10 @@ object DispatcharrMapper {
 
     /**
      * Resolves a stable `machineIdentifier` for a Dispatcharr server:
-     * 1. Upstream server-reported `server_id` / `instance_id` when present.
-     * 2. Persisted/configured [stableMachineId] (preserving server identity across `baseUrl` edits).
+     * 1. Persisted/configured [stableMachineId] for an existing registered server (preserving server
+     *    identity across `baseUrl` edits and upstream Dispatcharr upgrades that introduce
+     *    `server_id` / `instance_id`, preventing duplicate `media_servers` rows and history splits).
+     * 2. Upstream server-reported `server_id` / `instance_id` when present on new servers.
      * 3. Legacy deterministic origin hash ([deterministicMachineId]) for initial onboarding and
      *    backward compatibility with existing Dispatcharr installations.
      */
@@ -52,13 +54,13 @@ object DispatcharrMapper {
         stableMachineId: String?,
         normalizedBaseUrl: String,
     ): String {
-        val upstream = upstreamInstanceId?.trim()?.takeIf { it.isNotEmpty() }
-        if (upstream != null) {
-            return if (upstream.startsWith(MACHINE_ID_PREFIX)) upstream else "$MACHINE_ID_PREFIX$upstream"
-        }
         val persisted = stableMachineId?.trim()?.takeIf { it.isNotEmpty() }
         if (persisted != null) {
             return persisted
+        }
+        val upstream = upstreamInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (upstream != null) {
+            return if (upstream.startsWith(MACHINE_ID_PREFIX)) upstream else "$MACHINE_ID_PREFIX$upstream"
         }
         return deterministicMachineId(normalizedBaseUrl)
     }

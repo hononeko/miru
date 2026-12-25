@@ -6,6 +6,8 @@ import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
@@ -127,5 +129,35 @@ class CacheAndAnalyticsMetricsBinder(
             .tags(MiruMetricsService.TAG_TIER, tier.label, MiruMetricsService.TAG_RESULT, result.label)
             .register(registry)
             .increment()
+    }
+
+    fun recordArtworkTranscode(
+        format: ImageOutputFormat,
+        outcome: String,
+        durationNanos: Long,
+        failureReason: ImageTranscodeFailureReason? = null,
+    ) {
+        Counter
+            .builder(MiruMetricsService.METRIC_ARTWORK_TRANSCODES_TOTAL)
+            .description("Total local native artwork transcode attempts by output format and outcome")
+            .tags(MiruMetricsService.TAG_FORMAT, format.cacheKeyToken, MiruMetricsService.TAG_OUTCOME, outcome)
+            .register(registry)
+            .increment()
+        if (failureReason != null) {
+            Counter
+                .builder(MiruMetricsService.METRIC_ARTWORK_TRANSCODE_FAILURES_TOTAL)
+                .description("Total local native artwork transcode failures by output format and bounded reason")
+                .tags(MiruMetricsService.TAG_FORMAT, format.cacheKeyToken, MiruMetricsService.TAG_REASON, failureReason.label)
+                .register(registry)
+                .increment()
+        }
+        if (durationNanos >= 0L) {
+            latencyTimerBuilder(
+                MiruMetricsService.METRIC_ARTWORK_TRANSCODE_DURATION_SECONDS,
+                "Local native artwork transcode duration in seconds by output format and outcome",
+            ).tags(MiruMetricsService.TAG_FORMAT, format.cacheKeyToken, MiruMetricsService.TAG_OUTCOME, outcome)
+                .register(registry)
+                .record(durationNanos, TimeUnit.NANOSECONDS)
+        }
     }
 }

@@ -329,6 +329,10 @@ class MediaServerRegistry(
     ): Either<MiruError, LibrarySyncSummary> =
         syncCoordinator.triggerSync(deep = deep, sectionKey = sectionKey, serverId = serverId)
 
+    fun invalidateSummaries() {
+        topology.invalidateSummaries()
+    }
+
     fun notifyServerStatusChanged() {
         topology.invalidateSummaries()
         eventHub.notifyServerStatusChanged()

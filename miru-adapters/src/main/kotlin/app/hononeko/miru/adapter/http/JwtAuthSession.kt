@@ -146,7 +146,8 @@ class JwtAuthSession<M>(
         mutex.withLock {
             val current = state ?: return@withLock
             if (current.accessToken == usedAccessToken && (usedGeneration == null || current.generation == usedGeneration)) {
-                state = current.copy(accessToken = trimmed)
+                nextGeneration = maxOf(nextGeneration + 1L, current.generation + 1L)
+                state = current.copy(accessToken = trimmed, generation = nextGeneration)
             }
         }
     }

@@ -97,9 +97,10 @@ object SubsonicMapper {
 
     /**
      * Builds a [ServerIdentity] with stable machine-identifier precedence:
-     * 1. Upstream server-reported `serverId` / `instanceId` when exposed by the server.
-     * 2. Persisted/configured [stableMachineId] (preventing `machineIdentifier` mutations when a
-     *    user edits `baseUrl`, IP, port, or scheme for an already-onboarded server).
+     * 1. Persisted/configured [stableMachineId] for an existing registered server (preventing
+     *    `machineIdentifier` mutations when a user edits `baseUrl`, IP, port, or scheme OR when an
+     *    upstream Subsonic/Navidrome server upgrade begins exposing `serverId` / `instanceId`).
+     * 2. Upstream server-reported `serverId` / `instanceId` when exposed by newly onboarded servers.
      * 3. Legacy deterministic origin hash (`"$slug:<sha256(origin)>"`) for initial onboarding and
      *    backward compatibility with servers that expose no upstream server ID.
      */
@@ -123,10 +124,10 @@ object SubsonicMapper {
         val explicitStableId = stableMachineId?.trim()?.takeIf { it.isNotEmpty() }
         val machineId =
             when {
+                explicitStableId != null -> explicitStableId
+
                 upstreamServerId != null ->
                     if (upstreamServerId.startsWith("$slug:")) upstreamServerId else "$slug:$upstreamServerId"
-
-                explicitStableId != null -> explicitStableId
 
                 else -> {
                     val normalizedOrigin = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)

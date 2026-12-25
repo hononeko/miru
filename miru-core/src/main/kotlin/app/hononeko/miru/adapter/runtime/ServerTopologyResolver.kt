@@ -38,15 +38,32 @@ internal class ServerTopologyResolver(
     private val enabledFeatures: Set<MiruFeature>,
     private val featurePolicy: MediaFeaturePolicy,
 ) : ServerAdapterResolver {
-    private val cachedSortedRuntimes = AtomicReference<List<ManagedMediaServerRuntime>?>(null)
-    private val summaryCacheById = ConcurrentHashMap<String, ServerSummary>()
+    private data class VersionedTopology(
+        val version: Long,
+        val runtimes: List<ManagedMediaServerRuntime>,
+    )
+
+    private data class CachedSummary(
+        val generation: Long,
+        val summary: ServerSummary,
+    )
+
+    private val topologyVersion = AtomicLong(0L)
+    private val cachedSortedRuntimes = AtomicReference<VersionedTopology?>(null)
+    private val summaryCacheById = ConcurrentHashMap<String, CachedSummary>()
     private val summaryCacheGeneration = AtomicLong(Long.MIN_VALUE)
 
     private fun cachingRepoOrNull(): CachingMediaServerRepository? =
         mediaServerRepository as? CachingMediaServerRepository
 
     private fun syncSummaryCacheGeneration(): Long? {
-        val cachingRepo = cachingRepoOrNull() ?: return null
+        val cachingRepo = cachingRepoOrNull()
+        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+            if (summaryCacheGeneration.getAndSet(Long.MIN_VALUE) != Long.MIN_VALUE || summaryCacheById.isNotEmpty()) {
+                summaryCacheById.clear()
+            }
+            return null
+        }
         val gen = cachingRepo.snapshotGeneration()
         val prev = summaryCacheGeneration.get()
         if (prev != gen) {
@@ -56,7 +73,25 @@ internal class ServerTopologyResolver(
         return gen
     }
 
+    private fun storeSummaryIfCurrent(
+        id: String,
+        summary: ServerSummary,
+        startedGen: Long?,
+    ) {
+        if (startedGen == null) return
+        val cachingRepo = cachingRepoOrNull() ?: return
+        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != startedGen) {
+            return
+        }
+        val entry = CachedSummary(generation = startedGen, summary = summary)
+        summaryCacheById[id] = entry
+        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != startedGen) {
+            summaryCacheById.remove(id, entry)
+        }
+    }
+
     fun invalidateTopology() {
+        topologyVersion.incrementAndGet()
         cachedSortedRuntimes.set(null)
     }
 
@@ -66,17 +101,25 @@ internal class ServerTopologyResolver(
         for (runtime in activeRuntimes.values) {
             runtime.invalidateCachedSummary()
         }
+        if (!isDynamic) {
+            for (runtime in staticRuntimes) {
+                runtime.invalidateCachedSummary()
+            }
+        }
     }
 
     fun cacheSummary(summary: ServerSummary) {
-        if (syncSummaryCacheGeneration() != null) {
-            summaryCacheById[summary.id] = summary
-        }
+        val startedGen = syncSummaryCacheGeneration()
+        storeSummaryIfCurrent(summary.id, summary, startedGen)
     }
 
     fun runtimes(): List<ManagedMediaServerRuntime> {
         if (!isDynamic) return staticRuntimes
-        cachedSortedRuntimes.get()?.let { return it }
+        val startedVersion = topologyVersion.get()
+        val current = cachedSortedRuntimes.get()
+        if (current != null && current.version == startedVersion) {
+            return current.runtimes
+        }
         val sorted =
             activeRuntimes.entries
                 .sortedWith(
@@ -91,7 +134,12 @@ internal class ServerTopologyResolver(
                         { it.key },
                     ),
                 ).map { it.value }
-        cachedSortedRuntimes.compareAndSet(null, sorted)
+        if (topologyVersion.get() == startedVersion) {
+            val candidate = VersionedTopology(startedVersion, sorted)
+            if (cachedSortedRuntimes.compareAndSet(current, candidate) && topologyVersion.get() != startedVersion) {
+                cachedSortedRuntimes.compareAndSet(candidate, null)
+            }
+        }
         return sorted
     }
 
@@ -129,21 +177,23 @@ internal class ServerTopologyResolver(
 
     suspend fun serverSummaryById(serverId: String?): ServerSummary? {
         val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val cacheable = syncSummaryCacheGeneration() != null
-        if (cacheable) {
-            summaryCacheById[normalizedId]?.let { return it }
+        val startedGen = syncSummaryCacheGeneration()
+        if (startedGen != null) {
+            summaryCacheById[normalizedId]
+                ?.takeIf { it.generation == startedGen }
+                ?.let { return it.summary }
         }
 
         runtimeForServerId(normalizedId)?.currentServerSummary()?.let { summary ->
             if (summary.id == normalizedId) {
-                if (cacheable) summaryCacheById[normalizedId] = summary
+                storeSummaryIfCurrent(normalizedId, summary, startedGen)
                 return summary
             }
         }
         for (runtime in runtimes()) {
             val summary = runtime.currentServerSummary()
             if (summary != null && summary.id == normalizedId) {
-                if (cacheable) summaryCacheById[normalizedId] = summary
+                storeSummaryIfCurrent(normalizedId, summary, startedGen)
                 return summary
             }
         }
@@ -154,7 +204,7 @@ internal class ServerTopologyResolver(
                 name = dbRecord.name,
                 externalUrl = dbRecord.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
             )
-        if (cacheable) summaryCacheById[normalizedId] = fromDb
+        storeSummaryIfCurrent(normalizedId, fromDb, startedGen)
         return fromDb
     }
 

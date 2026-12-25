@@ -2067,4 +2067,132 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("R14: syncSectionDeep deduplicates overlapping items repeated across pages on mid-scan offset shift") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val m1 =
+                        movieItem(
+                            ratingKey = "m-1",
+                            sectionKey = "1",
+                            sizeBytes = 10_000L,
+                            durationMs = 1_000L,
+                            resolution = "4k",
+                            videoCodec = "hevc",
+                            audioCodec = "eac3",
+                        )
+                    val m2 =
+                        movieItem(
+                            ratingKey = "m-2",
+                            sectionKey = "1",
+                            sizeBytes = 20_000L,
+                            durationMs = 2_000L,
+                            resolution = "1080",
+                            videoCodec = "h264",
+                            audioCodec = "aac",
+                        )
+                    val m3 =
+                        movieItem(
+                            ratingKey = "m-3",
+                            sectionKey = "1",
+                            sizeBytes = 30_000L,
+                            durationMs = 3_000L,
+                            resolution = "720",
+                            videoCodec = "av1",
+                            audioCodec = "flac",
+                        )
+
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            countHandler = { _, _ -> 3.right() },
+                            itemsHandler = { _, start, _, _ ->
+                                when (start) {
+                                    // Page 1 returns [m-1, m-2]; mid-scan insert shifts offset so Page 2 repeats m-2!
+                                    0 -> LibraryItemsPage(totalSize = 4, offset = 0, items = listOf(m1, m2)).right()
+                                    2 -> LibraryItemsPage(totalSize = 4, offset = 2, items = listOf(m2, m3)).right()
+                                    else -> LibraryItemsPage(totalSize = 4, offset = start, items = emptyList()).right()
+                                }
+                            },
+                        )
+
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            pageSize = 2,
+                            clock = { harness.clockMs.get() },
+                        )
+
+                    val summary = collector.syncDeep(sectionKeyFilter = "1").shouldBeRight()
+                    summary.totalItemsSynced shouldBe 3
+                    summary.prunedItems shouldBe 0
+
+                    val section = harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull()
+                    section.totalSizeBytes shouldBe 60_000L
+                    section.totalDurationMs shouldBe 6_000L
+
+                    val snap = harness.libraryRepository.findSnapshots(harness.serverId, "1").shouldBeRight().single()
+                    val agg = MiruJson.decodeFromString<LibraryAggregates>(snap.aggregatesJson!!)
+                    agg.byResolution shouldContainExactly mapOf("4K" to 1, "1080p" to 1, "720p" to 1)
+                    agg.byVideoCodec shouldContainExactly mapOf("HEVC" to 1, "H.264" to 1, "AV1" to 1)
+                    agg.byAudioCodec shouldContainExactly mapOf("EAC3" to 1, "AAC" to 1, "FLAC" to 1)
+                }
+            }
+        }
+
+        test("L4: syncFastCounts and syncDeep run best-effort access writes at background priority and invoke onLibrarySynced once") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val observedPriorities = mutableListOf<app.hononeko.miru.persistence.port.WritePriority>()
+                    val wrappedRepo =
+                        object : app.hononeko.miru.persistence.repository.LibraryRepository by harness.libraryRepository {
+                            override suspend fun replaceUserLibraryAccess(
+                                serverId: String,
+                                records: List<UserLibraryAccessRecord>,
+                            ): Either<MiruError.PersistenceError, Unit> {
+                                observedPriorities +=
+                                    kotlin.coroutines.coroutineContext[app.hononeko.miru.persistence.port.DbWritePriorityContext]?.priority
+                                        ?: app.hononeko.miru.persistence.port.WritePriority.HIGH
+                                return harness.libraryRepository.replaceUserLibraryAccess(serverId, records)
+                            }
+                        }
+
+                    var notifiedCount = 0
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            libraryAccessResult = listOf(MediaUserLibraryAccess("ext-1", allLibraries = true)).right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { _, start, _, _ ->
+                                LibraryItemsPage(totalSize = 1, offset = start, items = listOf(movieItem("m-1"))).right()
+                            },
+                        )
+
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = wrappedRepo,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            onLibrarySynced = { notifiedCount++ },
+                        )
+
+                    collector.syncFastCounts().shouldBeRight()
+                    notifiedCount shouldBe 1
+                    observedPriorities shouldContainExactly listOf(app.hononeko.miru.persistence.port.WritePriority.BACKGROUND)
+
+                    collector.syncDeep().shouldBeRight()
+                    notifiedCount shouldBe 2
+                    observedPriorities shouldContainExactly
+                        listOf(
+                            app.hononeko.miru.persistence.port.WritePriority.BACKGROUND,
+                            app.hononeko.miru.persistence.port.WritePriority.BACKGROUND,
+                        )
+                }
+            }
+        }
     })

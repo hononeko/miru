@@ -346,19 +346,49 @@ class ServerInstanceRuntime(
     @Volatile
     private var cachedServerSummary: CachedSummarySnapshot? = null
 
-    private fun storeCachedSummary(summary: ServerSummary?) {
+    private fun currentCacheGenerationOrNull(): Long? {
+        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository
+        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+            cachedServerSummary = null
+            return null
+        }
+        return cachingRepo.snapshotGeneration()
+    }
+
+    private fun storeCachedSummary(
+        summary: ServerSummary?,
+        startedGeneration: Long? = null,
+    ) {
         if (summary == null) {
             cachedServerSummary = null
             return
         }
-        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository ?: return
-        cachedServerSummary = CachedSummarySnapshot(generation = cachingRepo.snapshotGeneration(), summary = summary)
+        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository
+        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+            cachedServerSummary = null
+            return
+        }
+        val expectedGen = startedGeneration ?: cachingRepo.snapshotGeneration()
+        if (cachingRepo.snapshotGeneration() != expectedGen) {
+            return
+        }
+        val snapshot = CachedSummarySnapshot(generation = expectedGen, summary = summary)
+        cachedServerSummary = snapshot
+        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != expectedGen) {
+            if (cachedServerSummary === snapshot) {
+                cachedServerSummary = null
+            }
+        }
     }
 
-    private fun readCachedSummary(): ServerSummary? {
-        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository ?: return null
+    private fun readCachedSummary(currentGen: Long? = currentCacheGenerationOrNull()): ServerSummary? {
+        if (currentGen == null) return null
         val snapshot = cachedServerSummary ?: return null
-        return if (snapshot.generation == cachingRepo.snapshotGeneration()) snapshot.summary else null
+        if (snapshot.generation != currentGen) {
+            cachedServerSummary = null
+            return null
+        }
+        return snapshot.summary
     }
 
     @Volatile
@@ -512,7 +542,8 @@ class ServerInstanceRuntime(
 
     override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
-        readCachedSummary()?.let { return it }
+        val startedGen = currentCacheGenerationOrNull()
+        readCachedSummary(startedGen)?.let { return it }
         val serverId = cachedServerId ?: targetServerId
         val machineId = activeMachineId
         val baseUrl = activeBaseUrl?.trimEnd('/')
@@ -538,8 +569,8 @@ class ServerInstanceRuntime(
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.name
         val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.externalUrl
         val summary = ServerSummary(id = id, name = name, externalUrl = externalUrl)
-        if (cachedServerId != null || matched != null) {
-            storeCachedSummary(summary)
+        if ((cachedServerId != null || matched != null) && startedGen != null) {
+            storeCachedSummary(summary, startedGeneration = startedGen)
         }
         return summary
     }
@@ -565,14 +596,17 @@ class ServerInstanceRuntime(
         reloadMutex.withLock {
             val staticConfig = options.staticConfig
             if (staticConfig != null) {
+                val startedGen = currentCacheGenerationOrNull()
                 val existingTarget =
                     targetServerId
                         ?.let { sid -> mediaServerRepository.findById(sid).getOrNull() }
                         ?.takeIf { it.serverType.equals(serverType, ignoreCase = true) }
+                val persistedMachineId = existingTarget?.machineId ?: findPersistedEnvMachineId(staticConfig)
                 activateLocked(
                     baseUrl = staticConfig.baseUrl,
                     credentials = staticConfig.credentials,
                     machineId = existingTarget?.machineId,
+                    persistedMachineId = persistedMachineId,
                     clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
                     source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
@@ -587,6 +621,7 @@ class ServerInstanceRuntime(
                                         ?: existing.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
                             )
                         },
+                    summaryGeneration = startedGen,
                     pollIntervalSeconds = options.pollIntervalSeconds,
                     websocketEnabled = options.websocketEnabled,
                 )
@@ -595,6 +630,21 @@ class ServerInstanceRuntime(
                 loadAndActivateStoredLocked(triggerSync = true)
             }
         }
+
+    private suspend fun findPersistedEnvMachineId(staticConfig: StaticServerConfig): String? {
+        val normalizedUrl = staticConfig.baseUrl.trim().trimEnd('/')
+        val normalizedSlug = staticConfig.slug?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
+        val sameType =
+            mediaServerRepository
+                .findAll()
+                .getOrNull()
+                .orEmpty()
+                .filter { it.serverType.equals(serverType, ignoreCase = true) }
+        val matched =
+            sameType.firstOrNull { it.baseUrl.trimEnd('/').equals(normalizedUrl, ignoreCase = true) }
+                ?: normalizedSlug?.let { slug -> sameType.firstOrNull { it.slug.equals(slug, ignoreCase = true) } }
+        return matched?.machineId?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     override suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> =
         reloadMutex.withLock {
@@ -755,6 +805,7 @@ class ServerInstanceRuntime(
 
     private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
         either {
+            val startedGen = currentCacheGenerationOrNull()
             val stored =
                 if (targetServerId != null) {
                     mediaServerRepository
@@ -813,12 +864,14 @@ class ServerInstanceRuntime(
                         name = stored.name.trim().takeIf { it.isNotEmpty() },
                         externalUrl = stored.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
                     ),
+                summaryGeneration = startedGen,
                 pollIntervalSeconds = stored.pollIntervalSeconds ?: options.pollIntervalSeconds,
                 websocketEnabled = stored.websocketEnabled ?: options.websocketEnabled,
             )
             true
         }
 
+    @Suppress("LongParameterList")
     private suspend fun activateLocked(
         baseUrl: String,
         credentials: ServerCredentials,
@@ -828,6 +881,8 @@ class ServerInstanceRuntime(
         triggerSync: Boolean,
         serverId: String? = null,
         serverSummary: ServerSummary? = null,
+        summaryGeneration: Long? = null,
+        persistedMachineId: String? = machineId,
         pollIntervalSeconds: Int = options.pollIntervalSeconds,
         websocketEnabled: Boolean = options.websocketEnabled,
     ) {
@@ -843,7 +898,7 @@ class ServerInstanceRuntime(
                 websocketEnabled = requestedWebsocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
                 requestTimeoutSeconds = options.staticConfig?.requestTimeoutOverrideSeconds ?: options.requestTimeoutSeconds,
-                persistedMachineId = machineId,
+                persistedMachineId = persistedMachineId,
             )
         val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
@@ -924,7 +979,11 @@ class ServerInstanceRuntime(
         activePollIntervalSeconds = pollIntervalSeconds
         activeWebsocketEnabled = effectiveWebsocketEnabled
         cachedServerId = serverId
-        storeCachedSummary(serverSummary)
+        if (serverSummary != null && summaryGeneration != null) {
+            storeCachedSummary(serverSummary, startedGeneration = summaryGeneration)
+        } else {
+            cachedServerSummary = null
+        }
         lastRegistrationError = null
         reachabilityTracker.reset()
         adapter.setDelegate(connection.adapter)
@@ -1105,21 +1164,25 @@ class ServerInstanceRuntime(
                         reason = UpstreamFailureReason.NOT_CONFIGURED,
                     ).left()
 
+        val startedGen = currentCacheGenerationOrNull()
         return mediaServerRepository.findAll().flatMap { servers ->
             val verifiedMatch =
                 targetServerId?.let { sid -> servers.firstOrNull { it.id == sid } }
                     ?: activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
             if (verifiedMatch != null) {
                 cachedServerId = verifiedMatch.id
-                storeCachedSummary(
-                    ServerSummary(
-                        id = verifiedMatch.id,
-                        name = verifiedMatch.name.trim().takeIf { it.isNotEmpty() } ?: options.staticConfig?.name,
-                        externalUrl =
-                            verifiedMatch.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: options.staticConfig?.externalUrl,
-                    ),
-                )
+                if (startedGen != null) {
+                    storeCachedSummary(
+                        ServerSummary(
+                            id = verifiedMatch.id,
+                            name = verifiedMatch.name.trim().takeIf { it.isNotEmpty() } ?: options.staticConfig?.name,
+                            externalUrl =
+                                verifiedMatch.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: options.staticConfig?.externalUrl,
+                        ),
+                        startedGeneration = startedGen,
+                    )
+                }
                 return@flatMap verifiedMatch.id.right()
             }
             // Unverified baseUrl fallback is NOT cached into cachedServerId so once the server comes

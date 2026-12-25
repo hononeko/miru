@@ -15,10 +15,9 @@ import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseAndSessionConfig
-import app.hononeko.miru.config.loadEnabledMediaFeatures
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
-import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.importer.core.CliArgScanner
+import app.hononeko.miru.importer.core.ImportCliBootstrap
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -34,11 +33,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
-import java.time.Instant
 import java.util.Locale
 
 private const val DEFAULT_CLI_REQUEST_TIMEOUT_SECONDS = 30
 private const val DEFAULT_CLI_POLL_INTERVAL_SECONDS = 60
+private const val SERVER_SUMMARY_LABEL_WIDTH = 28
 
 /**
  * CLI subcommand for importing historical watch logs directly from a connected media server:
@@ -66,7 +65,6 @@ object ServerHistoryCli {
         val deduplicateCrossServer: Boolean = true,
     )
 
-    @Suppress("LongMethod")
     fun run(
         args: List<String>,
         out: PrintStream = System.out,
@@ -81,58 +79,23 @@ object ServerHistoryCli {
             return 0
         }
 
-        val config =
-            AppConfigLoader
-                .loadDatabaseAndSessionConfig(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        val enabledFeatures =
-            loadEnabledMediaFeatures(env = env, hocon = hocon)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Configuration error: ${error.message}")
-                        error.fieldErrors.forEach { (field, detail) ->
-                            err.println("  - $field: $detail")
-                        }
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-        val featurePolicy = MediaFeaturePolicy(enabledFeatures)
-
-        val dbHandle =
-            DatabaseFactory
-                .createAndMigrate(config.database)
-                .fold(
-                    ifLeft = { error ->
-                        err.println("Database initialization failed: ${error.message}")
-                        return 1
-                    },
-                    ifRight = { it },
-                )
-
-        return dbHandle.use { handle ->
+        return ImportCliBootstrap.withDatabase(env = env, hocon = hocon, err = err) { ctx ->
+            val handle = ctx.dbHandle
             val mediaServerRepo = ExposedMediaServerRepository(handle)
             val serverRecord =
                 runBlocking { mediaServerRepo.findByIdOrSlug(parsed.serverRef) }
                     .fold(
-                        ifLeft = { error ->
-                            err.println("Failed to look up media server '${parsed.serverRef}': ${error.message}")
-                            return 1
+                        ifLeft = {
+                            return@withDatabase ImportCliBootstrap.failOperation(
+                                "Failed to look up media server '${parsed.serverRef}'",
+                                it,
+                                err,
+                            )
                         },
                         ifRight = { record ->
                             if (record == null) {
                                 err.println("Media server '${parsed.serverRef}' was not found in Miru's database.")
-                                return 1
+                                return@withDatabase 1
                             }
                             record
                         },
@@ -144,14 +107,17 @@ object ServerHistoryCli {
                         env = env,
                         hocon = hocon,
                         record = rec,
-                        featurePolicy = featurePolicy,
+                        featurePolicy = ctx.featurePolicy,
                     )
                 }
             val openedAdapter =
-                opener(config, serverRecord).fold(
-                    ifLeft = { error ->
-                        err.println("Unable to connect to media server '${serverRecord.name}': ${error.message}")
-                        return 1
+                opener(ctx.config, serverRecord).fold(
+                    ifLeft = {
+                        return@withDatabase ImportCliBootstrap.failOperation(
+                            "Unable to connect to media server '${serverRecord.name}'",
+                            it,
+                            err,
+                        )
                     },
                     ifRight = { it },
                 )
@@ -161,20 +127,15 @@ object ServerHistoryCli {
                     MediaServerHistoryImporterService(
                         mediaServerRepository = mediaServerRepo,
                         adapterResolver = opened.resolver,
-                        importPort =
-                            createCanonicalHistoryImportPort(
-                                handle = handle,
-                                includeAuthAccounts = true,
-                                featurePolicy = featurePolicy,
-                            ),
+                        importPort = ctx.createImportPort(includeAuthAccounts = true),
                         userRepository = ExposedUserRepository(handle),
                         libraryRepository = ExposedLibraryRepository(handle),
                         libraryExclusionRepository = ExposedLibraryExclusionRepository(handle),
                         activeSessionRepository = ExposedActiveSessionRepository(handle),
                         authAccountRepository = ExposedAuthAccountRepository(handle),
-                        defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
-                        defaultMinPlayDurationSeconds = config.session.minPlayDurationSeconds,
-                        featurePolicy = featurePolicy,
+                        defaultWatchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
+                        defaultMinPlayDurationSeconds = ctx.config.session.minPlayDurationSeconds,
+                        featurePolicy = ctx.featurePolicy,
                     )
 
                 val result =
@@ -187,17 +148,14 @@ object ServerHistoryCli {
                                     sinceMs = parsed.sinceMs,
                                     userIds = parsed.userIds.takeIf { it.isNotEmpty() },
                                     deduplicateCrossServer = parsed.deduplicateCrossServer,
-                                    watchedThresholdPercent = config.session.watchedThresholdPercent,
+                                    watchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
                                     minPlayDurationSeconds = parsed.minPlayDurationSeconds,
                                 ),
                         )
                     }
 
                 result.fold(
-                    ifLeft = { error ->
-                        err.println("Media server history import failed: ${error.message}")
-                        1
-                    },
+                    ifLeft = { ImportCliBootstrap.failOperation("Media server history import failed", it, err) },
                     ifRight = { report ->
                         printSummary(report, out)
                         0
@@ -339,7 +297,6 @@ object ServerHistoryCli {
             ServerCredentialsCodec.decode(decrypted).bind()
         }
 
-    @Suppress("CyclomaticComplexMethod")
     private fun parseArgs(
         args: List<String>,
         err: PrintStream,
@@ -350,80 +307,38 @@ object ServerHistoryCli {
         var minPlayDurationSeconds: Int? = null
         var dryRun = false
         var deduplicateCrossServer = true
-        var index = 0
+        val scanner = CliArgScanner(args, USAGE, err)
 
-        while (index < args.size) {
-            val arg = args[index]
+        while (scanner.hasNext()) {
+            val arg = scanner.peek()
             when {
-                arg == "--help" || arg == "-h" -> return ParsedCliArgs(help = true)
-                arg == "--dry-run" -> dryRun = true
-                arg == "--no-cross-server-dedup" -> deduplicateCrossServer = false
-                arg == "--server" -> {
-                    if (index + 1 >= args.size) {
-                        err.println("Missing value for --server.")
-                        return null
-                    }
-                    serverRef = args[++index].trim()
-                }
-
-                arg.startsWith("--server=") -> serverRef = arg.substringAfter("=").trim()
-                arg == "--since" -> {
-                    if (index + 1 >= args.size) {
-                        err.println("Missing value for --since.")
-                        return null
-                    }
-                    sinceMs = parseSinceTimestamp(args[++index], err) ?: return null
-                }
-
-                arg.startsWith("--since=") ->
-                    sinceMs = parseSinceTimestamp(arg.substringAfter("="), err) ?: return null
-
-                arg == "--user" -> {
-                    if (index + 1 >= args.size) {
-                        err.println("Missing value for --user.")
-                        return null
-                    }
-                    val value = args[++index].trim()
-                    if (value.isEmpty()) {
-                        err.println("Invalid --user: value must not be blank.")
-                        return null
-                    }
-                    userIds += value
-                }
-
-                arg.startsWith("--user=") -> {
-                    val value = arg.substringAfter("=").trim()
-                    if (value.isEmpty()) {
-                        err.println("Invalid --user: value must not be blank.")
-                        return null
-                    }
-                    userIds += value
-                }
-
-                arg == "--min-duration" -> {
-                    if (index + 1 >= args.size) {
-                        err.println("Missing value for --min-duration.")
-                        return null
-                    }
-                    minPlayDurationSeconds = parseMinDuration(args[++index], err) ?: return null
-                }
-
-                arg.startsWith("--min-duration=") ->
-                    minPlayDurationSeconds = parseMinDuration(arg.substringAfter("="), err) ?: return null
-
-                else -> {
-                    err.println("Unknown option '$arg'.")
-                    err.println(USAGE)
-                    return null
-                }
+                scanner.isHelpFlag(arg) -> return ParsedCliArgs(help = true)
+                scanner.consumeFlag("--dry-run") { dryRun = true } -> Unit
+                scanner.consumeFlag("--no-cross-server-dedup") { deduplicateCrossServer = false } -> Unit
+                scanner.consumeValue("--server") { serverRef = it } -> Unit
+                scanner.consumeValue("--user") { userIds += it } -> Unit
+                scanner.consumeParsedValue("--since") { raw ->
+                    ImportCliBootstrap
+                        .parseTimestampOption(raw, "--since", err, allowEpochMs = false)
+                        ?.also { sinceMs = it } != null
+                } -> Unit
+                scanner.consumeParsedValue("--min-duration") { raw ->
+                    ImportCliBootstrap
+                        .parseIntInRange(
+                            raw = raw,
+                            flag = "--min-duration",
+                            range = 0..Int.MAX_VALUE,
+                            err = err,
+                            expectedDescription = "a non-negative integer in seconds (0 disables filtering)",
+                        )?.also { minPlayDurationSeconds = it } != null
+                } -> Unit
+                else -> return scanner.failUnknownOption(arg)
             }
-            index++
+            if (scanner.failed) return null
         }
 
         if (serverRef.isNullOrBlank()) {
-            err.println("Missing required --server <slug-or-uuid> option.")
-            err.println(USAGE)
-            return null
+            return scanner.fail("Missing required --server <slug-or-uuid> option.", includeUsage = true)
         }
 
         return ParsedCliArgs(
@@ -436,56 +351,25 @@ object ServerHistoryCli {
         )
     }
 
-    private fun parseMinDuration(
-        raw: String,
-        err: PrintStream,
-    ): Int? {
-        val parsed = raw.trim().toIntOrNull()
-        if (parsed == null || parsed < 0) {
-            err.println("Invalid --min-duration '$raw': expected a non-negative integer in seconds (0 disables filtering).")
-            return null
-        }
-        return parsed
-    }
-
-    private fun parseSinceTimestamp(
-        raw: String,
-        err: PrintStream,
-    ): Long? {
-        val trimmed = raw.trim()
-        val parsed = Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
-        if (parsed == null || parsed <= 0L) {
-            err.println("Invalid --since timestamp '$trimmed': expected ISO-8601 UTC timestamp after 1970-01-01T00:00:00Z.")
-            return null
-        }
-        return parsed
-    }
-
     private fun printSummary(
         report: ServerHistoryImportReport,
         out: PrintStream,
     ) {
         val mode = if (report.dryRun) "DRY RUN" else "IMPORT"
         out.println("Media server history $mode complete for '${report.serverName}' (${report.serverType}, ${report.historyExportMode}):")
-        out.println("  Plays read:                 ${report.playsRead}")
-        out.println("  Plays imported:             ${report.playsImported}")
-        out.println("  Skipped (exact duplicate):  ${report.playsSkippedExactDuplicate}")
-        out.println("  Skipped (matched existing): ${report.playsSkippedSemanticDuplicate}")
-        if (report.playsSkippedMissingTimestamp > 0) {
-            out.println("  Skipped (missing date):     ${report.playsSkippedMissingTimestamp}")
-        }
-        if (report.playsSkippedExcludedLibrary > 0) {
-            out.println("  Skipped (excluded library): ${report.playsSkippedExcludedLibrary}")
-        }
-        if (report.playsSkippedActiveSession > 0) {
-            out.println("  Skipped (active stream):    ${report.playsSkippedActiveSession}")
-        }
-        if (report.playsSkippedShort > 0) {
-            out.println("  Skipped (short play):       ${report.playsSkippedShort}")
-        }
-        if (report.malformedPlays > 0) {
-            out.println("  Malformed plays:            ${report.malformedPlays}")
-        }
+        val fields =
+            buildList {
+                add("Plays read:" to report.playsRead)
+                add("Plays imported:" to report.playsImported)
+                add("Skipped (exact duplicate):" to report.playsSkippedExactDuplicate)
+                add("Skipped (matched existing):" to report.playsSkippedSemanticDuplicate)
+                if (report.playsSkippedMissingTimestamp > 0) add("Skipped (missing date):" to report.playsSkippedMissingTimestamp)
+                if (report.playsSkippedExcludedLibrary > 0) add("Skipped (excluded library):" to report.playsSkippedExcludedLibrary)
+                if (report.playsSkippedActiveSession > 0) add("Skipped (active stream):" to report.playsSkippedActiveSession)
+                if (report.playsSkippedShort > 0) add("Skipped (short play):" to report.playsSkippedShort)
+                if (report.malformedPlays > 0) add("Malformed plays:" to report.malformedPlays)
+            }
+        ImportCliBootstrap.printAlignedFields(out = out, labelWidth = SERVER_SUMMARY_LABEL_WIDTH, fields = fields)
         if (report.users.isNotEmpty()) {
             out.println("  Per-user summary:")
             for (user in report.users) {

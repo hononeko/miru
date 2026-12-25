@@ -1,130 +1,81 @@
 package app.hononeko.miru.importer.server
 
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ProblemDetails
-import app.hononeko.miru.http.toProblemDetails
+import app.hononeko.miru.importer.core.BackgroundJobLeaseSpec
+import app.hononeko.miru.importer.core.BackgroundJobRegistry
+import app.hononeko.miru.importer.core.BackgroundJobSnapshot
+import app.hononeko.miru.importer.core.BackgroundJobSpec
+import app.hononeko.miru.importer.core.BackgroundJobStatus
+import app.hononeko.miru.importer.core.DEFAULT_COMPLETED_JOB_TTL_MS
+import app.hononeko.miru.importer.core.DEFAULT_MAX_RETAINED_FINISHED_JOBS
 import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.core.ImportOperationCoordinator
-import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.seconds
 
-private val SHUTDOWN_JOIN_TIMEOUT = 3.seconds
-private val CANCEL_JOIN_TIMEOUT = 2.seconds
-private const val DEFAULT_COMPLETED_JOB_TTL_MS = 60L * 60L * 1000L
-private const val DEFAULT_MAX_RETAINED_FINISHED_JOBS = 50
 private const val DEFAULT_MAX_CONCURRENT_JOBS = 1
 
 /**
  * Coordinates asynchronous background native media server history import jobs with single-flight
  * concurrency bounds, cooperative cancellation, progress snapshots, TTL eviction, background
- * SQLite write priority, and webhook notifications (ADR-004).
+ * SQLite write priority, and webhook notifications via [BackgroundJobRegistry] (ADR-004).
  */
 @Suppress("LongParameterList")
 class MediaServerHistoryImportJobManager(
     private val importerService: MediaServerHistoryImporterService,
     private val watchedThresholdPercent: Int = DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT,
-    private val maxConcurrentJobs: Int = DEFAULT_MAX_CONCURRENT_JOBS,
-    private val completedJobTtlMs: Long = DEFAULT_COMPLETED_JOB_TTL_MS,
-    private val maxRetainedFinishedJobs: Int = DEFAULT_MAX_RETAINED_FINISHED_JOBS,
-    private val clock: () -> Long = System::currentTimeMillis,
+    maxConcurrentJobs: Int = DEFAULT_MAX_CONCURRENT_JOBS,
+    completedJobTtlMs: Long = DEFAULT_COMPLETED_JOB_TTL_MS,
+    maxRetainedFinishedJobs: Int = DEFAULT_MAX_RETAINED_FINISHED_JOBS,
+    clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
-    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
-    private val importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
-) : ImportJobLifecycle, ServerHistoryImportJobPort {
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
+) : ImportJobLifecycle,
+    ServerHistoryImportJobPort {
     override val shutdownTaskName: String = "server-history-import-jobs"
-    private val logger = LoggerFactory.getLogger(MediaServerHistoryImportJobManager::class.java)
-    private val stateLock = Any()
-    private val parentScope: CoroutineScope? = scope
-    private var activeScope: CoroutineScope = createActiveScope()
-    private val jobs = ConcurrentHashMap<String, ImportJobEntry>()
+    private val jobMeta = ConcurrentHashMap<String, ServerHistoryJobMetadata>()
 
-    @Volatile
-    private var stopped = false
+    private val registry =
+        BackgroundJobRegistry<ServerHistoryImportProgress, ServerHistoryImportReport>(
+            scopeName = shutdownTaskName,
+            resourceName = "ServerHistoryImportJob",
+            shuttingDownMessage = "Media server history import manager is shutting down",
+            maxConcurrentJobs = maxConcurrentJobs,
+            concurrencyConflictMessage = "Another history import job is already running; wait for it to finish or cancel it first.",
+            completedJobTtlMs = completedJobTtlMs,
+            maxRetainedFinishedJobs = maxRetainedFinishedJobs,
+            clock = clock,
+            idGenerator = idGenerator,
+            parentScope = scope,
+            webhookEmitter = webhookEmitter,
+            importCoordinator = importCoordinator,
+            onJobEvicted = { jobMeta.remove(it) },
+            logger = LoggerFactory.getLogger(MediaServerHistoryImportJobManager::class.java),
+        )
 
-    private fun createActiveScope(): CoroutineScope {
-        val parent = parentScope
-        return if (parent != null) {
-            CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
-        } else {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("server-history-import-jobs"))
-        }
-    }
-
-    private class ImportJobEntry(
-        val jobId: String,
+    private data class ServerHistoryJobMetadata(
         val serverId: String,
         val serverSlug: String?,
         val serverName: String,
         val serverType: String,
         val dryRun: Boolean,
-        val startedAtMs: Long,
     ) {
         val webhookSource: String = "${serverType.trim().lowercase(Locale.ROOT)}-native"
-
-        @Volatile
-        var lease: ImportOperationCoordinator.Lease? = null
-
-        @Volatile
-        var status: ServerHistoryImportJobStatus = ServerHistoryImportJobStatus.RUNNING
-
-        @Volatile
-        var progress: ServerHistoryImportProgress =
-            ServerHistoryImportProgress(phase = ServerHistoryImportPhase.PREFLIGHT)
-
-        @Volatile
-        var report: ServerHistoryImportReport? = null
-
-        @Volatile
-        var error: ProblemDetails? = null
-
-        @Volatile
-        var finishedAtMs: Long? = null
-
-        @Volatile
-        var coroutineJob: Job? = null
 
         fun matchesServerRef(serverRef: String): Boolean {
             val trimmed = serverRef.trim()
             return trimmed == serverId || (serverSlug != null && trimmed.equals(serverSlug, ignoreCase = true))
         }
-
-        fun snapshot(): ServerHistoryImportJobResponse =
-            ServerHistoryImportJobResponse(
-                jobId = jobId,
-                serverId = serverId,
-                serverName = serverName,
-                serverType = serverType,
-                dryRun = dryRun,
-                status = status,
-                progress = progress,
-                report = report,
-                error = error,
-                startedAtMs = startedAtMs,
-                finishedAtMs = finishedAtMs,
-            )
     }
 
     override suspend fun inspectPreflight(serverRef: String): Either<MiruError, ServerHistoryPreflightResponse> =
@@ -138,9 +89,7 @@ class MediaServerHistoryImportJobManager(
         request: StartServerHistoryImportRequest,
     ): Either<MiruError, ServerHistoryImportJobResponse> =
         either {
-            ensure(!stopped) {
-                MiruError.Conflict("Media server history import manager is shutting down")
-            }
+            ensure(!registry.isStopped) { MiruError.Conflict("Media server history import manager is shutting down") }
             request.minPlayDurationSeconds?.let { requestedMin ->
                 ensure(requestedMin >= 0) {
                     MiruError.ValidationError(
@@ -157,270 +106,122 @@ class MediaServerHistoryImportJobManager(
                     )
                 }
             }
-            val resolved = importerService.resolveImportableServer(serverRef).bind()
-            val server = resolved.record
-            purgeExpiredJobs()
-
-            val nowMs = clock()
+            val server = importerService.resolveImportableServer(serverRef).bind().record
             val jobId = idGenerator()
-            val entry =
-                ImportJobEntry(
-                    jobId = jobId,
+            val meta =
+                ServerHistoryJobMetadata(
                     serverId = server.id,
                     serverSlug = server.slug,
                     serverName = server.name,
                     serverType = server.serverType,
                     dryRun = request.dryRun,
-                    startedAtMs = nowMs,
                 )
 
-            val lazyJob =
-                synchronized(stateLock) {
-                    if (stopped || !activeScope.isActive) {
-                        raise(MiruError.Conflict("Media server history import manager is shutting down"))
-                    }
-                    val activeCount = jobs.values.count { it.status == ServerHistoryImportJobStatus.RUNNING }
-                    if (activeCount >= maxConcurrentJobs) {
-                        raise(
-                            MiruError.Conflict(
-                                "Another history import job is already running; wait for it to finish or cancel it first.",
-                            ),
-                        )
-                    }
-                    val lease =
-                        if (!request.dryRun) {
-                            importCoordinator.tryAcquire("server history import", "server:$jobId").bind()
-                        } else {
-                            null
-                        }
-                    entry.lease = lease
-                    val created =
-                        activeScope.launch(start = CoroutineStart.LAZY) {
-                            try {
-                                executeImportJob(entry = entry, request = request)
-                            } finally {
-                                entry.lease?.release()
-                            }
-                        }
-                    created.invokeOnCompletion { entry.lease?.release() }
-                    entry.coroutineJob = created
-                    jobs[jobId] = entry
-                    created
-                }
-
-            val initialSnapshot = entry.snapshot()
-            lazyJob.start()
-            initialSnapshot
+            registry
+                .submit(
+                    BackgroundJobSpec(
+                        jobId = jobId,
+                        initialProgress = ServerHistoryImportProgress(phase = ServerHistoryImportPhase.PREFLIGHT),
+                        leaseSpec = if (!request.dryRun) BackgroundJobLeaseSpec("server history import", "server:$jobId") else null,
+                        cancelledMessage = "Media server history import job was cancelled",
+                        unexpectedErrorMessage = "Unexpected media server history import failure",
+                        logLabel = "server history import",
+                        onRegistered = { id, _ -> jobMeta[id] = meta },
+                        onCompletedWebhook = { completion ->
+                            WebhookEvent.ImportCompleted(
+                                serverId = meta.serverId,
+                                jobId = completion.jobId,
+                                dryRun = completion.report.dryRun,
+                                usersUpserted = completion.report.usersUpserted,
+                                historyImported = completion.report.playsImported,
+                                historySkippedDuplicate = completion.report.playsSkippedDuplicate,
+                                malformedRows = completion.report.malformedPlays,
+                                durationMs = completion.durationMs,
+                                timestampMs = completion.finishedAtMs,
+                                source = meta.webhookSource,
+                            )
+                        },
+                        onFailedWebhook = { failure ->
+                            WebhookEvent.ImportFailed(
+                                serverId = meta.serverId,
+                                jobId = failure.jobId,
+                                dryRun = meta.dryRun,
+                                reason = failure.problem.detail,
+                                durationMs = failure.durationMs,
+                                timestampMs = failure.finishedAtMs,
+                                source = meta.webhookSource,
+                            )
+                        },
+                        execute = { ctx ->
+                            importerService.importServerHistory(
+                                serverRef = meta.serverId,
+                                options =
+                                    ServerHistoryImportOptions(
+                                        dryRun = request.dryRun,
+                                        sinceMs = request.sinceMs,
+                                        userIds = request.userIds?.toSet(),
+                                        deduplicateCrossServer = request.deduplicateCrossServer,
+                                        watchedThresholdPercent = watchedThresholdPercent,
+                                        minPlayDurationSeconds = request.minPlayDurationSeconds,
+                                    ),
+                                onProgress = ctx::updateProgress,
+                            )
+                        },
+                    ),
+                ).bind()
+                .toResponse(meta)
         }
 
     override suspend fun getJob(
         serverRef: String,
         jobId: String,
-    ): Either<MiruError, ServerHistoryImportJobResponse> {
-        purgeExpiredJobs()
-        val entry =
-            jobs[jobId]?.takeIf { it.matchesServerRef(serverRef) }
-                ?: return Either.Left(MiruError.NotFound("ServerHistoryImportJob", jobId))
-        return Either.Right(entry.snapshot())
-    }
+    ): Either<MiruError, ServerHistoryImportJobResponse> =
+        registry
+            .get(jobId) { id -> jobMeta[id]?.matchesServerRef(serverRef) == true }
+            .fold(
+                ifLeft = { Either.Left(it) },
+                ifRight = { snapshot ->
+                    val meta =
+                        jobMeta[jobId]?.takeIf { it.matchesServerRef(serverRef) }
+                            ?: return Either.Left(MiruError.NotFound("ServerHistoryImportJob", jobId))
+                    Either.Right(snapshot.toResponse(meta))
+                },
+            )
 
     override suspend fun cancelOrDeleteJob(
         serverRef: String,
         jobId: String,
-    ): Either<MiruError, Unit> =
-        either {
-            val entry =
-                jobs[jobId]?.takeIf { it.matchesServerRef(serverRef) }
-                    ?: raise(MiruError.NotFound("ServerHistoryImportJob", jobId))
-
-            val coroutineJob = entry.coroutineJob
-            if (coroutineJob != null && coroutineJob.isActive) {
-                coroutineJob.cancel()
-                withTimeoutOrNull(CANCEL_JOIN_TIMEOUT) {
-                    coroutineJob.join()
-                }
-            }
-            if (coroutineJob == null || coroutineJob.isCompleted) {
-                entry.lease?.release()
-                synchronized(stateLock) {
-                    jobs.remove(jobId, entry)
-                }
-            } else {
-                coroutineJob.invokeOnCompletion {
-                    entry.lease?.release()
-                    synchronized(stateLock) {
-                        jobs.remove(jobId, entry)
-                    }
-                }
-            }
-        }
+    ): Either<MiruError, Unit> = registry.cancelOrDelete(jobId) { id -> jobMeta[id]?.matchesServerRef(serverRef) == true }
 
     override fun start() {
-        synchronized(stateLock) {
-            stopped = false
-            if (!activeScope.isActive) {
-                activeScope = createActiveScope()
-            }
-        }
+        registry.start()
     }
 
     override suspend fun stop() {
-        val (scopeToCancel, jobsToCancel) =
-            synchronized(stateLock) {
-                stopped = true
-                activeScope to jobs.values.mapNotNull { it.coroutineJob }
-            }
-        jobsToCancel.forEach { it.cancel() }
-        withTimeoutOrNull(SHUTDOWN_JOIN_TIMEOUT) {
-            jobsToCancel.forEach { it.join() }
-        }
-        scopeToCancel.cancel()
-        synchronized(stateLock) {
-            if (stopped) {
-                jobs.values.forEach { entry ->
-                    val job = entry.coroutineJob
-                    if (job == null || job.isCompleted) {
-                        entry.lease?.release()
-                    }
-                }
-                jobs.clear()
-            }
-        }
+        registry.stop()
     }
 
-    private suspend fun executeImportJob(
-        entry: ImportJobEntry,
-        request: StartServerHistoryImportRequest,
-    ) {
-        val result: Either<MiruError, ServerHistoryImportReport> =
-            try {
-                withBackgroundWritePriority {
-                    importerService.importServerHistory(
-                        serverRef = entry.serverId,
-                        options =
-                            ServerHistoryImportOptions(
-                                dryRun = request.dryRun,
-                                sinceMs = request.sinceMs,
-                                userIds = request.userIds?.toSet(),
-                                deduplicateCrossServer = request.deduplicateCrossServer,
-                                watchedThresholdPercent = watchedThresholdPercent,
-                                minPlayDurationSeconds = request.minPlayDurationSeconds,
-                            ),
-                        onProgress = { progress ->
-                            entry.progress = progress
-                        },
-                    )
-                }
-            } catch (ex: CancellationException) {
-                withContext(NonCancellable) {
-                    markJobFailed(
-                        entry = entry,
-                        problem = MiruError.Conflict("Media server history import job was cancelled").toProblemDetails(),
-                        emitWebhook = false,
-                    )
-                }
-                throw ex
-            } catch (ex: Throwable) {
-                logger.error("Unexpected failure during async server history import job '{}'", entry.jobId, ex)
-                markJobFailed(
-                    entry = entry,
-                    problem =
-                        MiruError
-                            .InternalError(
-                                message = ex.message ?: "Unexpected media server history import failure",
-                                cause = ex,
-                            ).toProblemDetails(),
-                )
-                return
-            }
-
-        result.fold(
-            ifLeft = { error ->
-                if (error is MiruError.PersistenceError || error is MiruError.InternalError) {
-                    val cause = (error as? MiruError.InternalError)?.cause ?: (error as? MiruError.PersistenceError)?.cause
-                    logger.error("Server history import job '{}' failed: {}", entry.jobId, error.message, cause)
-                }
-                markJobFailed(entry = entry, problem = error.toProblemDetails())
-            },
-            ifRight = { report ->
-                withContext(NonCancellable) {
-                    val finishedAtMs = clock()
-                    webhookEmitter.emit(
-                        WebhookEvent.ImportCompleted(
-                            serverId = entry.serverId,
-                            jobId = entry.jobId,
-                            dryRun = report.dryRun,
-                            usersUpserted = report.usersUpserted,
-                            historyImported = report.playsImported,
-                            historySkippedDuplicate = report.playsSkippedDuplicate,
-                            malformedRows = report.malformedPlays,
-                            durationMs = (finishedAtMs - entry.startedAtMs).coerceAtLeast(0L),
-                            timestampMs = finishedAtMs,
-                            source = entry.webhookSource,
-                        ),
-                    )
-                    entry.report = report
-                    entry.finishedAtMs = finishedAtMs
-                    entry.lease?.release()
-                    entry.status = ServerHistoryImportJobStatus.COMPLETED
-                    evictExcessFinishedJobs()
-                }
-            },
+    private fun BackgroundJobSnapshot<ServerHistoryImportProgress, ServerHistoryImportReport>.toResponse(
+        meta: ServerHistoryJobMetadata,
+    ): ServerHistoryImportJobResponse =
+        ServerHistoryImportJobResponse(
+            jobId = jobId,
+            serverId = meta.serverId,
+            serverName = meta.serverName,
+            serverType = meta.serverType,
+            dryRun = meta.dryRun,
+            status = status.toServerHistoryStatus(),
+            progress = progress,
+            report = report,
+            error = error,
+            startedAtMs = startedAtMs,
+            finishedAtMs = finishedAtMs,
         )
-    }
-
-    private fun markJobFailed(
-        entry: ImportJobEntry,
-        problem: ProblemDetails,
-        emitWebhook: Boolean = true,
-    ) {
-        val finishedAtMs = clock()
-        if (emitWebhook) {
-            webhookEmitter.emit(
-                WebhookEvent.ImportFailed(
-                    serverId = entry.serverId,
-                    jobId = entry.jobId,
-                    dryRun = entry.dryRun,
-                    reason = problem.detail,
-                    durationMs = (finishedAtMs - entry.startedAtMs).coerceAtLeast(0L),
-                    timestampMs = finishedAtMs,
-                    source = entry.webhookSource,
-                ),
-            )
-        }
-        synchronized(stateLock) {
-            entry.error = problem
-            entry.finishedAtMs = finishedAtMs
-            entry.lease?.release()
-            entry.status = ServerHistoryImportJobStatus.FAILED
-        }
-        evictExcessFinishedJobs()
-    }
-
-    private fun purgeExpiredJobs() {
-        val nowMs = clock()
-        synchronized(stateLock) {
-            val iterator = jobs.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next().value
-                val finishedAt = entry.finishedAtMs
-                if (finishedAt != null && nowMs - finishedAt >= completedJobTtlMs) {
-                    iterator.remove()
-                }
-            }
-        }
-    }
-
-    private fun evictExcessFinishedJobs() {
-        synchronized(stateLock) {
-            val finished =
-                jobs.values
-                    .filter { it.status != ServerHistoryImportJobStatus.RUNNING }
-                    .sortedBy { it.finishedAtMs ?: Long.MAX_VALUE }
-            val overflow = finished.size - maxRetainedFinishedJobs
-            if (overflow > 0) {
-                finished.take(overflow).forEach { jobs.remove(it.jobId, it) }
-            }
-        }
-    }
 }
+
+private fun BackgroundJobStatus.toServerHistoryStatus(): ServerHistoryImportJobStatus =
+    when (this) {
+        BackgroundJobStatus.QUEUED, BackgroundJobStatus.RUNNING -> ServerHistoryImportJobStatus.RUNNING
+        BackgroundJobStatus.COMPLETED -> ServerHistoryImportJobStatus.COMPLETED
+        BackgroundJobStatus.FAILED, BackgroundJobStatus.CANCELLED -> ServerHistoryImportJobStatus.FAILED
+    }

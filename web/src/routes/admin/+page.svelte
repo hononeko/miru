@@ -632,6 +632,9 @@
 	);
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const libraryCapableAdminServers = $derived(
+		adminServers.filter((s) => s.capabilities?.supportsLibraries !== false)
+	);
 	const adminServersLoading = $derived(adminServersQuery.loading);
 	const adminServersError = $derived(adminServersQuery.error);
 	let lastLiveServerSyncSignature = '';
@@ -2222,7 +2225,7 @@
 			</section>
 
 			<!-- Cross-Server Library Bundles -->
-			{#if adminServers.length >= 2}
+			{#if libraryCapableAdminServers.length >= 2}
 				<LibraryBundlesPanel
 					bind:this={bundlesPanelRef}
 					servers={adminServers}

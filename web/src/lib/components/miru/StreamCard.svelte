@@ -151,7 +151,9 @@
 	});
 
 	const elapsedWatchingLabel = $derived(
-		isLiveTv && !showProgressBar ? formatElapsedWatching(stream.startedAtMs, clock.now) : null
+		isLiveTv && !showProgressBar
+			? formatElapsedWatching(stream.startedAtMs, stale ? stream.lastSeenAtMs : clock.now)
+			: null
 	);
 
 	const smoothProgressActive = $derived.by(() => {
@@ -430,6 +432,7 @@
 					width={useSquareArtwork ? 88 : 70}
 					height={useSquareArtwork ? 88 : 104}
 					aspect={useSquareArtwork ? 'square' : 'poster'}
+					placeholderKind={isLiveTv ? 'live_tv' : isTrack ? 'music' : 'video'}
 					sizes={useSquareArtwork ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
 					eager
 					fetchpriority="high"
@@ -453,6 +456,7 @@
 					width={useSquareArtwork ? 88 : 70}
 					height={useSquareArtwork ? 88 : 104}
 					aspect={useSquareArtwork ? 'square' : 'poster'}
+					placeholderKind={isLiveTv ? 'live_tv' : isTrack ? 'music' : 'video'}
 					sizes={useSquareArtwork ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
 					eager
 					fetchpriority="high"

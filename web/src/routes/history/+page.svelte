@@ -55,6 +55,7 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -452,7 +453,9 @@
 			allowUserFilter: authStore.isAdmin,
 			users,
 			availablePlayers,
-			availablePlatforms
+			availablePlatforms,
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
 		});
 		if (!parsed.hasPromotion) return false;
 
@@ -1552,7 +1555,9 @@
 			allowUserFilter: authStore.isAdmin,
 			users,
 			availablePlayers,
-			availablePlatforms
+			availablePlatforms,
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
 		})
 	);
 	const effectiveQ = $derived(liveSearchParsed.remainingText.trim());

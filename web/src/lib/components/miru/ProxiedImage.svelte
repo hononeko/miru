@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Film from '@lucide/svelte/icons/film';
 	import Music from '@lucide/svelte/icons/music';
+	import Radio from '@lucide/svelte/icons/radio';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import {
 		ARTWORK_WIDTH_BUCKETS,
@@ -28,6 +29,8 @@
 		height?: number;
 		/** Intrinsic box aspect ratio preset (`poster` = 2:3, `square` = 1:1, `backdrop` = 16:9). */
 		aspect?: ArtworkAspect;
+		/** Semantic placeholder/fallback icon kind when artwork is loading or missing; defaults to `'music'` for square and `'video'` otherwise. */
+		placeholderKind?: 'video' | 'music' | 'live_tv';
 		/** Optional responsive HTML `sizes` attribute paired with canonical bucket `srcset` for media posters. */
 		sizes?: string;
 		/** Load immediately (e.g. inside an opening modal or active stream card); defaults `fetchpriority` to `'high'`. */
@@ -46,6 +49,7 @@
 		width,
 		height,
 		aspect,
+		placeholderKind,
 		sizes,
 		eager = false,
 		fetchpriority,
@@ -98,6 +102,9 @@
 	const resolvedFetchPriority = $derived(fetchpriority ?? (eager ? 'high' : undefined));
 
 	const isCompactPoster = $derived(intrinsic.width < 44);
+	const resolvedPlaceholderKind = $derived<'video' | 'music' | 'live_tv'>(
+		placeholderKind ?? (aspect === 'square' ? 'music' : 'video')
+	);
 	const posterPlaceholderIconClass = $derived(
 		intrinsic.width >= 120 ? 'h-7 w-7' : intrinsic.width >= 68 ? 'h-5 w-5' : 'h-4 w-4'
 	);
@@ -234,10 +241,13 @@
 				inline
 				rounded="none"
 				data-poster-placeholder=""
+				data-placeholder-kind={resolvedPlaceholderKind}
 				class="pointer-events-none absolute inset-0 flex h-full w-full items-center justify-center"
 			>
 				{#if !isCompactPoster}
-					{#if aspect === 'square'}
+					{#if resolvedPlaceholderKind === 'live_tv'}
+						<Radio class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
+					{:else if resolvedPlaceholderKind === 'music'}
 						<Music class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
 					{:else}
 						<Film class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
@@ -268,13 +278,16 @@
 {:else if isCompactPoster}
 	<span
 		data-compact-poster-fallback=""
+		data-placeholder-kind={resolvedPlaceholderKind}
 		aria-label={alt || undefined}
 		class={cn(
 			'relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border-strong bg-elevated',
 			className
 		)}
 	>
-		{#if aspect === 'square'}
+		{#if resolvedPlaceholderKind === 'live_tv'}
+			<Radio class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+		{:else if resolvedPlaceholderKind === 'music'}
 			<Music class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
 		{:else}
 			<Film class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />

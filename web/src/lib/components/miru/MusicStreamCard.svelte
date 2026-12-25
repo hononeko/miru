@@ -98,13 +98,18 @@
 	);
 
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId, stream.serverType));
-	const canOpenMediaDetails = $derived(serversStore.supportsMediaDetails(stream.serverId));
+	const canOpenMediaDetails = $derived(
+		serversStore.supportsMediaDetails(stream.serverId, stream.serverType)
+	);
 	const hasPlaybackProgress = $derived(
 		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
 	);
-	const hasUserIdentity = $derived(serversStore.supportsUserIdentity(stream.serverId));
+	const hasUserIdentity = $derived(
+		serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
+	);
 
 	const durationMs = $derived(stream.media.durationMs ?? 0);
+	const showProgressBar = $derived(hasPlaybackProgress && durationMs > 0);
 	const serverOffsetMs = $derived(stream.viewOffsetMs ?? 0);
 	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
 
@@ -509,7 +514,7 @@
 	</div>
 
 	<!-- Fixed 19px divider slot: 3px live progress bar when supported, 1px hairline when not -> identical card height -->
-	{#if hasPlaybackProgress}
+	{#if showProgressBar}
 		<div
 			role="progressbar"
 			aria-label={`Playback progress for ${titles.primary}`}
@@ -554,7 +559,7 @@
 			{/if}
 			<span aria-hidden="true" class="text-fg-muted/60">·</span>
 			<span class="inline-flex shrink-0 items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
-				{#if hasPlaybackProgress}
+				{#if showProgressBar}
 					<span class="text-fg-secondary">
 						{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 					</span>

@@ -3693,4 +3693,38 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		capabilitiesStore.reset();
 		pageState.url = new URL('http://localhost/history');
 	});
+
+	it('omits disabled track and live_tv options from inline type: diagnostic hints on Playback History', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			music: false,
+			liveTv: false
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('No playback history yet');
+
+		const searchBox = screen.getByRole('searchbox');
+		await fireEvent.input(searchBox, { target: { value: 'type:bogus' } });
+		await fireEvent.keyDown(searchBox, { key: 'Enter' });
+
+		await waitFor(() => {
+			const hintEl = screen.getByTestId('history-search-token-hint');
+			expect(hintEl.textContent).toContain('Try movie, episode, or clip');
+			expect(hintEl.textContent).not.toContain('track');
+			expect(hintEl.textContent).not.toContain('live_tv');
+		});
+		capabilitiesStore.reset();
+	});
 });

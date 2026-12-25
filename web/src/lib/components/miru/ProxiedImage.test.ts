@@ -493,4 +493,55 @@ describe('ProxiedImage', () => {
 		});
 		expect(largeMulti.getByText('KS').className).not.toContain('scale-[0.84]');
 	});
+
+	it('renders the Radio placeholder and compact fallback icon for live_tv square artwork instead of Music', () => {
+		const loadingView = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/channel-1/thumb',
+				alt: 'ESPN HD',
+				variant: 'poster',
+				aspect: 'square',
+				placeholderKind: 'live_tv',
+				width: 88,
+				height: 88
+			}
+		});
+		const loadingPlaceholder = loadingView.container.querySelector('[data-poster-placeholder]');
+		expect(loadingPlaceholder?.getAttribute('data-placeholder-kind')).toBe('live_tv');
+		expect(loadingPlaceholder?.querySelector('svg.lucide-radio')).not.toBeNull();
+		expect(loadingPlaceholder?.querySelector('svg.lucide-music')).toBeNull();
+		loadingView.unmount();
+
+		const compactLiveTv = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: 'ESPN HD',
+				variant: 'poster',
+				aspect: 'square',
+				placeholderKind: 'live_tv',
+				width: 32,
+				height: 32
+			}
+		});
+		const compactFallback = compactLiveTv.container.querySelector('[data-compact-poster-fallback]');
+		expect(compactFallback?.getAttribute('data-placeholder-kind')).toBe('live_tv');
+		expect(compactFallback?.querySelector('svg.lucide-radio')).not.toBeNull();
+		expect(compactFallback?.querySelector('svg.lucide-music')).toBeNull();
+		compactLiveTv.unmount();
+
+		// Default aspect="square" without placeholderKind still uses Music
+		const compactMusic = render(ProxiedImage, {
+			props: {
+				src: null,
+				alt: 'Album Cover',
+				variant: 'poster',
+				aspect: 'square',
+				width: 32,
+				height: 32
+			}
+		});
+		const musicFallback = compactMusic.container.querySelector('[data-compact-poster-fallback]');
+		expect(musicFallback?.getAttribute('data-placeholder-kind')).toBe('music');
+		expect(musicFallback?.querySelector('svg.lucide-music')).not.toBeNull();
+	});
 });

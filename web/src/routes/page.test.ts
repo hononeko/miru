@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type {
@@ -1202,6 +1203,148 @@ describe('Live Activity page', () => {
 		expect(within(liveTvSection).getByText('SportsCenter')).toBeTruthy();
 		expect(within(liveTvSection).getByText('LIVE')).toBeTruthy();
 		await waitFor(() => expect(lastMediaTypes).toEqual(['movie', 'episode', 'clip', 'live_tv']));
+		capabilitiesStore.reset();
+	});
+
+	it('excludes capability-filtered music and live TV streams from LiveSummaryCard totals/bandwidth and empty heading', () => {
+		const videoStream: ActiveStreamDto = {
+			...makeStream('s-vid', 'rk-vid', 'Video Ep'),
+			player: { name: 'Apple TV', platform: 'tvOS', product: 'Plex', location: 'wan' },
+			technical: {
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				videoCodec: 'hevc',
+				audioCodec: 'ac3',
+				videoResolution: '1080p',
+				bandwidthKbps: 10_000,
+				throttled: false
+			}
+		};
+		const musicStream: ActiveStreamDto = {
+			...makeStream('s-mus', 'rk-mus', 'Feather'),
+			media: {
+				ratingKey: 'rk-mus',
+				mediaType: 'track',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: 'Nujabes',
+				durationMs: 180_000
+			},
+			player: { name: 'Symfonium', platform: 'Android', product: 'Symfonium', location: 'lan' },
+			technical: {
+				streamDecision: 'direct_play',
+				hwTranscode: false,
+				audioCodec: 'flac',
+				bandwidthKbps: 2_000,
+				throttled: false
+			}
+		};
+		const liveTvStream: ActiveStreamDto = {
+			...makeStream('s-tv', 'rk-tv', 'SportsCenter'),
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			media: {
+				ratingKey: 'channel:espn',
+				mediaType: 'live_tv',
+				title: 'SportsCenter',
+				grandparentTitle: 'ESPN HD',
+				durationMs: 0
+			},
+			player: { name: 'TiviMate', platform: 'Android TV', product: 'TiviMate', location: 'lan' },
+			technical: {
+				streamDecision: 'direct_stream',
+				hwTranscode: false,
+				videoCodec: 'h264',
+				audioCodec: 'aac',
+				bandwidthKbps: 6_400,
+				throttled: false
+			}
+		};
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { items: [], page: 1, pageSize: 6, totalCount: 0, totalPages: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		capabilitiesStore.reset();
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [videoStream, musicStream, liveTvStream];
+
+		const mixed = render(LiveActivityPage);
+		const summary = screen.getByRole('region', { name: 'Live metrics' });
+		expect(summary.textContent).toContain('1 active');
+		expect(summary.textContent).not.toContain('3 active');
+		expect(summary.textContent).toContain('10.0');
+		expect(summary.textContent).not.toContain('18.4');
+		mixed.unmount();
+
+		// When only hidden music + live TV streams exist, summary and empty heading both report 0
+		streamsStore.streams = [musicStream, liveTvStream];
+		render(LiveActivityPage);
+		const emptySummary = screen.getByRole('region', { name: 'Live metrics' });
+		expect(emptySummary.textContent).toContain('0 idle');
+		expect(emptySummary.textContent).not.toContain('2 active');
+		expect(emptySummary.textContent).toContain('0 Mbps');
+		expect(screen.getByRole('heading', { name: 'Active Streams (0)' })).toBeTruthy();
+	});
+
+	it('clears hover-freeze when a hovered music grid unmounts without firing pointerleave', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { items: [], page: 1, pageSize: 6, totalCount: 0, totalPages: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: true,
+			liveTv: false
+		};
+		capabilitiesStore.loaded = true;
+
+		const vid1 = { ...makeStream('s-1', 'rk-1', 'First Video'), startedAtMs: 1_700_000_001_000 };
+		const vid2 = { ...makeStream('s-2', 'rk-2', 'Second Video'), startedAtMs: 1_700_000_002_000 };
+		const music = {
+			...makeStream('s-m', 'rk-m', 'Hover Track'),
+			startedAtMs: 1_700_000_003_000,
+			media: {
+				ratingKey: 'rk-m',
+				mediaType: 'track',
+				title: 'Hover Track',
+				parentTitle: 'Album',
+				grandparentTitle: 'Artist',
+				durationMs: 180_000
+			}
+		};
+
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [vid1, vid2, music];
+
+		render(LiveActivityPage);
+		const musicGrid = screen.getByTestId('music-streams-grid');
+		const videoGrid = screen.getByTestId('active-streams-grid');
+
+		// Hovering the music grid locks stream order
+		await fireEvent.pointerEnter(musicGrid);
+		await tick();
+
+		// Second video stream starts buffering -> stays in slot 2 while hover-frozen
+		streamsStore.streams = [vid1, { ...vid2, state: 'buffering' }, music];
+		await tick();
+		const frozenTitles = Array.from(videoGrid.querySelectorAll('article')).map((el) => el.textContent ?? '');
+		expect(frozenTitles[0]).toContain('First Video');
+		expect(frozenTitles[1]).toContain('Second Video');
+
+		// Music stream stops (musicGrid unmounts without pointerleave) -> hover-freeze unlocks and buffering rises to slot 1
+		streamsStore.streams = [vid1, { ...vid2, state: 'buffering' }];
+		await waitFor(() => {
+			expect(screen.queryByTestId('music-streams-grid')).toBeNull();
+			const titles = Array.from(videoGrid.querySelectorAll('article')).map((el) => el.textContent ?? '');
+			expect(titles[0]).toContain('Second Video');
+			expect(titles[1]).toContain('First Video');
+		});
 		capabilitiesStore.reset();
 	});
 });

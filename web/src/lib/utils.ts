@@ -1449,6 +1449,17 @@ export function isTrackMedia(mediaType: string | null | undefined): boolean {
 	return (mediaType ?? '').trim().toLowerCase() === 'track';
 }
 
+export function filterStreamsByCapabilities<T extends { media?: { mediaType?: string | null } | null }>(
+	streams: ReadonlyArray<T>,
+	options: { musicEnabled: boolean; liveTvEnabled: boolean }
+): T[] {
+	return streams.filter(
+		(s) =>
+			(options.liveTvEnabled || !isLiveTvMedia(s.media?.mediaType)) &&
+			(options.musicEnabled || !isTrackMedia(s.media?.mediaType))
+	);
+}
+
 /** Live TV plays have no bounded historical completion percentage (broadcast clock time is not completion). */
 export function hasHistoricalCompletion(mediaType: string | null | undefined): boolean {
 	return !isLiveTvMedia(mediaType);

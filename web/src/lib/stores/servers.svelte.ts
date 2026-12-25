@@ -138,6 +138,9 @@ export class ServersStore {
 	readonly configuredLibraryServers = $derived(
 		this.configuredServers.filter((server) => server.capabilities?.supportsLibraries ?? true)
 	);
+	readonly userIdentityServers = $derived(
+		this.servers.filter((server) => server.capabilities?.supportsUserIdentity ?? true)
+	);
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
 	readonly allOffline = $derived(
 		!this.stale &&

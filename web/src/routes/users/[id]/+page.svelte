@@ -148,7 +148,11 @@
 	});
 
 	$effect(() => {
-		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
+		if (
+			selectedServerId &&
+			serversStore.loaded &&
+			(!serversStore.byId(selectedServerId) || !serversStore.supportsUserIdentity(selectedServerId))
+		) {
 			selectedServerId = null;
 		}
 	});
@@ -867,6 +871,7 @@
 
 		<ServerFilterBar
 			{selectedServerId}
+			servers={serversStore.userIdentityServers}
 			onchange={(serverId) => {
 				selectedServerId = serverId;
 			}}

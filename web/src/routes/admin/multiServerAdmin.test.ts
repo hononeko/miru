@@ -1137,4 +1137,52 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(within(reconnectDialog).getByRole('heading', { name: 'Reconnect Navidrome' })).toBeTruthy();
 		expect((within(reconnectDialog).getByLabelText(/^Username$/i) as HTMLInputElement).value).toBe('alice');
 	});
+
+	it('hides LibraryBundlesPanel when fewer than two servers support libraries (e.g. 1 Plex + 1 Dispatcharr)', async () => {
+		const plex = makeServer({
+			id: 'srv-plex',
+			slug: 'home-plex',
+			name: 'Home Plex',
+			serverType: 'plex',
+			capabilities: {
+				supportsLibraries: true,
+				supportsLibraryAccess: true,
+				supportsUserRoster: true,
+				supportsTermination: true,
+				supportsRealtime: true,
+				supportsDeepLinks: true,
+				supportsMediaChildren: true,
+				supportsMediaDetails: true,
+				supportsPlaybackProgress: true,
+				supportsUserIdentity: true,
+				supportedMediaTypes: ['movie', 'episode'],
+				historyExportMode: 'PER_PLAY_LOG'
+			}
+		});
+		const dispatcharr = makeServer({
+			id: 'srv-disp',
+			slug: 'dispatcharr',
+			name: 'Dispatcharr',
+			serverType: 'dispatcharr',
+			capabilities: {
+				supportsLibraries: false,
+				supportsLibraryAccess: false,
+				supportsUserRoster: false,
+				supportsTermination: false,
+				supportsRealtime: false,
+				supportsDeepLinks: false,
+				supportsMediaChildren: false,
+				supportsMediaDetails: false,
+				supportsPlaybackProgress: false,
+				supportsUserIdentity: false,
+				supportedMediaTypes: ['live_tv'],
+				historyExportMode: 'NONE'
+			}
+		});
+
+		setupAdminHarness({ servers: [plex, dispatcharr] });
+		render(AdminPage);
+		await waitFor(() => expect(screen.getAllByTestId('admin-server-row')).toHaveLength(2));
+		expect(screen.queryByTestId('library-bundles-panel')).toBeNull();
+	});
 });

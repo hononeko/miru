@@ -143,6 +143,7 @@
 		width={useSquareArtwork ? 64 : 56}
 		height={useSquareArtwork ? 64 : 84}
 		aspect={useSquareArtwork ? 'square' : 'poster'}
+		placeholderKind={isLiveTv ? 'live_tv' : isTrack ? 'music' : 'video'}
 		sizes={useSquareArtwork ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
 		class={cn(
 			'rounded-md',

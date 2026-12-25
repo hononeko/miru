@@ -49,6 +49,7 @@
 	import { TerminationTracker } from '$stores/terminations.svelte';
 	import {
 		cn,
+		filterStreamsByCapabilities,
 		formatCount,
 		formatRelativeTime,
 		isLiveTvMedia,
@@ -81,6 +82,7 @@
 	let liveTvGridEl = $state<HTMLDivElement | null>(null);
 	let musicGridEl = $state<HTMLDivElement | null>(null);
 	let streamsRegionEl = $state<HTMLDivElement | null>(null);
+	let hoveredGridEl: HTMLDivElement | null = null;
 	let streamsGridPointerOver = $state(false);
 	let streamsGridFocusInside = $state(false);
 	let frozenOrderKeys = $state<readonly string[] | null>(null);
@@ -460,14 +462,13 @@
 	});
 
 	const sortedVisibleStreams = $derived.by(() => {
-		const includeLiveTv = capabilitiesStore.liveTvEnabled;
-		const includeMusic = capabilitiesStore.musicEnabled;
-		const scoped = streamsStore.streams.filter(
-			(s) =>
-				(!selectedServerId || s.serverId === selectedServerId) &&
-				(includeLiveTv || !isLiveTvMedia(s.media.mediaType)) &&
-				(includeMusic || !isTrackMedia(s.media.mediaType))
-		);
+		const capabilityFiltered = filterStreamsByCapabilities(streamsStore.streams, {
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
+		});
+		const scoped = selectedServerId
+			? capabilityFiltered.filter((s) => s.serverId === selectedServerId)
+			: capabilityFiltered;
 		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
 	});
 	const visibleStreams = $derived.by(() => {
@@ -529,14 +530,23 @@
 		const grids = [streamsGridEl, liveTvGridEl, musicGridEl].filter(
 			(el): el is HTMLDivElement => el !== null
 		);
+		if (hoveredGridEl && !grids.includes(hoveredGridEl)) {
+			hoveredGridEl = null;
+			streamsGridPointerOver = false;
+			if (!streamsGridFocusInside) frozenOrderKeys = null;
+		}
 		if (grids.length === 0) return;
-		const onEnter = () => {
+		const onEnter = (event: PointerEvent) => {
+			hoveredGridEl = event.currentTarget as HTMLDivElement;
 			streamsGridPointerOver = true;
 			lockStreamsGridOrder();
 		};
-		const onLeave = () => {
-			streamsGridPointerOver = false;
-			if (!streamsGridFocusInside) frozenOrderKeys = null;
+		const onLeave = (event: PointerEvent) => {
+			if (hoveredGridEl === null || hoveredGridEl === event.currentTarget) {
+				hoveredGridEl = null;
+				streamsGridPointerOver = false;
+				if (!streamsGridFocusInside) frozenOrderKeys = null;
+			}
 		};
 		for (const el of grids) {
 			el.addEventListener('pointerenter', onEnter);
@@ -550,13 +560,6 @@
 		};
 	});
 	const visibleBandwidth = $derived.by(() => {
-		if (!selectedServerId) {
-			return {
-				total: streamsStore.totalBandwidthKbps,
-				lan: streamsStore.lanBandwidthKbps,
-				wan: streamsStore.wanBandwidthKbps
-			};
-		}
 		let total = 0;
 		let lan = 0;
 		let wan = 0;
@@ -936,7 +939,7 @@
 		{#if showLiveSummaryCard}
 			<LiveSummaryCard
 				streams={visibleStreams}
-				totalCount={selectedServerId ? visibleStreams.length : streamsStore.totalCount}
+				totalCount={visibleStreams.length}
 				totalBandwidthKbps={visibleTotalBandwidthKbps}
 				lanBandwidthKbps={visibleLanBandwidthKbps}
 				wanBandwidthKbps={visibleWanBandwidthKbps}
@@ -980,7 +983,7 @@
 						{#if connection.live && scopedAllOffline && visibleStreams.length === 0}
 							Active Streams
 						{:else if visibleStreams.length === 0}
-							Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
+							Active Streams ({visibleStreams.length})
 						{:else}
 							Active Streams ({videoStreams.length})
 						{/if}

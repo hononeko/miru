@@ -1007,10 +1007,17 @@ describe('StreamCard layout with a long server name', () => {
 		expect(screen.getByText('SportsCenter')).toBeTruthy();
 		expect(channelHeading.closest('button')).toBeNull();
 
-		// LIVE status badge and elapsed watching footer without progressbar or Terminate button
-		expect(screen.getByTestId('stream-state-badge').textContent?.trim()).toBe('LIVE');
+		// LIVE status badge uses semantic success tone with pulse and elapsed watching footer separates sans label from mono duration
+		const liveBadge = screen.getByTestId('stream-state-badge');
+		expect(liveBadge.textContent?.trim()).toBe('LIVE');
+		expect(liveBadge.querySelector('[data-badge="status"]')?.className).toContain('bg-success-soft');
+		expect(liveBadge.querySelector('[data-badge="status"]')?.className).toContain('text-success');
+		expect(liveBadge.querySelector('.animate-ping-ring')).toBeTruthy();
 		expect(screen.queryByRole('progressbar')).toBeNull();
-		expect(screen.getByTestId('stream-elapsed-watching').textContent).toMatch(/Watching \d+m/);
+		const elapsedWatching = screen.getByTestId('stream-elapsed-watching');
+		expect(elapsedWatching.className).toContain('font-sans');
+		expect(elapsedWatching.textContent?.trim()).toMatch(/Watching \d+m/);
+		expect(elapsedWatching.querySelector('.font-mono')?.textContent?.trim()).toMatch(/\d+m/);
 		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
 
 		// Anonymous synthetic user renders plain label without /users/ link or duplicate "TiviMate · TiviMate"

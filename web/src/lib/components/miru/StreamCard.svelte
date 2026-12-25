@@ -103,11 +103,16 @@
 		return clock.use();
 	});
 
-	const elapsedWatchingLabel = $derived(
-		isLiveTv && !card.showProgressBar
-			? formatElapsedWatching(stream.startedAtMs, stale ? stream.lastSeenAtMs : clock.now)
-			: null
-	);
+	const elapsedWatchingParts = $derived.by(() => {
+		if (!isLiveTv || card.showProgressBar) return null;
+		const label = formatElapsedWatching(stream.startedAtMs, stale ? stream.lastSeenAtMs : clock.now);
+		if (!label) return null;
+		const prefix = 'Watching ';
+		if (label.startsWith(prefix)) {
+			return { prefix: 'Watching', duration: label.slice(prefix.length) };
+		}
+		return { prefix: null, duration: label };
+	});
 
 	const bufferPct = $derived.by(() => {
 		const tp = stream.technical.transcodeProgress;
@@ -214,7 +219,7 @@
 >
 	<div
 		data-testid="stream-card-top"
-		class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3.5 gap-y-2 sm:grid-rows-[auto_auto_1fr] sm:gap-y-1.5"
+		class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 sm:grid-rows-[auto_auto_1fr] sm:gap-x-3.5 sm:gap-y-1.5"
 	>
 		{#if card.canOpenMediaDetails}
 			<button
@@ -326,6 +331,7 @@
 							serverType={stream.serverType}
 							serverName={stream.serverName}
 							omitRedundantType
+							class="px-1.5 sm:px-2"
 						/>
 					{/if}
 					<span
@@ -353,7 +359,7 @@
 								{:else if card.isBuffering}
 									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 								{:else if isLiveTv}
-									<StatusBadge tone="accent" pulse>LIVE</StatusBadge>
+									<StatusBadge tone="success" pulse>LIVE</StatusBadge>
 								{:else}
 									<StatusBadge tone="success">Playing</StatusBadge>
 								{/if}
@@ -643,10 +649,12 @@
 						<span class="text-fg-muted">{remainingLabel}</span>
 					{/if}
 				{:else if isLiveTv}
-					{#if elapsedWatchingLabel}
-						<span data-testid="stream-elapsed-watching" class="text-fg-muted">{elapsedWatchingLabel}</span>
+					{#if elapsedWatchingParts}
+						<span data-testid="stream-elapsed-watching" class="font-sans text-fg-muted">
+							{#if elapsedWatchingParts.prefix}{elapsedWatchingParts.prefix}{' '}{/if}<span class="font-mono text-fg-secondary tabular-nums">{elapsedWatchingParts.duration}</span>
+						</span>
 					{:else}
-						<span class="text-fg-muted">Live</span>
+						<span class="font-sans text-fg-muted">Live</span>
 					{/if}
 				{:else if stream.media.durationMs && stream.media.durationMs > 0}
 					<span class="text-fg-muted">{formatClockMs(stream.media.durationMs)}</span>

@@ -279,10 +279,12 @@ class SessionStateEngine(
         val result =
             try {
                 either {
-                    // Resolve serverId and pre-resolve new session users OUTSIDE mutex.withLock so
-                    // upstream probes and user lookups never stall concurrent reads or WS fast-path updates.
+                    // Resolve serverId and perform read-only lookups for new session users OUTSIDE
+                    // mutex.withLock so upstream probes and lookups never stall concurrent reads or
+                    // WS fast-path updates; all mutating user upserts/lastSeen writes execute inside
+                    // transactionRunner.withTransaction("session_reconcile") with a single nowMs.
                     val serverId = serverIdProvider().bind()
-                    val preResolvedUsers = preResolveNewUsersOutsideLock(serverId, snapshots).bind()
+                    val preLookedUpUsers = preLookupNewUsersOutsideLock(serverId, snapshots).bind()
 
                     mutex.withLock {
                         val hasNoPendingWork = recovered && tracked.isEmpty() && pendingDisallowedKeys.isEmpty()
@@ -301,6 +303,7 @@ class SessionStateEngine(
                                     val nowMs = clock()
                                     val events = mutableListOf<SessionEvent>()
                                     val pendingSessionUpserts = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                                    val resolvedUserIdsInPass = HashMap<String, String>()
 
                                     val incomingKeys = HashSet<ActiveSessionKey>(snapshots.size)
                                     val incomingSessionKeys = HashSet<String>(snapshots.size)
@@ -324,7 +327,8 @@ class SessionStateEngine(
                                                     nowMs = nowMs,
                                                     working = working,
                                                     pendingSessionUpserts = pendingSessionUpserts,
-                                                    preResolvedUsers = preResolvedUsers,
+                                                    preLookedUpUsers = preLookedUpUsers,
+                                                    resolvedUserIdsInPass = resolvedUserIdsInPass,
                                                 )
                                             } else {
                                                 handleOngoingSnapshot(
@@ -390,33 +394,32 @@ class SessionStateEngine(
     }
 
     /**
-     * Pre-resolves DB user IDs for incoming non-stopped snapshots not currently in [publishedSnapshot]
-     * outside [mutex] so user table lookups/upserts never hold the engine mutex.
+     * Performs read-only DB user lookups for incoming non-stopped snapshots not currently in
+     * [publishedSnapshot] outside [mutex] so read I/O never stalls concurrent WS fast-path updates.
      *
-     * Only mutates `users` when [recoveredFlag] is already `true` (so crash-recovered ongoing sessions
-     * on the very first reconcile never prematurely bump `users.last_seen_at_ms`).
+     * Never writes to `users` and never samples [clock]: user creation, reactivation, and
+     * `last_seen_at_ms` updates happen strictly inside `withTransaction("session_reconcile")`
+     * using that pass's single `nowMs`.
      */
-    private suspend fun preResolveNewUsersOutsideLock(
+    private suspend fun preLookupNewUsersOutsideLock(
         serverId: String,
         snapshots: List<ActiveStreamSnapshot>,
-    ): Either<MiruError, Map<String, Pair<String, Long>>> =
+    ): Either<MiruError, Map<String, UserRecord?>> =
         either {
             if (snapshots.isEmpty() || !recoveredFlag.get()) {
                 return@either emptyMap()
             }
             val currentKeys = publishedSnapshot.get().sessionKeys
-            val resolved = LinkedHashMap<String, Pair<String, Long>>()
-            val nowMs = clock()
+            val lookedUp = LinkedHashMap<String, UserRecord?>()
             for (snapshot in snapshots) {
                 if (snapshot.state == PlaybackState.STOPPED) continue
                 val key = snapshotKey(serverId, snapshot)
                 if (key in currentKeys) continue
                 val externalId = snapshot.viewer.storageExternalId
-                if (externalId in resolved) continue
-                val userId = resolveUserId(serverId, snapshot.user, nowMs)
-                resolved[externalId] = userId to nowMs
+                if (externalId in lookedUp) continue
+                lookedUp[externalId] = userRepository.findByExternalId(serverId, externalId).bind()
             }
-            resolved
+            lookedUp
         }
 
     /**
@@ -508,78 +511,104 @@ class SessionStateEngine(
 
         val result =
             either {
-                // Phase 1 (outside mutex): collect candidate records and resolve missing section keys via DB/HTTP.
-                val persisted = activeSessionRepository.findByServer(serverId).bind()
-                val candidatesOutsideLock = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
-                for (record in persisted) {
-                    candidatesOutsideLock[record.key] = record
-                }
-                for (record in publishedSnapshot.get().sessions) {
-                    if (record.serverId == serverId) {
-                        candidatesOutsideLock[record.key] = record
-                    }
-                }
                 val resolvedSectionByRatingKey = HashMap<String, String?>()
-                for (record in candidatesOutsideLock.values) {
-                    val direct = record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
-                    if (direct == null && record.media.ratingKey !in resolvedSectionByRatingKey) {
-                        resolvedSectionByRatingKey[record.media.ratingKey] =
-                            resolveSectionKey(record.media.ratingKey)?.trim()?.takeIf { it.isNotEmpty() }
-                    }
-                }
+                var candidatesOutsideLock = collectDiscardCandidatesOutsideLock(serverId).bind()
+                resolveMissingSectionKeys(candidatesOutsideLock.values, resolvedSectionByRatingKey, resolveSectionKey)
 
-                // Phase 2 (under mutex): delete matched active sessions atomically and update tracked state.
-                mutex.withLock {
-                    val working = snapshotWorkingStateLocked()
-                    val candidateRecords = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
-                    candidateRecords.putAll(candidatesOutsideLock)
-                    for ((key, entry) in working.tracked) {
-                        if (key.serverId == serverId) {
-                            candidateRecords[key] = entry.record
+                var remainingPasses = MAX_DISCARD_SECTION_RESOLVE_PASSES
+                var stoppedEvents: List<SessionEvent.SessionStopped> = emptyList()
+
+                while (true) {
+                    val unresolvedRatingKeys = LinkedHashSet<String>()
+                    var completed = false
+                    mutex.withLock {
+                        val working = snapshotWorkingStateLocked()
+                        val candidateRecords = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                        candidateRecords.putAll(candidatesOutsideLock)
+                        for ((key, entry) in working.tracked) {
+                            if (key.serverId == serverId) {
+                                candidateRecords[key] = entry.record
+                            }
                         }
-                    }
 
-                    val matchingTargets = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
-                    for ((key, record) in candidateRecords) {
-                        val sectionKey =
-                            record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: resolvedSectionByRatingKey[record.media.ratingKey]
-                        if (sectionKey != null && sectionKey in normalizedExcluded) {
-                            matchingTargets[key] = record
-                        }
-                    }
-                    if (matchingTargets.isEmpty()) {
-                        return@withLock emptyList()
-                    }
-
-                    val nowMs = clock()
-                    val stoppedEvents =
-                        transactionRunner
-                            .withTransaction("session_discard_excluded") {
-                                val events = mutableListOf<SessionEvent.SessionStopped>()
-                                for ((key, record) in matchingTargets) {
-                                    activeSessionRepository.deleteByKey(key).bind()
-                                    val lastLiveTech = working.liveTechByKey[key]
-                                    removeTrackedSession(key, working)
-                                    events +=
-                                        SessionEvent.SessionStopped(
-                                            serverId = serverId,
-                                            key = key,
-                                            timestampMs = nowMs,
-                                            session = record,
-                                            historyRecord = null,
-                                            mergedIntoHistory = false,
-                                            reason = StopReason.EXPLICIT_STOP,
-                                            newlyWatched = false,
-                                            liveTechnical = lastLiveTech,
-                                        )
+                        if (remainingPasses > 0) {
+                            for (record in candidateRecords.values) {
+                                val direct = record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+                                if (direct == null && record.media.ratingKey !in resolvedSectionByRatingKey) {
+                                    unresolvedRatingKeys += record.media.ratingKey
                                 }
-                                events.toList()
-                            }.bind()
+                            }
+                            if (unresolvedRatingKeys.isNotEmpty()) {
+                                return@withLock
+                            }
+                        }
 
-                    commitWorkingStateLocked(working)
-                    stoppedEvents
+                        val matchingTargets = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                        for ((key, record) in candidateRecords) {
+                            val sectionKey =
+                                record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: resolvedSectionByRatingKey[record.media.ratingKey]
+                            if (sectionKey != null && sectionKey in normalizedExcluded) {
+                                matchingTargets[key] = record
+                            }
+                        }
+                        if (matchingTargets.isEmpty()) {
+                            completed = true
+                            return@withLock
+                        }
+
+                        val nowMs = clock()
+                        stoppedEvents =
+                            transactionRunner
+                                .withTransaction("session_discard_excluded") {
+                                    val events = mutableListOf<SessionEvent.SessionStopped>()
+                                    for ((key, record) in matchingTargets) {
+                                        val wasTracked = working.tracked.containsKey(key)
+                                        val deletedFromDb = activeSessionRepository.deleteByKey(key).bind()
+                                        if (!wasTracked && !deletedFromDb) {
+                                            continue
+                                        }
+                                        val lastLiveTech = working.liveTechByKey[key]
+                                        if (wasTracked) {
+                                            removeTrackedSession(key, working)
+                                        } else {
+                                            working.pendingDisallowedKeys.remove(key)
+                                        }
+                                        events +=
+                                            SessionEvent.SessionStopped(
+                                                serverId = serverId,
+                                                key = key,
+                                                timestampMs = nowMs,
+                                                session = record,
+                                                historyRecord = null,
+                                                mergedIntoHistory = false,
+                                                reason = StopReason.EXPLICIT_STOP,
+                                                newlyWatched = false,
+                                                liveTechnical = lastLiveTech,
+                                            )
+                                    }
+                                    events.toList()
+                                }.bind()
+
+                        if (stoppedEvents.isNotEmpty()) {
+                            commitWorkingStateLocked(working)
+                        }
+                        completed = true
+                    }
+
+                    if (completed) break
+                    remainingPasses--
+                    for (ratingKey in unresolvedRatingKeys) {
+                        if (ratingKey !in resolvedSectionByRatingKey) {
+                            resolvedSectionByRatingKey[ratingKey] =
+                                resolveSectionKey(ratingKey)?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+                    }
+                    candidatesOutsideLock = collectDiscardCandidatesOutsideLock(serverId).bind()
+                    resolveMissingSectionKeys(candidatesOutsideLock.values, resolvedSectionByRatingKey, resolveSectionKey)
                 }
+
+                stoppedEvents
             }
 
         result.onRight { events ->
@@ -588,6 +617,37 @@ class SessionStateEngine(
             }
         }
         return result
+    }
+
+    private suspend fun collectDiscardCandidatesOutsideLock(
+        serverId: String,
+    ): Either<MiruError, Map<ActiveSessionKey, ActiveSessionRecord>> =
+        either {
+            val persisted = activeSessionRepository.findByServer(serverId).bind()
+            val candidates = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+            for (record in persisted) {
+                candidates[record.key] = record
+            }
+            for (record in publishedSnapshot.get().sessions) {
+                if (record.serverId == serverId) {
+                    candidates[record.key] = record
+                }
+            }
+            candidates
+        }
+
+    private suspend fun resolveMissingSectionKeys(
+        records: Collection<ActiveSessionRecord>,
+        resolvedSectionByRatingKey: MutableMap<String, String?>,
+        resolveSectionKey: suspend (ratingKey: String) -> String?,
+    ) {
+        for (record in records) {
+            val direct = record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (direct == null && record.media.ratingKey !in resolvedSectionByRatingKey) {
+                resolvedSectionByRatingKey[record.media.ratingKey] =
+                    resolveSectionKey(record.media.ratingKey)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
     }
 
     private fun snapshotWorkingStateLocked(): WorkingState =
@@ -718,22 +778,25 @@ class SessionStateEngine(
         nowMs: Long,
         working: WorkingState,
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
-        preResolvedUsers: Map<String, Pair<String, Long>>,
+        preLookedUpUsers: Map<String, UserRecord?>,
+        resolvedUserIdsInPass: MutableMap<String, String>,
     ): SessionEvent? {
         if (snapshot.state == PlaybackState.STOPPED) {
             return null
         }
 
-        val preResolved = preResolvedUsers[snapshot.viewer.storageExternalId]
+        val externalId = snapshot.viewer.storageExternalId
         val userId =
-            if (preResolved != null) {
-                working.lastPersistedUserSeenMs[preResolved.first] = preResolved.second
-                preResolved.first
-            } else {
-                resolveUserId(serverId, snapshot.user, nowMs).also { resolvedId ->
+            resolvedUserIdsInPass[externalId]
+                ?: resolveNewSessionUserInTx(
+                    serverId = serverId,
+                    user = snapshot.user,
+                    preLookedUp = preLookedUpUsers[externalId],
+                    nowMs = nowMs,
+                ).also { resolvedId ->
+                    resolvedUserIdsInPass[externalId] = resolvedId
                     working.lastPersistedUserSeenMs[resolvedId] = nowMs
                 }
-            }
         val initialState = snapshot.state.name.lowercase()
         val record =
             buildActiveSessionRecord(
@@ -1059,6 +1122,24 @@ class SessionStateEngine(
         working.sessionSetChanged = true
     }
 
+    private suspend fun Raise<MiruError>.resolveNewSessionUserInTx(
+        serverId: String,
+        user: StreamUser,
+        preLookedUp: UserRecord?,
+        nowMs: Long,
+    ): String {
+        if (preLookedUp != null) {
+            if (preLookedUp.isDeactivated) {
+                userRepository.upsert(preLookedUp.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).bind()
+                return preLookedUp.id
+            }
+            if (userRepository.updateLastSeen(preLookedUp.id, lastSeenAtMs = nowMs).bind()) {
+                return preLookedUp.id
+            }
+        }
+        return resolveUserId(serverId, user, nowMs)
+    }
+
     private suspend fun Raise<MiruError>.resolveUserId(
         serverId: String,
         user: StreamUser,
@@ -1147,5 +1228,6 @@ class SessionStateEngine(
         const val DEFAULT_MISSED_POLLS_THRESHOLD = 2
         const val DEFAULT_USER_LAST_SEEN_THROTTLE_MS = 60_000L
         const val DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS = 60_000L
+        private const val MAX_DISCARD_SECTION_RESOLVE_PASSES = 3
     }
 }

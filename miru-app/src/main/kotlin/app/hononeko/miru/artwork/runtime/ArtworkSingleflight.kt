@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,12 +28,22 @@ internal class ArtworkSingleflight(
     private val tieredCache: TieredArtworkCache,
     scope: CoroutineScope? = null,
 ) : AutoCloseable {
+    private sealed interface FlightOutcome<out T> {
+        data class Value<T>(
+            val value: Either<MiruError, T>,
+        ) : FlightOutcome<T>
+
+        data class TimedOut(
+            val cause: TimeoutCancellationException,
+        ) : FlightOutcome<Nothing>
+    }
+
     private val ownsScope: Boolean = scope == null
     private val executionScope: CoroutineScope =
         scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("artwork-proxy"))
 
-    private val inFlightCached = ConcurrentHashMap<String, Deferred<Either<MiruError, CachedArtwork>>>()
-    private val inFlightOriginals = ConcurrentHashMap<String, Deferred<Either<MiruError, ArtworkData>>>()
+    private val inFlightCached = ConcurrentHashMap<String, Deferred<FlightOutcome<CachedArtwork>>>()
+    private val inFlightOriginals = ConcurrentHashMap<String, Deferred<FlightOutcome<ArtworkData>>>()
 
     val isScopeActive: Boolean
         get() = executionScope.isActive
@@ -74,15 +85,17 @@ internal class ArtworkSingleflight(
     }
 
     private suspend fun <T> runOrJoin(
-        table: ConcurrentHashMap<String, Deferred<Either<MiruError, T>>>,
+        table: ConcurrentHashMap<String, Deferred<FlightOutcome<T>>>,
         key: String,
         fetch: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T>? {
-        lateinit var mine: Deferred<Either<MiruError, T>>
+        lateinit var mine: Deferred<FlightOutcome<T>>
         mine =
             executionScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    fetch()
+                    FlightOutcome.Value(fetch())
+                } catch (e: TimeoutCancellationException) {
+                    FlightOutcome.TimedOut(e)
                 } finally {
                     table.remove(key, mine)
                 }
@@ -91,26 +104,35 @@ internal class ArtworkSingleflight(
         val running = table.putIfAbsent(key, mine)
         if (running != null) {
             mine.cancel()
-            return awaitOrRetry(running)
+            return awaitOrRetry(running, isOwner = false)
         }
 
         mine.invokeOnCompletion { table.remove(key, mine) }
         mine.start()
-        return awaitOrRetry(mine)
+        return awaitOrRetry(mine, isOwner = true)
     }
 
     private suspend fun <T> awaitOrRetry(
-        deferred: Deferred<Either<MiruError, T>>,
-    ): Either<MiruError, T>? =
-        try {
-            deferred.await()
-        } catch (e: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            if (!executionScope.isActive) {
+        deferred: Deferred<FlightOutcome<T>>,
+        isOwner: Boolean,
+    ): Either<MiruError, T>? {
+        val outcome =
+            try {
+                deferred.await()
+            } catch (e: TimeoutCancellationException) {
                 throw e
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (!executionScope.isActive || isOwner) {
+                    throw e
+                }
+                return null
             }
-            null
+        return when (outcome) {
+            is FlightOutcome.Value -> outcome.value
+            is FlightOutcome.TimedOut -> throw outcome.cause
         }
+    }
 
     override fun close() {
         if (ownsScope) {

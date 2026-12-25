@@ -22,6 +22,8 @@ import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -1124,6 +1126,45 @@ class MiruMetricsServiceTest :
                 out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="request_funnel",range="90d"} 1"""
                 out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="request_funnel_requesters",range="365d"} 1"""
                 out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="personal_request_funnel",range="all"} 1"""
+            } finally {
+                service.close()
+            }
+        }
+
+        test("R15: imageTranscodeMetricsListener records bounded artwork transcode counts, failure reasons, and durations") {
+            val service = MiruMetricsService()
+            try {
+                val listener = service.imageTranscodeMetricsListener()
+                listener.onSuccess(format = ImageOutputFormat.WEBP, durationNanos = 12_000_000L)
+                listener.onFailure(
+                    format = ImageOutputFormat.JPEG,
+                    reason = ImageTranscodeFailureReason.DIMENSIONS_EXCEEDED,
+                    durationNanos = 4_000_000L,
+                )
+                listener.onFailure(
+                    format = ImageOutputFormat.WEBP,
+                    reason = ImageTranscodeFailureReason.INTERNAL_PANIC,
+                    durationNanos = 7_000_000L,
+                )
+                service.recordArtworkTranscodeSuccess(format = ImageOutputFormat.JPEG, durationNanos = 5_000_000L)
+                service.recordArtworkTranscodeFailure(
+                    format = ImageOutputFormat.WEBP,
+                    reason = ImageTranscodeFailureReason.DECODE_FAILED,
+                    durationNanos = 3_000_000L,
+                )
+
+                val out = service.scrape()
+                out shouldContain """miru_artwork_transcodes_total{format="webp",outcome="success"} 1.0"""
+                out shouldContain """miru_artwork_transcodes_total{format="jpeg",outcome="success"} 1.0"""
+                out shouldContain """miru_artwork_transcodes_total{format="jpeg",outcome="failure"} 1.0"""
+                out shouldContain """miru_artwork_transcodes_total{format="webp",outcome="failure"} 2.0"""
+                out shouldContain """miru_artwork_transcode_failures_total{format="jpeg",reason="dimensions_exceeded"} 1.0"""
+                out shouldContain """miru_artwork_transcode_failures_total{format="webp",reason="internal_panic"} 1.0"""
+                out shouldContain """miru_artwork_transcode_failures_total{format="webp",reason="decode_failed"} 1.0"""
+                out shouldContain """miru_artwork_transcode_duration_seconds_count{format="webp",outcome="success"} 1"""
+                out shouldContain """miru_artwork_transcode_duration_seconds_count{format="jpeg",outcome="success"} 1"""
+                out shouldContain """miru_artwork_transcode_duration_seconds_count{format="jpeg",outcome="failure"} 1"""
+                out shouldContain """miru_artwork_transcode_duration_seconds_count{format="webp",outcome="failure"} 2"""
             } finally {
                 service.close()
             }

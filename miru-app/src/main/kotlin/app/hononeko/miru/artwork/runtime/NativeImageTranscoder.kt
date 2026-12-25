@@ -131,6 +131,9 @@ internal class FfmResizeKernel internal constructor(
             val nativeOutLen = outLenSlot.get(ValueLayout.JAVA_LONG, 0)
             val width = outWSlot.get(ValueLayout.JAVA_INT, 0)
             val height = outHSlot.get(ValueLayout.JAVA_INT, 0)
+            if (nativeOutPtr.address() == 0L) {
+                return@use NativeResizeOutcome.Failure(NATIVE_ERR_ENCODE_FAILED)
+            }
             try {
                 if (nativeOutLen <= 0L || nativeOutLen > Int.MAX_VALUE) {
                     return@use NativeResizeOutcome.Failure(NATIVE_ERR_ENCODE_FAILED)
@@ -229,18 +232,19 @@ class NativeImageTranscoder internal constructor(
                     quality = clampedQuality,
                 )
 
-            val startedNanos = System.nanoTime()
-            val outcome =
+            val (outcome, durationNanos) =
                 semaphore.withPermit {
                     withContext(dispatcher) {
+                        val startedNanos = System.nanoTime()
                         Either
                             .catch { kernel.resize(request) }
+                            .map { result -> result to (System.nanoTime() - startedNanos).coerceAtLeast(0L) }
                             .mapLeft { cause ->
-                                val durationNanos = System.nanoTime() - startedNanos
+                                val elapsedNanos = (System.nanoTime() - startedNanos).coerceAtLeast(0L)
                                 metricsListener.onFailure(
                                     format = format,
                                     reason = ImageTranscodeFailureReason.INTERNAL_PANIC,
-                                    durationNanos = durationNanos,
+                                    durationNanos = elapsedNanos,
                                 )
                                 logger.error(
                                     "Native image transcoder threw unexpected exception during transcode",
@@ -260,7 +264,6 @@ class NativeImageTranscoder internal constructor(
                     }
                 }.bind()
 
-            val durationNanos = System.nanoTime() - startedNanos
             when (outcome) {
                 is NativeResizeOutcome.Success -> {
                     if (outcome.bytes.isEmpty() || outcome.width <= 0 || outcome.height <= 0) {

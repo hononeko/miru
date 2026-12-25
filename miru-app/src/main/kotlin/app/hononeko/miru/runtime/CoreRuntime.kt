@@ -136,6 +136,7 @@ internal class CoreRuntime(
 
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(
+            CacheInvalidatable { wiring.mediaServerRegistry.invalidateSummaries() },
             CacheInvalidatable { wiring.liveActiveSessionRepository.invalidateCache() },
             CacheInvalidatable { wiring.sectionAccessChecker.invalidateCache() },
         )

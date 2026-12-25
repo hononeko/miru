@@ -41,6 +41,9 @@ class ReferenceTableSnapshot<T>(
     /** Bumped by every [invalidate]; lets readers that derive data from these rows tell when they changed. */
     fun generation(): Long = generation.get()
 
+    /** Returns whether in-memory snapshot caching is active (`false` on HA standby followers). */
+    fun isCachingEnabled(): Boolean = isCacheActive()
+
     suspend fun rows(): Either<MiruError.PersistenceError, List<T>> {
         while (true) {
             val active = isCacheActive()

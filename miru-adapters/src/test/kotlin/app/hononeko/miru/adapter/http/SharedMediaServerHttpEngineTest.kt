@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.http
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
@@ -25,6 +26,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.ClosedByteChannelException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -387,6 +390,79 @@ class SharedMediaServerHttpEngineTest :
                 preClosedErr.message shouldContain "redacted-close-cause"
                 preClosedErr.message shouldNotContain "truncated-stream-secret"
                 preClosedErr.cause shouldBe null
+            }
+        }
+
+        test("readBoundedBodyText unwraps Ktor DefaultTransform receive CancellationException while propagating caller cancellation") {
+            val receiveCancelledEngine =
+                MockEngine { req ->
+                    val brokenChannel = ByteChannel(autoFlush = true)
+                    val underlying =
+                        if (req.url.encodedPath == "/timeout") {
+                            java.net.SocketTimeoutException("read-timed-out-secret")
+                        } else {
+                            ClosedByteChannelException(IOException("fixed content-length: 100, bytes received: 7"))
+                        }
+                    brokenChannel.cancel(CancellationException("Receive failed", underlying))
+                    respond(
+                        content = brokenChannel,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                    )
+                }
+            HttpClient(receiveCancelledEngine) { useDefaultTransformers = false }.use { client ->
+                val ioErr =
+                    client
+                        .prepareGet("http://example.test/truncated")
+                        .execute { resp ->
+                            readBoundedBodyText(
+                                response = resp,
+                                provider = "test",
+                                maxBytes = 128,
+                                sanitizeMessage = { "sanitized-ktor-cancel" },
+                                attachCause = false,
+                            )
+                        }.shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                ioErr.reason shouldBe UpstreamFailureReason.NETWORK_ERROR
+                ioErr.message shouldContain "sanitized-ktor-cancel"
+                ioErr.cause shouldBe null
+
+                val timeoutErr =
+                    client
+                        .prepareGet("http://example.test/timeout")
+                        .execute { resp ->
+                            readBoundedBodyText(
+                                response = resp,
+                                provider = "test",
+                                maxBytes = 128,
+                                sanitizeMessage = { "sanitized-timeout" },
+                                attachCause = false,
+                            )
+                        }.shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                timeoutErr.reason shouldBe UpstreamFailureReason.TIMEOUT
+                timeoutErr.message shouldContain "sanitized-timeout"
+                timeoutErr.cause shouldBe null
+            }
+
+            // Pure CancellationException (no underlying I/O cause) must still propagate.
+            val pureCancelEngine =
+                MockEngine {
+                    val cancelledChannel = ByteChannel(autoFlush = true)
+                    cancelledChannel.cancel(CancellationException("caller cancelled"))
+                    respond(
+                        content = cancelledChannel,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                    )
+                }
+            HttpClient(pureCancelEngine) { useDefaultTransformers = false }.use { client ->
+                shouldThrow<CancellationException> {
+                    client.prepareGet("http://example.test/cancel").execute { resp ->
+                        readBoundedBodyText(response = resp, provider = "test", maxBytes = 128)
+                    }
+                }
             }
         }
     })

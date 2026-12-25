@@ -7,6 +7,9 @@ import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
 import app.hononeko.miru.artwork.ArtworkCacheTier
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
+import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
 import io.micrometer.core.instrument.Timer
@@ -63,6 +66,24 @@ class MiruMetricsTelemetry(
 
     fun artworkCacheMetricsListener(): ArtworkCacheMetricsListener =
         ArtworkCacheMetricsListener(::recordArtworkCacheLookup)
+
+    fun imageTranscodeMetricsListener(): ImageTranscodeMetricsListener =
+        object : ImageTranscodeMetricsListener {
+            override fun onSuccess(
+                format: ImageOutputFormat,
+                durationNanos: Long,
+            ) {
+                recordArtworkTranscodeSuccess(format, durationNanos)
+            }
+
+            override fun onFailure(
+                format: ImageOutputFormat,
+                reason: ImageTranscodeFailureReason,
+                durationNanos: Long,
+            ) {
+                recordArtworkTranscodeFailure(format, reason, durationNanos)
+            }
+        }
 
     fun backupMetricsListener(): BackupMetricsListener = MiruBackupMetricsListener(this)
 
@@ -134,4 +155,29 @@ class MiruMetricsTelemetry(
         tier: ArtworkCacheTier,
         result: ArtworkCacheLookupResult,
     ) = cacheAndAnalyticsBinder.recordArtworkCacheLookup(tier, result)
+
+    fun recordArtworkTranscodeSuccess(
+        format: ImageOutputFormat,
+        durationNanos: Long,
+    ) = cacheAndAnalyticsBinder.recordArtworkTranscode(
+        format = format,
+        outcome = OUTCOME_SUCCESS,
+        durationNanos = durationNanos,
+    )
+
+    fun recordArtworkTranscodeFailure(
+        format: ImageOutputFormat,
+        reason: ImageTranscodeFailureReason,
+        durationNanos: Long,
+    ) = cacheAndAnalyticsBinder.recordArtworkTranscode(
+        format = format,
+        outcome = OUTCOME_FAILURE,
+        durationNanos = durationNanos,
+        failureReason = reason,
+    )
+
+    private companion object {
+        const val OUTCOME_SUCCESS = "success"
+        const val OUTCOME_FAILURE = "failure"
+    }
 }

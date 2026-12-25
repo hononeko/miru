@@ -105,6 +105,119 @@ internal class DirtySectionTracker(
     }
 }
 
+/**
+ * Compact open-addressed 128-bit fingerprint set for cross-page rating-key deduplication during
+ * deep library scans without retaining O(N) heap `String` objects or boxed hash-map entries.
+ */
+internal class CompactRatingKeySet(
+    initialCapacity: Int = DEFAULT_INITIAL_CAPACITY,
+) {
+    private var hiTable: LongArray
+    private var loTable: LongArray
+    private var used: BooleanArray
+    private var mask: Int
+    private var size: Int = 0
+    private var resizeThreshold: Int
+
+    init {
+        val cap = tableSizeFor(initialCapacity)
+        hiTable = LongArray(cap)
+        loTable = LongArray(cap)
+        used = BooleanArray(cap)
+        mask = cap - 1
+        resizeThreshold = (cap * 2) / 3
+    }
+
+    fun add(key: String): Boolean {
+        val hi = hashForward64(key)
+        val lo = hashReverse64(key)
+        if (size >= resizeThreshold && hiTable.size < MAX_TABLE_CAPACITY) {
+            rehash()
+        }
+        return insert(hi, lo)
+    }
+
+    private fun insert(
+        hi: Long,
+        lo: Long,
+    ): Boolean {
+        var slot = (hi xor lo).toInt() and mask
+        var probed = 0
+        while (used[slot]) {
+            if (hiTable[slot] == hi && loTable[slot] == lo) return false
+            probed++
+            if (probed >= used.size) return true
+            slot = (slot + 1) and mask
+        }
+        used[slot] = true
+        hiTable[slot] = hi
+        loTable[slot] = lo
+        size++
+        return true
+    }
+
+    private fun rehash() {
+        val oldHi = hiTable
+        val oldLo = loTable
+        val oldUsed = used
+        val newCap = oldHi.size shl 1
+        hiTable = LongArray(newCap)
+        loTable = LongArray(newCap)
+        used = BooleanArray(newCap)
+        mask = newCap - 1
+        resizeThreshold = (newCap * 2) / 3
+        size = 0
+        for (i in oldUsed.indices) {
+            if (oldUsed[i]) {
+                insert(oldHi[i], oldLo[i])
+            }
+        }
+    }
+
+    private companion object {
+        const val DEFAULT_INITIAL_CAPACITY = 64
+        const val MIN_TABLE_CAPACITY = 16
+        const val MAX_TABLE_CAPACITY = 1 shl 28
+
+        val FNV_OFFSET_HI: Long = 0xcbf29ce484222325uL.toLong()
+        const val FNV_PRIME_HI: Long = 0x100000001b3L
+        val FNV_OFFSET_LO: Long = 0x6c62272e07bb0142uL.toLong()
+        val FNV_PRIME_LO: Long = 0x9e3779b97f4a7c15uL.toLong()
+        val MIX_MUL_1: Long = 0xbf58476d1ce4e5b9uL.toLong()
+        val MIX_MUL_2: Long = 0x94d049bb133111ebuL.toLong()
+
+        fun tableSizeFor(requested: Int): Int {
+            val target = requested.coerceIn(MIN_TABLE_CAPACITY, MAX_TABLE_CAPACITY)
+            val highBit = Integer.highestOneBit(target - 1)
+            val pow2 = if (highBit <= 0) MIN_TABLE_CAPACITY else highBit shl 1
+            return pow2.coerceIn(MIN_TABLE_CAPACITY, MAX_TABLE_CAPACITY)
+        }
+
+        fun hashForward64(key: String): Long {
+            var h = FNV_OFFSET_HI xor key.length.toLong()
+            for (i in 0 until key.length) {
+                h = (h xor key[i].code.toLong()) * FNV_PRIME_HI
+            }
+            return mix64(h)
+        }
+
+        fun hashReverse64(key: String): Long {
+            var h = FNV_OFFSET_LO xor (key.length.toLong() shl 32)
+            for (i in key.length - 1 downTo 0) {
+                h = (h xor key[i].code.toLong()) * FNV_PRIME_LO
+            }
+            return mix64(h)
+        }
+
+        fun mix64(value: Long): Long {
+            var x = value
+            x = (x xor (x ushr 30)) * MIX_MUL_1
+            x = (x xor (x ushr 27)) * MIX_MUL_2
+            return x xor (x ushr 31)
+        }
+    }
+}
+
 internal data class ShowEnrichedMetadata(
     val genres: List<String>,
     val directors: List<String>,

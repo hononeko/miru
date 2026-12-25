@@ -465,4 +465,56 @@ class SharedMediaServerHttpEngineTest :
                 }
             }
         }
+
+        test("readBoundedBodyPrefixText truncates oversized bodies cleanly and returns empty on I/O errors while propagating cancel") {
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/long" -> respond("  0123456789abcdef  ", HttpStatusCode.BadGateway)
+                        "/empty" -> respond("", HttpStatusCode.InternalServerError)
+                        "/io" -> {
+                            val broken = ByteChannel(autoFlush = true)
+                            broken.cancel(CancellationException("Receive failed", IOException("reset")))
+                            respond(broken, HttpStatusCode.BadGateway)
+                        }
+                        else -> {
+                            val cancelled = ByteChannel(autoFlush = true)
+                            cancelled.cancel(CancellationException("caller cancelled"))
+                            respond(cancelled, HttpStatusCode.BadGateway)
+                        }
+                    }
+                }
+
+            HttpClient(engine) { useDefaultTransformers = false }.use { client ->
+                val truncated =
+                    client.prepareGet("http://example.test/long").execute { resp ->
+                        readBoundedBodyPrefixText(resp, maxBytes = 8)
+                    }
+                truncated shouldBe "012345"
+
+                val zeroLimit =
+                    client.prepareGet("http://example.test/long").execute { resp ->
+                        readBoundedBodyPrefixText(resp, maxBytes = 0)
+                    }
+                zeroLimit shouldBe ""
+
+                val empty =
+                    client.prepareGet("http://example.test/empty").execute { resp ->
+                        readBoundedBodyPrefixText(resp, maxBytes = 64)
+                    }
+                empty shouldBe ""
+
+                val ioErr =
+                    client.prepareGet("http://example.test/io").execute { resp ->
+                        readBoundedBodyPrefixText(resp, maxBytes = 64)
+                    }
+                ioErr shouldBe ""
+
+                shouldThrow<CancellationException> {
+                    client.prepareGet("http://example.test/cancel").execute { resp ->
+                        readBoundedBodyPrefixText(resp, maxBytes = 64)
+                    }
+                }
+            }
+        }
     })

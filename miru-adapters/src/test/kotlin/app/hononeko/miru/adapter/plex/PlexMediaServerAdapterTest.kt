@@ -14,13 +14,15 @@ import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -1339,12 +1341,6 @@ class PlexMediaServerAdapterTest :
                             ),
                         )
 
-                    override suspend fun fetchMediaChildren(
-                        ratingKey: String,
-                        allLeaves: Boolean,
-                    ): Either<MiruError, List<MediaItemDetails>> =
-                        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
-
                     override fun mediaArtworkPath(
                         ratingKey: String,
                         isBackdrop: Boolean,
@@ -1414,5 +1410,59 @@ class PlexMediaServerAdapterTest :
 
             adapter.fetchMediaChildren("lib-huge", allLeaves = true).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             requestCount shouldBe 1
+        }
+
+        test("Plex.tv shared_servers and users XML endpoints enforce bounded streaming body limits") {
+            val token = TestCredentials.plexToken(seed = "plex-xml-bound")
+            val oversizedXml = "<MediaContainer>${"a".repeat(256)}</MediaContainer>"
+            val engine =
+                MockEngine { request ->
+                    when (request.url.encodedPath) {
+                        "/" ->
+                            respondJson(
+                                """{"MediaContainer":{"machineIdentifier":"mach-bound","friendlyName":"Plex","version":"1.41"}}""",
+                            )
+                        "/accounts" ->
+                            respondJson(
+                                """{"MediaContainer":{"Account":[{"id":1,"name":"owner"},{"id":2,"name":"guest"}]}}""",
+                            )
+                        "/api/v2/user" ->
+                            respondJson("""{"id":100,"username":"owner","email":"owner@example.com"}""")
+                        "/api/users" ->
+                            respond(
+                                content = oversizedXml,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString()),
+                            )
+                        "/api/servers/mach-bound/shared_servers" ->
+                            respond(
+                                content = oversizedXml,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString()),
+                            )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                PlexMediaServerAdapter(
+                    config = PlexConfig(baseUrl = "http://plex.local:32400", token = token),
+                    httpClient = createPlexHttpClient(engine = engine),
+                    plexTvBaseUrl = "https://plex.tv",
+                    maxPlexTvXmlBytes = 64,
+                )
+
+            // fetchUserLibraryAccess propagates PAYLOAD_TOO_LARGE when shared_servers XML exceeds limit
+            val accessErr =
+                adapter
+                    .fetchUserLibraryAccess()
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            accessErr.reason shouldBe UpstreamFailureReason.PAYLOAD_TOO_LARGE
+            accessErr.message shouldContain "exceeds maximum size"
+
+            // fetchUsers degrades safely when optional plex.tv /api/users XML exceeds limit (keeps /accounts entries)
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe false
+            roster.users.map { it.username }.shouldContain("guest")
         }
     })

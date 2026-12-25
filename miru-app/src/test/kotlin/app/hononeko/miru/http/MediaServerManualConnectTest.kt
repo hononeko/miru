@@ -22,9 +22,9 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig

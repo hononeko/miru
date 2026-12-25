@@ -1,5 +1,6 @@
 package app.hononeko.miru.service.http
 
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.ReleaseCheckStateRepository
 import app.hononeko.miru.service.ReleaseCheckService
@@ -11,15 +12,10 @@ import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
-import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
-import java.io.ByteArrayOutputStream
 import java.time.Duration as JavaDuration
 import kotlin.time.Duration
 
@@ -31,7 +27,6 @@ private const val SOCKET_TIMEOUT_MS = 5_000L
 private const val GITHUB_ACCEPT_HEADER = "application/vnd.github+json"
 private const val GITHUB_API_VERSION_HEADER = "X-GitHub-Api-Version"
 private const val GITHUB_API_VERSION = "2022-11-28"
-private const val RELEASE_READ_CHUNK_BYTES = 8 * 1024
 internal const val DEFAULT_MAX_RELEASE_RESPONSE_BYTES = 512 * 1024
 
 fun createReleaseCheckHttpClient(
@@ -82,7 +77,18 @@ fun ktorReleaseFeedFetcher(
                         ktorReleaseFetcherLogger.debug(message)
                         Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
                     } else {
-                        readBoundedReleaseBody(response, maxResponseBytes)
+                        readBoundedBodyText(
+                            response = response,
+                            provider = "github",
+                            maxBytes = maxResponseBytes,
+                            payloadLabel = "GitHub release response",
+                        ).mapLeft { error ->
+                            val unavailable =
+                                error as? MiruError.UpstreamUnavailable
+                                    ?: MiruError.UpstreamUnavailable(provider = "github", message = error.message)
+                            ktorReleaseFetcherLogger.debug(unavailable.message)
+                            unavailable
+                        }
                     }
                 }
         } catch (e: CancellationException) {
@@ -95,34 +101,6 @@ fun ktorReleaseFeedFetcher(
             Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
         }
     }
-
-private suspend fun readBoundedReleaseBody(
-    response: HttpResponse,
-    maxResponseBytes: Int,
-): Either<MiruError.UpstreamUnavailable, String> {
-    val declaredLength = response.contentLength()
-    if (declaredLength != null && declaredLength > maxResponseBytes) {
-        val message = "GitHub release response exceeds maximum size ($maxResponseBytes bytes)"
-        ktorReleaseFetcherLogger.debug(message)
-        return Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
-    }
-    val channel = response.bodyAsChannel()
-    val output = ByteArrayOutputStream()
-    val buffer = ByteArray(RELEASE_READ_CHUNK_BYTES)
-    var total = 0
-    while (true) {
-        val read = channel.readAvailable(buffer, 0, buffer.size)
-        if (read <= 0) break
-        total += read
-        if (total > maxResponseBytes) {
-            val message = "GitHub release response exceeds maximum size ($maxResponseBytes bytes)"
-            ktorReleaseFetcherLogger.debug(message)
-            return Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
-        }
-        output.write(buffer, 0, read)
-    }
-    return Either.Right(output.toString(Charsets.UTF_8))
-}
 
 fun ReleaseCheckService(
     currentVersion: String,

@@ -330,7 +330,6 @@ class DispatcharrAdapterTest :
             adapter.historyExport.shouldBeNull()
             adapter.imageScaling.shouldBeNull()
             adapter.realtimeEvents.shouldBeNull()
-            adapter.fetchMediaDetails("channel:c-9").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
         }
 
         test("DispatcharrMediaServerProvider exposes LIVE_TV feature gate, capabilities, openConnection, and revoke notice") {

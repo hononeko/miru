@@ -6,9 +6,11 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.ServerOriginViolationException
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -18,12 +20,8 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentLength
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -37,8 +35,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import org.slf4j.LoggerFactory
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -69,8 +65,6 @@ private const val HTTP_GATEWAY_TIMEOUT = 504
 private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_TOKEN_LENGTH = 512
 private const val DEFAULT_MAX_TRACEARR_RESPONSE_BYTES = 32 * 1024 * 1024
-private const val RESPONSE_READ_CHUNK_BYTES = 16 * 1024
-private const val RESPONSE_INITIAL_BUFFER_CAP_BYTES = 256 * 1024
 private const val MIN_COMPATIBLE_TRACEARR_MAJOR = 1
 private const val MAX_TESTED_TRACEARR_MAJOR = 2
 private val SEMVER_MAJOR_REGEX = Regex("""^[vV]?(\d+)\.(\d+)(?:\.(\d+))?""")
@@ -464,8 +458,28 @@ class TracearrPublicApiClient internal constructor(
                     val status = response.status.value
                     when {
                         status in 200..299 ->
-                            readBoundedBodyText(response, path).fold(
-                                ifLeft = { FetchOutcome.Failure(it) },
+                            readBoundedBodyText(
+                                response = response,
+                                provider = TRACEARR_PROVIDER,
+                                maxBytes = maxResponseBytes,
+                                payloadLabel = "Tracearr API response for $path",
+                                sanitizeMessage = { sanitizeToken(it ?: "I/O error") },
+                            ).fold(
+                                ifLeft = { err ->
+                                    val mapped =
+                                        if (err is MiruError.UpstreamUnavailable &&
+                                            err.reason == UpstreamFailureReason.PAYLOAD_TOO_LARGE
+                                        ) {
+                                            err.copy(
+                                                message =
+                                                    "Tracearr API response for $path exceeded maximum supported size " +
+                                                        "($maxResponseBytes bytes)",
+                                            )
+                                        } else {
+                                            err
+                                        }
+                                    FetchOutcome.Failure(mapped)
+                                },
                                 ifRight = { FetchOutcome.Success(it) },
                             )
 
@@ -533,57 +547,6 @@ class TracearrPublicApiClient internal constructor(
                 ),
             )
         }
-
-    private suspend fun readBoundedBodyText(
-        response: HttpResponse,
-        path: String,
-    ): Either<MiruError, String> {
-        val declaredLength = response.contentLength()
-        if (declaredLength != null && declaredLength > maxResponseBytes) {
-            return Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = TRACEARR_PROVIDER,
-                    message = "Tracearr API response for $path exceeded maximum supported size ($maxResponseBytes bytes)",
-                ),
-            )
-        }
-        return try {
-            val channel = response.bodyAsChannel()
-            val initialCapacity =
-                declaredLength
-                    ?.coerceIn(0L, maxResponseBytes.toLong())
-                    ?.toInt()
-                    ?.coerceAtMost(RESPONSE_INITIAL_BUFFER_CAP_BYTES)
-                    ?: RESPONSE_READ_CHUNK_BYTES
-            val output = ByteArrayOutputStream(initialCapacity)
-            val buffer = ByteArray(RESPONSE_READ_CHUNK_BYTES)
-            var total = 0
-            while (true) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read <= 0) break
-                total += read
-                if (total > maxResponseBytes) {
-                    return Either.Left(
-                        MiruError.UpstreamUnavailable(
-                            provider = TRACEARR_PROVIDER,
-                            message = "Tracearr API response for $path exceeded maximum supported size ($maxResponseBytes bytes)",
-                        ),
-                    )
-                }
-                output.write(buffer, 0, read)
-            }
-            Either.Right(output.toString(StandardCharsets.UTF_8))
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = TRACEARR_PROVIDER,
-                    message = "Failed to read Tracearr response body: ${sanitizeToken(ex.message ?: "I/O error")}",
-                ),
-            )
-        }
-    }
 
     private inline fun <reified T> decodeJson(
         rawBody: String,

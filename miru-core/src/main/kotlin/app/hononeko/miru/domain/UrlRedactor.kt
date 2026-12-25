@@ -5,10 +5,17 @@ import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
+private const val DEFAULT_MAX_ERROR_LENGTH = 500
+private const val DEFAULT_ERROR_FALLBACK = "Unknown error"
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+
 /** Pure URL redaction helper stripping credentials, query strings, and fragments for safe logging/toString. */
 object UrlRedactor {
     private val USERINFO_AUTHORITY_REGEX =
         Regex("""((?:https?|wss?)://)([^/\s?#]*:[^/\s?]*|[^/\s?#]+)@""", RegexOption.IGNORE_CASE)
+    private val HTTP_URL_IN_TEXT_REGEX = Regex("""https?://[^\s"'<>]+""")
+    private val WHITESPACE_CONTROL_REGEX = Regex("""[\r\n\t]+""")
 
     /**
      * Matches secret query/log parameters (`X-Plex-Token`, `X-Emby-Token`, `X-MediaBrowser-Token`,
@@ -90,6 +97,33 @@ object UrlRedactor {
             }
         }
         return sanitized
+    }
+
+    /**
+     * Sanitizes a free-form error message for persistence or UI/log exposure by redacting explicit
+     * [secretsToRedact], scrubbing embedded HTTP(S) URLs, stripping control characters, collapsing
+     * whitespace, and bounding output length. Returns [fallback] when [raw] is null/blank and
+     * [sanitizedEmptyFallback] when stripping leaves an empty string.
+     */
+    fun sanitizeErrorMessage(
+        raw: String?,
+        fallback: String = DEFAULT_ERROR_FALLBACK,
+        secretsToRedact: Collection<String> = emptyList(),
+        sanitizedEmptyFallback: String = fallback,
+        maxLength: Int = DEFAULT_MAX_ERROR_LENGTH,
+    ): String {
+        var cleaned = raw.orEmpty().trim()
+        if (cleaned.isEmpty()) return fallback
+        for (secret in secretsToRedact) {
+            if (secret.isNotBlank()) {
+                cleaned = cleaned.replace(secret, "***")
+            }
+        }
+        cleaned = cleaned.replace(HTTP_URL_IN_TEXT_REGEX) { match -> redactUrl(match.value) }
+        cleaned = cleaned.replace(WHITESPACE_CONTROL_REGEX, " ")
+        cleaned = cleaned.filterNot { it.code < ASCII_SPACE || it.code == ASCII_DEL }.trim()
+        if (cleaned.isEmpty()) return sanitizedEmptyFallback
+        return if (cleaned.length <= maxLength) cleaned else cleaned.take(maxLength - 1) + "…"
     }
 
     private fun redactFallbackUrl(raw: String): String {

@@ -18,6 +18,7 @@ import app.hononeko.miru.backup.S3BackupClient
 import app.hononeko.miru.backup.S3ConnectionTestResult
 import app.hononeko.miru.backup.S3TargetSettings
 import app.hononeko.miru.config.BackupConfig
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
@@ -28,7 +29,6 @@ import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.ScheduledJobView
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
-import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -473,7 +473,7 @@ class DatabaseBackupService(
             var s3UploadedTarget: S3TargetSettings? = null
             s3ConfigService.resolveActiveS3Target().fold(
                 ifLeft = { err ->
-                    val sanitized = WebhookUrlSafety.sanitizeErrorMessage(err.message)
+                    val sanitized = UrlRedactor.sanitizeErrorMessage(err.message, fallback = "Unknown S3 backup error")
                     metricsListener.onS3UploadFailed(trigger, 0L)
                     finalRecord = localStore.recordS3ErrorOnSidecar(dir, localRecord, sanitized)
                     emitBackupFailed(trigger, "S3 upload skipped: $sanitized", localElapsedMs)
@@ -491,7 +491,7 @@ class DatabaseBackupService(
                                 metricsListener = metricsListener,
                             ).fold(
                                 ifLeft = { s3Err ->
-                                    val sanitized = WebhookUrlSafety.sanitizeErrorMessage(s3Err.message)
+                                    val sanitized = UrlRedactor.sanitizeErrorMessage(s3Err.message, fallback = "Unknown S3 backup error")
                                     finalRecord = localStore.recordS3ErrorOnSidecar(dir, localRecord, sanitized)
                                     val totalMs = ((nanoClock() - startNanos).coerceAtLeast(0L)) / NANOS_PER_MILLI
                                     emitBackupFailed(

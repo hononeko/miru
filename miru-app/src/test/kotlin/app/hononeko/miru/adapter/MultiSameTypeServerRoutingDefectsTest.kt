@@ -19,7 +19,7 @@ import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.DeclaredMediaServerConfig
 import app.hononeko.miru.config.MediaServersConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -97,12 +97,6 @@ private class StubMultiServerAdapter(
     RealtimeEventSource {
     val terminatedSessions = mutableListOf<String>()
     val sectionFetchCount = AtomicInteger(0)
-
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override fun events(): Flow<MediaServerEvent> = emptyFlow()
 

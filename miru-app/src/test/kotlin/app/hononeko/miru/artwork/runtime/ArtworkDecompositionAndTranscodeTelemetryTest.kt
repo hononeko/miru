@@ -74,7 +74,6 @@ class ArtworkDecompositionAndTranscodeTelemetryTest :
             val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             every { adapter.serverType } returns "jellyfin"
             every { adapter.imageScaling } returns adapter
-            every { adapter.supportsServerSideScaling } returns true
             every { adapter.mediaArtworkPath("jf-reuse", false) } returns "/Items/jf-reuse/Images/Primary"
             coEvery { adapter.fetchArtwork("/Items/jf-reuse/Images/Primary", null, null) } coAnswers {
                 if (upstreamFetches.incrementAndGet() == 1) {
@@ -207,7 +206,6 @@ class ArtworkDecompositionAndTranscodeTelemetryTest :
                 val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
                 every { adapter.serverType } returns "plex"
                 every { adapter.imageScaling } returns adapter
-                every { adapter.supportsServerSideScaling } returns true
                 every { adapter.mediaArtworkPath("rk-1", false) } returns "/library/metadata/rk-1/thumb"
                 coEvery { adapter.fetchArtwork("/library/metadata/rk-1/thumb", null, null) } returns
                     MiruError.UpstreamUnavailable("plex", "upstream timeout", reason = reason).left()
@@ -270,7 +268,6 @@ class ArtworkDecompositionAndTranscodeTelemetryTest :
             val scaleAdapter = mockk<FullMediaServerAdapter>(relaxed = true)
             every { scaleAdapter.serverType } returns "plex"
             every { scaleAdapter.imageScaling } returns scaleAdapter
-            every { scaleAdapter.supportsServerSideScaling } returns true
             every { scaleAdapter.scaleMode } returns ImageScaleMode.TRANSCODE_PROXY
             every { scaleAdapter.mediaArtworkPath("plex-big", false) } returns "/library/metadata/plex-big/thumb"
             coEvery { scaleAdapter.fetchArtwork("/library/metadata/plex-big/thumb", null, null) } returns

@@ -118,10 +118,9 @@ class NavidromeMediaServerAdapter(
     )
 
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities
+    override val declaredCapabilities: MediaServerCapabilities
         get() =
             NavidromeMediaServerProvider.CAPABILITIES.copy(
-                supportsRealtime = authSession.isNativeEnabled,
                 supportsPlaybackProgress = subsonicOps.supportsPlaybackReport,
             )
     override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS

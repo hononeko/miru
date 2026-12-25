@@ -252,6 +252,32 @@ data class MediaServerCapabilities(
     val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
 ) {
+    /**
+     * Derives facet-backed capability booleans directly from the optional capability facets
+     * exposed by [adapter], ensuring [MediaServerAdapter.capabilities] never drifts from the
+     * adapter's live facets.
+     */
+    fun derivedFromFacets(adapter: MediaServerAdapter): MediaServerCapabilities {
+        val hasLibraries = adapter.libraryCatalog != null
+        val hasUsers = adapter.userRoster != null
+        val hasTermination = adapter.sessionControl != null
+        val hasMediaDetails = adapter.mediaDetails != null
+        val hasImageScaling = adapter.imageScaling != null
+        val hasRealtime = adapter.realtimeEvents != null
+        val hasHistoryExport = adapter.historyExport != null
+        return copy(
+            supportsLibraries = hasLibraries,
+            supportsLibraryAccess = supportsLibraryAccess && hasLibraries,
+            supportsUserRoster = hasUsers,
+            supportsTermination = hasTermination,
+            supportsRealtime = hasRealtime,
+            supportsMediaChildren = supportsMediaChildren && hasMediaDetails,
+            supportsMediaDetails = hasMediaDetails,
+            serverSideImageScaling = hasImageScaling,
+            historyExportMode = if (hasHistoryExport) historyExportMode else HistoryExportMode.NONE,
+        )
+    }
+
     companion object {
         val FULL_MEDIA_TYPES: Set<MediaType> =
             setOf(

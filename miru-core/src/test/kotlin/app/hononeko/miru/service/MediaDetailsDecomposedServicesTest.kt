@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -49,8 +50,9 @@ class MediaDetailsDecomposedServicesTest :
             )
 
         test("MediaDetailsQueryService serves live details and falls back to archived history when upstream returns NotFound") {
-            val adapter = mockk<MediaServerAdapter>()
+            val adapter = mockk<FullMediaServerAdapter>()
             every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            every { adapter.mediaDetails } returns adapter
             coEvery { adapter.fetchMediaDetails("rk-live") } returns
                 MediaItemDetails(
                     ratingKey = "rk-live",
@@ -125,13 +127,14 @@ class MediaDetailsDecomposedServicesTest :
         }
 
         test("MediaChildrenService uses synced leaf fallback when adapter does not support direct child listing") {
-            val adapter = mockk<MediaServerAdapter>()
+            val adapter = mockk<FullMediaServerAdapter>()
             every { adapter.capabilities } returns
                 MediaServerCapabilities(
                     supportsMediaDetails = true,
                     supportsMediaChildren = false,
                     supportsLibraries = true,
                 )
+            every { adapter.mediaDetails } returns adapter
             coEvery { adapter.fetchMediaDetails("show-1") } returns
                 MediaItemDetails(
                     ratingKey = "show-1",
@@ -242,8 +245,9 @@ class MediaDetailsDecomposedServicesTest :
         }
 
         test("MediaGuidResolveService and MediaItemStatsService validate inputs and resolve via narrow ports") {
-            val adapter = mockk<MediaServerAdapter>()
+            val adapter = mockk<FullMediaServerAdapter>()
             every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            every { adapter.mediaDetails } returns adapter
             coEvery { adapter.fetchMediaDetails("rk-1") } returns
                 MediaItemDetails(
                     ratingKey = "rk-1",

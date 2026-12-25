@@ -75,7 +75,7 @@ class OpenSubsonicMediaServerAdapter(
     )
 
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities
+    override val declaredCapabilities: MediaServerCapabilities
         get() =
             OpenSubsonicMediaServerProvider.CAPABILITIES.copy(
                 supportsPlaybackProgress = operations.supportsPlaybackReport,

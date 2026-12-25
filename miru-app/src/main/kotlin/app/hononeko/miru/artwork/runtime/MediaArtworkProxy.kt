@@ -240,7 +240,7 @@ internal class MediaArtworkProxy(
                             err is MiruError.UpstreamUnavailable && err.isResizableFallbackCandidate
                         } &&
                             (width != null || height != null) &&
-                            targetAdapter.imageScaling?.supportsServerSideScaling == true
+                            targetAdapter.imageScaling != null
                     if (shouldRetryResized) {
                         validateUpstreamPayload(
                             provider = targetAdapter.serverType,

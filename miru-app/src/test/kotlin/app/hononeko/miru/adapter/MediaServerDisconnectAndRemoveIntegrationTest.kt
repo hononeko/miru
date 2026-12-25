@@ -1,8 +1,8 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.RemoveServerResponse
 import app.hononeko.miru.persistence.DatabaseFactory

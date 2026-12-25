@@ -1745,7 +1745,6 @@ class AppConfigLoaderTest :
                     .shouldBeLeft()
             controlCharErr.fieldErrors shouldContainKey "MIRU_IMAGE_LIB_PATH"
 
-            PlexConfig.DEFAULT_PLEX_TV_BASE_URL shouldBe MediaServersConfig.DEFAULT_PLEX_TV_BASE_URL
             MiruFeature.TAUTULLI_COMPAT.disabledError().message shouldBe "Tautulli compatibility API is disabled"
             MiruFeature.SEERR_INTEGRATION.disabledError().message shouldBe "Seerr integration is disabled"
         }

@@ -2,7 +2,6 @@ package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

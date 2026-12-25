@@ -12,8 +12,8 @@ import app.hononeko.miru.adapter.plex.PlexMapper
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMetadataDto
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
-import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly

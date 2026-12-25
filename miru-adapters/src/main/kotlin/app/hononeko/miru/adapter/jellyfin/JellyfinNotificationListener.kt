@@ -8,7 +8,6 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.createMediaServerWebSocketClient
 import app.hononeko.miru.adapter.http.ensureWebSocketOriginAllowed
 import app.hononeko.miru.adapter.http.toWebSocketUrl
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.MiruJson
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine

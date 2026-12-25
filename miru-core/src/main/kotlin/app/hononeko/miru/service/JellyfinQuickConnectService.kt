@@ -13,10 +13,10 @@ import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
+import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -596,7 +596,7 @@ class JellyfinQuickConnectService(
 
             if (previousKeyToDelete != null) {
                 val previousBaseUrl = existingSameServer.baseUrl.trim().takeIf { it.isNotEmpty() }
-                if (previousBaseUrl != null && WebhookUrlSafety.isSameOrigin(previousBaseUrl, attempt.baseUrl)) {
+                if (previousBaseUrl != null && OutboundUrlSafety.isSameOrigin(previousBaseUrl, attempt.baseUrl)) {
                     quickConnectClient.deleteApiKeyBestEffort(
                         baseUrl = attempt.baseUrl,
                         workingApiKey = newApiKey,

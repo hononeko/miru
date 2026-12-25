@@ -246,7 +246,6 @@ class ArtworkLocalTranscodingTest :
                 val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
                 every { adapter.serverType } returns "jellyfin"
                 every { adapter.imageScaling } returns adapter
-                every { adapter.supportsServerSideScaling } returns true
                 every { adapter.mediaArtworkPath("big-backdrop", true) } returns "/Items/big-backdrop/Images/Backdrop"
                 every { adapter.mediaArtworkPath("svg-item", false) } returns "/Items/svg-item/Images/Primary"
 
@@ -274,7 +273,7 @@ class ArtworkLocalTranscodingTest :
 
                 val service =
                     ArtworkProxyService(
-                        adapter = adapter,
+                        adapterResolver = ServerAdapterResolver.single(adapter = adapter),
                         userRepository = userRepo,
                         imageTranscoder = transcoder,
                     )

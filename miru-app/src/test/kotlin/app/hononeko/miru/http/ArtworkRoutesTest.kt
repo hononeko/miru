@@ -2,7 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.fetchMediaSectionKey
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.runtime.ServerInstanceRuntime
@@ -26,7 +26,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -169,11 +169,10 @@ private fun createArtworkHarness(
 
     val artworkProxyService =
         ArtworkProxyService(
-            adapter = adapter,
+            adapterResolver = ServerAdapterResolver.single(adapter = adapter, baseUrlProvider = { TEST_PLEX_URL }),
             userRepository = userRepo,
             externalAvatarClient = externalClient,
             cache = cache,
-            plexBaseUrl = TEST_PLEX_URL,
             libraryRepository = libraryRepo,
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("93.184.216.34")) },
         )
@@ -1188,7 +1187,7 @@ class ArtworkRoutesTest :
                             ),
                     )
                 val delegating = DelegatingMediaServerAdapter(plexAdapter)
-                delegating.fetchMediaSectionKey("777").shouldBeRight() shouldBe "1"
+                delegating.mediaDetails.shouldNotBeNull().fetchMediaSectionKey("777").shouldBeRight() shouldBe "1"
 
                 val checker = MediaSectionAccessChecker(libraryRepository = harness.libraryRepo, adapter = delegating)
                 val restrictedPrincipal =
@@ -1302,7 +1301,7 @@ class ArtworkRoutesTest :
                         )
                     val service =
                         ArtworkProxyService(
-                            adapter = plexAdapter,
+                            adapterResolver = ServerAdapterResolver.single(adapter = plexAdapter),
                             userRepository = harness.userRepo,
                             libraryRepository = harness.libraryRepo,
                             tieredCache = tiered,

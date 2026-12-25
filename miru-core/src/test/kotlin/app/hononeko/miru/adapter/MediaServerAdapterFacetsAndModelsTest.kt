@@ -5,36 +5,24 @@ import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
-import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
-import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.toList
 
 private class MinimalCoreOnlyAdapter(
     override val serverType: String = "minimal",
 ) : MediaServerAdapter {
-    override val capabilities: MediaServerCapabilities =
+    override val declaredCapabilities: MediaServerCapabilities =
         MediaServerCapabilities(
-            supportsLibraries = false,
-            supportsLibraryAccess = false,
-            supportsUserRoster = false,
-            supportsTermination = false,
-            supportsRealtime = false,
             supportsDeepLinks = false,
-            supportsMediaChildren = false,
-            supportsMediaDetails = false,
             supportsPlaybackProgress = false,
             supportsUserIdentity = false,
-            serverSideImageScaling = false,
-            historyExportMode = HistoryExportMode.NONE,
             supportedMediaTypes = MediaServerCapabilities.LIVE_TV_MEDIA_TYPES,
         )
 
@@ -58,10 +46,14 @@ private class MinimalCoreOnlyAdapter(
 
 private class FullFacetStubAdapter(
     override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS,
+    override val declaredCapabilities: MediaServerCapabilities =
+        MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+    private val realtimeEnabled: () -> Boolean = { true },
 ) : FullMediaServerAdapter {
     override val serverType: String = "full"
-    override val capabilities: MediaServerCapabilities =
-        MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
+
+    override val realtimeEvents: RealtimeEventSource?
+        get() = if (realtimeEnabled()) this else null
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity("full-1", "Full", "2.0").right()
@@ -119,7 +111,7 @@ private class FullFacetStubAdapter(
 
 class MediaServerAdapterFacetsAndModelsTest :
     FunSpec({
-        test("core-only MediaServerAdapter exposes null optional facets and compatibility bridge returns typed fallbacks") {
+        test("core-only MediaServerAdapter exposes null optional facets and derives all facet-backed capability booleans as false") {
             val adapter: MediaServerAdapter = MinimalCoreOnlyAdapter()
 
             adapter.libraryCatalog.shouldBeNull()
@@ -130,61 +122,58 @@ class MediaServerAdapterFacetsAndModelsTest :
             adapter.imageScaling.shouldBeNull()
             adapter.realtimeEvents.shouldBeNull()
 
-            adapter
-                .fetchUsers()
+            // Even though MinimalCoreOnlyAdapter left facet-backed booleans at their MediaServerCapabilities defaults (true),
+            // MediaServerAdapter.capabilities derives every facet-backed flag directly from live facet presence.
+            val caps = adapter.capabilities
+            caps.supportsLibraries.shouldBeFalse()
+            caps.supportsLibraryAccess.shouldBeFalse()
+            caps.supportsUserRoster.shouldBeFalse()
+            caps.supportsTermination.shouldBeFalse()
+            caps.supportsRealtime.shouldBeFalse()
+            caps.supportsMediaDetails.shouldBeFalse()
+            caps.supportsMediaChildren.shouldBeFalse()
+            caps.serverSideImageScaling.shouldBeFalse()
+            caps.historyExportMode shouldBe HistoryExportMode.NONE
+            caps.supportsDeepLinks.shouldBeFalse()
+            caps.supportsPlaybackProgress.shouldBeFalse()
+            caps.supportsUserIdentity.shouldBeFalse()
+            caps.supportedMediaTypes shouldBe MediaServerCapabilities.LIVE_TV_MEDIA_TYPES
+        }
+
+        test("MediaServerAdapter.capabilities tracks dynamic facet presence and preserves non-facet sub-capabilities") {
+            var realtimeOn = false
+            val adapter =
+                FullFacetStubAdapter(
+                    declaredCapabilities =
+                        MediaServerCapabilities.FULL.copy(
+                            supportsMediaChildren = false,
+                            historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+                        ),
+                    realtimeEnabled = { realtimeOn },
+                )
+
+            adapter.realtimeEvents.shouldBeNull()
+            adapter.capabilities.supportsRealtime.shouldBeFalse()
+            adapter.capabilities.supportsLibraries.shouldBeTrue()
+            adapter.capabilities.supportsLibraryAccess.shouldBeTrue()
+            adapter.capabilities.supportsUserRoster.shouldBeTrue()
+            adapter.capabilities.supportsTermination.shouldBeTrue()
+            adapter.capabilities.supportsMediaDetails.shouldBeTrue()
+            adapter.capabilities.supportsMediaChildren.shouldBeFalse()
+            adapter.capabilities.serverSideImageScaling.shouldBeTrue()
+            adapter.capabilities.historyExportMode shouldBe HistoryExportMode.PER_PLAY_LOG
+
+            realtimeOn = true
+            adapter.realtimeEvents.shouldNotBeNull()
+            adapter.capabilities.supportsRealtime.shouldBeTrue()
+
+            // Default MediaDetailsCapability.fetchMediaChildren returns UNSUPPORTED_CAPABILITY
+            adapter.mediaDetails
+                .shouldNotBeNull()
+                .fetchMediaChildren("rk-1")
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                 .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter
-                .fetchUserRoster()
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter.fetchUserLibraryAccess().shouldBeRight().shouldBeEmpty()
-            adapter
-                .fetchLibrarySections()
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter
-                .fetchLibraryCount("1")
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter
-                .fetchLibraryItems("1")
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter
-                .fetchRecentLibraryItems("1")
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter.fetchMediaDetails("rk-1").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
-            adapter
-                .fetchMediaChildren("rk-1", allLeaves = false)
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter.fetchMediaSectionKey("rk-1").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
-            adapter
-                .fetchScaledImage("/img/1", 256)
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter.terminateSession("s-1", "reason").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
-            adapter
-                .probePlaybackHistoryAvailability()
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter
-                .fetchPlaybackHistory()
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                .reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
-            adapter.events().toList().shouldBeEmpty()
         }
 
         test("DelegatingMediaServerAdapter exposes NOT_CONFIGURED when unconfigured and dynamically switches facets on reload") {

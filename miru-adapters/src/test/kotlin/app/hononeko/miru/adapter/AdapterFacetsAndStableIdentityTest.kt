@@ -21,8 +21,8 @@ import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.adapter.subsonic.createSubsonicHttpClient
 import app.hononeko.miru.auth.TestCredentials
-import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -276,6 +276,7 @@ class AdapterFacetsAndStableIdentityTest :
                     )
                 ndOpened.adapter.checkHealth().shouldBeRight().machineIdentifier shouldBe "navidrome:stable-persisted-2"
                 ndOpened.adapter.realtimeEvents.shouldBeNull()
+                ndOpened.adapter.capabilities.supportsRealtime.shouldBeFalse()
                 ndOpened.adapter.imageScaling.shouldNotBeNull().scaleMode shouldBe ImageScaleMode.NATIVE_DIMENSIONS
                 ndOpened.onClose()
 
@@ -287,6 +288,9 @@ class AdapterFacetsAndStableIdentityTest :
                         stableMachineId = "navidrome:stable-native-3",
                     )
                 ndNativeAdapter.realtimeEvents.shouldNotBeNull()
+                ndNativeAdapter.capabilities.supportsRealtime.shouldBeTrue()
+                ndNativeAdapter.capabilities.supportsTermination.shouldBeFalse()
+                ndNativeAdapter.capabilities.historyExportMode shouldBe HistoryExportMode.NONE
                 ndNativeAdapter.sessionControl.shouldBeNull()
                 ndNativeAdapter.historyExport.shouldBeNull()
 
@@ -467,5 +471,27 @@ class AdapterFacetsAndStableIdentityTest :
                     reason shouldBe UpstreamFailureReason.NETWORK_ERROR
                     isResizableFallbackCandidate.shouldBeFalse()
                 }
+        }
+
+        test("relocated PlexConfig and JellyfinConfig preserve defaults, configured checks, and secret redaction") {
+            val plexToken = TestCredentials.plexToken(seed = "plex-cfg-reloc")
+            val jfKey = TestCredentials.jellyfinApiKey(seed = "jf-cfg-reloc")
+
+            val emptyPlex = PlexConfig()
+            emptyPlex.isStaticConfigured.shouldBeFalse()
+            PlexConfig.DEFAULT_PLEX_TV_BASE_URL shouldBe app.hononeko.miru.config.MediaServersConfig.DEFAULT_PLEX_TV_BASE_URL
+
+            val plex = PlexConfig(baseUrl = "http://plex.local:32400", token = plexToken)
+            plex.isStaticConfigured.shouldBeTrue()
+            plex.toString().contains(plexToken).shouldBeFalse()
+            plex.toString().contains("token=***").shouldBeTrue()
+
+            val emptyJf = JellyfinConfig()
+            emptyJf.isConfigured.shouldBeFalse()
+
+            val jf = JellyfinConfig(baseUrl = "http://jf.local:8096", apiKey = jfKey)
+            jf.isConfigured.shouldBeTrue()
+            jf.toString().contains(jfKey).shouldBeFalse()
+            jf.toString().contains("apiKey=***").shouldBeTrue()
         }
     })

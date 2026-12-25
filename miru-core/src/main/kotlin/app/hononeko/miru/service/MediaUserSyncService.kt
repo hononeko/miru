@@ -108,23 +108,22 @@ class MediaUserSyncService(
             var syncedCount = 0
             val listedExternalIds = HashSet<String>()
             val newlyAddedUsers = mutableListOf<UserRecord>()
-            val hasResolvedPlexAdmin =
-                adapter.serverType.equals(PLEX_SERVER_TYPE, ignoreCase = true) &&
-                    existingByExternalId.values.any {
-                        it.isAdmin && it.externalUserId != LOCAL_PLEX_OWNER_EXTERNAL_ID && !it.isDeactivated
-                    }
-            var skippedLocalPlexOwnerFallback = false
+            val localOwnerPolicy = adapter.localOwnerPolicy
+            val hasResolvedAdmin = localOwnerPolicy?.hasResolvedAdmin(existingByExternalId.values) == true
+            var skippedLocalOwnerFallback = false
             for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
                 if (externalId.isEmpty()) continue
 
                 val existing = existingByExternalId[externalId]
-                val isUnresolvedLocalOwner = existing == null && mediaUser.isAdmin && externalId == LOCAL_PLEX_OWNER_EXTERNAL_ID
-                if (isUnresolvedLocalOwner && hasResolvedPlexAdmin) {
-                    skippedLocalPlexOwnerFallback = true
+                val isUnresolvedLocalOwner =
+                    existing == null && mediaUser.isAdmin && localOwnerPolicy?.isPlaceholder(externalId) == true
+                if (isUnresolvedLocalOwner && hasResolvedAdmin) {
+                    skippedLocalOwnerFallback = true
                     logger.warn(
-                        "Skipping local Plex owner fallback (externalId={}) during user sync: " +
+                        "Skipping local {} owner fallback (externalId={}) during user sync: " +
                             "server {} already has a resolved admin user",
+                        adapter.serverType,
                         externalId,
                         serverId,
                     )
@@ -169,7 +168,7 @@ class MediaUserSyncService(
                     knownUsers = existingByExternalId.values,
                     listedExternalIds = listedExternalIds,
                     nowMs = nowMs,
-                    skippedLocalPlexOwnerFallback = skippedLocalPlexOwnerFallback,
+                    skippedLocalOwnerFallback = skippedLocalOwnerFallback,
                 ).bind()
             }
             syncedCount
@@ -177,26 +176,23 @@ class MediaUserSyncService(
 
     /**
      * Marks users the complete roster no longer lists as deactivated, so they disappear from user lists while their
-     * history stays. On Plex, the local owner fallback (`externalUserId == "1"`) and the resolved Plex admin when
-     * the roster falls back to local id `"1"` are exempt; removed Jellyfin admins and stale imported admins are
-     * deactivated normally.
+     * history stays. Providers with a [app.hononeko.miru.adapter.LocalOwnerPolicy] (e.g., Plex local owner `"1"`)
+     * exempt their placeholder owner and resolved admin when the roster falls back to the local placeholder ID.
      */
     private suspend fun deactivateUsersWithoutAccess(
         serverId: String,
         knownUsers: Collection<UserRecord>,
         listedExternalIds: Set<String>,
         nowMs: Long,
-        skippedLocalPlexOwnerFallback: Boolean,
+        skippedLocalOwnerFallback: Boolean,
     ): Either<MiruError, Unit> =
         either {
-            val isPlexServer = adapter.serverType.equals(PLEX_SERVER_TYPE, ignoreCase = true)
+            val localOwnerPolicy = adapter.localOwnerPolicy
             val lostAccess =
                 knownUsers.filter { user ->
-                    val isExemptPlexOwner =
-                        isPlexServer &&
-                            user.isAdmin &&
-                            (user.externalUserId == LOCAL_PLEX_OWNER_EXTERNAL_ID || skippedLocalPlexOwnerFallback)
-                    user.externalUserId !in listedExternalIds && !isExemptPlexOwner && !user.isDeactivated
+                    val isExemptOwner =
+                        localOwnerPolicy?.isExemptFromDeactivation(user, skippedLocalOwnerFallback) == true
+                    user.externalUserId !in listedExternalIds && !isExemptOwner && !user.isDeactivated
                 }
             for (user in lostAccess) {
                 userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()
@@ -292,7 +288,5 @@ class MediaUserSyncService(
 
     companion object {
         val DEFAULT_SYNC_INTERVAL: Duration = 1.hours
-        private const val PLEX_SERVER_TYPE = "plex"
-        private const val LOCAL_PLEX_OWNER_EXTERNAL_ID = "1"
     }
 }

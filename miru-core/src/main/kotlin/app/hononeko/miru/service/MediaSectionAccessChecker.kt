@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -30,8 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
 class MediaSectionAccessChecker(
     private val libraryRepository: LibraryRepository?,
     private val adapterResolver: ServerAdapterResolver,
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
+    clock: () -> Long = System::currentTimeMillis,
+    cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
     private val isCacheActive: () -> Boolean = { true },
     private val userRepository: UserRepository? = null,
@@ -57,68 +58,58 @@ class MediaSectionAccessChecker(
         ownsLiveTvRatingKey = ownsLiveTvRatingKey,
     )
 
-    private data class CachedEntry<T>(
-        val value: T,
-        val cachedAtMs: Long,
-    )
-
-    private class BoundedLruCache<K, V>(
-        private val maxEntries: Int,
-        initialCapacity: Int = INITIAL_CACHE_CAPACITY,
-    ) : LinkedHashMap<K, CachedEntry<V>>(initialCapacity, LRU_LOAD_FACTOR, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, CachedEntry<V>>?): Boolean =
-            size > maxEntries
-    }
-
-    private val lock = Any()
-    private val sectionCache = BoundedLruCache<String, String?>(maxCacheEntries)
-    private val dbSectionKeysCache = BoundedLruCache<String, Set<Pair<String, String>>>(maxCacheEntries)
-    private val accessCache = BoundedLruCache<Set<String>, ResolvedLibraryAccess>(MAX_ACCESS_CACHE_ENTRIES, ACCESS_CACHE_INITIAL_CAPACITY)
+    private val sectionCache =
+        BoundedTtlCache<String, String?>(
+            maxEntries = maxCacheEntries,
+            defaultTtlMs = cacheTtlMs,
+            clock = clock,
+            initialCapacity = INITIAL_CACHE_CAPACITY,
+        )
+    private val dbSectionKeysCache =
+        BoundedTtlCache<String, Set<Pair<String, String>>>(
+            maxEntries = maxCacheEntries,
+            defaultTtlMs = cacheTtlMs,
+            clock = clock,
+            initialCapacity = INITIAL_CACHE_CAPACITY,
+        )
+    private val accessCache =
+        BoundedTtlCache<Set<String>, ResolvedLibraryAccess>(
+            maxEntries = MAX_ACCESS_CACHE_ENTRIES,
+            defaultTtlMs = cacheTtlMs,
+            clock = clock,
+            initialCapacity = ACCESS_CACHE_INITIAL_CAPACITY,
+        )
     private val knownSectionCache =
-        BoundedLruCache<Pair<String?, String>, List<LibrarySectionRecord>>(
-            MAX_SECTION_META_ENTRIES,
-            ACCESS_CACHE_INITIAL_CAPACITY,
+        BoundedTtlCache<Pair<String?, String>, List<LibrarySectionRecord>>(
+            maxEntries = MAX_SECTION_META_ENTRIES,
+            defaultTtlMs = cacheTtlMs,
+            clock = clock,
+            initialCapacity = ACCESS_CACHE_INITIAL_CAPACITY,
         )
     private val inFlightSectionLookups = ConcurrentHashMap<String, CompletableDeferred<Either<MiruError, String?>>>()
 
     fun invalidateCache() {
-        synchronized(lock) {
-            sectionCache.clear()
-            dbSectionKeysCache.clear()
-            accessCache.clear()
-            knownSectionCache.clear()
-        }
+        sectionCache.clear()
+        dbSectionKeysCache.clear()
+        accessCache.clear()
+        knownSectionCache.clear()
     }
 
-    private fun <K, V> getCached(
-        map: BoundedLruCache<K, V>,
+    private fun <K : Any, V> getCached(
+        cache: BoundedTtlCache<K, V>,
         key: K,
-        nowMs: Long,
-    ): CachedEntry<V>? {
+    ): BoundedTtlCache.Entry<V>? {
         if (!isCacheActive()) return null
-        return synchronized(lock) {
-            if (!isCacheActive()) return null
-            val entry = map[key]
-            if (entry != null && nowMs - entry.cachedAtMs < cacheTtlMs) {
-                entry
-            } else {
-                if (entry != null) map.remove(key)
-                null
-            }
-        }
+        return cache.getEntry(key)
     }
 
-    private fun <K, V> putCached(
-        map: BoundedLruCache<K, V>,
+    private fun <K : Any, V> putCached(
+        cache: BoundedTtlCache<K, V>,
         key: K,
         value: V,
-        nowMs: Long,
     ) {
         if (!isCacheActive()) return
-        synchronized(lock) {
-            if (!isCacheActive()) return
-            map[key] = CachedEntry(value = value, cachedAtMs = nowMs)
-        }
+        cache.put(key, value)
     }
 
     suspend fun requireAnyLibraryAccess(
@@ -134,12 +125,11 @@ class MediaSectionAccessChecker(
             if (principal.linkedMediaUserIds.isEmpty()) {
                 raise(forbiddenError(ratingKey))
             }
-            val nowMs = clock()
             val accessKey = principal.linkedMediaUserIds.toSet()
             val access =
-                getCached(accessCache, accessKey, nowMs)?.value
+                getCached(accessCache, accessKey)?.value
                     ?: resolveEffectiveAccess(repo, accessKey).bind().also {
-                        putCached(accessCache, accessKey, it, nowMs)
+                        putCached(accessCache, accessKey, it)
                     }
             ensure(access.allLibrariesServerIds.isNotEmpty() || access.allowedSections.isNotEmpty()) {
                 forbiddenError(ratingKey)
@@ -217,12 +207,11 @@ class MediaSectionAccessChecker(
             if (principal.linkedMediaUserIds.isEmpty()) {
                 return@either false
             }
-            val nowMs = clock()
             val accessKey = principal.linkedMediaUserIds.toSet()
             val access =
-                getCached(accessCache, accessKey, nowMs)?.value
+                getCached(accessCache, accessKey)?.value
                     ?: resolveEffectiveAccess(repo, accessKey).bind().also {
-                        putCached(accessCache, accessKey, it, nowMs)
+                        putCached(accessCache, accessKey, it)
                     }
             if (access.allLibrariesServerIds.isEmpty() && access.allowedSections.isEmpty()) {
                 return@either false
@@ -293,12 +282,11 @@ class MediaSectionAccessChecker(
         normalizedServerId: String?,
     ): Either<MiruError.PersistenceError, List<Pair<String, String>>> =
         either {
-            val nowMs = clock()
             val dbPairs =
-                getCached(dbSectionKeysCache, ratingKey, nowMs)?.value
+                getCached(dbSectionKeysCache, ratingKey)?.value
                     ?: repo.findSectionKeysByRatingKey(ratingKey).bind().also { pairs ->
                         if (pairs.isNotEmpty()) {
-                            putCached(dbSectionKeysCache, ratingKey, pairs, nowMs)
+                            putCached(dbSectionKeysCache, ratingKey, pairs)
                         }
                     }
             if (normalizedServerId != null) dbPairs.filter { it.first == normalizedServerId } else dbPairs.toList()
@@ -340,10 +328,9 @@ class MediaSectionAccessChecker(
         ratingKey: String,
         sectionKey: String?,
     ) {
-        val now = clock()
         val normalized = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
         val cacheKey = sectionCacheKey(serverId, ratingKey)
-        putCached(sectionCache, cacheKey, normalized, now)
+        putCached(sectionCache, cacheKey, normalized)
     }
 
     internal suspend fun isSectionAccessibleFor(
@@ -419,7 +406,7 @@ class MediaSectionAccessChecker(
     ): Either<MiruError, String?> {
         val cacheKey = sectionCacheKey(serverId, ratingKey)
         while (true) {
-            val cached = getCached(sectionCache, cacheKey, clock())
+            val cached = getCached(sectionCache, cacheKey)
             if (cached != null) {
                 return Either.Right(cached.value)
             }
@@ -437,7 +424,7 @@ class MediaSectionAccessChecker(
                 val result =
                     adapter.fetchMediaSectionKey(ratingKey).map { raw ->
                         val normalized = raw?.trim()?.takeIf { it.isNotEmpty() }
-                        putCached(sectionCache, cacheKey, normalized, clock())
+                        putCached(sectionCache, cacheKey, normalized)
                         normalized
                     }
                 mine.complete(result)
@@ -490,9 +477,8 @@ class MediaSectionAccessChecker(
             }
             val repo = libraryRepository ?: return@either false
             val metaKey = normalizedServerId to normalized
-            val nowMs = clock()
             val knownSections =
-                getCached(knownSectionCache, metaKey, nowMs)?.value
+                getCached(knownSectionCache, metaKey)?.value
                     ?: (
                         if (normalizedServerId != null) {
                             listOfNotNull(repo.findSection(normalizedServerId, normalized).bind())
@@ -500,7 +486,7 @@ class MediaSectionAccessChecker(
                             repo.findSectionsByKey(normalized).bind()
                         }
                     ).also { sections ->
-                        putCached(knownSectionCache, metaKey, sections, nowMs)
+                        putCached(knownSectionCache, metaKey, sections)
                     }
             if (knownSections.isNotEmpty()) {
                 knownSections.any { access.canAccess(it.serverId, it.sectionKey) }
@@ -525,10 +511,9 @@ class MediaSectionAccessChecker(
             if (mediaUserIds.isEmpty()) {
                 return@either ResolvedLibraryAccess(emptySet(), emptySet())
             }
-            val nowMs = clock()
-            getCached(accessCache, mediaUserIds, nowMs)?.value
+            getCached(accessCache, mediaUserIds)?.value
                 ?: resolveEffectiveAccess(repo, mediaUserIds).bind().also { resolved ->
-                    putCached(accessCache, mediaUserIds, resolved, nowMs)
+                    putCached(accessCache, mediaUserIds, resolved)
                 }
         }
 
@@ -576,7 +561,6 @@ class MediaSectionAccessChecker(
         private const val MAX_SECTION_META_ENTRIES = 512
         private const val INITIAL_CACHE_CAPACITY = 256
         private const val ACCESS_CACHE_INITIAL_CAPACITY = 32
-        private const val LRU_LOAD_FACTOR = 0.75f
 
         fun createLiveTvOwnershipChecker(
             liveActiveSessionRepository: ActiveSessionRepository,

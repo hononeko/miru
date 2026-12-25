@@ -5,15 +5,10 @@ import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
-import app.hononeko.miru.adapter.dispatcharr.DispatcharrMediaServerProvider
+import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
-import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
-import app.hononeko.miru.adapter.navidrome.NavidromeMediaServerProvider
-import app.hononeko.miru.adapter.opensubsonic.OpenSubsonicMediaServerProvider
-import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
-import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkCacheTier
@@ -1062,50 +1057,18 @@ private fun createMediaServerRegistry(
     onSkippedDisabledServer: (suspend (serverId: String) -> Unit)? = null,
 ): MediaServerRegistry {
     val secretDecryptor = mediaServerSecretDecryptor(appConfig.security.encryptionKey)
-    val plexProvider =
-        PlexMediaServerProvider(
-            plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
-    val jellyfinProvider =
-        JellyfinMediaServerProvider(
-            revokeApiKey = { baseUrl, apiKey, deviceId ->
-                jellyfinQuickConnectClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
-            },
-            defaultDeviceId = "miru",
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
-    val siloProvider =
-        SiloMediaServerProvider(
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
-    val navidromeProvider =
-        NavidromeMediaServerProvider(
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
-    val openSubsonicProvider =
-        OpenSubsonicMediaServerProvider(
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
-    val dispatcharrProvider =
-        DispatcharrMediaServerProvider(
-            sharedHttpEngine = mediaServerHttpEngine,
-        )
     val enabledFeatures = appConfig.enabledFeatures()
     val featurePolicy = MediaFeaturePolicy(enabledFeatures)
-    val allProviders =
-        listOf(
-            plexProvider,
-            jellyfinProvider,
-            siloProvider,
-            navidromeProvider,
-            openSubsonicProvider,
-            dispatcharrProvider,
-        )
     val providers =
-        allProviders
-            .filter { provider -> provider.requiredFeature == null || provider.requiredFeature in enabledFeatures }
-            .associateBy { it.serverType }
+        createBuiltInMediaServerProviders(
+            sharedHttpEngine = mediaServerHttpEngine,
+            plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
+            jellyfinRevokeApiKey = { baseUrl, apiKey, deviceId ->
+                jellyfinQuickConnectClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
+            },
+            jellyfinDefaultDeviceId = "miru",
+            enabledFeatures = enabledFeatures,
+        )
     val runtimeFactory =
         ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
             ServerInstanceRuntime(

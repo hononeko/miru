@@ -23,12 +23,10 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.TranscodeCauseClassifier
-import arrow.core.Either
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.time.Instant
-import java.time.OffsetDateTime
 
 private const val TICKS_PER_MILLISECOND = 10_000L
 private const val BITS_PER_KILOBIT = 1_000
@@ -1172,17 +1170,6 @@ private const val MILLIS_PER_SECOND = 1_000L
 private const val FULL_COMPLETION_PERCENT = 100.0
 private val SUPPORTED_HISTORY_MEDIA_TYPES = setOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK)
 
-private fun parseEpochSeconds(raw: String?): Long? {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
-}
+private fun parseEpochSeconds(raw: String?): Long? = IsoTimestampParser.parseEpochSeconds(raw)
 
-internal fun parseEpochMillis(raw: String?): Long? {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val epochMs =
-        Either
-            .catch { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
-            .getOrNull()
-            ?: Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
-    return epochMs?.takeIf { it > 0L }
-}
+internal fun parseEpochMillis(raw: String?): Long? = IsoTimestampParser.parsePositiveEpochMillis(raw)

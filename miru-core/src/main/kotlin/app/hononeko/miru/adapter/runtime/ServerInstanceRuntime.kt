@@ -391,8 +391,8 @@ class ServerInstanceRuntime(
             idGenerator = idGenerator,
             transactionRunner = transactionRunner,
             onReconcileCompleted = onReconcileCompleted,
-            serverType = provider.serverType,
             featurePolicy = featurePolicy,
+            localOwnerPolicy = provider.localOwnerPolicy,
         )
 
     /**

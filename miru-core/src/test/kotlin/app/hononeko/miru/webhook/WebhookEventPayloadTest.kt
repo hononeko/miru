@@ -95,9 +95,9 @@ class WebhookEventPayloadTest :
                 ).detailsFor(target) shouldContainKey "ruleType"
 
             // Server events with null serverId cooldownScope fallback
-            WebhookEvent.ServerUnreachable(null, 2, "down", 1L).cooldownScope shouldBe "plex"
-            WebhookEvent.ServerRealtimeDegraded(null, "BACKOFF", 60L, 3, 1L).cooldownScope shouldBe "plex"
-            WebhookEvent.ServerRealtimeRestored(null, 120L, 1L).cooldownScope shouldBe "plex"
+            WebhookEvent.ServerUnreachable(null, 2, "down", 1L).cooldownScope shouldBe "media_server"
+            WebhookEvent.ServerRealtimeDegraded(null, "BACKOFF", 60L, 3, 1L).cooldownScope shouldBe "media_server"
+            WebhookEvent.ServerRealtimeRestored(null, 120L, 1L).cooldownScope shouldBe "media_server"
 
             // PlaybackStarted / Stopped / Paused / Resumed optional fields
             WebhookEvent.PlaybackStarted("s1", "u1", "sk", minimalSession, media, 0L, "  ", "  ", 1L).detailsFor(target).let {

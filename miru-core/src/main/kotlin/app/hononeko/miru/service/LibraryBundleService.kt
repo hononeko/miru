@@ -398,7 +398,7 @@ class LibraryBundleService(
                 BundleSuggestionMember(
                     serverId = key.first,
                     serverName = server?.name ?: key.first,
-                    serverType = server?.serverType?.lowercase() ?: "plex",
+                    serverType = server?.serverType?.lowercase() ?: UNKNOWN_SERVER_TYPE,
                     sectionKey = key.second,
                     title = section.title,
                     itemCount = section.itemCount,
@@ -472,7 +472,7 @@ class LibraryBundleService(
                 AdminBundleMemberDetail(
                     serverId = member.serverId,
                     serverName = server?.name ?: member.serverId,
-                    serverType = server?.serverType?.lowercase() ?: "plex",
+                    serverType = server?.serverType?.lowercase() ?: UNKNOWN_SERVER_TYPE,
                     sectionKey = member.sectionKey,
                     title = section?.title ?: member.sectionKey,
                     itemCount = section?.itemCount ?: 0,
@@ -573,4 +573,8 @@ class LibraryBundleService(
             }
             resolvedTypes.first()
         }
+
+    private companion object {
+        const val UNKNOWN_SERVER_TYPE = "unknown"
+    }
 }

@@ -1,6 +1,9 @@
 package app.hononeko.miru.adapter.http
 
+import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
 import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.HttpRequestBuilder
@@ -190,19 +193,41 @@ val ServerOriginGuard =
 
 /**
  * Validates that [rawUrl] resolves to one of [allowedOrigins] BEFORE credentials are attached to an
- * outbound HTTP request. Returns `null` when allowed, or a [ServerOriginViolationException] when blocked.
+ * outbound HTTP request, returning the validated URL inside [Either.Right] or a
+ * [ServerOriginViolationException] inside [Either.Left].
  */
-internal fun validateHttpOriginBeforeCredentials(
+internal fun requireAllowedHttpOrigin(
     rawUrl: String,
     allowedOrigins: Set<ServerOrigin>,
-): ServerOriginViolationException? {
+): Either<ServerOriginViolationException, String> {
     val target = ServerOrigin.fromHttpUrl(rawUrl)
     return if (target != null && target in allowedOrigins) {
-        null
+        rawUrl.right()
     } else {
-        originViolation(target, allowedOrigins)
+        originViolation(target, allowedOrigins).left()
     }
 }
+
+/**
+ * Validates that [rawUrl] resolves to one of [allowedOrigins] BEFORE credentials are attached,
+ * returning the validated URL inside [Either.Right] or a sanitized [MiruError.UpstreamUnavailable]
+ * (with `cause = null`) inside [Either.Left].
+ */
+internal fun ensureHttpOriginAllowed(
+    rawUrl: String,
+    allowedOrigins: Set<ServerOrigin>,
+    provider: String,
+    operation: String? = null,
+    sanitizeMessage: (String?) -> String = { it.orEmpty() },
+): Either<MiruError.UpstreamUnavailable, String> =
+    requireAllowedHttpOrigin(rawUrl, allowedOrigins).mapLeft { violation ->
+        val prefix = if (!operation.isNullOrBlank()) "$provider request blocked during $operation: " else ""
+        MiruError.UpstreamUnavailable(
+            provider = provider,
+            message = "$prefix${sanitizeMessage(violation.message)}",
+            cause = null,
+        )
+    }
 
 /**
  * Validates that a WebSocket URL [rawWsUrl] resolves strictly to [allowedOrigin] BEFORE opening a

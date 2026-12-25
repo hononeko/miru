@@ -1172,7 +1172,7 @@ class MiruMetricsService(
             return if (candidate in VALID_STATS_ENDPOINTS) candidate else OTHER_VALUE
         }
 
-        private const val DEFAULT_SERVER_LABEL = "plex"
+        private const val DEFAULT_SERVER_LABEL = "unknown"
         private const val UNKNOWN_VALUE = "unknown"
         private const val OTHER_VALUE = "other"
 

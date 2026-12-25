@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.JellyfinQuickConnectAuthSession
 import app.hononeko.miru.adapter.JellyfinQuickConnectClientPort
 import app.hononeko.miru.adapter.JellyfinQuickConnectInitiateResult
 import app.hononeko.miru.adapter.JellyfinQuickConnectPollOutcome
+import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -33,10 +34,6 @@ import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 
 private val quickConnectLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient")
 
@@ -486,14 +483,8 @@ class JellyfinQuickConnectClient(
             fieldErrors = mapOf("baseUrl" to "did not return valid Jellyfin /System/Info/Public metadata"),
         )
 
-    private fun parseIsoTimestampMs(raw: String?): Long? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
-            .recoverCatching { Instant.parse(trimmed).toEpochMilli() }
-            // Jellyfin stores UTC but can serialize a date read back from its database without an offset
-            .recoverCatching { LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli() }
-            .getOrNull()
-    }
+    private fun parseIsoTimestampMs(raw: String?): Long? =
+        IsoTimestampParser.parseEpochMillis(raw, allowUtcLocalDateTime = true)
 
     private fun sanitizeMessage(
         raw: String?,

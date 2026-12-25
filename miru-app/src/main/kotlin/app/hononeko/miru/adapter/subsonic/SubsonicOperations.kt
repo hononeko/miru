@@ -13,6 +13,7 @@ import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.raise.either
@@ -44,22 +45,16 @@ class SubsonicOperations(
     private val extensionsProbed = AtomicBoolean(false)
     private val lastExtensionProbeFailureRef = AtomicReference<TimeMark?>(null)
     private val defaultSectionKeyRef = AtomicReference<String?>(null)
-    private val coverArtLock = Any()
     private val coverArtByRatingKey =
-        object : LinkedHashMap<String, String>(COVER_ART_CACHE_INITIAL_CAPACITY, COVER_ART_CACHE_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
-                size > MAX_COVER_ART_CACHE_ENTRIES
-        }
-    private val observedAlbumSongCountLock = Any()
+        BoundedTtlCache<String, String>(
+            maxEntries = MAX_COVER_ART_CACHE_ENTRIES,
+            initialCapacity = COVER_ART_CACHE_INITIAL_CAPACITY,
+        )
     private val observedAlbumSongCounts =
-        object : LinkedHashMap<String, Int>(
-            OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY,
-            OBSERVED_ALBUM_COUNT_LOAD_FACTOR,
-            true,
-        ) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
-                size > MAX_OBSERVED_ALBUM_COUNT_ENTRIES
-        }
+        BoundedTtlCache<String, Int>(
+            maxEntries = MAX_OBSERVED_ALBUM_COUNT_ENTRIES,
+            initialCapacity = OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY,
+        )
 
     val supportsPlaybackReport: Boolean
         get() = supportsPlaybackReportFlag.get()
@@ -74,35 +69,23 @@ class SubsonicOperations(
         val trimmedKey = ratingKey.trim()
         val trimmedArt = coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (trimmedKey.isEmpty()) return
-        synchronized(coverArtLock) {
-            coverArtByRatingKey[trimmedKey] = trimmedArt
-        }
+        coverArtByRatingKey.put(trimmedKey, trimmedArt)
     }
 
-    private fun lookupRememberedCoverArt(ratingKey: String): String? =
-        synchronized(coverArtLock) {
-            coverArtByRatingKey[ratingKey.trim()]
-        }
+    private fun lookupRememberedCoverArt(ratingKey: String): String? = coverArtByRatingKey.get(ratingKey.trim())
 
     private fun clearObservedAlbumSongCounts() {
-        synchronized(observedAlbumSongCountLock) {
-            observedAlbumSongCounts.clear()
-        }
+        observedAlbumSongCounts.clear()
     }
 
     private fun rememberObservedAlbumSongCount(
         albumId: String,
         songCount: Int,
     ) {
-        synchronized(observedAlbumSongCountLock) {
-            observedAlbumSongCounts[albumId] = songCount
-        }
+        observedAlbumSongCounts.put(albumId, songCount)
     }
 
-    private fun lookupObservedAlbumSongCount(albumId: String): Int? =
-        synchronized(observedAlbumSongCountLock) {
-            observedAlbumSongCounts[albumId]
-        }
+    private fun lookupObservedAlbumSongCount(albumId: String): Int? = observedAlbumSongCounts.get(albumId)
 
     suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -782,10 +765,8 @@ class SubsonicOperations(
         private const val TRACK_ALBUM_BATCH_SIZE = MAX_SUBSONIC_PAGE_SIZE
         private const val MAX_COUNT_PAGES = 200
         private const val COVER_ART_CACHE_INITIAL_CAPACITY = 64
-        private const val COVER_ART_CACHE_LOAD_FACTOR = 0.75f
         private const val MAX_COVER_ART_CACHE_ENTRIES = 8_192
         private const val OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY = 64
-        private const val OBSERVED_ALBUM_COUNT_LOAD_FACTOR = 0.75f
         private const val MAX_OBSERVED_ALBUM_COUNT_ENTRIES = 4_096
         private val DEFAULT_EXTENSION_PROBE_RETRY_COOLDOWN: Duration = 5.minutes
         private val DETERMINISTIC_UNSUPPORTED_HTTP_STATUSES =

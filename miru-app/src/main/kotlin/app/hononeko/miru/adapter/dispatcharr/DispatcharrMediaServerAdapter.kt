@@ -14,6 +14,7 @@ import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
@@ -34,7 +35,6 @@ private const val EPG_CACHE_TTL_MS = 60L * 1_000L
 private const val EPG_FAIL_OPEN_MAX_AGE_MS = 5L * 60L * 1_000L
 private const val MAX_EPG_CACHE_ENTRIES = 1_024
 private const val LRU_INITIAL_CAPACITY = 64
-private const val LRU_LOAD_FACTOR = 0.75f
 private const val CHANNELS_PATH = "/api/channels/channels/"
 private const val CHANNEL_LOGO_MARKER_PREFIX = "dispatcharr-channel-logo:"
 private const val ASCII_SPACE = 0x20
@@ -102,8 +102,6 @@ class DispatcharrMediaServerAdapter(
 
     private val logger = LoggerFactory.getLogger(DispatcharrMediaServerAdapter::class.java)
     private val channelCacheMutex = Mutex()
-    private val epgCacheMutex = Mutex()
-    private val observedStatusLogoIdsLock = Any()
     private val baseSubpath: String =
         Either
             .catch { URI(authSession.normalizedBaseUrl).rawPath }
@@ -114,15 +112,16 @@ class DispatcharrMediaServerAdapter(
     @Volatile
     private var cachedChannels: CachedChannels? = null
     private val observedStatusLogoIds =
-        object : LinkedHashMap<String, Int>(LRU_INITIAL_CAPACITY, LRU_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>): Boolean =
-                size > MAX_OBSERVED_STATUS_LOGO_IDS
-        }
+        BoundedTtlCache<String, Int>(
+            maxEntries = MAX_OBSERVED_STATUS_LOGO_IDS,
+            initialCapacity = LRU_INITIAL_CAPACITY,
+        )
     private val epgCache =
-        object : LinkedHashMap<String, CachedEpgEntry>(LRU_INITIAL_CAPACITY, LRU_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEpgEntry>): Boolean =
-                size > MAX_EPG_CACHE_ENTRIES
-        }
+        BoundedTtlCache<String, CachedEpgEntry>(
+            maxEntries = MAX_EPG_CACHE_ENTRIES,
+            clock = clock,
+            initialCapacity = LRU_INITIAL_CAPACITY,
+        )
 
     override val serverType: String = PROVIDER_NAME
     override val capabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
@@ -274,19 +273,17 @@ class DispatcharrMediaServerAdapter(
     }
 
     private fun recordObservedStatusLogos(channels: List<DispatcharrChannelStatusDto>) {
-        synchronized(observedStatusLogoIdsLock) {
-            for (ch in channels) {
-                val cid = ch.channelId.trim()
-                val lid = ch.logoId
-                if (cid.isNotEmpty() && lid != null && lid > 0) {
-                    observedStatusLogoIds[cid] = lid
-                }
+        for (ch in channels) {
+            val cid = ch.channelId.trim()
+            val lid = ch.logoId
+            if (cid.isNotEmpty() && lid != null && lid > 0) {
+                observedStatusLogoIds.put(cid, lid)
             }
         }
     }
 
     private fun observedStatusLogoId(channelId: String): Int? =
-        synchronized(observedStatusLogoIdsLock) { observedStatusLogoIds[channelId] }?.takeIf { it > 0 }
+        observedStatusLogoIds.get(channelId)?.takeIf { it > 0 }
 
     private fun resolveCachedLogoId(channelId: String): Int? =
         extractChannelLogoId(cachedChannels?.byUuid?.get(channelId)) ?: observedStatusLogoId(channelId)
@@ -394,14 +391,13 @@ class DispatcharrMediaServerAdapter(
         val resolved = HashMap<String, DispatcharrCurrentProgramDto>(channelUuids.size)
         val staleUuids = ArrayList<String>()
 
-        epgCacheMutex.withLock {
-            for (uuid in channelUuids) {
-                val entry = epgCache[uuid]
-                if (entry != null && entry.isFresh(nowMs)) {
-                    entry.program?.let { resolved[uuid] = it }
-                } else {
-                    staleUuids += uuid
-                }
+        val cachedEntries = epgCache.getAll(channelUuids)
+        for (uuid in channelUuids) {
+            val entry = cachedEntries[uuid]
+            if (entry != null && entry.isFresh(nowMs)) {
+                entry.program?.let { resolved[uuid] = it }
+            } else {
+                staleUuids += uuid
             }
         }
         if (staleUuids.isEmpty()) return resolved
@@ -436,32 +432,29 @@ class DispatcharrMediaServerAdapter(
                     uuid to prog
                 }.toMap()
         val updatedAtMs = clock()
-        epgCacheMutex.withLock {
-            for (uuid in staleUuids) {
-                val prog = fetchedByUuid[uuid]
-                val endTimeMs = DispatcharrMapper.parseIsoEpochMillis(prog?.endTime)
-                epgCache[uuid] = CachedEpgEntry(program = prog, cachedAtMs = updatedAtMs, endTimeMs = endTimeMs)
-                if (prog != null) {
-                    resolved[uuid] = prog
-                }
+        for (uuid in staleUuids) {
+            val prog = fetchedByUuid[uuid]
+            val endTimeMs = DispatcharrMapper.parseIsoEpochMillis(prog?.endTime)
+            epgCache.put(uuid, CachedEpgEntry(program = prog, cachedAtMs = updatedAtMs, endTimeMs = endTimeMs))
+            if (prog != null) {
+                resolved[uuid] = prog
             }
         }
         return resolved
     }
 
-    private suspend fun collectFailOpenPrograms(
+    private fun collectFailOpenPrograms(
         uuids: List<String>,
         nowMs: Long,
         target: MutableMap<String, DispatcharrCurrentProgramDto>,
     ) {
-        epgCacheMutex.withLock {
-            for (uuid in uuids) {
-                val entry = epgCache[uuid] ?: continue
-                if (entry.isUsableFailOpen(nowMs)) {
-                    entry.program?.let { target[uuid] = it }
-                } else {
-                    epgCache.remove(uuid)
-                }
+        val cached = epgCache.getAll(uuids)
+        for (uuid in uuids) {
+            val entry = cached[uuid] ?: continue
+            if (entry.isUsableFailOpen(nowMs)) {
+                entry.program?.let { target[uuid] = it }
+            } else {
+                epgCache.remove(uuid)
             }
         }
     }

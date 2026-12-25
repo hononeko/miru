@@ -510,7 +510,10 @@ class MediaServerStatusService(
         resolvedId: String?,
     ): String? {
         if (!tautulliCompatEnabled) return null
-        if (!serverType.equals("plex", ignoreCase = true)) return null
+        val supportsTautulli =
+            mediaServerRegistry.providerForType(serverType)?.supportsTautulliCompat
+                ?: MediaServerProviderCatalog.supportsTautulliCompat(serverType)
+        if (!supportsTautulli) return null
         val ref = slug?.takeIf { it.isNotBlank() } ?: resolvedId?.takeIf { it.isNotBlank() } ?: return null
         return "/tautulli/$ref"
     }

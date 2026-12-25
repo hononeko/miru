@@ -18,31 +18,27 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
 import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
-import app.hononeko.miru.adapter.http.ServerOriginGuard
-import app.hononeko.miru.adapter.http.ServerOriginViolationException
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
-import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
-import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.adapter.http.requireAllowedHttpOrigin
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.deriveSiloSeriesId
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.ResponseException
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.prepareRequest
-import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -52,12 +48,10 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.onEach
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -67,11 +61,11 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
-private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
 private const val SILO_MAX_PAGE_LIMIT = 200
 private const val MAX_CURSOR_PAGES = 500
 private const val MAX_CURSOR_CACHE_ENTRIES = 64
+private const val MAX_SECTION_CACHE_ENTRIES = 256
+private const val CATALOG_CURSOR_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val EPISODE_COUNT_CACHE_TTL_MS = 60_000L
 private const val LIBRARIES_FORBIDDEN_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
@@ -80,7 +74,6 @@ private const val MAX_RATE_LIMIT_RETRIES = 6
 private const val MAX_ARTWORK_BUSY_RETRIES = 2
 private const val MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS = 10L
 private const val ARTWORK_BUSY_MAX_DELAY_MS = 5_000L
-private const val MAX_RATE_LIMIT_BACKOFF_SHIFT = 4
 private const val RATE_LIMIT_BASE_DELAY_MS = 500L
 private const val RATE_LIMIT_MAX_DELAY_MS = 15_000L
 private const val RATE_LIMIT_MIN_DELAY_MS = 100L
@@ -109,57 +102,17 @@ internal fun siloAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
 
 fun createSiloHttpClient(
     engine: HttpClientEngine? = null,
-    requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
-    connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    requestTimeoutMs: Long = DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS,
+    connectTimeoutMs: Long = DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS,
     allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    createHardenedMediaServerHttpClient(
+    createMediaServerRestHttpClient(
         engine = engine,
+        requestTimeoutMs = requestTimeoutMs,
         connectTimeoutMs = connectTimeoutMs,
-    ) {
-        expectSuccess = false
-        followRedirects = false
-        if (allowedOrigins != null) {
-            install(ServerOriginGuard) {
-                this.allowedOrigins = allowedOrigins
-            }
-        }
-        install(ContentNegotiation) {
-            json(MiruJson)
-        }
-        install(HttpTimeout) {
-            requestTimeoutMillis = requestTimeoutMs
-            connectTimeoutMillis = connectTimeoutMs
-        }
-    }
-
-private fun mapSiloErrorStatus(
-    status: HttpStatusCode,
-    operation: String,
-    notFoundResource: String,
-    notFoundId: String?,
-): MiruError =
-    when (status) {
-        HttpStatusCode.Unauthorized,
-        HttpStatusCode.Forbidden,
-        ->
-            MiruError.UpstreamAuthError(
-                provider = SiloMediaServerAdapter.PROVIDER_NAME,
-                message = "Silo rejected authentication during $operation (HTTP ${status.value})",
-            )
-
-        HttpStatusCode.NotFound ->
-            MiruError.NotFound(
-                resource = notFoundResource,
-                id = notFoundId,
-            )
-
-        else ->
-            MiruError.UpstreamUnavailable(
-                provider = SiloMediaServerAdapter.PROVIDER_NAME,
-                message = "Silo returned HTTP ${status.value} during $operation",
-            )
-    }
+        allowedOrigins = allowedOrigins,
+        installJsonNegotiation = true,
+    )
 
 /**
  * [MediaServerAdapter] implementation targeting Silo's native `/api/v2` API contract.
@@ -170,7 +123,7 @@ private fun mapSiloErrorStatus(
 @Suppress("TooManyFunctions")
 class SiloMediaServerAdapter(
     private val config: SiloConfig,
-    private val httpClient: HttpClient = createSiloHttpClient(),
+    httpClient: HttpClient = createSiloHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val sleepMs: suspend (Long) -> Unit = { delay(it) },
@@ -194,11 +147,6 @@ class SiloMediaServerAdapter(
         val cursor: String,
     )
 
-    private data class EpisodeCountSnapshot(
-        val episodeCount: Int,
-        val cachedAtMs: Long,
-    )
-
     private data class UsersWithProfiles(
         val users: List<SiloAdminUserDto>,
         val profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
@@ -220,14 +168,56 @@ class SiloMediaServerAdapter(
         ) : ArtworkAttemptOutcome
     }
 
-    private val catalogCursors = ConcurrentHashMap<CursorCacheKey, CursorCheckpoint>()
-    private val sectionTitleById = ConcurrentHashMap<String, String>()
-    private val resolvedSectionTypeById = ConcurrentHashMap<String, LibrarySectionType>()
-    private val insightTitleCountBySection = ConcurrentHashMap<String, Int>()
-    private val pendingChangedIdsBySection = ConcurrentHashMap<String, MutableSet<String>>()
-    private val episodeCountCache = ConcurrentHashMap<String, EpisodeCountSnapshot>()
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = PROVIDER_NAME,
+            displayName = SiloMediaServerProvider.DISPLAY_NAME,
+            httpClient = httpClient,
+            allowedOrigins = allowedOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = ::sanitizeMessage,
+            applyDefaultHeaders = { header(HttpHeaders.Authorization, authHeaderValue) },
+            maxRateLimitRetries = MAX_RATE_LIMIT_RETRIES,
+            rateLimitBaseDelayMs = RATE_LIMIT_BASE_DELAY_MS,
+            rateLimitMaxDelayMs = RATE_LIMIT_MAX_DELAY_MS,
+            rateLimitMinDelayMs = RATE_LIMIT_MIN_DELAY_MS,
+            clockMs = clockMs,
+            sleepMs = sleepMs,
+        )
+
+    private val catalogCursors =
+        BoundedTtlCache<CursorCacheKey, CursorCheckpoint>(
+            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
+            defaultTtlMs = CATALOG_CURSOR_CACHE_TTL_MS,
+            clock = clockMs,
+        )
+    private val sectionTitleById =
+        BoundedTtlCache<String, String>(
+            maxEntries = MAX_SECTION_CACHE_ENTRIES,
+            clock = clockMs,
+        )
+    private val resolvedSectionTypeById =
+        BoundedTtlCache<String, LibrarySectionType>(
+            maxEntries = MAX_SECTION_CACHE_ENTRIES,
+            clock = clockMs,
+        )
+    private val insightTitleCountBySection =
+        BoundedTtlCache<String, Int>(
+            maxEntries = MAX_SECTION_CACHE_ENTRIES,
+            clock = clockMs,
+        )
+    private val pendingChangedIdsBySection =
+        BoundedTtlCache<String, MutableSet<String>>(
+            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
+            clock = clockMs,
+        )
+    private val episodeCountCache =
+        BoundedTtlCache<String, Int>(
+            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
+            defaultTtlMs = EPISODE_COUNT_CACHE_TTL_MS,
+            clock = clockMs,
+        )
     private val librariesForbiddenUntilMs = AtomicLong(0L)
-    private val rateLimitUntilMs = AtomicLong(0L)
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -356,7 +346,7 @@ class SiloMediaServerAdapter(
                         },
                     )
                 }
-            sections.forEach { sectionTitleById[it.sectionKey] = it.title }
+            sections.forEach { sectionTitleById.put(it.sectionKey, it.title) }
             sections
         }
 
@@ -371,7 +361,7 @@ class SiloMediaServerAdapter(
                 LibraryItemType.ALBUM,
                 -> return@either 0
 
-                LibraryItemType.TRACK -> return@either insightTitleCountBySection[normalizedSectionKey] ?: 0
+                LibraryItemType.TRACK -> return@either insightTitleCountBySection.get(normalizedSectionKey) ?: 0
 
                 LibraryItemType.SEASON -> {
                     val seasons = linkedSetOf<Pair<String, Int>>()
@@ -437,7 +427,7 @@ class SiloMediaServerAdapter(
             val includePeople = siloType != SILO_TYPE_EPISODE
             val cacheKey = CursorCacheKey(sectionKey = sectionKey, siloType = siloType, limit = limit)
 
-            val checkpoint = if (start > 0) catalogCursors[cacheKey] else null
+            val checkpoint = if (start > 0) catalogCursors.get(cacheKey) else null
             if (start == 0) {
                 catalogCursors.remove(cacheKey)
             }
@@ -589,7 +579,7 @@ class SiloMediaServerAdapter(
                 }
 
             val sectionId = item.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
-            val sectionTitle = sectionId?.let { sectionTitleById[it] }
+            val sectionTitle = sectionId?.let { sectionTitleById.get(it) }
             SiloMapper.mapMediaItemDetails(
                 item = item,
                 parentSeries = parentSeries,
@@ -853,7 +843,7 @@ class SiloMediaServerAdapter(
         }
 
     private suspend fun resolveSectionTypeFromCatalog(sectionKey: String): LibrarySectionType {
-        resolvedSectionTypeById[sectionKey]?.let { return it }
+        resolvedSectionTypeById.get(sectionKey)?.let { return it }
         val sampleType =
             fetchAdminCatalogPage(
                 sectionKey = sectionKey,
@@ -876,20 +866,14 @@ class SiloMediaServerAdapter(
         sectionKey: String,
         type: LibrarySectionType,
     ) {
-        if (resolvedSectionTypeById.size >= MAX_CURSOR_CACHE_ENTRIES) {
-            resolvedSectionTypeById.clear()
-        }
-        resolvedSectionTypeById[sectionKey] = type
+        resolvedSectionTypeById.put(sectionKey, type)
     }
 
     private fun putInsightTitleCount(
         sectionKey: String,
         count: Int,
     ) {
-        if (insightTitleCountBySection.size >= MAX_CURSOR_CACHE_ENTRIES) {
-            insightTitleCountBySection.clear()
-        }
-        insightTitleCountBySection[sectionKey] = count
+        insightTitleCountBySection.put(sectionKey, count)
     }
 
     private suspend fun fetchUsersWithProfiles(): Either<MiruError, UsersWithProfiles> =
@@ -1113,42 +1097,44 @@ class SiloMediaServerAdapter(
         acceptHeader: String,
         redirectDepth: Int = 0,
     ): Either<MiruError, ArtworkData> {
-        val url = "$baseUrl$path"
-        if (validateHttpOriginBeforeCredentials(url, allowedOrigins) != null) {
-            return MiruError
-                .ValidationError(
-                    message = "Artwork URL target is outside the configured Silo origin",
-                    fieldErrors = mapOf("path" to "must stay on the configured server origin"),
-                ).left()
-        }
+        val url =
+            requireAllowedHttpOrigin("$baseUrl$path", allowedOrigins).fold(
+                ifLeft = {
+                    return MiruError
+                        .ValidationError(
+                            message = "Artwork URL target is outside the configured Silo origin",
+                            fieldErrors = mapOf("path" to "must stay on the configured server origin"),
+                        ).left()
+                },
+                ifRight = { it },
+            )
 
         var rateLimitAttempt = 0
         var busyAttempt = 0
         while (true) {
-            awaitRateLimitCooldown()
             val outcome =
-                Either
-                    .catch {
-                        httpClient
-                            .prepareRequest(url) {
-                                this.method = HttpMethod.Get
-                                header(HttpHeaders.Accept, acceptHeader)
-                                header(HttpHeaders.Authorization, authHeaderValue)
-                            }.execute { response ->
+                sharedHttp
+                    .executeStreamingRaw(
+                        url = url,
+                        method = HttpMethod.Get,
+                        operation = "fetch artwork",
+                        notFoundResource = "Artwork",
+                        notFoundId = path,
+                        onResponse = { response ->
+                            Either.Right(
                                 classifyArtworkResponse(
                                     response = response,
                                     path = path,
                                     redirectDepth = redirectDepth,
                                     rateLimitAttempt = rateLimitAttempt,
                                     busyAttempt = busyAttempt,
-                                )
-                            }
-                    }.fold(
-                        ifLeft = { e ->
-                            ArtworkAttemptOutcome.Done(
-                                mapCaughtException(e, "fetch artwork", "Artwork", path).left(),
+                                ),
                             )
                         },
+                    ) {
+                        header(HttpHeaders.Accept, acceptHeader)
+                    }.fold(
+                        ifLeft = { err -> ArtworkAttemptOutcome.Done(err.left()) },
                         ifRight = { it },
                     )
 
@@ -1163,7 +1149,7 @@ class SiloMediaServerAdapter(
 
                 is ArtworkAttemptOutcome.RetryAfter -> {
                     if (outcome.recordGlobalCooldown) {
-                        recordRateLimitCooldown(outcome.delayMs)
+                        sharedHttp.recordRateLimitCooldown(outcome.delayMs)
                         rateLimitAttempt++
                         logger.debug(
                             "Silo rate-limited fetch artwork (HTTP 429); retrying attempt {}/{} after {}ms",
@@ -1194,7 +1180,7 @@ class SiloMediaServerAdapter(
         busyAttempt: Int,
     ): ArtworkAttemptOutcome {
         if (response.status == HttpStatusCode.TooManyRequests && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
-            val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
+            val delayMs = sharedHttp.computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
             Either.catch { response.bodyAsText() }
             return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = true)
         }
@@ -1230,7 +1216,7 @@ class SiloMediaServerAdapter(
         }
         if (!response.status.isSuccess()) {
             return ArtworkAttemptOutcome.Done(
-                mapSiloErrorStatus(response.status, "fetch artwork", "Artwork", path).left(),
+                sharedHttp.mapStatusError(response.status, "fetch artwork", "Artwork", path).left(),
             )
         }
         val data =
@@ -1252,11 +1238,6 @@ class SiloMediaServerAdapter(
         val sectionId = event.sectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val itemId = event.itemId.trim().takeIf { it.isNotEmpty() && it != sectionId } ?: return
         if (event.metadataState.equals("deleted", ignoreCase = true)) return
-        if (pendingChangedIdsBySection.size >= MAX_CURSOR_CACHE_ENTRIES &&
-            !pendingChangedIdsBySection.containsKey(sectionId)
-        ) {
-            pendingChangedIdsBySection.clear()
-        }
         val bucket = pendingChangedIdsBySection.computeIfAbsent(sectionId) { ConcurrentHashMap.newKeySet() }
         if (bucket.size < MAX_PENDING_CHANGED_IDS_PER_SECTION) {
             bucket += itemId
@@ -1275,34 +1256,15 @@ class SiloMediaServerAdapter(
         notFoundId: String? = null,
         noinline configure: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, T> =
-        either {
-            val response =
-                executeRequest(
-                    method = HttpMethod.Get,
-                    url = url,
-                    operation = operation,
-                    notFoundResource = notFoundResource,
-                    notFoundId = notFoundId,
-                    configure = configure,
-                ).bind()
-            val bodyText =
-                Either
-                    .catch { response.bodyAsText() }
-                    .mapLeft { e ->
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed to read Silo response during $operation: ${sanitizeMessage(e.message)}",
-                        )
-                    }.bind()
-            Either
-                .catch { MiruJson.decodeFromString<T>(bodyText) }
-                .mapLeft { e ->
-                    val prefix = if (e is SerializationException) "Invalid JSON" else "Invalid payload"
-                    MiruError.UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "$prefix from Silo during $operation: ${sanitizeMessage(e.message)}",
-                    )
-                }.bind()
+        sharedHttp.executeJson(
+            url = url,
+            method = HttpMethod.Get,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+        ) {
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            configure()
         }
 
     private suspend fun executeRequest(
@@ -1312,123 +1274,32 @@ class SiloMediaServerAdapter(
         notFoundResource: String,
         notFoundId: String? = null,
         configure: HttpRequestBuilder.() -> Unit = {},
-    ): Either<MiruError, HttpResponse> {
-        var attempt = 0
-        while (true) {
-            awaitRateLimitCooldown()
-            validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-                return mapCaughtException(violation, operation, notFoundResource, notFoundId).left()
-            }
-            val response =
-                Either
-                    .catch {
-                        httpClient.request(url) {
-                            this.method = method
-                            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                            header(HttpHeaders.Authorization, authHeaderValue)
-                            configure()
-                        }
-                    }.fold(
-                        ifLeft = { e -> return mapCaughtException(e, operation, notFoundResource, notFoundId).left() },
-                        ifRight = { it },
-                    )
-
-            if (response.status == HttpStatusCode.TooManyRequests && attempt < MAX_RATE_LIMIT_RETRIES) {
-                val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], attempt)
-                Either.catch { response.bodyAsText() }
-                recordRateLimitCooldown(delayMs)
-                attempt++
-                logger.debug(
-                    "Silo rate-limited {} (HTTP 429); retrying attempt {}/{} after {}ms",
-                    operation,
-                    attempt,
-                    MAX_RATE_LIMIT_RETRIES,
-                    delayMs,
-                )
-                sleepMs(delayMs)
-                continue
-            }
-
-            if (!response.status.isSuccess()) {
-                return mapSiloErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
-            }
-            return response.right()
+    ): Either<MiruError, HttpResponse> =
+        sharedHttp.executeRequest(
+            url = url,
+            method = method,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+        ) {
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            configure()
         }
-    }
-
-    private suspend fun awaitRateLimitCooldown() {
-        val remainingMs = rateLimitUntilMs.get() - clockMs()
-        if (remainingMs > 0L) {
-            sleepMs(remainingMs.coerceAtMost(RATE_LIMIT_MAX_DELAY_MS))
-        }
-    }
-
-    private fun recordRateLimitCooldown(delayMs: Long) {
-        val target = clockMs() + delayMs
-        rateLimitUntilMs.accumulateAndGet(target) { current, proposed -> maxOf(current, proposed) }
-    }
-
-    private fun computeRateLimitDelayMs(
-        retryAfterHeader: String?,
-        attempt: Int,
-    ): Long {
-        val parsedSeconds = retryAfterHeader?.trim()?.toLongOrNull()
-        val rawDelayMs =
-            if (parsedSeconds != null && parsedSeconds > 0L) {
-                parsedSeconds.coerceAtMost(RATE_LIMIT_MAX_DELAY_MS / MILLIS_PER_SECOND) * MILLIS_PER_SECOND
-            } else {
-                RATE_LIMIT_BASE_DELAY_MS shl attempt.coerceAtMost(MAX_RATE_LIMIT_BACKOFF_SHIFT)
-            }
-        return rawDelayMs.coerceIn(RATE_LIMIT_MIN_DELAY_MS, RATE_LIMIT_MAX_DELAY_MS)
-    }
 
     private fun putEpisodeCountSnapshot(
         sectionKey: String,
         episodeCount: Int,
     ) {
-        if (episodeCountCache.size >= MAX_CURSOR_CACHE_ENTRIES) {
-            episodeCountCache.clear()
-        }
-        episodeCountCache[sectionKey] = EpisodeCountSnapshot(episodeCount = episodeCount, cachedAtMs = clockMs())
+        episodeCountCache.put(sectionKey, episodeCount)
     }
 
-    private fun consumeFreshEpisodeCount(sectionKey: String): Int? {
-        val snapshot = episodeCountCache.remove(sectionKey) ?: return null
-        val ageMs = clockMs() - snapshot.cachedAtMs
-        return snapshot.episodeCount.takeIf { ageMs in 0..EPISODE_COUNT_CACHE_TTL_MS }
-    }
-
-    private fun mapCaughtException(
-        e: Throwable,
-        operation: String,
-        notFoundResource: String,
-        notFoundId: String?,
-    ): MiruError =
-        when (e) {
-            is ServerOriginViolationException ->
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = sanitizeMessage(e.message),
-                )
-
-            is ResponseException ->
-                mapSiloErrorStatus(e.response.status, operation, notFoundResource, notFoundId)
-
-            else ->
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Failed to $operation on Silo: ${sanitizeMessage(e.message ?: e::class.simpleName)}",
-                )
-        }
+    private fun consumeFreshEpisodeCount(sectionKey: String): Int? = episodeCountCache.remove(sectionKey)
 
     private fun putCursorCheckpoint(
         key: CursorCacheKey,
         checkpoint: CursorCheckpoint,
     ) {
-        if (catalogCursors.size >= MAX_CURSOR_CACHE_ENTRIES) {
-            catalogCursors.clear()
-        }
-        catalogCursors[key] = checkpoint
+        catalogCursors.put(key, checkpoint)
     }
 
     private fun isUnsupportedCatalogType(itemType: LibraryItemType?): Boolean =

@@ -891,6 +891,6 @@ sealed interface WebhookEvent {
     }
 
     companion object {
-        const val DEFAULT_SERVER_COOLDOWN_SCOPE = "plex"
+        const val DEFAULT_SERVER_COOLDOWN_SCOPE = "media_server"
     }
 }

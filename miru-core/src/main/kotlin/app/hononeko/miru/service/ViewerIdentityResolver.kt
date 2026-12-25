@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
@@ -11,12 +12,10 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
-import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_IDENTITY_CACHE_MAX_ENTRIES = 1_024
 private const val DEFAULT_IDENTITY_CACHE_TTL_MS = 60_000L
 private const val IDENTITY_CACHE_INITIAL_CAPACITY = 16
-private const val IDENTITY_CACHE_LOAD_FACTOR = 0.75f
 
 data class ResolvedViewer(
     val canonicalId: String,
@@ -43,54 +42,28 @@ data class ResolvedMediaUserIdentity(
  */
 class MediaUserIdentityCache(
     private val isCacheActive: () -> Boolean = { true },
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val ttlMs: Long = DEFAULT_IDENTITY_CACHE_TTL_MS,
+    clock: () -> Long = System::currentTimeMillis,
+    ttlMs: Long = DEFAULT_IDENTITY_CACHE_TTL_MS,
     maxEntries: Int = DEFAULT_IDENTITY_CACHE_MAX_ENTRIES,
 ) {
-    private data class Entry(
-        val identity: ResolvedMediaUserIdentity,
-        val expiresAtMs: Long,
-    )
+    private val cache =
+        BoundedTtlCache<String, ResolvedMediaUserIdentity>(
+            maxEntries = maxEntries,
+            defaultTtlMs = ttlMs,
+            clock = clock,
+            initialCapacity = IDENTITY_CACHE_INITIAL_CAPACITY,
+        )
 
-    private val lock = Any()
-    private val generation = AtomicLong(0L)
-    private val entries =
-        object : LinkedHashMap<String, Entry>(IDENTITY_CACHE_INITIAL_CAPACITY, IDENTITY_CACHE_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > maxEntries
-        }
-
-    fun currentGeneration(): Long = generation.get()
+    fun currentGeneration(): Long = cache.currentGeneration()
 
     fun get(mediaUserId: String): ResolvedMediaUserIdentity? {
         if (!isCacheActive()) return null
-        val nowMs = clock()
-        return synchronized(lock) {
-            if (!isCacheActive()) return null
-            val entry = entries[mediaUserId] ?: return null
-            if (nowMs >= entry.expiresAtMs) {
-                entries.remove(mediaUserId)
-                return null
-            }
-            entry.identity
-        }
+        return cache.get(mediaUserId)
     }
 
     fun getAll(mediaUserIds: Collection<String>): Map<String, ResolvedMediaUserIdentity> {
         if (!isCacheActive() || mediaUserIds.isEmpty()) return emptyMap()
-        val nowMs = clock()
-        return synchronized(lock) {
-            if (!isCacheActive()) return emptyMap()
-            val found = HashMap<String, ResolvedMediaUserIdentity>(mediaUserIds.size)
-            for (id in mediaUserIds) {
-                val entry = entries[id] ?: continue
-                if (nowMs >= entry.expiresAtMs) {
-                    entries.remove(id)
-                } else {
-                    found[id] = entry.identity
-                }
-            }
-            found
-        }
+        return cache.getAll(mediaUserIds)
     }
 
     fun putIfGeneration(
@@ -98,20 +71,11 @@ class MediaUserIdentityCache(
         values: Map<String, ResolvedMediaUserIdentity>,
     ) {
         if (!isCacheActive() || values.isEmpty()) return
-        val expiresAtMs = clock() + ttlMs
-        synchronized(lock) {
-            if (!isCacheActive() || generation.get() != expectedGeneration) return
-            for ((id, identity) in values) {
-                entries[id] = Entry(identity, expiresAtMs)
-            }
-        }
+        cache.putAllIfGeneration(expectedGeneration, values)
     }
 
     fun invalidate() {
-        synchronized(lock) {
-            generation.incrementAndGet()
-            entries.clear()
-        }
+        cache.clear()
     }
 }
 

@@ -1,9 +1,11 @@
 package app.hononeko.miru.importer.server
 
 import app.hononeko.miru.adapter.HistoryExportMode
+import app.hononeko.miru.adapter.HistoryImportContext
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
@@ -150,6 +152,13 @@ class MediaServerHistoryImporterService(
                     }
 
             val multiServerContext = allServers.size > 1
+            val importContext =
+                HistoryImportContext(
+                    serverName = server.name,
+                    historyExportMode = resolved.historyExportMode,
+                    multiServerContext = multiServerContext,
+                    hasUnlinkedUsers = unlinkedUsers.isNotEmpty(),
+                )
             ServerHistoryPreflightResponse(
                 serverId = server.id,
                 serverSlug = server.slug,
@@ -164,7 +173,7 @@ class MediaServerHistoryImporterService(
                 configuredServerCount = allServers.size,
                 unlinkedUsers = unlinkedUsers,
                 users = preflightUsers,
-                orderingHints = buildOrderingHints(server, multiServerContext, unlinkedUsers.isNotEmpty()),
+                orderingHints = buildOrderingHints(server.serverType, importContext),
                 defaultMinPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
             )
         }
@@ -198,7 +207,7 @@ class MediaServerHistoryImporterService(
             val activeSessionPairs =
                 loadActiveSessionPairs(
                     serverId = server.id,
-                    isJellyfin = server.serverType.trim().equals("jellyfin", ignoreCase = true),
+                    serverType = server.serverType,
                     existingUsers = existingUsers,
                 ).bind()
 
@@ -285,14 +294,9 @@ class MediaServerHistoryImporterService(
         onProgress: (ServerHistoryImportProgress) -> Unit,
     ): Either<MiruError, Unit> =
         either {
-            val isJellyfin = serverType.trim().equals("jellyfin", ignoreCase = true)
             val normalizedAllowedUsers =
-                allowedExternalUserIds?.let { allowed ->
-                    if (isJellyfin) {
-                        allowed.mapTo(HashSet(allowed.size)) { normalizeJellyfinUserId(it) }
-                    } else {
-                        allowed
-                    }
+                allowedExternalUserIds?.mapTo(HashSet(allowedExternalUserIds.size)) {
+                    normalizeHistoryUserId(serverType, it)
                 }
             var cursor: String? = null
             val seenCursors = HashSet<String>()
@@ -323,8 +327,7 @@ class MediaServerHistoryImporterService(
                         stats.adapterSkippedUnsupported++
                         continue
                     }
-                    val extUserId = entry.userExternalId.trim()
-                    val userMatchKey = if (isJellyfin) normalizeJellyfinUserId(extUserId) else extUserId
+                    val userMatchKey = normalizeHistoryUserId(serverType, entry.userExternalId)
                     if (normalizedAllowedUsers != null && userMatchKey !in normalizedAllowedUsers) {
                         continue
                     }
@@ -359,7 +362,7 @@ class MediaServerHistoryImporterService(
 
     private suspend fun loadActiveSessionPairs(
         serverId: String,
-        isJellyfin: Boolean,
+        serverType: String,
         existingUsers: List<UserRecord>,
     ): Either<MiruError.PersistenceError, Set<Pair<String, String>>> =
         activeSessionRepository.findByServer(serverId).map { sessions ->
@@ -370,8 +373,7 @@ class MediaServerHistoryImporterService(
                     val key = session.media.ratingKey.trim()
                     if (key.isEmpty()) continue
                     val rawExtUserId = externalByUserId[session.userId] ?: session.userId.trim()
-                    val matchKey = if (isJellyfin) normalizeJellyfinUserId(rawExtUserId) else rawExtUserId
-                    add(key to matchKey)
+                    add(key to normalizeHistoryUserId(serverType, rawExtUserId))
                 }
             }
         }
@@ -437,56 +439,26 @@ class MediaServerHistoryImporterService(
         )
     }
 
+    private fun normalizeHistoryUserId(
+        serverType: String,
+        externalUserId: String,
+    ): String =
+        adapterResolver.providerForType(serverType)?.normalizeHistoryUserId(externalUserId)
+            ?: MediaServerProviderCatalog.normalizeHistoryUserId(serverType, externalUserId)
+
     private fun fidelityNoticeFor(
         serverType: String,
         mode: HistoryExportMode,
     ): String =
-        when (serverType.trim().lowercase(Locale.ROOT)) {
-            "plex" ->
-                "Imports dated plays from Plex history; codecs and transcode causes are not recorded by Plex."
-
-            "silo" ->
-                "Imports plays streamed on Silo with full codec and transcode telemetry. History imported into Silo " +
-                    "from Plex or Jellyfin stays in Silo's profile store and should be imported directly from the original server."
-
-            "jellyfin" ->
-                "Stock Jellyfin only keeps each item's most recent play date. Earlier rewatches and items marked " +
-                    "watched without a date are skipped."
-
-            else ->
-                if (mode == HistoryExportMode.LAST_PLAYED_ONLY) {
-                    "This server only exposes each item's most recent play date; earlier rewatches are not included."
-                } else {
-                    "Imports dated play logs reported by this media server."
-                }
-        }
+        adapterResolver.providerForType(serverType)?.historyFidelityNotice(mode)
+            ?: MediaServerProviderCatalog.historyFidelityNoticeFor(serverType, mode)
 
     private fun buildOrderingHints(
-        server: MediaServerRecord,
-        multiServerContext: Boolean,
-        hasUnlinkedUsers: Boolean,
+        serverType: String,
+        context: HistoryImportContext,
     ): List<String> =
-        buildList {
-            val type = server.serverType.trim().lowercase(Locale.ROOT)
-            if (type == "plex") {
-                add(
-                    "If you already use Tautulli or Tracearr for this Plex server, import their history first to preserve " +
-                        "full codec and transcode telemetry.",
-                )
-            }
-            if (multiServerContext) {
-                add(
-                    "Migrating from an older server? Import your older server first and link matching users in People " +
-                        "before importing '${server.name}'.",
-                )
-            }
-            if (multiServerContext && type == "silo" && hasUnlinkedUsers) {
-                add(
-                    "Silo sub-profiles do not carry an email address for automatic linking — link them manually in People " +
-                        "before importing.",
-                )
-            }
-        }
+        adapterResolver.providerForType(serverType)?.historyOrderingHints(context)
+            ?: MediaServerProviderCatalog.historyOrderingHintsFor(serverType, context)
 
     private class MutableStreamStats {
         var pagesFetched: Int = 0
@@ -519,8 +491,6 @@ class MediaServerHistoryImporterService(
             )
     }
 }
-
-private fun normalizeJellyfinUserId(raw: String): String = raw.trim().replace("-", "").lowercase(Locale.ROOT)
 
 internal fun isBelowImportMinDuration(
     play: CanonicalImportRecord.Play,

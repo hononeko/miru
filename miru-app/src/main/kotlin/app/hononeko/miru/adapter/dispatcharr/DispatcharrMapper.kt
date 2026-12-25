@@ -10,13 +10,12 @@ import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.domain.IsoTimestampParser
 import arrow.core.Either
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.net.InetAddress
 import java.security.MessageDigest
-import java.time.Instant
-import java.time.OffsetDateTime
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -313,11 +312,7 @@ object DispatcharrMapper {
         return (nowMs - startMs).coerceIn(0L, dur)
     }
 
-    internal fun parseIsoEpochMillis(raw: String?): Long? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return Either.catch { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
-            ?: Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
-    }
+    internal fun parseIsoEpochMillis(raw: String?): Long? = IsoTimestampParser.parseEpochMillis(raw)
 
     internal fun isLocalAddress(rawIp: String?): Boolean {
         val firstHop = rawIp?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() } ?: return false

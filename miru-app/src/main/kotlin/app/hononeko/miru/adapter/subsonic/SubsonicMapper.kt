@@ -10,15 +10,13 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamMedia
+import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.MediaProviderGuid
 import arrow.core.Either
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneOffset
 import java.util.Locale
 
 /**
@@ -351,11 +349,8 @@ object SubsonicMapper {
             }
         }.distinct()
 
-    fun parseIsoEpochSeconds(raw: String?): Long? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
-            ?: Either.catch { LocalDateTime.parse(trimmed).toEpochSecond(ZoneOffset.UTC) }.getOrNull()
-    }
+    fun parseIsoEpochSeconds(raw: String?): Long? =
+        IsoTimestampParser.parseEpochSeconds(raw, allowUtcLocalDateTime = true)
 
     fun sha256Hex(input: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

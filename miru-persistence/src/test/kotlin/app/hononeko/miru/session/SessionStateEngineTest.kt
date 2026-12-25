@@ -48,6 +48,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.doubles.shouldBeWithinPercentageOf
 import io.kotest.matchers.nulls.shouldBeNull
@@ -97,6 +98,7 @@ private class EngineTestEnv(
         config: SessionConfig = SessionConfig(),
         missedPollsThreshold: Int = SessionStateEngine.DEFAULT_MISSED_POLLS_THRESHOLD,
         featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+        serverType: String? = "plex",
     ): SessionStateEngine =
         SessionStateEngine(
             serverIdProvider = { serverId.right() },
@@ -108,6 +110,7 @@ private class EngineTestEnv(
             clock = { nowMs },
             idGenerator = { "id-${seq.incrementAndGet()}" },
             featurePolicy = featurePolicy,
+            localOwnerPolicy = app.hononeko.miru.adapter.MediaServerProviderCatalog.localOwnerPolicyFor(serverType),
         )
 
     override fun close() {
@@ -1302,6 +1305,42 @@ class SessionStateEngineTest :
                     val usersAfter = env.users.findByServer(DEFAULT_SERVER_ID).shouldBeRight()
                     usersAfter.none { it.externalUserId == "1" } shouldBe true
                     env.users.findById("tautulli-owner-id").shouldBeRight().shouldNotBeNull().lastSeenAtMs shouldBe 50_000L
+                }
+            }
+        }
+
+        test("does not apply Plex local-owner fallback to externalId=1 on non-Plex server types") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    env.users
+                        .upsert(
+                            UserRecord(
+                                id = "existing-admin",
+                                serverId = DEFAULT_SERVER_ID,
+                                externalUserId = "admin-uuid-1234",
+                                username = "Owner",
+                                displayName = "Owner",
+                                isAdmin = true,
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    val engine = env.createEngine(serverType = "jellyfin")
+                    env.nowMs = 50_000L
+                    val started =
+                        engine
+                            .reconcile(
+                                listOf(sampleSnapshot(userExternalId = "1", username = "Owner")),
+                                ReconcileTrigger.PERIODIC,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStarted>()
+
+                    started.session.userId shouldNotBe "existing-admin"
+                    val created = env.users.findByExternalId(DEFAULT_SERVER_ID, "1").shouldBeRight().shouldNotBeNull()
+                    created.isAdmin shouldBe false
                 }
             }
         }

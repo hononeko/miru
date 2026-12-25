@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.http
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -55,6 +56,7 @@ internal suspend fun readBoundedBodyBytes(
             .UpstreamUnavailable(
                 provider = provider,
                 message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
+                reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
             ).left()
     }
     return try {
@@ -79,6 +81,7 @@ internal suspend fun readBoundedBodyBytes(
                     .UpstreamUnavailable(
                         provider = provider,
                         message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
+                        reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
                     ).left()
             }
             output.write(buffer, 0, read)
@@ -87,12 +90,29 @@ internal suspend fun readBoundedBodyBytes(
         output.toByteArray().right()
     } catch (e: CancellationException) {
         throw e
+    } catch (e: java.net.SocketTimeoutException) {
+        MiruError
+            .UpstreamUnavailable(
+                provider = provider,
+                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
+                cause = if (attachCause) e else null,
+                reason = UpstreamFailureReason.TIMEOUT,
+            ).left()
+    } catch (e: java.net.http.HttpTimeoutException) {
+        MiruError
+            .UpstreamUnavailable(
+                provider = provider,
+                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
+                cause = if (attachCause) e else null,
+                reason = UpstreamFailureReason.TIMEOUT,
+            ).left()
     } catch (e: Exception) {
         MiruError
             .UpstreamUnavailable(
                 provider = provider,
                 message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
                 cause = if (attachCause) e else null,
+                reason = UpstreamFailureReason.NETWORK_ERROR,
             ).left()
     }
 }

@@ -4255,26 +4255,13 @@ class HistoryStatsRoutesTest :
 
         test("GET /api/v1/history supports ratingKey, grandparentRatingKey, parentRatingKey filters and populates grandparentRatingKey") {
             val childAdapter =
-                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                object : app.hononeko.miru.adapter.MediaServerAdapter, app.hononeko.miru.adapter.MediaDetailsCapability {
                     override val serverType: String = "plex"
                     override suspend fun checkHealth() = error("unused")
                     override suspend fun fetchActiveSessions() = error("unused")
-                    override suspend fun fetchUsers() = error("unused")
-                    override suspend fun fetchLibrarySections() = error("unused")
-                    override suspend fun fetchLibraryCount(
-                        sectionKey: String,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
-                    override suspend fun fetchLibraryItems(
-                        sectionKey: String,
-                        start: Int,
-                        size: Int,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
                     override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
                     override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                     override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
-                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
                     override suspend fun fetchMediaChildren(
                         ratingKey: String,
                         allLeaves: Boolean,
@@ -4586,26 +4573,13 @@ class HistoryStatsRoutesTest :
         test("GET /api/v1/history enforces RBAC, key format, and live fan-out limits before calling upstream children") {
             var childCalls = 0
             val childAdapter =
-                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                object : app.hononeko.miru.adapter.MediaServerAdapter, app.hononeko.miru.adapter.MediaDetailsCapability {
                     override val serverType: String = "plex"
                     override suspend fun checkHealth() = error("unused")
                     override suspend fun fetchActiveSessions() = error("unused")
-                    override suspend fun fetchUsers() = error("unused")
-                    override suspend fun fetchLibrarySections() = error("unused")
-                    override suspend fun fetchLibraryCount(
-                        sectionKey: String,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
-                    override suspend fun fetchLibraryItems(
-                        sectionKey: String,
-                        start: Int,
-                        size: Int,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
                     override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
                     override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                     override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
-                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
                     override suspend fun fetchMediaChildren(
                         ratingKey: String,
                         allLeaves: Boolean,
@@ -4783,26 +4757,13 @@ class HistoryStatsRoutesTest :
         test("GET /api/v1/history grandparentRatingKey handles 5,000+ cached episodes and fails closed on live overflow") {
             val liveCalls = mutableListOf<Pair<String, Boolean>>()
             val childAdapter =
-                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                object : app.hononeko.miru.adapter.MediaServerAdapter, app.hononeko.miru.adapter.MediaDetailsCapability {
                     override val serverType: String = "plex"
                     override suspend fun checkHealth() = error("unused")
                     override suspend fun fetchActiveSessions() = error("unused")
-                    override suspend fun fetchUsers() = error("unused")
-                    override suspend fun fetchLibrarySections() = error("unused")
-                    override suspend fun fetchLibraryCount(
-                        sectionKey: String,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
-                    override suspend fun fetchLibraryItems(
-                        sectionKey: String,
-                        start: Int,
-                        size: Int,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = error("unused")
                     override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
                     override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                     override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
-                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
                     override suspend fun fetchMediaChildren(
                         ratingKey: String,
                         allLeaves: Boolean,

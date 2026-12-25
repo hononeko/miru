@@ -55,6 +55,7 @@ class DispatcharrMediaServerProvider(
                 baseUrl = config.baseUrl,
                 credentials = config.credentials,
                 httpClient = restClient,
+                stableMachineId = config.persistedMachineId,
             )
         return OpenedServerConnection(
             adapter = adapter,

@@ -95,10 +95,19 @@ object SubsonicMapper {
         return MediaProviderGuid.normalize(candidate)
     }
 
+    /**
+     * Builds a [ServerIdentity] with stable machine-identifier precedence:
+     * 1. Upstream server-reported `serverId` / `instanceId` when exposed by the server.
+     * 2. Persisted/configured [stableMachineId] (preventing `machineIdentifier` mutations when a
+     *    user edits `baseUrl`, IP, port, or scheme for an already-onboarded server).
+     * 3. Legacy deterministic origin hash (`"$slug:<sha256(origin)>"`) for initial onboarding and
+     *    backward compatibility with servers that expose no upstream server ID.
+     */
     fun toServerIdentity(
         response: SubsonicResponse,
         baseUrl: String,
         defaultName: String = "OpenSubsonic",
+        stableMachineId: String? = null,
     ): ServerIdentity {
         val softwareType = response.type?.trim()?.takeIf { it.isNotEmpty() }
         val slug =
@@ -108,8 +117,22 @@ object SubsonicMapper {
                 ?.trim('-')
                 ?.takeIf { it.isNotEmpty() }
                 ?: "subsonic"
-        val normalizedOrigin = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
-        val machineId = "$slug:${sha256Hex(normalizedOrigin).take(MACHINE_ID_HASH_LENGTH)}"
+        val upstreamServerId =
+            response.serverId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: response.instanceId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitStableId = stableMachineId?.trim()?.takeIf { it.isNotEmpty() }
+        val machineId =
+            when {
+                upstreamServerId != null ->
+                    if (upstreamServerId.startsWith("$slug:")) upstreamServerId else "$slug:$upstreamServerId"
+
+                explicitStableId != null -> explicitStableId
+
+                else -> {
+                    val normalizedOrigin = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+                    "$slug:${sha256Hex(normalizedOrigin).take(MACHINE_ID_HASH_LENGTH)}"
+                }
+            }
         val friendlyName =
             softwareType?.replaceFirstChar { it.uppercase(Locale.ROOT) } ?: defaultName
         val version =

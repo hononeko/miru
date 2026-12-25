@@ -77,6 +77,12 @@ open class StubLibraryRepository : LibraryRepository {
         activeRatingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 
+    override suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
+
     override suspend fun findCachedRatingKeys(
         serverId: String,
         sectionKey: String,

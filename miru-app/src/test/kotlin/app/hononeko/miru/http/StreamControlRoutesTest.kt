@@ -3,12 +3,8 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
-import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.SessionControlCapability
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.auth.service.Argon2Params
 import app.hononeko.miru.auth.service.Argon2idPasswordHasher
@@ -89,7 +85,9 @@ import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val TEST_PLEX_TOKEN = "plex-secret-token-control-test"
 
-private class RecordingMediaServerAdapter : MediaServerAdapter {
+private class RecordingMediaServerAdapter :
+    MediaServerAdapter,
+    SessionControlCapability {
     override val serverType: String = "plex"
     val terminatedCalls = CopyOnWriteArrayList<Pair<String, String>>()
     var terminateResponse: (sessionId: String, reason: String) -> Either<MiruError, Unit> = { _, _ -> Unit.right() }
@@ -105,24 +103,6 @@ private class RecordingMediaServerAdapter : MediaServerAdapter {
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
-
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = error("unused")
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = error("unused")
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = error("unused")
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = error("unused")
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
 
     override fun mediaArtworkPath(
         ratingKey: String,

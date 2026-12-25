@@ -53,6 +53,17 @@ interface LibraryCatalogRepository {
         activeRatingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Int>
 
+    /**
+     * Deletes cached media items for ([serverId], [sectionKey]) whose `updated_at_ms` is strictly
+     * less than [updatedBeforeMs] (generation-based pruning after a full deep scan), marking
+     * pruned keys offline in the Canonical Media Graph without materializing an O(N) heap key set.
+     */
+    suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int>
+
     /** Cached rating keys already recorded for ([serverId], [sectionKey]), used to detect newly added items. */
     suspend fun findCachedRatingKeys(
         serverId: String,
@@ -65,12 +76,6 @@ interface LibraryCatalogRepository {
         sectionKey: String,
         ratingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Set<String>>
-
-    /** Aggregate `(totalSizeBytes, totalDurationMs)` across cached items for ([serverId], [sectionKey]). */
-    suspend fun summarizeCachedSectionMedia(
-        serverId: String,
-        sectionKey: String,
-    ): Either<MiruError.PersistenceError, Pair<Long, Long>>
 
     /** Whether episodes or tracks are cached, but none of them with its show or artist. */
     suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean>

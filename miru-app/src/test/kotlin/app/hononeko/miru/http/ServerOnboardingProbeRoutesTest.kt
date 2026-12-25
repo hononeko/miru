@@ -164,26 +164,6 @@ private fun createNoLibrariesProvider(): MediaServerProvider =
 
                     override suspend fun fetchActiveSessions() = Either.Right(emptyList<app.hononeko.miru.adapter.ActiveStreamSnapshot>())
 
-                    override suspend fun fetchUsers() = Either.Right(emptyList<app.hononeko.miru.adapter.MediaUser>())
-
-                    override suspend fun fetchLibrarySections() =
-                        Either.Left(MiruError.UpstreamUnavailable("nolib", "Libraries unsupported"))
-
-                    override suspend fun fetchLibraryCount(
-                        sectionKey: String,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = Either.Right(0)
-
-                    override suspend fun fetchLibraryItems(
-                        sectionKey: String,
-                        start: Int,
-                        size: Int,
-                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                    ) = Either.Right(app.hononeko.miru.adapter.LibraryItemsPage(totalSize = 0, offset = 0, items = emptyList()))
-
-                    override suspend fun fetchMediaDetails(ratingKey: String) =
-                        Either.Left(MiruError.NotFound("Media", ratingKey))
-
                     override suspend fun fetchArtwork(
                         path: String,
                         width: Int?,
@@ -194,11 +174,6 @@ private fun createNoLibrariesProvider(): MediaServerProvider =
                         ratingKey: String,
                         isBackdrop: Boolean,
                     ): String? = null
-
-                    override suspend fun terminateSession(
-                        sessionId: String,
-                        reason: String,
-                    ) = Either.Right(Unit)
                 }
             return OpenedServerConnection(adapter = adapter)
         }

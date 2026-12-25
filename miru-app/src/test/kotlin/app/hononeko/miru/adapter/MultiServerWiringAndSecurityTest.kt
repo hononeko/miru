@@ -100,8 +100,8 @@ import app.hononeko.miru.runtime.StreamingRouteDeps
 private data class ArtworkRbacContext(
     val dir: Path,
     val handle: DatabaseHandle,
-    val plexAdapter: MediaServerAdapter,
-    val jfAdapter: MediaServerAdapter,
+    val plexAdapter: FullMediaServerAdapter,
+    val jfAdapter: FullMediaServerAdapter,
     val service: ArtworkProxyService,
 )
 
@@ -109,10 +109,13 @@ private fun mockArtworkAdapter(
     type: String,
     thumbPathPrefix: String,
     fetchHandler: suspend (String) -> Either<MiruError, ArtworkData>,
-): MediaServerAdapter {
-    val adapter = mockk<MediaServerAdapter>(relaxed = true)
+): FullMediaServerAdapter {
+    val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
     every { adapter.serverType } returns type
     every { adapter.capabilities } returns MediaServerCapabilities.FULL
+    every { adapter.mediaDetails } returns adapter
+    every { adapter.imageScaling } returns adapter
+    every { adapter.supportsServerSideScaling } returns true
     every { adapter.mediaArtworkPath(any(), any()) } answers {
         val key = firstArg<String>()
         if (thumbPathPrefix == "plex") "/library/metadata/$key/thumb" else "/Items/$key/Images/Primary"

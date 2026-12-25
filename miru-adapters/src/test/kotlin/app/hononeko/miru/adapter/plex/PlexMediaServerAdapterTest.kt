@@ -4,13 +4,11 @@ import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
@@ -1324,28 +1322,12 @@ class PlexMediaServerAdapterTest :
             requests shouldHaveSize 4
 
             val defaultAdapter =
-                object : MediaServerAdapter {
+                object : MediaServerAdapter, MediaDetailsCapability {
                     override val serverType: String = "STUB"
 
                     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
 
                     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
-
-                    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = error("unused")
-
-                    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = error("unused")
-
-                    override suspend fun fetchLibraryCount(
-                        sectionKey: String,
-                        itemType: LibraryItemType?,
-                    ): Either<MiruError, Int> = error("unused")
-
-                    override suspend fun fetchLibraryItems(
-                        sectionKey: String,
-                        start: Int,
-                        size: Int,
-                        itemType: LibraryItemType?,
-                    ): Either<MiruError, LibraryItemsPage> = error("unused")
 
                     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
                         Either.Right(
@@ -1357,6 +1339,12 @@ class PlexMediaServerAdapterTest :
                             ),
                         )
 
+                    override suspend fun fetchMediaChildren(
+                        ratingKey: String,
+                        allLeaves: Boolean,
+                    ): Either<MiruError, List<MediaItemDetails>> =
+                        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
+
                     override fun mediaArtworkPath(
                         ratingKey: String,
                         isBackdrop: Boolean,
@@ -1367,11 +1355,6 @@ class PlexMediaServerAdapterTest :
                         width: Int?,
                         height: Int?,
                     ): Either<MiruError, ArtworkData> = error("unused")
-
-                    override suspend fun terminateSession(
-                        sessionId: String,
-                        reason: String,
-                    ): Either<MiruError, Unit> = error("unused")
                 }
 
             defaultAdapter.fetchMediaSectionKey("99").shouldBeRight() shouldBe "77"

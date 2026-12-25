@@ -271,6 +271,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     playbackHistorySortAndStatsTests(ctx)
     libraryTests(ctx)
     libraryIncrementalHelperTests(ctx)
+    libraryGenerationPruneTests(ctx)
     libraryGrowthTests(ctx)
     librarySnapshotCompactionTests(ctx)
     libraryGrandparentTests(ctx)
@@ -3510,6 +3511,65 @@ private fun FunSpecRootScope.libraryIncrementalHelperTests(ctxProvider: () -> Co
             ctx.library.summarizeCachedSectionMedia("srv-1", "sec-1").shouldBeRight() shouldBe (4_000_000_000L to 300_000L)
             ctx.library.summarizeCachedSectionMedia("srv-1", "sec-2").shouldBeRight() shouldBe (9_999_000_000L to 999_000L)
             ctx.library.summarizeCachedSectionMedia("srv-2", "sec-1").shouldBeRight() shouldBe (8_888_000_000L to 888_000L)
+        }
+    }
+}
+
+private fun FunSpecRootScope.libraryGenerationPruneTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository generation pruning") {
+        test("deleteItemsUpdatedBefore prunes only stale items in target server and section while preserving newer and sibling items") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+
+            val seeded =
+                listOf(
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "stale-1",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "Old Movie",
+                        addedAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "fresh-1",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "Fresh Movie",
+                        addedAtMs = 1_000L,
+                        updatedAtMs = 2_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "other-sec",
+                        sectionKey = "sec-2",
+                        mediaType = "movie",
+                        title = "Other Section Stale",
+                        addedAtMs = 1_000L,
+                        updatedAtMs = 500L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-2",
+                        ratingKey = "other-srv",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "Other Server Stale",
+                        addedAtMs = 1_000L,
+                        updatedAtMs = 500L,
+                    ),
+                )
+            ctx.library.upsertMediaItems(seeded).shouldBeRight() shouldBe 4
+
+            ctx.library.deleteItemsUpdatedBefore("srv-1", "sec-1", updatedBeforeMs = 2_000L).shouldBeRight() shouldBe 1
+            ctx.library.findCachedRatingKeys("srv-1", "sec-1").shouldBeRight() shouldBe setOf("fresh-1")
+            ctx.library.findCachedRatingKeys("srv-1", "sec-2").shouldBeRight() shouldBe setOf("other-sec")
+            ctx.library.findCachedRatingKeys("srv-2", "sec-1").shouldBeRight() shouldBe setOf("other-srv")
+
+            // Idempotent when nothing is older than cutoff
+            ctx.library.deleteItemsUpdatedBefore("srv-1", "sec-1", updatedBeforeMs = 2_000L).shouldBeRight() shouldBe 0
         }
     }
 }

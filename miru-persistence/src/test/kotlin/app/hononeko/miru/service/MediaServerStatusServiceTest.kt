@@ -2,13 +2,8 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerProvider
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
@@ -57,26 +52,6 @@ private class StubProbeAdapter(
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = onFetchSessions()
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
-        emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        MiruError.NotFound("Media", ratingKey).left()
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -87,11 +62,6 @@ private class StubProbeAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = MiruError.NotFound("Artwork", path).left()
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Unit.right()
 }
 
 private class StubProbeProvider(

@@ -104,8 +104,9 @@ class ExcludedLibrarySessionFilter(
             return fromDb
         }
 
+        val detailsCapability = adapter.mediaDetails ?: return null
         val fetched =
-            adapter.fetchMediaSectionKey(normalizedKey).fold(
+            detailsCapability.fetchMediaSectionKey(normalizedKey).fold(
                 ifLeft = { error ->
                     logger.debug(
                         "Could not resolve library section for ratingKey={} on serverId={}: {}",

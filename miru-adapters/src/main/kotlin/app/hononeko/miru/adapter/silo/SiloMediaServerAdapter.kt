@@ -3,11 +3,14 @@ package app.hononeko.miru.adapter.silo
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
+import app.hononeko.miru.adapter.HistoryExportCapability
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -17,7 +20,10 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
@@ -51,7 +57,6 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.onEach
 import org.slf4j.LoggerFactory
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -127,9 +132,21 @@ class SiloMediaServerAdapter(
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val sleepMs: suspend (Long) -> Unit = { delay(it) },
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    HistoryExportCapability,
+    RealtimeEventSource {
     override val serverType: String = PROVIDER_NAME
     override val capabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves)
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')
@@ -810,12 +827,11 @@ class SiloMediaServerAdapter(
             error
         }
 
-    override fun events(): Flow<MediaServerEvent> =
-        eventSource.onEach { event ->
-            if (event is MediaServerEvent.TimelineEvent) {
-                recordPendingChangedId(event)
-            }
-        }
+    override fun onTimelineEvent(event: MediaServerEvent.TimelineEvent) {
+        recordPendingChangedId(event)
+    }
+
+    override fun events(): Flow<MediaServerEvent> = eventSource
 
     private suspend fun fetchLibrarySectionsFromInsights(): Either<MiruError, List<LibrarySectionInfo>> =
         either {
@@ -1088,7 +1104,8 @@ class SiloMediaServerAdapter(
             is MiruError.UpstreamAuthError,
             -> true
 
-            is MiruError.UpstreamUnavailable -> error.message.contains("HTTP 410")
+            is MiruError.UpstreamUnavailable ->
+                error.httpStatusCode == HttpStatusCode.Gone.value || error.message.contains("HTTP 410")
             else -> false
         }
 

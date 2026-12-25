@@ -1,15 +1,16 @@
 package app.hononeko.miru.library
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -34,12 +35,14 @@ import kotlinx.coroutines.delay
 class LibraryStatsCollectorMusicGatingTest :
     FunSpec({
         test("skips ARTIST sections non-destructively during fast, deep, and timeline syncs when ENABLE_MUSIC is false") {
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             val libRepo = mockk<LibraryRepository>(relaxed = true)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
             every { adapter.serverType } returns "plex"
             every { adapter.capabilities } returns MediaServerCapabilities.FULL
+            every { adapter.libraryCatalog } returns adapter
+            every { adapter.realtimeEvents } returns adapter
             coEvery { adapter.fetchLibrarySections() } returns
                 listOf(
                     LibrarySectionInfo(sectionKey = "1", title = "Movies", type = LibrarySectionType.MOVIE, count = 10),
@@ -61,9 +64,10 @@ class LibraryStatsCollectorMusicGatingTest :
                     ),
                 ).right()
             coEvery { libRepo.upsertSection(any()) } returns Unit.right()
-            coEvery { libRepo.deleteItemsNotIn(any(), any(), any()) } returns 0.right()
+            coEvery { libRepo.deleteItemsUpdatedBefore(any(), any(), any()) } returns 0.right()
             coEvery { libRepo.insertSnapshot(any()) } returns Unit.right()
-            coEvery { libRepo.findCachedRatingKeys(any(), any()) } returns emptySet<String>().right()
+            coEvery { libRepo.findRecentlyAdded(any(), any(), any()) } returns emptyList<MediaItemCacheRecord>().right()
+            coEvery { libRepo.findExistingRatingKeys(any(), any(), any()) } returns emptySet<String>().right()
             coEvery { libRepo.replaceUserLibraryAccess(any(), any()) } returns Unit.right()
 
             val emittedEvents = mutableListOf<WebhookEvent>()
@@ -83,13 +87,13 @@ class LibraryStatsCollectorMusicGatingTest :
             val fast = collector.syncFastCounts().shouldBeRight()
             fast.syncedSections shouldBe 1
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
-            coVerify(exactly = 0) { libRepo.deleteItemsNotIn("srv-1", "3", any()) }
+            coVerify(exactly = 0) { libRepo.deleteItemsUpdatedBefore("srv-1", "3", any()) }
 
             // Deep sync skips ARTIST with zero upstream item/count fetches
             val deep = collector.syncDeep().shouldBeRight()
             deep.syncedSections shouldBe 1
             coVerify(exactly = 0) { adapter.fetchLibraryItems("3", any(), any(), any()) }
-            coVerify(exactly = 0) { libRepo.deleteItemsNotIn("srv-1", "3", any()) }
+            coVerify(exactly = 0) { libRepo.deleteItemsUpdatedBefore("srv-1", "3", any()) }
 
             // Timeline incremental sync for disabled ARTIST section silently returns empty summary (no error)
             val timeline = collector.syncTimelineIncremental("3").shouldBeRight()

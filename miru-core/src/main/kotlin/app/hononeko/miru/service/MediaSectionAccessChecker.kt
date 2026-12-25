@@ -446,8 +446,14 @@ class MediaSectionAccessChecker(
                 }
             }
             return try {
+                val detailsCapability =
+                    adapter.mediaDetails
+                        ?: return Either.Right<String?>(null).also { result ->
+                            putCached(sectionCache, cacheKey, null)
+                            mine.complete(result)
+                        }
                 val result =
-                    adapter.fetchMediaSectionKey(ratingKey).map { raw ->
+                    detailsCapability.fetchMediaSectionKey(ratingKey).map { raw ->
                         val normalized = raw?.trim()?.takeIf { it.isNotEmpty() }
                         putCached(sectionCache, cacheKey, normalized)
                         normalized

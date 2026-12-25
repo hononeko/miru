@@ -3,7 +3,6 @@ package app.hononeko.miru.adapter.navidrome
 import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.MediaServerEvent
-import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.NotificationSessionDisconnect
 import app.hononeko.miru.adapter.http.NotificationSessionHandle
@@ -198,14 +197,10 @@ object NavidromeSseParser {
     }
 
     private fun parseNowPlayingCount(data: String): List<MediaServerEvent> {
-        Either.catch { MiruJson.decodeFromString<NavidromeNowPlayingCountEventDto>(data) }.getOrNull()
+        val dto = Either.catch { MiruJson.decodeFromString<NavidromeNowPlayingCountEventDto>(data) }.getOrNull()
             ?: return emptyList()
-        return listOf(
-            MediaServerEvent.PlayingEvent(
-                sessionKey = "navidrome-now-playing-count",
-                state = PlaybackState.PLAYING,
-            ),
-        )
+        val reason = dto.count?.let { "nowPlayingCount=$it" } ?: "nowPlayingCount"
+        return listOf(MediaServerEvent.SessionsInvalidated(reason = reason))
     }
 }
 

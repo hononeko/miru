@@ -6,7 +6,22 @@ import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.RealtimeEventSource
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
+import app.hononeko.miru.adapter.events
+import app.hononeko.miru.adapter.fetchLibraryCount
+import app.hononeko.miru.adapter.fetchLibraryItems
+import app.hononeko.miru.adapter.fetchLibrarySections
+import app.hononeko.miru.adapter.fetchUserLibraryAccess
+import app.hononeko.miru.adapter.fetchUserRoster
+import app.hononeko.miru.adapter.fetchUsers
+import app.hononeko.miru.adapter.terminateSession
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -72,9 +87,22 @@ private const val TEST_ENC_KEY = "runtime-manager-test-encryption-key-32c"
 
 private class DelegatingTestStubAdapter(
     override val serverType: String = "plex",
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    RealtimeEventSource {
     var healthResult: Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = "mach-stub", friendlyName = "Stub Plex", version = "1.0").right()
+
+    override fun events(): Flow<MediaServerEvent> = emptyFlow()
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = healthResult
 
@@ -513,6 +541,7 @@ class PlexRuntimeManagerTest :
                 engine.onSnapshots(emptyList(), ReconcileTrigger.PERIODIC, emptySet())
 
                 plexUp = true
+                runtime.ensureServerRegistered().shouldBeRight()
                 engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight().shouldBeEmpty()
                 val persistedServer = servers.findByMachineId("abc123machine").shouldBeRight().shouldNotBeNull()
                 persistedServer.name shouldBe "KerrLab Plex"

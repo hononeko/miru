@@ -1,8 +1,10 @@
 package app.hononeko.miru.artwork.runtime
 
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.service.Argon2Params
@@ -241,13 +243,20 @@ class ArtworkLocalTranscodingTest :
                         ),
                     ).shouldBeRight()
                 val userRepo = ExposedUserRepository(handle)
-                val adapter = mockk<MediaServerAdapter>(relaxed = true)
+                val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
                 every { adapter.serverType } returns "jellyfin"
+                every { adapter.imageScaling } returns adapter
+                every { adapter.supportsServerSideScaling } returns true
                 every { adapter.mediaArtworkPath("big-backdrop", true) } returns "/Items/big-backdrop/Images/Backdrop"
                 every { adapter.mediaArtworkPath("svg-item", false) } returns "/Items/svg-item/Images/Primary"
 
                 coEvery { adapter.fetchArtwork("/Items/big-backdrop/Images/Backdrop", null, null) } returns
-                    MiruError.UpstreamUnavailable("jellyfin", "too large").left()
+                    MiruError
+                        .UpstreamUnavailable(
+                            provider = "jellyfin",
+                            message = "too large",
+                            reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
+                        ).left()
                 coEvery { adapter.fetchArtwork("/Items/big-backdrop/Images/Backdrop", 960, null) } returns
                     ArtworkData(ByteArray(5_000) { 1 }, "image/jpeg").right()
                 coEvery { adapter.fetchArtwork("/Items/svg-item/Images/Primary", null, null) } returns
@@ -331,8 +340,9 @@ class ArtworkLocalTranscodingTest :
                 val hugePng = ByteArray(1_500_000) { 0x11 }
                 val tinyWebp = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20)
 
-                val adapter = mockk<MediaServerAdapter>(relaxed = true)
+                val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
                 every { adapter.serverType } returns "jellyfin"
+                every { adapter.imageScaling } returns adapter
                 coEvery { adapter.fetchArtwork("/Users/jf-user-1/Images/Primary", null, null) } returns
                     ArtworkData(hugePng, "image/png").right()
                 coEvery { adapter.fetchScaledImage(any(), any()) } returns

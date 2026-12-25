@@ -1,6 +1,24 @@
 package app.hononeko.miru.domain.error
 
 /**
+ * Bounded classification for [MiruError.UpstreamUnavailable] failures so callers can distinguish
+ * unconfigured runtimes, unsupported capabilities, oversized payloads, timeouts, and transient
+ * transport/server failures without matching prose error messages.
+ */
+enum class UpstreamFailureReason {
+    UNSPECIFIED,
+    NOT_CONFIGURED,
+    UNSUPPORTED_CAPABILITY,
+    PAYLOAD_TOO_LARGE,
+    RATE_LIMITED,
+    SERVER_ERROR,
+    TIMEOUT,
+    NETWORK_ERROR,
+    CLIENT_ERROR,
+    INVALID_RESPONSE,
+}
+
+/**
  * Typed domain error hierarchy for Arrow-kt [arrow.core.Either] / [arrow.core.raise.Raise] error handling.
  *
  * Adapters, repositories, and services return `Either<MiruError, T>` instead of throwing domain
@@ -60,7 +78,22 @@ sealed interface MiruError {
         val provider: String,
         override val message: String,
         val cause: Throwable? = null,
-    ) : MiruError
+        val reason: UpstreamFailureReason = UpstreamFailureReason.UNSPECIFIED,
+        val httpStatusCode: Int? = null,
+    ) : MiruError {
+        val isNotConfigured: Boolean
+            get() = reason == UpstreamFailureReason.NOT_CONFIGURED
+
+        /**
+         * Returns `true` when fetching a full-resolution upstream image failed for a size/client
+         * reason that may succeed when retried with server-side dimension constraints (never for
+         * timeouts, network errors, HTTP 429, or HTTP 5xx failures).
+         */
+        val isResizableFallbackCandidate: Boolean
+            get() =
+                reason == UpstreamFailureReason.PAYLOAD_TOO_LARGE ||
+                    reason == UpstreamFailureReason.CLIENT_ERROR
+    }
 
     data class PersistenceError(
         val operation: String,

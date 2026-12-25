@@ -1,5 +1,7 @@
 package app.hononeko.miru.adapter
 
+import java.util.Locale
+
 enum class MediaType {
     MOVIE,
     EPISODE,
@@ -100,11 +102,97 @@ data class StreamMedia(
     val grandparentExternalGuids: List<String> = emptyList(),
 )
 
+/**
+ * Explicit identity model distinguishing an authenticated media-server user from an anonymous
+ * Live TV / proxy client stream (such as Dispatcharr viewers identified only by player/IP metadata).
+ */
+sealed interface ViewerIdentity {
+    val storageExternalId: String
+    val displayName: String
+    val thumbUrl: String?
+
+    data class Authenticated(
+        val externalUserId: String,
+        val username: String,
+        override val thumbUrl: String? = null,
+    ) : ViewerIdentity {
+        override val storageExternalId: String
+            get() = externalUserId
+
+        override val displayName: String
+            get() = username
+    }
+
+    data class AnonymousClient(
+        val clientKey: String,
+        val displayLabel: String,
+    ) : ViewerIdentity {
+        override val storageExternalId: String
+            get() = "$ANONYMOUS_EXTERNAL_ID_PREFIX$clientKey"
+
+        override val displayName: String
+            get() = displayLabel
+
+        override val thumbUrl: String?
+            get() = null
+    }
+
+    companion object {
+        const val ANONYMOUS_EXTERNAL_ID_PREFIX = "client:"
+        private val NON_SLUG_CHARS_REGEX = Regex("""[^a-z0-9]+""")
+
+        fun isAnonymousStorageId(externalUserId: String): Boolean =
+            externalUserId.startsWith(ANONYMOUS_EXTERNAL_ID_PREFIX)
+
+        fun fromStorage(
+            externalUserId: String,
+            username: String,
+            thumbUrl: String? = null,
+        ): ViewerIdentity =
+            if (isAnonymousStorageId(externalUserId)) {
+                AnonymousClient(
+                    clientKey = externalUserId.removePrefix(ANONYMOUS_EXTERNAL_ID_PREFIX).ifBlank { "unknown" },
+                    displayLabel = username,
+                )
+            } else {
+                Authenticated(
+                    externalUserId = externalUserId,
+                    username = username,
+                    thumbUrl = thumbUrl,
+                )
+            }
+
+        fun fromClientProduct(product: String): AnonymousClient {
+            val label = product.trim().ifEmpty { "IPTV Client" }
+            val slug =
+                NON_SLUG_CHARS_REGEX
+                    .replace(label.lowercase(Locale.ROOT), "_")
+                    .trim('_')
+                    .ifEmpty { "unknown" }
+            return AnonymousClient(clientKey = slug, displayLabel = label)
+        }
+    }
+}
+
 data class StreamUser(
     val externalId: String,
     val username: String,
     val thumbUrl: String? = null,
-)
+    val identity: ViewerIdentity = ViewerIdentity.fromStorage(externalId, username, thumbUrl),
+) {
+    val isAnonymous: Boolean
+        get() = identity is ViewerIdentity.AnonymousClient
+
+    companion object {
+        fun fromIdentity(identity: ViewerIdentity): StreamUser =
+            StreamUser(
+                externalId = identity.storageExternalId,
+                username = identity.displayName,
+                thumbUrl = identity.thumbUrl,
+                identity = identity,
+            )
+    }
+}
 
 data class StreamPlayer(
     val machineIdentifier: String,
@@ -156,7 +244,10 @@ data class ActiveStreamSnapshot(
     val user: StreamUser,
     val player: StreamPlayer,
     val technical: StreamTechnicalInfo,
-)
+) {
+    val viewer: ViewerIdentity
+        get() = user.identity
+}
 
 data class MediaUser(
     val externalId: String,
@@ -334,6 +425,15 @@ sealed interface MediaServerEvent {
         val title: String? = null,
         val subtitle: String? = null,
         val progress: Double? = null,
+    ) : MediaServerEvent
+
+    /**
+     * Signals that active playback sessions may have changed without supplying per-session delta
+     * state (e.g., Navidrome's `/api/events` `nowPlayingCount` SSE frame), triggering a debounced
+     * reconciliation poll rather than forging synthetic [PlayingEvent]s.
+     */
+    data class SessionsInvalidated(
+        val reason: String? = null,
     ) : MediaServerEvent
 }
 

@@ -6,11 +6,13 @@ import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -18,7 +20,10 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -127,8 +132,19 @@ private class FakeMediaServerAdapter(
     )? = null,
     val eventsFlow: MutableSharedFlow<MediaServerEvent> = MutableSharedFlow(extraBufferCapacity = 32),
     override val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    RealtimeEventSource {
     override val serverType: String = "plex"
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     val countCalls = mutableListOf<Pair<String, LibraryItemType?>>()
     val itemsCalls = mutableListOf<Triple<String, Int, LibraryItemType?>>()
@@ -270,6 +286,22 @@ private class InMemoryLibraryRepository : StubLibraryRepository() {
             items.entries
                 .filter { it.value.serverId == serverId && it.value.sectionKey == sectionKey && it.value.ratingKey !in activeRatingKeys }
                 .map { it.key }
+        toRemove.forEach { items.remove(it) }
+        return toRemove.size.right()
+    }
+
+    override suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int> {
+        val toRemove =
+            items.entries
+                .filter {
+                    it.value.serverId == serverId &&
+                        it.value.sectionKey == sectionKey &&
+                        it.value.updatedAtMs < updatedBeforeMs
+                }.map { it.key }
         toRemove.forEach { items.remove(it) }
         return toRemove.size.right()
     }
@@ -1704,13 +1736,17 @@ class LibraryStatsCollectorTest :
                 runCurrent()
                 itemFetches.get() shouldBe 1
 
-                // After the 30s backoff expires, timeline sync resumes and resets backoff on success.
+                // After the 30s backoff expires, the preserved dirty section automatically retries and resets backoff on success.
                 failItems = false
                 advanceTimeBy(30.seconds)
+                runCurrent()
+                itemFetches.get() shouldBe 2
+
+                // Subsequent timeline events resume immediately without lingering backoff.
                 eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "12", sectionId = "6"))
                 advanceTimeBy(1_500)
                 runCurrent()
-                itemFetches.get() shouldBe 2
+                itemFetches.get() shouldBe 3
 
                 collector.stop()
             }

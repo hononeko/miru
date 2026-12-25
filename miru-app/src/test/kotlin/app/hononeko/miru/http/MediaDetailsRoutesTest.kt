@@ -3061,22 +3061,10 @@ class MediaDetailsRoutesTest :
                 var srv2Called = false
                 var srv1Available = true
                 val srv1Adapter =
-                    object : app.hononeko.miru.adapter.MediaServerAdapter {
+                    object : app.hononeko.miru.adapter.MediaServerAdapter, app.hononeko.miru.adapter.MediaDetailsCapability {
                         override val serverType: String = "plex"
                         override suspend fun checkHealth() = error("unused")
                         override suspend fun fetchActiveSessions() = error("unused")
-                        override suspend fun fetchUsers() = error("unused")
-                        override suspend fun fetchLibrarySections() = error("unused")
-                        override suspend fun fetchLibraryCount(
-                            sectionKey: String,
-                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                        ) = error("unused")
-                        override suspend fun fetchLibraryItems(
-                            sectionKey: String,
-                            start: Int,
-                            size: Int,
-                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                        ) = error("unused")
                         override suspend fun fetchMediaDetails(ratingKey: String) =
                             arrow.core.Either.Right(
                                 app.hononeko.miru.adapter.MediaItemDetails(
@@ -3089,27 +3077,16 @@ class MediaDetailsRoutesTest :
                                 // Simulate concurrent server removal after details lookup & section RBAC
                                 srv1Available = false
                             }
+                        override suspend fun fetchMediaChildren(ratingKey: String, allLeaves: Boolean) =
+                            super<app.hononeko.miru.adapter.MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
                         override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                         override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
-                        override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
                     }
                 val srv2Adapter =
-                    object : app.hononeko.miru.adapter.MediaServerAdapter {
+                    object : app.hononeko.miru.adapter.MediaServerAdapter, app.hononeko.miru.adapter.MediaDetailsCapability {
                         override val serverType: String = "plex"
                         override suspend fun checkHealth() = error("unused")
                         override suspend fun fetchActiveSessions() = error("unused")
-                        override suspend fun fetchUsers() = error("unused")
-                        override suspend fun fetchLibrarySections() = error("unused")
-                        override suspend fun fetchLibraryCount(
-                            sectionKey: String,
-                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                        ) = error("unused")
-                        override suspend fun fetchLibraryItems(
-                            sectionKey: String,
-                            start: Int,
-                            size: Int,
-                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
-                        ) = error("unused")
                         override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
                         override suspend fun fetchMediaChildren(ratingKey: String, allLeaves: Boolean) =
                             arrow.core.Either.Right(emptyList<app.hononeko.miru.adapter.MediaItemDetails>()).also {
@@ -3117,7 +3094,6 @@ class MediaDetailsRoutesTest :
                             }
                         override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                         override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
-                        override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
                     }
                 val raceResolver =
                     object : app.hononeko.miru.adapter.ServerAdapterResolver {

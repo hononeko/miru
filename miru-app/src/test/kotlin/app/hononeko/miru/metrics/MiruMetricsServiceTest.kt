@@ -8,14 +8,12 @@ import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
 import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
-import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -463,7 +461,7 @@ class MiruMetricsServiceTest :
                     ).shouldBeRight()
                 val repo = ExposedLibraryRepository(handle)
                 val stubAdapter =
-                    object : MediaServerAdapter {
+                    object : MediaServerAdapter, LibraryCatalogCapability {
                         override val serverType: String = "plex"
 
                         override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
@@ -471,8 +469,6 @@ class MiruMetricsServiceTest :
 
                         override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
                             emptyList<ActiveStreamSnapshot>().right()
-
-                        override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
 
                         override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
                             emptyList<MediaUserLibraryAccess>().right()
@@ -493,9 +489,6 @@ class MiruMetricsServiceTest :
                         ): Either<MiruError, LibraryItemsPage> =
                             LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
 
-                        override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-                            MediaItemDetails("1", MediaType.MOVIE, "Film").right()
-
                         override fun mediaArtworkPath(
                             ratingKey: String,
                             isBackdrop: Boolean,
@@ -506,11 +499,6 @@ class MiruMetricsServiceTest :
                             width: Int?,
                             height: Int?,
                         ): Either<MiruError, ArtworkData> = ArtworkData(byteArrayOf(), "image/jpeg").right()
-
-                        override suspend fun terminateSession(
-                            sessionId: String,
-                            reason: String,
-                        ): Either<MiruError, Unit> = Unit.right()
                     }
                 val collector =
                     LibraryStatsCollector(

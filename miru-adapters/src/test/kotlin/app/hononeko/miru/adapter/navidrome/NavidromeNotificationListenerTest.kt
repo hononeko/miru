@@ -104,7 +104,8 @@ class NavidromeNotificationListenerTest :
                     NavidromeSseFrame(event = "nowPlayingCount", data = """{"count":2}"""),
                 )
             nowPlaying shouldHaveSize 1
-            nowPlaying.first().shouldBeInstanceOf<MediaServerEvent.PlayingEvent>()
+            val invalidated = nowPlaying.first().shouldBeInstanceOf<MediaServerEvent.SessionsInvalidated>()
+            invalidated.reason shouldBe "nowPlayingCount=2"
 
             NavidromeSseParser.parse(NavidromeSseFrame(event = "keepAlive", data = "{}")).shouldBeEmpty()
             NavidromeSseParser.parse(NavidromeSseFrame(event = "scanStatus", data = "{bad")).shouldBeEmpty()

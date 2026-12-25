@@ -444,6 +444,7 @@ class MediaServerAdapterContractTest :
             silo.capabilities shouldBe
                 MediaServerCapabilities.FULL.copy(
                     supportsMediaChildren = false,
+                    serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
                 )
@@ -959,6 +960,7 @@ private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
     override val expectedCapabilities: MediaServerCapabilities =
         MediaServerCapabilities.FULL.copy(
             supportsMediaChildren = false,
+            serverSideImageScaling = false,
             historyExportMode = HistoryExportMode.PER_PLAY_LOG,
             supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
         )
@@ -1281,6 +1283,8 @@ private val LIVE_TV_ONLY_CAPABILITIES =
         supportsRealtime = false,
         supportsDeepLinks = false,
         supportsMediaChildren = false,
+        supportsMediaDetails = false,
+        serverSideImageScaling = false,
         supportedMediaTypes = setOf(MediaType.LIVE_TV),
     )
 
@@ -1331,26 +1335,6 @@ private class SyntheticLiveTvAdapter(
             }
         }
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
-        emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, start, emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        MiruError.UpstreamUnavailable(serverType, "Media details unsupported").left()
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -1361,11 +1345,6 @@ private class SyntheticLiveTvAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = MiruError.NotFound("Artwork", path).left()
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = MiruError.Conflict("LiveTV server does not support stream termination").left()
 
     private suspend fun <T> executeGet(
         path: String,

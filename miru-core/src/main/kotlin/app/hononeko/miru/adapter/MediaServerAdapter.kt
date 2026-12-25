@@ -1,9 +1,8 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Optional upstream artwork format/quality hints passed to [MediaServerAdapter.fetchArtwork]
@@ -15,7 +14,13 @@ data class ArtworkFetchOptions(
 )
 
 /**
- * Canonical contract for communicating with an upstream media server (e.g. Plex).
+ * Minimal core contract for communicating with an upstream media server (e.g. Plex, Jellyfin,
+ * Silo, Navidrome, OpenSubsonic, Dispatcharr).
+ *
+ * Optional domain capabilities (libraries, user rosters, session termination, media details,
+ * native watch-history export, server-side image scaling, and push real-time events) are exposed
+ * via typed nullable capability facets rather than forcing specialized servers to stub unsupported
+ * operations.
  *
  * All operations return [Either] with typed [MiruError] failures rather than throwing exceptions.
  */
@@ -33,56 +38,6 @@ interface MediaServerAdapter {
 
     suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>>
 
-    suspend fun fetchUsers(): Either<MiruError, List<MediaUser>>
-
-    /**
-     * The server's users, and whether the list is known to hold everyone who has access, so that users missing from it
-     * have lost access. Adapters that cannot tell report an incomplete roster, and the user sync then deactivates no one.
-     */
-    suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
-        fetchUsers().map { users -> MediaUserRoster(users = users, complete = false) }
-
-    suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
-        Either.Right(emptyList())
-
-    suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>>
-
-    suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType? = null,
-    ): Either<MiruError, Int>
-
-    suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int = 0,
-        size: Int = 100,
-        itemType: LibraryItemType? = null,
-    ): Either<MiruError, LibraryItemsPage>
-
-    suspend fun fetchRecentLibraryItems(
-        sectionKey: String,
-        start: Int = 0,
-        size: Int = 100,
-        itemType: LibraryItemType? = null,
-    ): Either<MiruError, LibraryItemsPage> =
-        fetchLibraryItems(sectionKey = sectionKey, start = start, size = size, itemType = itemType)
-
-    suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails>
-
-    suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean = false,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        Either.Left(
-            MiruError.UpstreamUnavailable(
-                provider = serverType,
-                message = "This media server does not expose media children",
-            ),
-        )
-
-    suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
-        fetchMediaDetails(ratingKey).map { it.librarySectionId }
-
     suspend fun fetchArtwork(
         path: String,
         width: Int? = null,
@@ -98,66 +53,67 @@ interface MediaServerAdapter {
         fetchArtwork(path = path, width = width, height = height)
 
     /**
-     * Has the media server scale the image at [source] (a path on the server, or an absolute HTTPS URL
-     * the caller has already allowlisted, which the server fetches itself) to fit within [maxDimension]
-     * pixels, as a PNG. Servers that cannot scale such images on request refuse with
-     * [MiruError.UpstreamUnavailable]: Jellyfin's user image API (`GET /UserImage`) has no size parameters.
-     */
-    suspend fun fetchScaledImage(
-        source: String,
-        maxDimension: Int,
-    ): Either<MiruError, ArtworkData> =
-        Either.Left(
-            MiruError.UpstreamUnavailable(
-                provider = serverType,
-                message = "This media server cannot scale images on request",
-            ),
-        )
-
-    /**
      * Returns the upstream relative path used to fetch poster (`isBackdrop = false`) or backdrop
      * (`isBackdrop = true`) artwork for [ratingKey], or `null` when this adapter cannot derive a
      * direct artwork path.
      */
     fun mediaArtworkPath(
         ratingKey: String,
-        isBackdrop: Boolean,
+        isBackdrop: Boolean = false,
     ): String?
 
-    suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit>
+    /** Typed optional capability for browsable library sections, counts, items, and access lists. */
+    val libraryCatalog: LibraryCatalogCapability?
+        get() = this as? LibraryCatalogCapability
+
+    /** Typed optional capability for user roster discovery. */
+    val userRoster: UserRosterCapability?
+        get() = this as? UserRosterCapability
+
+    /** Typed optional capability for remote stream termination. */
+    val sessionControl: SessionControlCapability?
+        get() = this as? SessionControlCapability
+
+    /** Typed optional capability for item details, children, and section-key lookup. */
+    val mediaDetails: MediaDetailsCapability?
+        get() = this as? MediaDetailsCapability
+
+    /** Typed optional capability for native watch-history export. */
+    val historyExport: HistoryExportCapability?
+        get() = this as? HistoryExportCapability
+
+    /** Typed optional capability for server-side image scaling. */
+    val imageScaling: ImageScalingCapability?
+        get() = this as? ImageScalingCapability
+
+    /** Typed optional capability for push real-time notifications (WebSocket / SSE). */
+    val realtimeEvents: RealtimeEventSource?
+        get() = this as? RealtimeEventSource
 
     /**
-     * Optional lightweight pre-flight probe verifying that watch-history export is permitted and
-     * available on the upstream server (e.g., Silo's `/playback-history/capabilities` scope check).
-     * Adapters without a dedicated capabilities endpoint default to success.
+     * Cross-package compatibility bridge delegating to [mediaDetails] so callers in other modules
+     * keep compiling cleanly without forcing adapters without [MediaDetailsCapability] to stub it.
      */
-    suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> = Either.Right(Unit)
+    suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
+        mediaDetails?.fetchMediaDetails(ratingKey)
+            ?: Either.Left(MiruError.NotFound(resource = "Media item", id = ratingKey))
 
     /**
-     * Fetches one page of historical playback records from the media server when
-     * [MediaServerCapabilities.historyExportMode] is not [HistoryExportMode.NONE].
-     *
-     * When [allowedExternalUserIds] is non-null, providers that fan out per user (such as Jellyfin)
-     * restrict upstream requests to the specified external user IDs.
+     * Cross-package compatibility bridge delegating to [mediaDetails] so callers in other modules
+     * keep compiling cleanly without forcing adapters without [MediaDetailsCapability] to stub it.
      */
-    suspend fun fetchPlaybackHistory(
-        cursor: String? = null,
-        pageSize: Int = DEFAULT_HISTORY_PAGE_SIZE,
-        sinceMs: Long? = null,
-        excludedSectionKeys: Set<String> = emptySet(),
-        allowedExternalUserIds: Set<String>? = null,
-    ): Either<MiruError, MediaServerHistoryPage> =
-        Either.Left(
-            MiruError.UpstreamUnavailable(
-                provider = serverType,
-                message = "This media server does not support native watch-history export",
-            ),
-        )
-
-    fun events(): Flow<MediaServerEvent> = emptyFlow()
+    suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        mediaDetails?.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves)
+            ?: Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = serverType,
+                    message = "This media server does not expose media children",
+                    reason = UpstreamFailureReason.UNSUPPORTED_CAPABILITY,
+                ),
+            )
 
     companion object {
         const val DEFAULT_HISTORY_PAGE_SIZE = 200

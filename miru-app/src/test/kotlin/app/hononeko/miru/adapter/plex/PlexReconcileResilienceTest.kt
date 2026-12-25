@@ -5,17 +5,13 @@ package app.hononeko.miru.adapter.plex
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ConnectionState
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
@@ -155,7 +151,8 @@ private fun parseResiliencePlayingEvents(frame: String): List<MediaServerEvent.P
 
 private class VirtualTimeResilienceAdapter(
     private val clock: () -> Long,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    RealtimeEventSource {
     val events = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 64)
     val fetchStarts = mutableListOf<Long>()
     var fetchDelay: Duration = Duration.ZERO
@@ -174,24 +171,6 @@ private class VirtualTimeResilienceAdapter(
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = "plex-mid-357", friendlyName = "Remote Plex 1", version = "1.41").right()
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -202,11 +181,6 @@ private class VirtualTimeResilienceAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = error("unused")
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Unit.right()
 }
 
 private fun createInMemorySessionEngine(clock: () -> Long): SessionStateEngine {
@@ -288,7 +262,8 @@ private class ResilienceNotificationSource : MediaServerNotificationSource {
 private class ResiliencePlexAdapter(
     private val eventSource: Flow<MediaServerEvent>,
     private val sessionsHandler: suspend (call: Int) -> Either<MiruError, List<ActiveStreamSnapshot>>,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    RealtimeEventSource {
     val fetchCount = AtomicInteger(0)
 
     override val serverType: String = "plex"
@@ -301,24 +276,6 @@ private class ResiliencePlexAdapter(
 
     override fun events(): Flow<MediaServerEvent> = eventSource
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -329,11 +286,6 @@ private class ResiliencePlexAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = error("unused")
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Unit.right()
 }
 
 private class ResiliencePlexProvider(
@@ -694,7 +646,8 @@ class PlexReconcileResilienceTest :
                     runtime.lastReconcileHealth().shouldNotBeNull().reachable.shouldBeTrue()
                     rawHealthSignals.count { it } shouldBeGreaterThanOrEqual 1
                     runtime.websocketConnected.value.shouldBeTrue()
-                    notificationSource.mutableEvents.subscriptionCount.value shouldBeGreaterThanOrEqual 2
+                    // Unified single event bus: ServerInstanceRuntime forwards events once into DelegatingMediaServerAdapter
+                    notificationSource.mutableEvents.subscriptionCount.value shouldBe 1
                     notificationSource.mutableReconnected.subscriptionCount.value shouldBeGreaterThanOrEqual 2
                 }
 

@@ -2,12 +2,16 @@ package app.hononeko.miru.adapter.http
 
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -36,6 +40,7 @@ internal const val DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS = 5_000L
 internal const val DEFAULT_WS_PING_INTERVAL_MS = 30_000L
 private const val REDIRECT_STATUS_MIN = 300
 private const val REDIRECT_STATUS_MAX = 399
+private const val SERVER_ERROR_STATUS_MIN = 500
 private const val MILLIS_PER_SECOND = 1_000L
 private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 500L
 private const val DEFAULT_RATE_LIMIT_MAX_DELAY_MS = 15_000L
@@ -205,22 +210,44 @@ internal fun mapMediaServerHttpError(
                 id = notFoundId,
             )
 
+        status == HttpStatusCode.PayloadTooLarge ->
+            MiruError.UpstreamUnavailable(
+                provider = provider,
+                message = "$displayName rejected payload size during $operation (HTTP ${status.value})",
+                reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
+                httpStatusCode = status.value,
+            )
+
         status == HttpStatusCode.TooManyRequests ->
             MiruError.UpstreamUnavailable(
                 provider = provider,
                 message = "$displayName rate-limited $operation (HTTP ${status.value})",
+                reason = UpstreamFailureReason.RATE_LIMITED,
+                httpStatusCode = status.value,
             )
 
         status.value in REDIRECT_STATUS_MIN..REDIRECT_STATUS_MAX ->
             MiruError.UpstreamUnavailable(
                 provider = provider,
                 message = "$displayName returned unexpected redirect (HTTP ${status.value}) during $operation",
+                reason = UpstreamFailureReason.INVALID_RESPONSE,
+                httpStatusCode = status.value,
+            )
+
+        status.value >= SERVER_ERROR_STATUS_MIN ->
+            MiruError.UpstreamUnavailable(
+                provider = provider,
+                message = "$displayName returned HTTP ${status.value} during $operation",
+                reason = UpstreamFailureReason.SERVER_ERROR,
+                httpStatusCode = status.value,
             )
 
         else ->
             MiruError.UpstreamUnavailable(
                 provider = provider,
                 message = "$displayName returned HTTP ${status.value} during $operation",
+                reason = UpstreamFailureReason.CLIENT_ERROR,
+                httpStatusCode = status.value,
             )
     }
 
@@ -305,6 +332,7 @@ internal class MediaServerHttpClient(
                     provider = provider,
                     message = "$displayName request blocked during $operation: ${sanitizeMessage(error.message)}",
                     cause = null,
+                    reason = UpstreamFailureReason.CLIENT_ERROR,
                 )
 
             is ResponseException ->
@@ -316,6 +344,7 @@ internal class MediaServerHttpClient(
                     provider = provider,
                     message = "$displayName request failed during $operation: ${sanitizeMessage(error.message ?: error::class.simpleName)}",
                     cause = null,
+                    reason = if (isTimeoutThrowable(error)) UpstreamFailureReason.TIMEOUT else UpstreamFailureReason.NETWORK_ERROR,
                 )
         }
 
@@ -430,6 +459,7 @@ internal class MediaServerHttpClient(
                     provider = provider,
                     message = "Failed reading $displayName response during $operation: $detail",
                     cause = null,
+                    reason = if (isTimeoutThrowable(err)) UpstreamFailureReason.TIMEOUT else UpstreamFailureReason.NETWORK_ERROR,
                 )
             }
 
@@ -497,6 +527,7 @@ internal class MediaServerHttpClient(
                     provider = provider,
                     message = "$prefix from $displayName during $operation: ${sanitizeMessage(err.message)}",
                     cause = null,
+                    reason = UpstreamFailureReason.INVALID_RESPONSE,
                 )
             }
 
@@ -577,4 +608,25 @@ internal class MediaServerHttpClient(
             },
             configure = configure,
         )
+
+    private companion object {
+        fun isTimeoutThrowable(error: Throwable): Boolean {
+            var current: Throwable? = error
+            while (current != null) {
+                val isTimeout =
+                    when (current) {
+                        is HttpRequestTimeoutException,
+                        is ConnectTimeoutException,
+                        is SocketTimeoutException,
+                        is java.net.SocketTimeoutException,
+                        is java.net.http.HttpTimeoutException,
+                        -> true
+                        else -> false
+                    }
+                if (isTimeout) return true
+                current = current.cause
+            }
+            return false
+        }
+    }
 }

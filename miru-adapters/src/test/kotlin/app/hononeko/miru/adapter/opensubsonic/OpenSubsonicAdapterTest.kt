@@ -14,9 +14,7 @@ import app.hononeko.miru.adapter.subsonic.SubsonicOperations
 import app.hononeko.miru.adapter.subsonic.createSubsonicHttpClient
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.MiruFeature
-import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -26,7 +24,6 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
@@ -285,7 +282,9 @@ class OpenSubsonicAdapterTest :
             adapter.fetchMediaDetails("al-1").shouldBeRight().mediaType shouldBe MediaType.ALBUM
             adapter.fetchMediaChildren("al-1").shouldBeRight() shouldHaveSize 2
 
-            adapter.terminateSession("s1", "reason").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            adapter.sessionControl.shouldBeNull()
+            adapter.historyExport.shouldBeNull()
+            adapter.realtimeEvents.shouldBeNull()
         }
 
         test("OpenSubsonicMediaServerProvider opens polling-only connection and returns manual revocation notice") {

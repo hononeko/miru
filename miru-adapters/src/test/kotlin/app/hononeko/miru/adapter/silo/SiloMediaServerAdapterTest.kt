@@ -1273,15 +1273,16 @@ class SiloMediaServerAdapterTest :
                     eventSource = eventBus,
                 )
 
+            val timelineEvent = MediaServerEvent.TimelineEvent(itemId = "ep-new", sectionId = "2", metadataState = "created")
             val collector = launch { adapter.events().first() }
-            // Wait until subscription is active and emit timeline events
+            // Wait until subscription is active and emit timeline events (events() itself must stay side-effect-free)
             while (eventBus.subscriptionCount.value == 0) {
                 kotlinx.coroutines.yield()
             }
-            eventBus.tryEmit(
-                MediaServerEvent.TimelineEvent(itemId = "ep-new", sectionId = "2", metadataState = "created"),
-            )
+            eventBus.tryEmit(timelineEvent)
             collector.join()
+            // Explicit runtime dispatch records recently changed item IDs
+            adapter.onTimelineEvent(timelineEvent)
 
             val recent =
                 adapter
@@ -1518,9 +1519,13 @@ class SiloMediaServerAdapterTest :
             while (eventBus.subscriptionCount.value == 0) {
                 kotlinx.coroutines.yield()
             }
-            eventBus.tryEmit(MediaServerEvent.TimelineEvent(itemId = "ep-a", sectionId = "2", metadataState = "created"))
-            eventBus.tryEmit(MediaServerEvent.TimelineEvent(itemId = "ep-b", sectionId = "2", metadataState = "created"))
+            val evA = MediaServerEvent.TimelineEvent(itemId = "ep-a", sectionId = "2", metadataState = "created")
+            val evB = MediaServerEvent.TimelineEvent(itemId = "ep-b", sectionId = "2", metadataState = "created")
+            eventBus.tryEmit(evA)
+            eventBus.tryEmit(evB)
             collector.join()
+            adapter.onTimelineEvent(evA)
+            adapter.onTimelineEvent(evB)
 
             val recent =
                 adapter

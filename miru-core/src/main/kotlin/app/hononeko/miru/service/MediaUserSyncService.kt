@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.UserRecord
@@ -56,7 +57,7 @@ class MediaUserSyncService(
     private var job: Job? = null
 
     override fun start() {
-        if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) {
+        if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity || adapter.userRoster == null) {
             logger.debug("Skipping MediaUserSyncService start for {}: user roster/identity not supported", adapter.serverType)
             return
         }
@@ -77,7 +78,9 @@ class MediaUserSyncService(
     /** Syncs now when this service syncs [serverId]'s users; Right(false) when it serves another server. */
     suspend fun syncIfServes(serverId: String): Either<MiruError, Boolean> =
         either {
-            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) return@either false
+            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity || adapter.userRoster == null) {
+                return@either false
+            }
             if (serverIdProvider().getOrNull() != serverId) return@either false
             syncOnce().bind()
             true
@@ -85,7 +88,7 @@ class MediaUserSyncService(
 
     suspend fun syncOnce(): Either<MiruError, Int> =
         syncMutex.withLock {
-            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity) {
+            if (!adapter.capabilities.supportsUserRoster || !adapter.capabilities.supportsUserIdentity || adapter.userRoster == null) {
                 return@withLock Either.Right(0)
             }
             withBackgroundWritePriority {
@@ -95,8 +98,9 @@ class MediaUserSyncService(
 
     private suspend fun syncOnceLocked(): Either<MiruError, Int> =
         either {
+            val rosterCapability = adapter.userRoster ?: return@either 0
             val serverId = serverIdProvider().bind()
-            val roster = adapter.fetchUserRoster().bind()
+            val roster = rosterCapability.fetchUserRoster().bind()
             val existingByExternalId =
                 userRepository
                     .findByServer(serverId)
@@ -113,7 +117,7 @@ class MediaUserSyncService(
             var skippedLocalOwnerFallback = false
             for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
-                if (externalId.isEmpty()) continue
+                if (externalId.isEmpty() || ViewerIdentity.isAnonymousStorageId(externalId)) continue
 
                 val existing = existingByExternalId[externalId]
                 val isUnresolvedLocalOwner =
@@ -192,7 +196,8 @@ class MediaUserSyncService(
                 knownUsers.filter { user ->
                     val isExemptOwner =
                         localOwnerPolicy?.isExemptFromDeactivation(user, skippedLocalOwnerFallback) == true
-                    user.externalUserId !in listedExternalIds && !isExemptOwner && !user.isDeactivated
+                    val isAnonymous = ViewerIdentity.isAnonymousStorageId(user.externalUserId)
+                    user.externalUserId !in listedExternalIds && !isExemptOwner && !isAnonymous && !user.isDeactivated
                 }
             for (user in lostAccess) {
                 userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()
@@ -269,7 +274,7 @@ class MediaUserSyncService(
         try {
             syncOnce().fold(
                 ifLeft = { error ->
-                    if (error is MiruError.UpstreamUnavailable && error.message.contains("not configured")) {
+                    if (error is MiruError.UpstreamUnavailable && error.isNotConfigured) {
                         logger.debug("Skipping {} {}: {}", adapter.serverType, label, error.message)
                     } else {
                         logger.warn("Media server ({}) {} failed: {}", adapter.serverType, label, error.message)

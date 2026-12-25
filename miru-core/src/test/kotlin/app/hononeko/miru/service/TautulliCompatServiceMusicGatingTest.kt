@@ -1,8 +1,8 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.config.MiruFeature
@@ -29,6 +29,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 
@@ -107,7 +108,8 @@ class TautulliCompatServiceMusicGatingTest :
             val userRepo = mockk<UserRepository>(relaxed = true)
             val libRepo = mockk<LibraryRepository>(relaxed = true)
             val serverRepo = mockk<MediaServerRepository>(relaxed = true)
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
+            every { adapter.mediaDetails } returns adapter
 
             val movies = LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 10, updatedAtMs = 1L)
             val music = LibrarySectionRecord("srv-plex", "3", "Music", "artist", 50, updatedAtMs = 1L)

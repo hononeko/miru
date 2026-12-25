@@ -19,6 +19,7 @@ import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.CancellationException
 import java.net.InetAddress
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -932,9 +933,11 @@ class ImporterBugHuntDataDrivenTest :
                     .replaceForServer("srv-jf", setOf("sec-excl"), 1L)
                     .shouldBeRight()
 
-                val fakeAdapter = mockk<MediaServerAdapter>()
+                val fakeAdapter = mockk<FullMediaServerAdapter>()
                 every { fakeAdapter.capabilities } returns
                     MediaServerCapabilities(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY)
+                every { fakeAdapter.historyExport } returns fakeAdapter
+                coEvery { fakeAdapter.probePlaybackHistoryAvailability() } returns Either.Right(Unit)
                 coEvery { fakeAdapter.fetchPlaybackHistory(any(), any(), any(), any(), any()) } returns
                     Either.Right(
                         MediaServerHistoryPage(
@@ -1259,8 +1262,10 @@ class ImporterBugHuntDataDrivenTest :
                 seedServerAndUsers(handle, "srv-1", "plex-1", "plex", listOf("u-1" to "ext-1"))
                 val inFlight = CompletableDeferred<Unit>()
                 val releaseSlowWork = CompletableDeferred<Unit>()
-                val slowAdapter = mockk<MediaServerAdapter>()
+                val slowAdapter = mockk<FullMediaServerAdapter>()
                 every { slowAdapter.capabilities } returns MediaServerCapabilities(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
+                every { slowAdapter.historyExport } returns slowAdapter
+                coEvery { slowAdapter.probePlaybackHistoryAvailability() } returns Either.Right(Unit)
                 coEvery { slowAdapter.fetchPlaybackHistory(any(), any(), any(), any(), any()) } coAnswers {
                     withContext(NonCancellable) {
                         inFlight.complete(Unit)

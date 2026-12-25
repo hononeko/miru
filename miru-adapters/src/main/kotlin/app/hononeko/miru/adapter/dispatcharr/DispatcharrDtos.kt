@@ -54,6 +54,8 @@ data class DispatcharrTokenRefreshResponseDto(
 data class DispatcharrVersionDto(
     val version: String? = null,
     val timestamp: String? = null,
+    @SerialName("server_id") val serverId: String? = null,
+    @SerialName("instance_id") val instanceId: String? = null,
 )
 
 @Serializable

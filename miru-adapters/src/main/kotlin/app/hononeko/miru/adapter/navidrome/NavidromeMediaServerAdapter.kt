@@ -2,9 +2,13 @@ package app.hononeko.miru.adapter.navidrome
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ImageScaleMode
+import app.hononeko.miru.adapter.ImageScalingCapability
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -14,8 +18,10 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.subsonic.SubsonicAuthSigner
 import app.hononeko.miru.adapter.subsonic.SubsonicHttpClient
 import app.hononeko.miru.adapter.subsonic.SubsonicMapper
@@ -24,7 +30,6 @@ import app.hononeko.miru.adapter.subsonic.SubsonicOperations
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
-import arrow.core.left
 import arrow.core.raise.either
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
@@ -47,7 +52,11 @@ class NavidromeMediaServerAdapter(
     private val authSession: NavidromeAuthSession,
     private val subsonicOps: SubsonicOperations,
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    MediaDetailsCapability,
+    ImageScalingCapability {
     constructor(
         baseUrl: String,
         credentials: ServerCredentials,
@@ -59,6 +68,7 @@ class NavidromeMediaServerAdapter(
         authSigner: SubsonicAuthSigner = SubsonicAuthSigner(),
         nowPlayingNormalizer: SubsonicNowPlayingNormalizer = SubsonicNowPlayingNormalizer(),
         eventSource: Flow<MediaServerEvent> = emptyFlow(),
+        stableMachineId: String? = null,
     ) : this(
         authSession =
             NavidromeAuthSession(
@@ -73,6 +83,7 @@ class NavidromeMediaServerAdapter(
         authSigner = authSigner,
         nowPlayingNormalizer = nowPlayingNormalizer,
         eventSource = eventSource,
+        stableMachineId = stableMachineId,
     )
 
     private constructor(
@@ -82,6 +93,7 @@ class NavidromeMediaServerAdapter(
         authSigner: SubsonicAuthSigner,
         nowPlayingNormalizer: SubsonicNowPlayingNormalizer,
         eventSource: Flow<MediaServerEvent>,
+        stableMachineId: String?,
     ) : this(
         authSession = authSession,
         subsonicOps =
@@ -100,6 +112,7 @@ class NavidromeMediaServerAdapter(
                 authenticatedUsername = authSession.credentials.usernameOrNull(),
                 nowPlayingNormalizer = nowPlayingNormalizer,
                 defaultCoverArtIdResolver = ::defaultNavidromeCoverArtId,
+                stableMachineId = stableMachineId,
             ),
         eventSource = eventSource,
     )
@@ -111,10 +124,14 @@ class NavidromeMediaServerAdapter(
                 supportsRealtime = authSession.isNativeEnabled,
                 supportsPlaybackProgress = subsonicOps.supportsPlaybackReport,
             )
+    override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS
+
+    private val nativeRealtimeSource = RealtimeEventSource { eventSource }
+
+    override val realtimeEvents: RealtimeEventSource?
+        get() = if (authSession.isNativeEnabled) nativeRealtimeSource else null
 
     private val defaultSectionKeyRef = AtomicReference<String?>(null)
-
-    override fun events(): Flow<MediaServerEvent> = eventSource
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -285,14 +302,6 @@ class NavidromeMediaServerAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = subsonicOps.fetchArtwork(path, width, height)
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> =
-        MiruError
-            .Conflict("Navidrome does not support remote stream termination.")
-            .left()
 
     private suspend fun fetchAllNativeUsers(): Either<MiruError, Pair<List<NavidromeUserDto>, Boolean>> =
         either {

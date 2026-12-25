@@ -19,7 +19,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,6 +108,7 @@ class SessionReconciler(
     private val onReconcileOutcome: (suspend (Either<MiruError, Unit>) -> Unit)? = null,
     private val failureBackoffBase: Duration = DEFAULT_FAILURE_BACKOFF_BASE,
     private val maxFailureBackoff: Duration = DEFAULT_MAX_FAILURE_BACKOFF,
+    private val eventStream: Flow<MediaServerEvent>? = null,
 ) {
     init {
         require(interval.isPositive()) { "interval must be positive" }
@@ -141,16 +141,27 @@ class SessionReconciler(
             val burst = Channel<Unit>(Channel.CONFLATED)
 
             launch(CoroutineName("session-reconciler-events")) {
-                adapter
-                    .events()
-                    .filterIsInstance<MediaServerEvent.PlayingEvent>()
+                val sourceEvents = eventStream ?: adapter.realtimeEvents?.events() ?: emptyFlow()
+                sourceEvents
                     .catch { e -> logger.warn("Media server event stream failed: {}", e.message) }
                     .collect { event ->
-                        val clearedStop = trackStop(event)
-                        if (!clearedStop && sink.tryApplyPlayingEvent(event)) {
-                            return@collect
+                        when (event) {
+                            is MediaServerEvent.PlayingEvent -> {
+                                val clearedStop = trackStop(event)
+                                if (!clearedStop && sink.tryApplyPlayingEvent(event)) {
+                                    return@collect
+                                }
+                                burst.send(Unit)
+                            }
+
+                            is MediaServerEvent.SessionsInvalidated -> {
+                                burst.send(Unit)
+                            }
+
+                            is MediaServerEvent.TimelineEvent,
+                            is MediaServerEvent.ActivityEvent,
+                            -> Unit
                         }
-                        burst.send(Unit)
                     }
             }
             launch(CoroutineName("session-reconciler-debounce")) { debounce(burst, triggers) }

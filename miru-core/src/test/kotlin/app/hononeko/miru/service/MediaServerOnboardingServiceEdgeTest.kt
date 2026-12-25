@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -238,8 +239,9 @@ class MediaServerOnboardingServiceEdgeTest :
         test("probeLibrariesForServer omits ARTIST sections when ENABLE_MUSIC is false without counting them") {
             val registry = mockk<MediaServerRegistry>(relaxed = true)
             val repo = mockk<MediaServerRepository>(relaxed = true)
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             val provider = mockk<MediaServerProvider>(relaxed = true)
+            every { adapter.libraryCatalog } returns adapter
             every { provider.serverType } returns "plex"
             every { provider.capabilities } returns MediaServerCapabilities.FULL
             every { provider.openConnection(any(), any()) } returns OpenedServerConnection(adapter = adapter)

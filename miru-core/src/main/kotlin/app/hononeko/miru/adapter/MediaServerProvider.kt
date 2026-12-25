@@ -92,6 +92,7 @@ data class ServerInstanceConnectionConfig(
     val websocketEnabled: Boolean,
     val clientIdentifier: String? = null,
     val requestTimeoutSeconds: Int = ServerRuntimeOptions.DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    val persistedMachineId: String? = null,
 ) {
     /** Raw secret value derived from [credentials] for legacy token-only adapters. */
     val secret: String
@@ -104,6 +105,7 @@ data class ServerInstanceConnectionConfig(
         websocketEnabled: Boolean,
         clientIdentifier: String? = null,
         requestTimeoutSeconds: Int = ServerRuntimeOptions.DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        persistedMachineId: String? = null,
     ) : this(
         baseUrl = baseUrl,
         credentials = ServerCredentials.Token(secret),
@@ -111,12 +113,14 @@ data class ServerInstanceConnectionConfig(
         websocketEnabled = websocketEnabled,
         clientIdentifier = clientIdentifier,
         requestTimeoutSeconds = requestTimeoutSeconds,
+        persistedMachineId = persistedMachineId,
     )
 
     override fun toString(): String =
         "ServerInstanceConnectionConfig(baseUrl=$baseUrl, secret=***, credentials=$credentials, " +
             "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
-            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
+            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier, " +
+            "persistedMachineId=$persistedMachineId)"
 }
 
 /**
@@ -244,6 +248,7 @@ data class MediaServerCapabilities(
     val supportsMediaDetails: Boolean = true,
     val supportsPlaybackProgress: Boolean = true,
     val supportsUserIdentity: Boolean = true,
+    val serverSideImageScaling: Boolean = true,
     val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
 ) {
@@ -373,6 +378,7 @@ object MediaServerProviderCatalog {
             capabilities =
                 MediaServerCapabilities.FULL.copy(
                     supportsMediaChildren = false,
+                    serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
                 ),
@@ -466,6 +472,7 @@ object MediaServerProviderCatalog {
                     supportsMediaDetails = false,
                     supportsPlaybackProgress = false,
                     supportsUserIdentity = false,
+                    serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.NONE,
                     supportedMediaTypes = MediaServerCapabilities.LIVE_TV_MEDIA_TYPES,
                 ),
@@ -578,6 +585,7 @@ object MediaServerProviderCatalog {
             supportsMediaDetails = false,
             supportsPlaybackProgress = false,
             supportsUserIdentity = false,
+            serverSideImageScaling = false,
             historyExportMode = HistoryExportMode.NONE,
             supportedMediaTypes = mediaTypes,
         )

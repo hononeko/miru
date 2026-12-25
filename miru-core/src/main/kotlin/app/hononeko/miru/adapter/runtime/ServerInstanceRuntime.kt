@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
@@ -25,6 +26,7 @@ import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.port.isUniqueConstraintError
@@ -32,6 +34,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
+import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
@@ -332,8 +335,34 @@ class ServerInstanceRuntime(
     @Volatile
     private var lastIdentity: ServerIdentity? = null
 
+    private data class CachedSummarySnapshot(
+        val generation: Long,
+        val summary: ServerSummary,
+    )
+
     @Volatile
     private var cachedServerId: String? = targetServerId
+
+    @Volatile
+    private var cachedServerSummary: CachedSummarySnapshot? = null
+
+    private fun storeCachedSummary(summary: ServerSummary?) {
+        if (summary == null) {
+            cachedServerSummary = null
+            return
+        }
+        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository ?: return
+        cachedServerSummary = CachedSummarySnapshot(generation = cachingRepo.snapshotGeneration(), summary = summary)
+    }
+
+    private fun readCachedSummary(): ServerSummary? {
+        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository ?: return null
+        val snapshot = cachedServerSummary ?: return null
+        return if (snapshot.generation == cachingRepo.snapshotGeneration()) snapshot.summary else null
+    }
+
+    @Volatile
+    private var lastRegistrationError: MiruError? = null
 
     @Volatile
     private var activePollIntervalSeconds: Int = options.pollIntervalSeconds
@@ -372,12 +401,32 @@ class ServerInstanceRuntime(
     override val userSyncService: MediaUserSyncService?
         get() = _userSyncService
 
+    /**
+     * Pure read-only server ID resolver (never issues upstream health checks or DB writes on read
+     * paths). Server identity registration happens exclusively during lifecycle activation
+     * ([initialize], [reload], [ensureServerRegistered], and reconcile/health recovery).
+     */
     override val serverIdProvider: suspend () -> Either<MiruError, String> = {
         cachedServerId?.right()
             ?: serverIdMutex.withLock {
                 cachedServerId?.right()
-                    ?: resolveCurrentServerId()
+                    ?: lookupCurrentServerIdReadOnly()
             }
+    }
+
+    /**
+     * Explicit lifecycle write path probing the active media server's health/identity and upserting
+     * its canonical [MediaServerRecord] into [mediaServerRepository] when not yet registered.
+     */
+    override suspend fun ensureServerRegistered(): Either<MiruError, String> =
+        cachedServerId?.right()
+            ?: serverIdMutex.withLock {
+                cachedServerId?.right()
+                    ?: registerCurrentServerIdLocked()
+            }
+
+    override fun invalidateCachedSummary() {
+        cachedServerSummary = null
     }
 
     override val sessionEngine: SessionStateEngine =
@@ -463,33 +512,43 @@ class ServerInstanceRuntime(
 
     override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
+        readCachedSummary()?.let { return it }
         val serverId = cachedServerId ?: targetServerId
         val machineId = activeMachineId
         val baseUrl = activeBaseUrl?.trimEnd('/')
-        val servers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matched =
             when {
-                serverId != null -> servers.firstOrNull { it.id == serverId }
-                machineId != null -> servers.firstOrNull { it.machineId == machineId }
-                baseUrl != null ->
-                    servers.firstOrNull {
-                        it.serverType.equals(serverType, ignoreCase = true) && it.baseUrl.trimEnd('/').equals(baseUrl, ignoreCase = true)
+                serverId != null -> mediaServerRepository.findById(serverId).getOrNull()
+                machineId != null -> mediaServerRepository.findByMachineId(machineId).getOrNull()
+                else -> {
+                    val servers = mediaServerRepository.findAll().getOrNull().orEmpty()
+                    when {
+                        baseUrl != null ->
+                            servers.firstOrNull {
+                                it.serverType.equals(serverType, ignoreCase = true) &&
+                                    it.baseUrl.trimEnd('/').equals(baseUrl, ignoreCase = true)
+                            }
+                        targetServerId == null && options.staticConfig == null ->
+                            servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
+                        else -> null
                     }
-                targetServerId == null && options.staticConfig == null ->
-                    servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
-                else -> null
+                }
             }
         val id = serverId ?: matched?.id ?: return null
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.name
         val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.externalUrl
-        return ServerSummary(id = id, name = name, externalUrl = externalUrl)
+        val summary = ServerSummary(id = id, name = name, externalUrl = externalUrl)
+        if (cachedServerId != null || matched != null) {
+            storeCachedSummary(summary)
+        }
+        return summary
     }
 
     override fun start() {
         val (collector, userSync) =
             synchronized(lifecycleLock) {
                 started = true
-                if (startupJob?.isActive != true) {
+                if (activePipeline == null && startupJob?.isActive != true) {
                     val scope = ensureManagerScopeLocked()
                     startupJob =
                         scope.launch {
@@ -506,13 +565,28 @@ class ServerInstanceRuntime(
         reloadMutex.withLock {
             val staticConfig = options.staticConfig
             if (staticConfig != null) {
+                val existingTarget =
+                    targetServerId
+                        ?.let { sid -> mediaServerRepository.findById(sid).getOrNull() }
+                        ?.takeIf { it.serverType.equals(serverType, ignoreCase = true) }
                 activateLocked(
                     baseUrl = staticConfig.baseUrl,
                     credentials = staticConfig.credentials,
-                    machineId = null,
+                    machineId = existingTarget?.machineId,
                     clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
                     source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
+                    serverId = existingTarget?.id,
+                    serverSummary =
+                        existingTarget?.let { existing ->
+                            ServerSummary(
+                                id = existing.id,
+                                name = existing.name.trim().takeIf { it.isNotEmpty() } ?: staticConfig.name,
+                                externalUrl =
+                                    staticConfig.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: existing.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
+                            )
+                        },
                     pollIntervalSeconds = options.pollIntervalSeconds,
                     websocketEnabled = options.websocketEnabled,
                 )
@@ -564,20 +638,18 @@ class ServerInstanceRuntime(
                 resolveSectionKey = { ratingKey ->
                     filter?.resolveSectionKeyForRatingKey(serverId, ratingKey)
                         ?: libraryRepository?.findSectionKeyForRatingKey(serverId, ratingKey)?.getOrNull()
-                        ?: adapter.fetchMediaSectionKey(ratingKey).getOrNull()
+                        ?: adapter.mediaDetails?.fetchMediaSectionKey(ratingKey)?.getOrNull()
                 },
             ).map { it.size }
     }
 
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
-        val (pendingStartup, pendingSync) =
-            synchronized(lifecycleLock) {
-                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
-            }
+        val pendingStartup = synchronized(lifecycleLock) { startupJob.also { startupJob = null } }
         pendingStartup?.cancelAndJoin()
-        pendingSync?.cancelAndJoin()
 
         return reloadMutex.withLock {
+            val pendingSync = synchronized(lifecycleLock) { postReloadSyncJob.also { postReloadSyncJob = null } }
+            pendingSync?.cancelAndJoin()
             either {
                 stopActivePipelineLocked()
                 val targetServerId = serverId ?: cachedServerId
@@ -601,29 +673,34 @@ class ServerInstanceRuntime(
     }
 
     override suspend fun stop() {
-        val snapshot =
+        val pendingStartup =
             synchronized(lifecycleLock) {
                 started = false
-                StopSnapshot(
-                    pendingStartup = startupJob.also { startupJob = null },
-                    pendingSync = postReloadSyncJob.also { postReloadSyncJob = null },
-                    collector = _libraryStatsCollector,
-                    userSync = _userSyncService,
-                )
+                startupJob.also { startupJob = null }
             }
-        snapshot.pendingStartup?.cancelAndJoin()
-        snapshot.pendingSync?.cancelAndJoin()
+        pendingStartup?.cancelAndJoin()
 
-        coroutineScope {
-            snapshot.collector?.let { launch { it.stop() } }
-            snapshot.userSync?.let { launch { it.stop() } }
-            launch {
-                reloadMutex.withLock {
-                    stopActivePipelineLocked()
-                    clearActiveStateLocked()
-                    sessionEngine.resetInMemoryState()
+        reloadMutex.withLock {
+            val snapshot =
+                synchronized(lifecycleLock) {
+                    StopSnapshot(
+                        pendingStartup = startupJob.also { startupJob = null },
+                        pendingSync = postReloadSyncJob.also { postReloadSyncJob = null },
+                        collector = _libraryStatsCollector,
+                        userSync = _userSyncService,
+                    )
                 }
+            // Drain all sync workers BEFORE closing the active pipeline and HTTP client while holding
+            // reloadMutex so no concurrent reload can spawn another sync job against a closing client.
+            coroutineScope {
+                snapshot.pendingStartup?.let { launch { it.cancelAndJoin() } }
+                snapshot.pendingSync?.let { launch { it.cancelAndJoin() } }
+                snapshot.collector?.let { launch { it.stop() } }
+                snapshot.userSync?.let { launch { it.stop() } }
             }
+            stopActivePipelineLocked()
+            clearActiveStateLocked()
+            sessionEngine.resetInMemoryState()
         }
         synchronized(lifecycleLock) {
             managerScope.cancel()
@@ -634,6 +711,9 @@ class ServerInstanceRuntime(
         if (!isConfigured()) return
         if (outcome is Either.Right) {
             lastIdentity = outcome.value
+            if (cachedServerId == null) {
+                ensureServerRegistered()
+            }
         }
         val nowMs = clock()
         val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
@@ -663,6 +743,8 @@ class ServerInstanceRuntime(
         activeMachineId = null
         lastIdentity = null
         cachedServerId = targetServerId
+        cachedServerSummary = null
+        lastRegistrationError = null
         reachabilityTracker.reset()
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
         activeCredentials = null
@@ -725,6 +807,12 @@ class ServerInstanceRuntime(
                 source = CredentialSource.STORED_ENCRYPTED,
                 triggerSync = triggerSync,
                 serverId = stored.id,
+                serverSummary =
+                    ServerSummary(
+                        id = stored.id,
+                        name = stored.name.trim().takeIf { it.isNotEmpty() },
+                        externalUrl = stored.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    ),
                 pollIntervalSeconds = stored.pollIntervalSeconds ?: options.pollIntervalSeconds,
                 websocketEnabled = stored.websocketEnabled ?: options.websocketEnabled,
             )
@@ -739,6 +827,7 @@ class ServerInstanceRuntime(
         source: CredentialSource,
         triggerSync: Boolean,
         serverId: String? = null,
+        serverSummary: ServerSummary? = null,
         pollIntervalSeconds: Int = options.pollIntervalSeconds,
         websocketEnabled: Boolean = options.websocketEnabled,
     ) {
@@ -754,6 +843,7 @@ class ServerInstanceRuntime(
                 websocketEnabled = requestedWebsocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
                 requestTimeoutSeconds = options.staticConfig?.requestTimeoutOverrideSeconds ?: options.requestTimeoutSeconds,
+                persistedMachineId = machineId,
             )
         val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
@@ -765,7 +855,15 @@ class ServerInstanceRuntime(
         val wsConnectSignals =
             MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val forwarderJob =
-            notificationSource?.let { startEventForwarder(it, pipelineScope, wsDisconnectSignals, wsConnectSignals) }
+            notificationSource?.let {
+                startEventForwarder(
+                    activeListener = it,
+                    concreteAdapter = connection.adapter,
+                    pipelineScope = pipelineScope,
+                    wsDisconnectSignals = wsDisconnectSignals,
+                    wsConnectSignals = wsConnectSignals,
+                )
+            }
         if (notificationSource == null) {
             _websocketConnected.value = false
         }
@@ -779,15 +877,31 @@ class ServerInstanceRuntime(
                 clock = clock,
             )
         activeSessionFilter = sessionFilter
-        val sink: ActiveSessionsSink =
+        val featureGatedSink: ActiveSessionsSink =
             FeatureGatedSessionFilter(
                 delegate = sessionFilter,
                 policy = featurePolicy,
             )
+        val registrationAwareSink =
+            object : ActiveSessionsSink {
+                override suspend fun onSnapshots(
+                    snapshots: List<app.hononeko.miru.adapter.ActiveStreamSnapshot>,
+                    trigger: app.hononeko.miru.session.ReconcileTrigger,
+                    stopped: Set<app.hononeko.miru.session.StoppedPlayback>,
+                ) {
+                    if (cachedServerId == null && isConfigured()) {
+                        ensureServerRegistered()
+                    }
+                    featureGatedSink.onSnapshots(snapshots, trigger, stopped)
+                }
+
+                override suspend fun tryApplyPlayingEvent(event: MediaServerEvent.PlayingEvent): Boolean =
+                    featureGatedSink.tryApplyPlayingEvent(event)
+            }
         val reconciler =
             createReconciler(
                 concreteAdapter = connection.adapter,
-                sink = sink,
+                sink = registrationAwareSink,
                 pipelineScope = pipelineScope,
                 notificationSource = notificationSource,
                 wsDisconnectSignals = wsDisconnectSignals,
@@ -810,8 +924,16 @@ class ServerInstanceRuntime(
         activePollIntervalSeconds = pollIntervalSeconds
         activeWebsocketEnabled = effectiveWebsocketEnabled
         cachedServerId = serverId
+        storeCachedSummary(serverSummary)
+        lastRegistrationError = null
         reachabilityTracker.reset()
         adapter.setDelegate(connection.adapter)
+
+        if (cachedServerId == null) {
+            // Register env-configured or newly-reloaded servers during activation rather than
+            // performing lazy writes inside read-only serverIdProvider() lookups.
+            ensureServerRegistered()
+        }
 
         notificationSource?.start()
         reconciler.start()
@@ -860,6 +982,7 @@ class ServerInstanceRuntime(
 
     private fun startEventForwarder(
         activeListener: MediaServerNotificationSource,
+        concreteAdapter: MediaServerAdapter,
         pipelineScope: CoroutineScope,
         wsDisconnectSignals: MutableSharedFlow<Unit>,
         wsConnectSignals: MutableSharedFlow<Unit>,
@@ -892,7 +1015,12 @@ class ServerInstanceRuntime(
                     _websocketReconnected.tryEmit(Unit)
                 }
             }
+            // Single unified event fan-out: notify catalog timeline hooks once and forward into
+            // DelegatingMediaServerAdapter so SessionReconciler & LibraryStatsCollector share one bus.
             activeListener.events.collect { event ->
+                if (event is MediaServerEvent.TimelineEvent) {
+                    concreteAdapter.libraryCatalog?.onTimelineEvent(event)
+                }
                 adapter.emitEvent(event)
             }
         }
@@ -913,7 +1041,11 @@ class ServerInstanceRuntime(
             interval = pollIntervalSeconds.seconds,
             reconnectSignals = notificationSource?.let { merge(it.reconnected, wsConnectSignals) } ?: emptyFlow(),
             disconnectSignals = if (notificationSource != null) wsDisconnectSignals else emptyFlow(),
+            eventStream = if (notificationSource != null) adapter.stableEvents() else emptyFlow(),
             onReconcileOutcome = { outcome ->
+                if (outcome.isRight() && cachedServerId == null && isConfigured()) {
+                    ensureServerRegistered()
+                }
                 val nowMs = clock()
                 val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
                 val rawSignal =
@@ -952,6 +1084,8 @@ class ServerInstanceRuntime(
         )
 
     private suspend fun stopActivePipelineLocked() {
+        val pendingSync = synchronized(lifecycleLock) { postReloadSyncJob.also { postReloadSyncJob = null } }
+        pendingSync?.cancelAndJoin()
         val current = activePipeline
         activePipeline = null
         try {
@@ -961,18 +1095,73 @@ class ServerInstanceRuntime(
         }
     }
 
-    private suspend fun resolveCurrentServerId(): Either<MiruError, String> {
+    private suspend fun lookupCurrentServerIdReadOnly(): Either<MiruError, String> {
         val normalizedBaseUrl =
             activeBaseUrl?.trimEnd('/')
-                ?: return MiruError.UpstreamUnavailable(serverType, "$displayName server is not configured").left()
+                ?: return MiruError
+                    .UpstreamUnavailable(
+                        provider = serverType,
+                        message = "$displayName server is not configured",
+                        reason = UpstreamFailureReason.NOT_CONFIGURED,
+                    ).left()
+
+        return mediaServerRepository.findAll().flatMap { servers ->
+            val verifiedMatch =
+                targetServerId?.let { sid -> servers.firstOrNull { it.id == sid } }
+                    ?: activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
+            if (verifiedMatch != null) {
+                cachedServerId = verifiedMatch.id
+                storeCachedSummary(
+                    ServerSummary(
+                        id = verifiedMatch.id,
+                        name = verifiedMatch.name.trim().takeIf { it.isNotEmpty() } ?: options.staticConfig?.name,
+                        externalUrl =
+                            verifiedMatch.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: options.staticConfig?.externalUrl,
+                    ),
+                )
+                return@flatMap verifiedMatch.id.right()
+            }
+            // Unverified baseUrl fallback is NOT cached into cachedServerId so once the server comes
+            // online its real machineIdentifier is verified (preventing attribution to an old server on IP reuse).
+            val baseUrlMatch =
+                servers.firstOrNull { server ->
+                    server.serverType.equals(adapter.serverType, ignoreCase = true) &&
+                        server.baseUrl.trimEnd('/').equals(normalizedBaseUrl, ignoreCase = true) &&
+                        (options.staticConfig != null || !server.encryptedToken.isNullOrBlank())
+                }
+            baseUrlMatch?.id?.right()
+                ?: (
+                    lastRegistrationError
+                        ?: MiruError.UpstreamUnavailable(
+                            provider = serverType,
+                            message = "$displayName server identity is not yet registered",
+                        )
+                ).left()
+        }
+    }
+
+    private suspend fun registerCurrentServerIdLocked(): Either<MiruError, String> {
+        val normalizedBaseUrl =
+            activeBaseUrl?.trimEnd('/')
+                ?: return MiruError
+                    .UpstreamUnavailable(
+                        provider = serverType,
+                        message = "$displayName server is not configured",
+                        reason = UpstreamFailureReason.NOT_CONFIGURED,
+                    ).left()
 
         return adapter.checkHealth().fold(
             ifRight = { identity ->
                 val resolvedMachineId = identity.machineIdentifier.trim()
                 if (resolvedMachineId.isEmpty() || resolvedMachineId.equals(UNKNOWN_MACHINE_ID, ignoreCase = true)) {
-                    return@fold MiruError
-                        .UpstreamUnavailable(serverType, "$displayName server did not report a valid machineIdentifier")
-                        .left()
+                    val invalidError =
+                        MiruError.UpstreamUnavailable(
+                            provider = serverType,
+                            message = "$displayName server did not report a valid machineIdentifier",
+                        )
+                    lastRegistrationError = invalidError
+                    return@fold invalidError.left()
                 }
                 activeMachineId = resolvedMachineId
                 lastIdentity = identity
@@ -1019,30 +1208,27 @@ class ServerInstanceRuntime(
                         staticConfig = staticConfig,
                         nowMs = nowMs,
                     )
+                    lastRegistrationError = null
                     cachedServerId = saved.id
+                    storeCachedSummary(
+                        ServerSummary(
+                            id = saved.id,
+                            name = saved.name.trim().takeIf { it.isNotEmpty() } ?: staticConfig?.name,
+                            externalUrl =
+                                if (activeCredentialSource == CredentialSource.ENV_OVERRIDE && staticConfig != null) {
+                                    staticConfig.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                } else {
+                                    saved.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                },
+                        ),
+                    )
                     onServerIdResolved?.invoke(runtimeKey, saved.id, resolvedMachineId)
                     saved.id
                 }
             },
             ifLeft = { healthError ->
-                mediaServerRepository.findAll().flatMap { servers ->
-                    val verifiedMatch =
-                        targetServerId?.let { sid -> servers.firstOrNull { it.id == sid } }
-                            ?: activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
-                    if (verifiedMatch != null) {
-                        cachedServerId = verifiedMatch.id
-                        return@flatMap verifiedMatch.id.right()
-                    }
-                    // Unverified baseUrl fallback is NOT cached into cachedServerId so once the server comes online
-                    // its real machineIdentifier is verified (preventing permanent attribution to an old server on IP reuse).
-                    val baseUrlMatch =
-                        servers.firstOrNull { server ->
-                            server.serverType.equals(adapter.serverType, ignoreCase = true) &&
-                                server.baseUrl.trimEnd('/').equals(normalizedBaseUrl, ignoreCase = true) &&
-                                (options.staticConfig != null || !server.encryptedToken.isNullOrBlank())
-                        }
-                    baseUrlMatch?.id?.right() ?: healthError.left()
-                }
+                lastRegistrationError = healthError
+                healthError.left()
             },
         )
     }

@@ -541,7 +541,10 @@ class StreamControlService(
             val targetAdapter =
                 adapterResolver.adapterForServer(session.serverId)
                     ?: raise(MiruError.UpstreamUnavailable("server", "No active adapter for server '${session.serverId}'"))
-            targetAdapter.terminateSession(sessionId, reason).bind()
+            val control =
+                targetAdapter.sessionControl
+                    ?: raise(MiruError.Conflict(TERMINATION_NOT_SUPPORTED_MESSAGE))
+            control.terminateSession(sessionId, reason).bind()
         }
 
     /** [outcome] is null for a dry run, which does not ask the media server for anything. */

@@ -91,12 +91,22 @@ private class CapabilityRecordingAdapter(
     override val serverType: String,
     override val capabilities: MediaServerCapabilities,
     private val machineId: String = "$serverType-mid-1",
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability {
     val librarySectionCalls = AtomicInteger(0)
     val libraryAccessCalls = AtomicInteger(0)
     val userRosterCalls = AtomicInteger(0)
     val mediaSectionKeyCalls = AtomicInteger(0)
     val terminateCalls = AtomicInteger(0)
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = machineId, friendlyName = "$serverType Server", version = "1.0.0").right()

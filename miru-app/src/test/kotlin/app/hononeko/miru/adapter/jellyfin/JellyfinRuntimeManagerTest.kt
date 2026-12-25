@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.events
 import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig

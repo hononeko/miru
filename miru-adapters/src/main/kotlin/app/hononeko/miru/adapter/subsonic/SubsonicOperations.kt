@@ -40,6 +40,7 @@ class SubsonicOperations(
     private val defaultCoverArtIdResolver: ((String) -> String?)? = null,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val extensionProbeRetryCooldown: Duration = DEFAULT_EXTENSION_PROBE_RETRY_COOLDOWN,
+    private val stableMachineId: String? = null,
 ) {
     private val supportsPlaybackReportFlag = AtomicBoolean(false)
     private val extensionsProbed = AtomicBoolean(false)
@@ -101,6 +102,7 @@ class SubsonicOperations(
                 response = ping,
                 baseUrl = client.normalizedBaseUrl,
                 defaultName = defaultDisplayName,
+                stableMachineId = stableMachineId,
             )
         }
 

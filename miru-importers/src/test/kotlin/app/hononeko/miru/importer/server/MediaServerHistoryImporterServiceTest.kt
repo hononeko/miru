@@ -1,19 +1,15 @@
 package app.hononeko.miru.importer.server
 
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.HistoryExportCapability
 import app.hononeko.miru.adapter.HistoryExportMode
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaServerHistoryPlayer
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
@@ -82,32 +78,14 @@ internal class StubHistoryAdapter(
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
     ) -> Either<MiruError, MediaServerHistoryPage> = { _, _, _, _ -> MediaServerHistoryPage(emptyList()).right() },
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    HistoryExportCapability {
     var lastAllowedExternalUserIds: Set<String>? = null
+
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity("mid-$serverType", "Stub $serverType", "1.0").right()
 
     override suspend fun fetchActiveSessions() = emptyList<app.hononeko.miru.adapter.ActiveStreamSnapshot>().right()
-
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
-        emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, start, emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        Either.Left(MiruError.NotFound("Media", ratingKey))
 
     override suspend fun fetchArtwork(
         path: String,
@@ -120,10 +98,8 @@ internal class StubHistoryAdapter(
         isBackdrop: Boolean,
     ): String? = null
 
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Unit.right()
+    override val historyExport: HistoryExportCapability?
+        get() = if (capabilities.historyExportMode != HistoryExportMode.NONE) this else null
 
     override suspend fun fetchPlaybackHistory(
         cursor: String?,

@@ -348,7 +348,8 @@ class KtorSeerrClientTest :
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                 streamErr.message shouldContain "exceeds maximum size"
-                chunksWritten.get() shouldBeLessThan 150
+                // Must stop well before draining 32 MiB (2048 chunks), allowing headroom for Ktor's 2-stage ByteChannel buffers
+                chunksWritten.get() shouldBeLessThan 512
             } finally {
                 writerJob.cancel()
                 channel.close()

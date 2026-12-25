@@ -1739,4 +1739,30 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		streamsStore.streams = [];
 		streamsStore.status = 'offline';
 	});
+
+	it('opens the Keyboard Shortcuts modal via ? key, sidebar button, and ignores ? inside text inputs', async () => {
+		render(AppShell);
+
+		// ? inside an input must not open the dialog
+		const input = document.createElement('input');
+		document.body.appendChild(input);
+		input.focus();
+		await fireEvent.keyDown(input, { key: '?' });
+		expect(screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeNull();
+		input.remove();
+
+		// Pressing ? globally opens the Keyboard Shortcuts dialog
+		await fireEvent.keyDown(window, { key: '?' });
+		const dialog = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+		expect(within(dialog).getByTestId('keyboard-shortcuts-list').textContent).toContain('Collapse or expand sidebar');
+
+		// Pressing ? again toggles it closed
+		await fireEvent.keyDown(window, { key: '?' });
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeNull());
+
+		// Clicking the sidebar Keyboard shortcuts button opens it as well
+		const sidebar = screen.getByTestId('app-sidebar');
+		await fireEvent.click(within(sidebar).getByRole('button', { name: 'Keyboard shortcuts' }));
+		expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeTruthy();
+	});
 });

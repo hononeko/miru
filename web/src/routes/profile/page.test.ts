@@ -288,9 +288,10 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(settingsLink.className).toContain('min-h-11');
 
 		// F5: Mobile quick actions meet 44px target height, separate Settings+Theme left from labeled Sign out right
-		const themeBtn = within(header).getByRole('button', { name: 'Toggle color theme' });
+		const themeBtn = within(header).getByRole('button', { name: /^(Dark|Light) theme$/i });
 		expect(themeBtn.className).toContain('min-h-11');
 		expect(themeBtn.className).toContain('min-w-11');
+		expect(themeBtn.textContent?.trim()).toMatch(/^(Dark|Light)/);
 		const signOutBtn = within(header).getByRole('button', { name: 'Sign out' });
 		expect(signOutBtn.className).toContain('min-h-11');
 		expect(signOutBtn.className).toContain('px-3');

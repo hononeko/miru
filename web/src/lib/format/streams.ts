@@ -519,6 +519,55 @@ export function hasHistoricalCompletion(mediaType: string | null | undefined): b
 	return !isLiveTvMedia(mediaType);
 }
 
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips redundant leading series name and/or `SxxExx` / `Sxx · Exx` prefixes embedded in
+ * upstream episode titles (e.g. `"Futurama - S01E03 - I, Roommate"` -> `"I, Roommate"`,
+ * `"Futurama - S01E03"` -> `""`) so `formatMediaTitle` doesn't duplicate show/episode codes.
+ */
+function cleanEpisodeTitle(
+	rawTitle: string,
+	showTitle: string,
+	season?: number | null,
+	episode?: number | null
+): string {
+	let cleaned = rawTitle.trim();
+	if (!cleaned) return '';
+
+	const showTrimmed = showTitle.trim();
+	const sepPattern = '(?:\\s*[-–—:|·]\\s*|\\s+)';
+	const codePattern =
+		season != null && episode != null
+			? `(?:S0?${season}\\s*[·.\\- ]?\\s*E0?${episode}|0?${season}x0?${episode})`
+			: '(?:S\\d{1,3}\\s*[·.\\- ]?\\s*E\\d{1,3}|\\d{1,3}x\\d{1,3})';
+
+	if (showTrimmed) {
+		const showAndCodeRe = new RegExp(
+			`^${escapeRegExp(showTrimmed)}${sepPattern}(?=${codePattern}(?:\\b|$))`,
+			'i'
+		);
+		if (showAndCodeRe.test(cleaned)) {
+			cleaned = cleaned.replace(showAndCodeRe, '').trim();
+		} else {
+			const showDashRe = new RegExp(`^${escapeRegExp(showTrimmed)}\\s*[-–—:|·]\\s+`, 'i');
+			if (showDashRe.test(cleaned)) {
+				const candidate = cleaned.replace(showDashRe, '').trim();
+				if (candidate) cleaned = candidate;
+			}
+		}
+	}
+
+	const leadingCodeRe = new RegExp(`^${codePattern}(?:\\s*[-–—:|·]\\s*|\\s+|$)`, 'i');
+	if (leadingCodeRe.test(cleaned)) {
+		cleaned = cleaned.replace(leadingCodeRe, '').trim();
+	}
+
+	return cleaned;
+}
+
 export function formatMediaTitle(media: {
 	mediaType: string;
 	title: string;
@@ -533,9 +582,17 @@ export function formatMediaTitle(media: {
 		const s = media.parentIndex != null ? `S${String(media.parentIndex).padStart(2, '0')}` : '';
 		const e = media.mediaIndex != null ? `E${String(media.mediaIndex).padStart(2, '0')}` : '';
 		const code = [s, e].filter(Boolean).join(' · ');
+		const cleanedEpisodeTitle = code
+			? cleanEpisodeTitle(media.title, media.grandparentTitle, media.parentIndex, media.mediaIndex)
+			: media.title.trim();
+		const secondary = code
+			? cleanedEpisodeTitle
+				? `${code} — ${cleanedEpisodeTitle}`
+				: code
+			: cleanedEpisodeTitle || media.title;
 		return {
 			primary: media.grandparentTitle,
-			secondary: code ? `${code} — ${media.title}` : media.title
+			secondary
 		};
 	}
 	if (mediaType === 'track') {

@@ -818,7 +818,7 @@
 				<KpiCard
 					label="Streak & Completion"
 					value={`${wrapped.longestBingeStreakDays}d · ${formatStatPercent(wrapped.averageCompletionPercent, 0)}`}
-					subtitle={`${wrapped.longestBingeStreakDays}d streak · ${wrapped.completedPlays.toLocaleString()} finished`}
+					subtitle={`Longest streak · ${wrapped.completedPlays.toLocaleString()} finished`}
 				/>
 				<KpiCard
 					label={isMusicOnlyYear ? 'Unique Tracks' : 'Unique Titles'}

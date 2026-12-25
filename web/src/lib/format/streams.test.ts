@@ -258,6 +258,42 @@ describe('media titles, stream badges, and player formatters', () => {
 			primary: 'Severance',
 			secondary: "S02 · E05 — Trojan's Horse"
 		});
+		expect(
+			formatMediaTitle({
+				mediaType: 'episode',
+				title: 'Futurama - S01E03 - I, Roommate',
+				grandparentTitle: 'Futurama',
+				parentIndex: 1,
+				mediaIndex: 3
+			})
+		).toEqual({
+			primary: 'Futurama',
+			secondary: 'S01 · E03 — I, Roommate'
+		});
+		expect(
+			formatMediaTitle({
+				mediaType: 'episode',
+				title: 'Futurama - S01E03',
+				grandparentTitle: 'Futurama',
+				parentIndex: 1,
+				mediaIndex: 3
+			})
+		).toEqual({
+			primary: 'Futurama',
+			secondary: 'S01 · E03'
+		});
+		expect(
+			formatMediaTitle({
+				mediaType: 'episode',
+				title: 'S01E03 — Space Pilot 3000',
+				grandparentTitle: 'Futurama',
+				parentIndex: 1,
+				mediaIndex: 3
+			})
+		).toEqual({
+			primary: 'Futurama',
+			secondary: 'S01 · E03 — Space Pilot 3000'
+		});
 		expect(formatMediaTitle({ mediaType: 'movie', title: 'Dune: Part Two', year: 2024 })).toEqual({
 			primary: 'Dune: Part Two',
 			secondary: '2024 · Movie'

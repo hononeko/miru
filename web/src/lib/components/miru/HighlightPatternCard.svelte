@@ -51,6 +51,11 @@
 	const posterSrc = $derived(resolvePatternPosterSrc(mediaRef));
 	const isInteractive = $derived(Boolean(mediaRef && onselect));
 	const trimmedSubtitle = $derived(subtitle?.trim() || '');
+	const trimmedMetricLabel = $derived(metricLabel.trim());
+	const showMetricLabel = $derived(
+		trimmedMetricLabel.length > 0 &&
+			trimmedMetricLabel.toLowerCase() !== headline.trim().toLowerCase()
+	);
 	const detailTargetTitle = $derived.by(() => {
 		if (!isInteractive || !mediaRef?.title) return null;
 		const title = mediaRef.title.trim();
@@ -77,7 +82,7 @@
 				'flex min-w-0 rounded-2xl border bg-surface shadow-xs dark:shadow-none',
 				alignment,
 				spacing,
-				accent.borderClass,
+				isInteractive ? accent.borderClass : 'border-border',
 				isInteractive &&
 					'group w-full cursor-pointer text-left transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong hover:bg-elevated/45 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 				className
@@ -157,23 +162,27 @@
 				{trimmedSubtitle}
 			</span>
 		{/if}
-		<span
-			class={cn(
-				'block font-mono text-xs font-semibold tabular-nums',
-				compact ? 'mt-0.5 truncate' : 'mt-auto pt-1.5',
-				accent.metricClass
-			)}
-		>
-			{metricLabel}
-		</span>
+		{#if showMetricLabel}
+			<span
+				class={cn(
+					'block font-mono text-xs font-semibold tabular-nums',
+					compact ? 'mt-0.5 truncate' : 'mt-auto pt-1.5',
+					accent.metricClass
+				)}
+			>
+				{trimmedMetricLabel}
+			</span>
+		{/if}
 		{#if detailTargetTitle}
 			<span
 				data-testid="pattern-detail-target"
-				class="mt-0.5 flex items-center gap-1 truncate text-xs font-medium text-fg-muted transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none"
+				class={cn(
+					'flex items-center gap-1 truncate text-xs font-medium text-fg-muted transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none',
+					showMetricLabel ? 'mt-0.5' : compact ? 'mt-0.5' : 'mt-auto pt-1.5'
+				)}
 			>
 				<span class="sr-only">View details for </span>
 				<span class="truncate">{detailTargetTitle}</span>
-				<span aria-hidden="true">→</span>
 			</span>
 		{/if}
 	</span>

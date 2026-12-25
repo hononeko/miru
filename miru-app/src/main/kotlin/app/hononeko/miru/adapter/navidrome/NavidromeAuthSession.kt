@@ -68,6 +68,11 @@ data class NavidromeNativeResponse(
     val totalCount: Int?,
 )
 
+internal data class NavidromeJwtLease(
+    val jwt: String,
+    val generation: Long,
+)
+
 /**
  * Manages Navidrome native JWT authentication (`POST /auth/login`), transparent token rotation via
  * `X-ND-Authorization` response headers under a [Mutex], single-retry `401` re-authentication,
@@ -98,7 +103,10 @@ class NavidromeAuthSession(
     @Volatile
     private var state: NativeSessionState? = null
 
-    suspend fun currentJwt(): Either<MiruError, String> = currentSessionState().map { it.jwt }
+    suspend fun currentJwt(): Either<MiruError, String> = currentJwtLease().map { it.jwt }
+
+    internal suspend fun currentJwtLease(): Either<MiruError, NavidromeJwtLease> =
+        currentSessionState().map { NavidromeJwtLease(jwt = it.jwt, generation = it.generation) }
 
     private suspend fun currentSessionState(): Either<MiruError, NativeSessionState> {
         val creds =
@@ -110,18 +118,16 @@ class NavidromeAuthSession(
         return loginLocked(creds, failedGeneration = null)
     }
 
-    internal suspend fun refreshJwtAfterUnauthorized(failedJwt: String): Either<MiruError, String> {
+    internal suspend fun refreshJwtAfterUnauthorized(
+        failedLease: NavidromeJwtLease,
+    ): Either<MiruError, NavidromeJwtLease> {
         val creds =
             credentials as? ServerCredentials.UsernamePassword
                 ?: return MiruError
                     .Conflict("Navidrome native JWT session requires username/password credentials.")
                     .left()
-        val failedGeneration =
-            loginMutex.withLock {
-                val current = state
-                if (current != null && current.jwt == failedJwt) current.generation else null
-            }
-        return loginLocked(creds, failedGeneration = failedGeneration).map { it.jwt }
+        return loginLocked(creds, failedGeneration = failedLease.generation)
+            .map { NavidromeJwtLease(jwt = it.jwt, generation = it.generation) }
     }
 
     suspend fun invalidateJwt(failedJwt: String?) {
@@ -365,11 +371,17 @@ class NavidromeAuthSession(
         resourceHint: String,
     ): Either<MiruError, NavidromeNativeResponse> {
         when {
-            response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden ->
+            response.status == HttpStatusCode.Unauthorized ->
                 return MiruError
                     .UpstreamAuthError(
                         provider = PROVIDER_NAME,
                         message = "Navidrome rejected native API request (HTTP ${response.status.value})",
+                    ).left()
+
+            response.status == HttpStatusCode.Forbidden ->
+                return MiruError
+                    .Forbidden(
+                        message = "Navidrome denied native API access (HTTP ${response.status.value})",
                     ).left()
 
             response.status == HttpStatusCode.NotFound ->
@@ -395,7 +407,7 @@ class NavidromeAuthSession(
                     },
                     ifRight = { it },
                 )
-        val totalCount = response.headers[NAVIDROME_TOTAL_COUNT_HEADER]?.trim()?.toIntOrNull()
+        val totalCount = response.headers[NAVIDROME_TOTAL_COUNT_HEADER]?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
         return NavidromeNativeResponse(body = body, totalCount = totalCount).right()
     }
 

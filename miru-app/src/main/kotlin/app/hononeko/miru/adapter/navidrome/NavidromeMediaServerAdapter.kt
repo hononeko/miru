@@ -106,10 +106,12 @@ class NavidromeMediaServerAdapter(
     )
 
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities =
-        NavidromeMediaServerProvider.CAPABILITIES.copy(
-            supportsRealtime = authSession.isNativeEnabled,
-        )
+    override val capabilities: MediaServerCapabilities
+        get() =
+            NavidromeMediaServerProvider.CAPABILITIES.copy(
+                supportsRealtime = authSession.isNativeEnabled,
+                supportsPlaybackProgress = subsonicOps.supportsPlaybackReport,
+            )
 
     private val defaultSectionKeyRef = AtomicReference<String?>(null)
 
@@ -147,7 +149,7 @@ class NavidromeMediaServerAdapter(
                     )
                 },
                 ifLeft = { err ->
-                    if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
+                    if (err is MiruError.Forbidden) {
                         subsonicOps.fetchUserRoster().bind()
                     } else {
                         raise(err)
@@ -168,7 +170,7 @@ class NavidromeMediaServerAdapter(
                         .map(NavidromeMapper::toUserLibraryAccess)
                 },
                 ifLeft = { err ->
-                    if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
+                    if (err is MiruError.Forbidden) {
                         subsonicOps.fetchUserLibraryAccess().bind()
                     } else {
                         raise(err)
@@ -312,7 +314,7 @@ class NavidromeMediaServerAdapter(
                 val dtos = decodeJson<List<NavidromeUserDto>>(resp.body, "users").bind()
                 all += dtos
                 if (isLastNativePage(dtos.size, start, resp.totalCount, USER_PAGE_SIZE)) {
-                    complete = true
+                    complete = isCompleteNativeUserPage(dtos.size, start, resp.totalCount)
                     break
                 }
                 start += dtos.size.toLong()
@@ -596,15 +598,29 @@ class NavidromeMediaServerAdapter(
             all
         }
 
+    private fun isCompleteNativeUserPage(
+        pageCount: Int,
+        start: Long,
+        totalCount: Int?,
+    ): Boolean =
+        if (totalCount != null) {
+            start + pageCount >= totalCount.toLong()
+        } else {
+            pageCount < USER_PAGE_SIZE
+        }
+
     private fun isLastNativePage(
         pageCount: Int,
         start: Long,
         totalCount: Int?,
         pageSize: Int,
-    ): Boolean {
-        val reachedTotal = totalCount != null && start + pageCount >= totalCount
-        return pageCount == 0 || pageCount < pageSize || reachedTotal
-    }
+    ): Boolean =
+        pageCount == 0 ||
+            if (totalCount != null) {
+                start + pageCount >= totalCount.toLong()
+            } else {
+                pageCount < pageSize
+            }
 
     private inline fun <reified T> decodeJson(
         body: String,

@@ -62,7 +62,11 @@ class OpenSubsonicMediaServerAdapter(
     )
 
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities = OpenSubsonicMediaServerProvider.CAPABILITIES
+    override val capabilities: MediaServerCapabilities
+        get() =
+            OpenSubsonicMediaServerProvider.CAPABILITIES.copy(
+                supportsPlaybackProgress = operations.supportsPlaybackReport,
+            )
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = operations.checkHealth()
 

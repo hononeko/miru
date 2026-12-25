@@ -48,7 +48,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -245,6 +244,10 @@ class KtorNavidromeSseConnector(
     private val eventsUrl: String = "${authSession.normalizedBaseUrl}$EVENTS_SSE_PATH"
     private val allowedOrigins: Set<ServerOrigin> = navidromeAllowedRestOrigins(authSession.normalizedBaseUrl)
 
+    private data class SseLineRead(
+        val line: String?,
+    )
+
     override suspend fun connect(
         onConnected: suspend () -> Unit,
         onFrame: suspend (NavidromeSseFrame) -> Unit,
@@ -252,26 +255,26 @@ class KtorNavidromeSseConnector(
         validateHttpOriginBeforeCredentials(eventsUrl, allowedOrigins)?.let { violation ->
             throw IllegalStateException(authSession.sanitize(violation.message.orEmpty()))
         }
-        val initialJwt =
-            authSession.currentJwt().fold(
+        val initialLease =
+            authSession.currentJwtLease().fold(
                 ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
         val needsRetry =
             openAndStream(
-                jwt = initialJwt,
+                lease = initialLease,
                 allowUnauthorizedRetry = true,
                 onConnected = onConnected,
                 onFrame = onFrame,
             )
         if (needsRetry) {
-            val refreshedJwt =
-                authSession.refreshJwtAfterUnauthorized(initialJwt).fold(
+            val refreshedLease =
+                authSession.refreshJwtAfterUnauthorized(initialLease).fold(
                     ifLeft = { err -> throw mapJwtError(err) },
                     ifRight = { it },
                 )
             openAndStream(
-                jwt = refreshedJwt,
+                lease = refreshedLease,
                 allowUnauthorizedRetry = false,
                 onConnected = onConnected,
                 onFrame = onFrame,
@@ -280,7 +283,7 @@ class KtorNavidromeSseConnector(
     }
 
     private suspend fun openAndStream(
-        jwt: String,
+        lease: NavidromeJwtLease,
         allowUnauthorizedRetry: Boolean,
         onConnected: suspend () -> Unit,
         onFrame: suspend (NavidromeSseFrame) -> Unit,
@@ -290,14 +293,16 @@ class KtorNavidromeSseConnector(
             .prepareGet(eventsUrl) {
                 header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
                 header(HttpHeaders.CacheControl, "no-cache")
-                header(NAVIDROME_AUTH_HEADER, "Bearer $jwt")
+                header(NAVIDROME_AUTH_HEADER, "Bearer ${lease.jwt}")
             }.execute { response ->
                 if (response.status == HttpStatusCode.Unauthorized && allowUnauthorizedRetry) {
                     retryWithFreshJwt = true
                     return@execute
                 }
                 if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
-                    authSession.invalidateJwt(jwt)
+                    if (response.status == HttpStatusCode.Unauthorized) {
+                        authSession.invalidateJwt(lease.jwt)
+                    }
                     throw NavidromeSseAuthRejectedException(
                         statusCode = response.status.value,
                         message = "Navidrome rejected SSE connection (HTTP ${response.status.value})",
@@ -307,7 +312,7 @@ class KtorNavidromeSseConnector(
                     throw IllegalStateException("Navidrome SSE returned HTTP ${response.status.value}")
                 }
                 validateEventStreamResponse(response)
-                authSession.captureRotatedToken(response, usedJwt = jwt)
+                authSession.captureRotatedToken(response, usedJwt = lease.jwt, usedGeneration = lease.generation)
                 onConnected()
                 streamFrames(response, onFrame)
             }
@@ -332,15 +337,16 @@ class KtorNavidromeSseConnector(
         var frameChars = 0
         var frameOverflowed = false
         while (true) {
-            val line =
+            val lineRead =
                 try {
-                    withTimeout(readTimeout) {
-                        channel.readLineStrict(MAX_SSE_LINE_CHARS)
+                    withTimeoutOrNull(readTimeout) {
+                        SseLineRead(channel.readLineStrict(MAX_SSE_LINE_CHARS))
                     }
                 } catch (_: EOFException) {
                     // Stream closed mid-line: discard incomplete trailing frame per WHATWG SSE spec.
                     break
-                } ?: break
+                } ?: throw IOException("Navidrome SSE stream timed out after $readTimeout")
+            val line = lineRead.line ?: break
             if (line.isEmpty()) {
                 if (!frameOverflowed) {
                     dispatchFrame(currentEvent, dataLines, onFrame)

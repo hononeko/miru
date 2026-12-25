@@ -2,7 +2,7 @@ package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.artwork.DnsResolver
@@ -21,9 +21,9 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.SlugUpdate
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService

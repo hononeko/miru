@@ -1,7 +1,13 @@
 package app.hononeko.miru
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
+import app.hononeko.miru.adapter.plex.PlexOAuthClient
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
@@ -14,10 +20,11 @@ import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.config.AppConfig
-import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
@@ -27,19 +34,30 @@ import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.MediaDetailsService
+import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.service.MediaSeerrContextResolver
+import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.service.PlexOAuthService
+import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.webhook.WebhookEmitter
 import org.slf4j.LoggerFactory
 
 private val serviceFactoryLogger = LoggerFactory.getLogger("app.hononeko.miru.ServiceFactories")
@@ -328,3 +346,157 @@ internal suspend fun warnIfLegacyMusicDataPresent(
     }
     return presence
 }
+
+internal fun createMediaDetailsService(
+    adapterResolver: ServerAdapterResolver,
+    playbackHistoryRepository: HistoryReadRepository,
+    libraryRepository: LibraryRepository,
+    sectionAccessChecker: MediaSectionAccessChecker,
+    mediaServerRepository: MediaServerRepository,
+    userRepository: UserRepository,
+    authAccountRepository: AuthAccountRepository?,
+    seerrContextResolver: MediaSeerrContextResolver? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+): MediaDetailsService =
+    MediaDetailsService(
+        adapterResolver = adapterResolver,
+        playbackHistoryRepository = playbackHistoryRepository,
+        libraryRepository = libraryRepository,
+        sectionAccessChecker = sectionAccessChecker,
+        mediaServerRepository = mediaServerRepository,
+        userRepository = userRepository,
+        authAccountRepository = authAccountRepository,
+        seerrContextResolver = seerrContextResolver,
+        featurePolicy = featurePolicy,
+    )
+
+internal fun createPlexOAuthService(
+    appConfig: AppConfig,
+    plexOAuthHttpClient: LazyCloseableHttpClient,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    appVersion: String,
+    onboardingService: MediaServerOnboardingService,
+    probeRateLimiter: AdminProbeRateLimiter,
+): PlexOAuthService =
+    PlexOAuthService(
+        oauthClient =
+            PlexOAuthClient(
+                httpClientProvider = { plexOAuthHttpClient.client },
+                plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
+                appVersion = appVersion,
+                identityHttpClientFactory = { targetBaseUrl ->
+                    createPlexHttpClient(
+                        engine = mediaServerHttpEngine.engine,
+                        allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(targetBaseUrl)),
+                    )
+                },
+            ),
+        onboarding = onboardingService,
+        probeRateLimiter = probeRateLimiter,
+    )
+
+internal fun createJellyfinQuickConnectService(
+    appConfig: AppConfig,
+    jellyfinQuickConnectClient: JellyfinQuickConnectClient,
+    mediaServerRepository: MediaServerRepository,
+    onboardingService: MediaServerOnboardingService,
+    probeRateLimiter: AdminProbeRateLimiter,
+): JellyfinQuickConnectService =
+    JellyfinQuickConnectService(
+        encryptionKey = appConfig.security.encryptionKey,
+        quickConnectClient = jellyfinQuickConnectClient,
+        mediaServerRepository = mediaServerRepository,
+        onboarding = onboardingService,
+        probeRateLimiter = probeRateLimiter,
+    )
+
+internal fun createStreamsAndUsersService(
+    activeSessionRepository: ActiveSessionRepository,
+    userRepository: UserRepository,
+    playbackHistoryRepository: HistoryReadRepository,
+    mediaServerRepository: MediaServerRepository,
+    mediaServerRegistry: MediaServerRegistry,
+    authAccountRepository: AuthAccountRepository? = null,
+    onAccountProfileChanged: (String) -> Unit = {},
+    libraryRepository: LibraryRepository? = null,
+    transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    identityCache: MediaUserIdentityCache? = null,
+): StreamsAndUsersService =
+    StreamsAndUsersService(
+        activeSessionRepository = activeSessionRepository,
+        userRepository = userRepository,
+        playbackHistoryRepository = playbackHistoryRepository,
+        liveTechnicalProvider = { mediaServerRegistry.currentLiveTechnical() },
+        serverNameProvider = { mediaServerRegistry.currentDefaultServerName() },
+        mediaServerRepository = mediaServerRepository,
+        authAccountRepository = authAccountRepository,
+        onAccountProfileChanged = onAccountProfileChanged,
+        libraryRepository = libraryRepository,
+        transactionRunner = transactionRunner,
+        identityCache = identityCache,
+        capabilitiesForServer = { srvId -> mediaServerRegistry.capabilitiesForServer(srvId) },
+    )
+
+internal fun createStreamControlService(
+    adapterResolver: ServerAdapterResolver,
+    activeSessionRepository: ExposedActiveSessionRepository,
+    userRepository: UserRepository,
+    guardrailRuleRepository: GuardrailRuleRepository,
+    auditRepository: StreamTerminationAuditRepository,
+    appConfig: AppConfig,
+    authAccountRepository: AuthAccountRepository?,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+): StreamControlService =
+    StreamControlService(
+        adapterResolver = adapterResolver,
+        activeSessionRepository = activeSessionRepository,
+        userRepository = userRepository,
+        guardrailRuleRepository = guardrailRuleRepository,
+        auditRepository = auditRepository,
+        guardrailsConfig = appConfig.guardrails,
+        authAccountRepository = authAccountRepository,
+        webhookEmitter = webhookEmitter,
+    )
+
+internal class LazyCloseableHttpClient(
+    private val factory: () -> io.ktor.client.HttpClient,
+) : AutoCloseable {
+    private val lock = Any()
+
+    @Volatile
+    private var instance: io.ktor.client.HttpClient? = null
+
+    val isInitialized: Boolean
+        get() = instance != null
+
+    val client: io.ktor.client.HttpClient
+        get() =
+            instance ?: synchronized(lock) {
+                instance ?: factory().also { instance = it }
+            }
+
+    override fun close() {
+        val current = synchronized(lock) { instance.also { instance = null } }
+        current?.close()
+    }
+}
+
+internal fun resolveAppVersion(): String =
+    resolveAppVersion(
+        systemPropertyVersion = System.getProperty("miru.version"),
+        buildVersion = System.getenv("MIRU_BUILD_VERSION"),
+        envVersion = System.getenv("MIRU_VERSION"),
+        manifestVersion = object {}::class.java.`package`?.implementationVersion,
+    )
+
+internal fun resolveAppVersion(
+    envVersion: String?,
+    manifestVersion: String?,
+    buildVersion: String? = null,
+    systemPropertyVersion: String? = null,
+): String =
+    systemPropertyVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: buildVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: manifestVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "dev"

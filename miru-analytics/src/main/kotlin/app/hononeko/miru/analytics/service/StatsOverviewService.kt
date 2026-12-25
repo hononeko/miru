@@ -12,7 +12,7 @@ import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket

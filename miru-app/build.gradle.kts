@@ -6,8 +6,11 @@ plugins {
 
 dependencies {
     implementation(project(":miru-core"))
+    implementation(project(":miru-auth"))
     implementation(project(":miru-analytics"))
     implementation(project(":miru-persistence"))
+    implementation(project(":miru-adapters"))
+    implementation(project(":miru-importers"))
     implementation(project(":miru-api"))
 
     implementation(libs.kotlinx.coroutines.core)
@@ -17,11 +20,10 @@ dependencies {
     implementation(libs.bundles.ktor.server)
     implementation(libs.bundles.ktor.client)
     implementation(libs.bundles.logging)
-    // Only sqlite-jdbc is needed directly by TautulliSqliteReader; Exposed/HikariCP/Flyway/PostgreSQL live in :miru-persistence.
-    implementation(libs.sqlite.jdbc)
     implementation(libs.micrometer.registry.prometheus)
 
     testImplementation(testFixtures(project(":miru-core")))
+    testImplementation(testFixtures(project(":miru-adapters")))
     testImplementation(testFixtures(project(":miru-api")))
     testImplementation(testFixtures(project(":miru-persistence")))
     testImplementation(libs.konsist)

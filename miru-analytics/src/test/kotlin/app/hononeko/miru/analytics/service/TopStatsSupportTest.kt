@@ -9,7 +9,7 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget

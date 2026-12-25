@@ -26,8 +26,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
-import app.hononeko.miru.persistence.isUniqueConstraintError
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer

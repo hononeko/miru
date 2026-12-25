@@ -13,7 +13,7 @@ import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
@@ -25,9 +25,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.runtime.testLifecycleBundle

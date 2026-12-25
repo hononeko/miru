@@ -12,13 +12,13 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
-import app.hononeko.miru.service.CrossLibraryRecentResult
-import app.hononeko.miru.service.LibraryHygieneSummaryResult
-import app.hononeko.miru.service.LibraryRecentResult
-import app.hononeko.miru.service.LibrarySectionPlayStats
-import app.hononeko.miru.service.LibraryStaleResult
-import app.hononeko.miru.service.LibraryStatsResult
-import app.hononeko.miru.service.SectionHygieneSummaryResult
+import app.hononeko.miru.analytics.service.CrossLibraryRecentResult
+import app.hononeko.miru.analytics.service.LibraryHygieneSummaryResult
+import app.hononeko.miru.analytics.service.LibraryRecentResult
+import app.hononeko.miru.analytics.service.LibrarySectionPlayStats
+import app.hononeko.miru.analytics.service.LibraryStaleResult
+import app.hononeko.miru.analytics.service.LibraryStatsResult
+import app.hononeko.miru.analytics.service.SectionHygieneSummaryResult
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 

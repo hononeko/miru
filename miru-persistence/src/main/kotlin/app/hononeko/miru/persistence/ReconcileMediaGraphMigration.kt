@@ -2,12 +2,12 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.MiruJson
-import app.hononeko.miru.persistence.repository.EntityUnionFind
-import app.hononeko.miru.persistence.repository.buildFallbackCanonicalKey
-import app.hononeko.miru.persistence.repository.guidsConflict
-import app.hononeko.miru.persistence.repository.insertEntityGuids
-import app.hononeko.miru.persistence.repository.isPostgresJdbc
-import app.hononeko.miru.persistence.repository.mergeDuplicateEntities
+import app.hononeko.miru.persistence.exposed.EntityUnionFind
+import app.hononeko.miru.persistence.exposed.buildFallbackCanonicalKey
+import app.hononeko.miru.persistence.exposed.guidsConflict
+import app.hononeko.miru.persistence.exposed.insertEntityGuids
+import app.hononeko.miru.persistence.exposed.isPostgresJdbc
+import app.hononeko.miru.persistence.exposed.mergeDuplicateEntities
 import kotlinx.serialization.SerializationException
 import org.flywaydb.core.api.MigrationVersion
 import org.flywaydb.core.api.migration.Context

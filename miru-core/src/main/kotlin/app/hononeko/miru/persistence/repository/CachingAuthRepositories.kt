@@ -2,7 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.runAfterTransactionCommit
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import arrow.core.Either
 import java.util.concurrent.atomic.AtomicLong

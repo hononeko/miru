@@ -3,15 +3,16 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.service.MediaServerStatusService
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
@@ -34,13 +35,13 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.MediaServerManagementService
 import ch.qos.logback.classic.Logger
@@ -82,6 +83,10 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val SRV_ENC_KEY = "server-routes-encryption-key-32-chars"
 private const val SRV_SESSION_SECRET = "server-routes-session-secret-32-chars"
@@ -131,12 +136,15 @@ private class ServerRoutesHarness(
         builder.application {
             miruModule(
                 config = appConfig,
-                authService = authService,
-                mediaServerRegistry = registry,
-                mediaServerStatusService = statusService,
-                mediaServerManagementService = managementService,
-                libraryExclusionService = exclusionService,
-                leadershipState = leadershipState,
+                serverOptions = HttpServerOptions(leadershipState = leadershipState),
+                auth = AuthRouteDeps(authService = authService),
+                media =
+                    MediaRouteDeps(
+                    mediaServerRegistry = registry,
+                    mediaServerStatusService = statusService,
+                    mediaServerManagementService = managementService,
+                    libraryExclusionService = exclusionService,
+                    ),
             )
         }
     }

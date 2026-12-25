@@ -4,6 +4,8 @@ import app.hononeko.miru.analytics.cache.EncodedStatsPayload
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.toHttpStatusCode
+import app.hononeko.miru.domain.error.toProblemDetails
 import arrow.core.Either
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -17,7 +19,6 @@ import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.serializer
@@ -34,161 +35,7 @@ private val problemJsonFormat =
         explicitNulls = false
     }
 
-/**
- * RFC 7807 / RFC 9457 Problem Details payload returned for all API errors.
- */
-@Serializable
-data class ProblemDetails(
-    val type: String,
-    val title: String,
-    val status: Int,
-    val detail: String,
-    val instance: String? = null,
-    val errors: Map<String, String>? = null,
-)
-
-fun MiruError.toHttpStatus(): HttpStatusCode =
-    when (this) {
-        is MiruError.ValidationError -> HttpStatusCode.BadRequest
-        is MiruError.Unauthorized -> HttpStatusCode.Unauthorized
-        is MiruError.Forbidden -> HttpStatusCode.Forbidden
-        is MiruError.NotFound -> HttpStatusCode.NotFound
-        is MiruError.Conflict -> HttpStatusCode.Conflict
-        is MiruError.PayloadTooLarge -> HttpStatusCode.PayloadTooLarge
-        is MiruError.TooManyRequests -> HttpStatusCode.TooManyRequests
-        is MiruError.ServiceUnavailable -> HttpStatusCode.ServiceUnavailable
-        is MiruError.UpstreamAuthError -> HttpStatusCode.BadGateway
-        is MiruError.UpstreamUnavailable -> HttpStatusCode.BadGateway
-        is MiruError.PersistenceError -> HttpStatusCode.InternalServerError
-        is MiruError.InternalError -> HttpStatusCode.InternalServerError
-    }
-
-fun MiruError.toProblemDetails(instance: String? = null): ProblemDetails {
-    val status = toHttpStatus()
-    return when (this) {
-        is MiruError.ValidationError ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/validation",
-                title = "Validation Error",
-                status = status.value,
-                detail = message,
-                instance = instance,
-                errors = fieldErrors.takeIf { it.isNotEmpty() },
-            )
-
-        is MiruError.Unauthorized ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/unauthorized",
-                title = "Unauthorized",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.Forbidden ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/forbidden",
-                title = "Forbidden",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.NotFound ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/not-found",
-                title = "Not Found",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.Conflict ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/conflict",
-                title = "Conflict",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.PayloadTooLarge ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/payload-too-large",
-                title = "Payload Too Large",
-                status = status.value,
-                detail = message,
-                instance = instance,
-                errors = field?.let { mapOf(it to "must be <= ${formatBinarySize(maxBytes)}") },
-            )
-
-        is MiruError.TooManyRequests ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/too-many-requests",
-                title = "Too Many Requests",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.ServiceUnavailable ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/service-unavailable",
-                title = "Service Unavailable",
-                status = status.value,
-                detail = message,
-                instance = instance,
-            )
-
-        is MiruError.UpstreamAuthError ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/upstream-auth",
-                title = "Upstream Authentication Failed",
-                status = status.value,
-                detail = detail ?: "Authentication with upstream provider '$provider' failed",
-                instance = instance,
-            )
-
-        is MiruError.UpstreamUnavailable ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/upstream-unavailable",
-                title = "Upstream Unavailable",
-                status = status.value,
-                detail = "Upstream provider '$provider' is currently unavailable",
-                instance = instance,
-            )
-
-        is MiruError.PersistenceError ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/persistence",
-                title = "Internal Server Error",
-                status = status.value,
-                detail = "A database error occurred while processing the request",
-                instance = instance,
-            )
-
-        is MiruError.InternalError ->
-            ProblemDetails(
-                type = "https://miru.hononeko.app/errors/internal",
-                title = "Internal Server Error",
-                status = status.value,
-                detail = "An unexpected internal error occurred",
-                instance = instance,
-            )
-    }
-}
-
-private const val BYTES_PER_KIB = 1024L
-
-/** Formats [bytes] as a whole MiB, KiB, or byte count when exact, e.g. `256 MiB`. */
-fun formatBinarySize(bytes: Long): String {
-    val mib = BYTES_PER_KIB * BYTES_PER_KIB
-    return when {
-        bytes >= mib && bytes % mib == 0L -> "${bytes / mib} MiB"
-        bytes >= BYTES_PER_KIB && bytes % BYTES_PER_KIB == 0L -> "${bytes / BYTES_PER_KIB} KiB"
-        else -> "$bytes bytes"
-    }
-}
+fun MiruError.toHttpStatus(): HttpStatusCode = HttpStatusCode.fromValue(toHttpStatusCode())
 
 /** Logs the path only: the query can hold credentials, such as an API key or the code of a sign-in. */
 suspend fun ApplicationCall.respondError(error: MiruError) {

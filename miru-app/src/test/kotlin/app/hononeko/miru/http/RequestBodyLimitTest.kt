@@ -3,10 +3,10 @@ package app.hononeko.miru.http
 import app.hononeko.miru.DEFAULT_JSON_BODY_LIMIT_BYTES
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.artwork.AvatarImageValidator
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthRateLimiter
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthRateLimiter
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -25,23 +25,23 @@ import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.WebhookService
-import app.hononeko.miru.webhook.WebhookDispatcher
-import app.hononeko.miru.webhook.createWebhookHttpClient
+import app.hononeko.miru.webhook.delivery.WebhookDispatcher
+import app.hononeko.miru.webhook.delivery.createWebhookHttpClient
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -85,6 +85,10 @@ import kotlinx.coroutines.cancel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val TEST_SESSION_SECRET = "body-limit-test-session-signing-secret-32"
 private const val TEST_ENCRYPTION_KEY = "body-limit-test-encryption-key-32-chars!"
@@ -207,13 +211,19 @@ private fun ApplicationTestBuilder.setupApp(
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            webhookService = harness.webhookService,
-            streamControlService = harness.streamControlService,
-            tautulliImporterService = harness.importerService,
-            authRateLimiter = AuthRateLimiter(harness.appConfig.auth.rateLimit),
-            tautulliMaxUploadBytes = tautulliMaxUploadBytes,
-            jsonMaxBodyBytes = jsonMaxBodyBytes,
+            serverOptions = HttpServerOptions(jsonMaxBodyBytes = jsonMaxBodyBytes),
+            auth =
+                AuthRouteDeps(
+                authService = harness.authService,
+                authRateLimiter = AuthRateLimiter(harness.appConfig.auth.rateLimit),
+                ),
+            streaming = StreamingRouteDeps(streamControlService = harness.streamControlService),
+            operations =
+                OperationsRouteDeps(
+                webhookService = harness.webhookService,
+                tautulliImporterService = harness.importerService,
+                tautulliMaxUploadBytes = tautulliMaxUploadBytes,
+                ),
         )
     }
 }
@@ -647,7 +657,7 @@ class RequestBodyLimitTest :
             createBodyLimitHarness().use { harness ->
                 testApplication {
                     application {
-                        miruModule(config = harness.appConfig, jsonMaxBodyBytes = 128L)
+                        miruModule(config = harness.appConfig, serverOptions = HttpServerOptions(jsonMaxBodyBytes = 128L))
                         routing {
                             routeBodyLimit(
                                 maxBytes = 1024L,

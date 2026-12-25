@@ -2,7 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.auth.MiruPrincipal
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.CancellationException

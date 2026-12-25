@@ -6,8 +6,8 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.TrackTargetLookup
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.matchers.shouldBe
 import org.flywaydb.core.Flyway

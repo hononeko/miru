@@ -26,6 +26,13 @@ import java.util.WeakHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
+import app.hononeko.miru.persistence.port.DatabaseTelemetry
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DbWritePriorityContext
+import app.hononeko.miru.persistence.port.PostCommitCoroutineContext
+import app.hononeko.miru.persistence.port.PostCommitHookRegistry
+import app.hononeko.miru.persistence.port.SqliteWritePriorityGate
+import app.hononeko.miru.persistence.port.WritePriority
 
 /**
  * Weak-key registry mapping SQLite write [Database] instances to their [SqliteWritePriorityGate]

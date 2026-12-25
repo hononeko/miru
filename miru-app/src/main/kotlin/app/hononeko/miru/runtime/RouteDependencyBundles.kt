@@ -1,0 +1,124 @@
+package app.hononeko.miru.runtime
+
+import app.hononeko.miru.AdminImportRuntime
+import app.hononeko.miru.DEFAULT_JSON_BODY_LIMIT_BYTES
+import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.LibraryQueryService
+import app.hononeko.miru.analytics.service.RequestFunnelService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
+import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.oidc.OidcAuthService
+import app.hononeko.miru.auth.service.AuthRateLimiter
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.health.NamedReadinessCheck
+import app.hononeko.miru.http.MAX_TAUTULLI_UPLOAD_BYTES
+import app.hononeko.miru.http.SseShutdownController
+import app.hononeko.miru.importer.TautulliImportJobManager
+import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
+import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
+import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
+import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.metrics.MiruMetricsService
+import app.hononeko.miru.resolveAppVersion
+import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.service.DatabaseBackupService
+import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.LibraryBundleService
+import app.hononeko.miru.service.LibraryExclusionService
+import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.service.MediaDetailsService
+import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerOnboardingService
+import app.hononeko.miru.service.MediaServerStatusService
+import app.hononeko.miru.service.PlexOAuthService
+import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.StreamControlService
+import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.service.WebhookService
+import app.hononeko.miru.service.ZombieRequestService
+import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.webhook.WebhookEmitter
+import kotlinx.coroutines.flow.SharedFlow
+import java.nio.file.Path
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+private val DEFAULT_HTTP_SSE_KEEPALIVE_INTERVAL = 15.seconds
+
+/** Core HTTP server, readiness, SSE, and HA leadership options for [miruModule]. */
+data class HttpServerOptions(
+    val readinessChecks: List<NamedReadinessCheck> = emptyList(),
+    val appVersion: String = resolveAppVersion(),
+    val realtime: RealtimeLifecycle? = null,
+    val sseKeepaliveInterval: Duration = DEFAULT_HTTP_SSE_KEEPALIVE_INTERVAL,
+    val jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
+    val leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    val sseShutdownController: SseShutdownController? = null,
+)
+
+/** Authentication and probe rate-limiting route dependencies for [miruModule]. */
+data class AuthRouteDeps(
+    val authRuntime: AuthRuntime? = null,
+    val authService: AuthService? = authRuntime?.authService,
+    val oidcAuthService: OidcAuthService? = authRuntime?.oidcAuthService,
+    val authRateLimiter: AuthRateLimiter? = authRuntime?.authRateLimiter,
+    val adminProbeRateLimiter: AdminProbeRateLimiter = authRuntime?.adminProbeRateLimiter ?: AdminProbeRateLimiter(),
+)
+
+/** Media server, library, onboarding, and artwork route dependencies for [miruModule]. */
+data class MediaRouteDeps(
+    val artworkProxyService: ArtworkProxyService? = null,
+    val mediaDetailsService: MediaDetailsService? = null,
+    val libraryQueryService: LibraryQueryService? = null,
+    val librarySyncTrigger: LibrarySyncTrigger? = null,
+    val libraryExclusionService: LibraryExclusionService? = null,
+    val libraryBundleService: LibraryBundleService? = null,
+    val mediaServerRegistry: MediaServerRegistry? = null,
+    val mediaServerStatusService: MediaServerStatusService? = null,
+    val mediaServerManagementService: MediaServerManagementService? = null,
+    val mediaServerOnboardingService: MediaServerOnboardingService? = null,
+    val plexOAuthService: PlexOAuthService? = null,
+    val jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
+    val syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
+)
+
+/** Active streaming, analytics, and Tautulli compatibility route dependencies for [miruModule]. */
+data class StreamingRouteDeps(
+    val streamsAndUsersService: StreamsAndUsersService? = null,
+    val streamControlService: StreamControlService? = null,
+    val sessionEvents: SharedFlow<SessionEvent>? = null,
+    val analyticsServices: AnalyticsServices? = null,
+    val tautulliCompatService: TautulliCompatService? = null,
+)
+
+/** Operations, importer, webhook, backup, scheduler, update, and metrics route dependencies for [miruModule]. */
+data class OperationsRouteDeps(
+    val importRuntime: AdminImportRuntime? = null,
+    val tautulliImporterService: TautulliImporterService? = null,
+    val tautulliImportJobManager: TautulliImportJobManager? = null,
+    val tracearrImportJobManager: TracearrImportJobManager? = null,
+    val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
+    val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+    val tautulliTempDir: Path? = null,
+    val webhookService: WebhookService? = null,
+    val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    val metricsService: MiruMetricsService? = null,
+    val releaseCheckService: ReleaseCheckService? = null,
+    val scheduledJobService: ScheduledJobService? = null,
+    val databaseBackupService: DatabaseBackupService? = null,
+)
+
+/** External integration (e.g. Seerr) route dependencies for [miruModule]. */
+data class IntegrationRouteDeps(
+    val integrationRuntime: IntegrationRuntime? = null,
+    val seerrIntegrationService: SeerrIntegrationService? = null,
+    val zombieRequestService: ZombieRequestService? = null,
+    val requestFunnelService: RequestFunnelService? = null,
+    val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
+)

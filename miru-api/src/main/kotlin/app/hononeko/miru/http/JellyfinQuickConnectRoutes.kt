@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.service.JellyfinQuickConnectService
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders

@@ -3,17 +3,17 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
-import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.DnsResolver
-import app.hononeko.miru.artwork.createAvatarHttpClient
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.artwork.runtime.createAvatarHttpClient
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
@@ -38,14 +38,14 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.PlexOAuthService
@@ -77,6 +77,9 @@ import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
 
 private const val SESSION_SECRET = "plex-oauth-routes-session-secret-32-chars"
 private const val ENCRYPTION_KEY = "plex-oauth-routes-encryption-key-32chars"
@@ -376,12 +379,15 @@ private fun ApplicationTestBuilder.setupApp(harness: OAuthTestHarness) {
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            artworkProxyService = harness.artworkProxyService,
-            plexOAuthService = harness.oauthService,
-            mediaServerRegistry = harness.registry,
-            mediaServerStatusService = harness.statusService,
-            mediaServerOnboardingService = harness.onboardingService,
+            auth = AuthRouteDeps(authService = harness.authService),
+            media =
+                MediaRouteDeps(
+                artworkProxyService = harness.artworkProxyService,
+                plexOAuthService = harness.oauthService,
+                mediaServerRegistry = harness.registry,
+                mediaServerStatusService = harness.statusService,
+                mediaServerOnboardingService = harness.onboardingService,
+                ),
         )
     }
 }
@@ -694,7 +700,11 @@ class PlexOAuthRoutesTest :
 
                 testApplication {
                     application {
-                        miruModule(config = corsConfig, authService = harness.authService, plexOAuthService = edgeOAuth)
+                        miruModule(
+                            config = corsConfig,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            media = MediaRouteDeps(plexOAuthService = edgeOAuth),
+                        )
                     }
 
                     client.get("/api/v1/admin/plex/oauth/poll/abc") { header("X-Api-Key", adminKey) }.status shouldBe
@@ -988,11 +998,14 @@ class PlexOAuthRoutesTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            plexOAuthService = oauthService,
-                            mediaServerRegistry = registry,
-                            mediaServerStatusService = statusService,
-                            mediaServerOnboardingService = onboardingService,
+                            auth = AuthRouteDeps(authService = authService),
+                            media =
+                                MediaRouteDeps(
+                                plexOAuthService = oauthService,
+                                mediaServerRegistry = registry,
+                                mediaServerStatusService = statusService,
+                                mediaServerOnboardingService = onboardingService,
+                                ),
                         )
                     }
 

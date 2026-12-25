@@ -1,0 +1,354 @@
+package app.hononeko.miru.adapter.silo
+
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.http.NotificationSessionDisconnect
+import app.hononeko.miru.adapter.http.NotificationSessionHandle
+import app.hononeko.miru.adapter.http.ReconnectingNotificationListener
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.createMediaServerWebSocketClient
+import app.hononeko.miru.adapter.http.ensureWebSocketOriginAllowed
+import app.hononeko.miru.adapter.http.requireAllowedHttpOrigin
+import app.hononeko.miru.adapter.http.toWebSocketUrl
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.logging.kv
+import arrow.core.Either
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readReason
+import io.ktor.websocket.readText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import kotlin.random.Random
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
+
+private const val EVENTS_WS_PATH = "/api/v2/events/ws"
+private const val EVENTS_WS_TICKET_PATH = "/api/v2/events/ws-ticket"
+private const val EVENTS_WS_PROTOCOL = "silo.events.v2"
+private const val EVENTS_WS_TICKET_PREFIX = "silo.ticket."
+private const val DEFAULT_DECLARED_CHANNELS = "sessions,catalog"
+private const val CLOSE_CODE_ACCESS_CHANGED: Short = 4001
+private const val CLOSE_CODE_CREDENTIAL_INVALID: Short = 4002
+private const val CLOSE_CODE_LIFETIME_ENDED: Short = 4003
+private val IMMEDIATE_RECONNECT_DELAY: Duration = 100.milliseconds
+
+private val BEARER_TOKEN_REGEX = Regex("""(\bBearer\s+)[^\s,"']+""", RegexOption.IGNORE_CASE)
+private val SILO_TICKET_PROTOCOL_REGEX = Regex("""(silo\.ticket\.)[^\s,"']+""", RegexOption.IGNORE_CASE)
+private val SILO_API_KEY_REGEX = Regex("""\bsa_[A-Za-z0-9_\-.]+""")
+
+/**
+ * Dedicated client for the long-lived Silo events WebSocket. Intentionally omits `HttpTimeout` so
+ * healthy WebSocket sessions are never cut off by REST timeouts; ticket minting uses the REST client.
+ */
+fun createSiloWebSocketClient(
+    engine: HttpClientEngine? = null,
+    allowedOrigins: Set<ServerOrigin>? = null,
+): HttpClient = createMediaServerWebSocketClient(engine = engine, allowedOrigins = allowedOrigins)
+
+/** Builds the Silo events WebSocket endpoint (`ws(s)://host:port/api/v2/events/ws?channels=...`). */
+fun siloWebSocketUrl(
+    baseUrl: String,
+    channels: String = DEFAULT_DECLARED_CHANNELS,
+): String {
+    val suffix =
+        if (channels.isNotBlank()) {
+            "$EVENTS_WS_PATH?channels=${URLEncoder.encode(channels, StandardCharsets.UTF_8)}"
+        } else {
+            EVENTS_WS_PATH
+        }
+    return toWebSocketUrl(baseUrl, suffix)
+}
+
+/** Redacts Bearer tokens, Silo API keys, single-use WS tickets, and explicit secrets before logging. */
+internal fun redactSiloSecrets(
+    raw: String?,
+    secret: String? = null,
+): String {
+    var text = raw?.takeIf { it.isNotBlank() } ?: "unexpected socket error"
+    text = BEARER_TOKEN_REGEX.replace(text, "$1***")
+    text = SILO_TICKET_PROTOCOL_REGEX.replace(text, "$1***")
+    text = SILO_API_KEY_REGEX.replace(text, "***")
+    if (!secret.isNullOrEmpty()) {
+        text = text.replace(secret, "***")
+        val encoded = URLEncoder.encode(secret, StandardCharsets.UTF_8)
+        if (encoded.isNotEmpty()) {
+            text = text.replace(encoded, "***")
+        }
+    }
+    return text
+}
+
+private const val MAX_PROBLEM_DETAIL_LENGTH = 300
+
+internal fun extractRedactedProblemDetail(
+    body: String,
+    secret: String? = null,
+): String? {
+    val detail =
+        Either
+            .catch {
+                MiruJson
+                    .parseToJsonElement(body)
+                    .jsonObject["detail"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+            }.getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+    return redactSiloSecrets(detail, secret).take(MAX_PROBLEM_DETAIL_LENGTH)
+}
+
+/** Close outcome returned by a single Silo WebSocket session. */
+data class SiloWsSessionClose(
+    val code: Short? = null,
+    val reason: String? = null,
+)
+
+/** Exception indicating the upstream rejected authentication during ticket minting or WS upgrade. */
+internal class SiloWsAuthRejectedException(
+    val statusCode: Int,
+    message: String,
+) : RuntimeException(message)
+
+/**
+ * Opens a single Silo events WebSocket session (including single-use ticket minting), invokes
+ * [onConnected] once upgraded, [onFrame] for each inbound text frame, and returns the close outcome.
+ */
+fun interface SiloNotificationConnector {
+    suspend fun connect(
+        onConnected: suspend (sendText: suspend (String) -> Unit) -> Unit,
+        onFrame: suspend (String, suspend (String) -> Unit) -> Unit,
+    ): SiloWsSessionClose
+}
+
+class KtorSiloNotificationConnector(
+    private val httpClient: HttpClient,
+    private val config: SiloConfig,
+    channels: String = DEFAULT_DECLARED_CHANNELS,
+    private val ticketHttpClient: HttpClient = httpClient,
+) : SiloNotificationConnector {
+    private val baseUrl = config.baseUrl.trimEnd('/')
+    private val ticketUrl = "$baseUrl$EVENTS_WS_TICKET_PATH"
+    private val wsUrl = siloWebSocketUrl(baseUrl, channels)
+    private val allowedHttpOrigins = siloAllowedRestOrigins(baseUrl)
+    private val allowedWsOrigin = ServerOrigin.fromWebSocketBaseUrl(baseUrl)
+
+    override suspend fun connect(
+        onConnected: suspend (sendText: suspend (String) -> Unit) -> Unit,
+        onFrame: suspend (String, suspend (String) -> Unit) -> Unit,
+    ): SiloWsSessionClose {
+        val ticket = mintSocketTicket()
+        val protocol = ticket.protocol.trim().ifEmpty { EVENTS_WS_PROTOCOL }
+        val ticketToken = ticket.ticket.trim()
+        if (ticketToken.isEmpty()) {
+            throw IllegalStateException("Silo returned an empty WebSocket ticket")
+        }
+
+        ensureWebSocketOriginAllowed(wsUrl, allowedWsOrigin)
+        var closeInfo = SiloWsSessionClose()
+        httpClient.webSocket(
+            urlString = wsUrl,
+            request = {
+                // Append each subprotocol as a separate header value so Ktor's JavaHttpWebSocket
+                // forwards them as distinct arguments to WebSocket.Builder.subprotocols(...).
+                header(HttpHeaders.SecWebSocketProtocol, protocol)
+                header(HttpHeaders.SecWebSocketProtocol, "$EVENTS_WS_TICKET_PREFIX$ticketToken")
+            },
+        ) {
+            val sendText: suspend (String) -> Unit = { payload ->
+                send(Frame.Text(payload))
+            }
+            onConnected(sendText)
+            for (frame in incoming) {
+                when (frame) {
+                    is Frame.Text -> {
+                        val text = frame.readText()
+                        onFrame(text, sendText)
+                    }
+
+                    is Frame.Close -> {
+                        val parsed = frame.readReason()
+                        closeInfo = SiloWsSessionClose(code = parsed?.code, reason = parsed?.message)
+                    }
+
+                    else -> Unit
+                }
+            }
+            if (closeInfo.code == null) {
+                val reason = closeReason.await()
+                if (reason != null) {
+                    closeInfo = SiloWsSessionClose(code = reason.code, reason = reason.message)
+                }
+            }
+        }
+        return closeInfo
+    }
+
+    private suspend fun mintSocketTicket(): SiloEventsSocketTicketDto {
+        val validatedUrl =
+            requireAllowedHttpOrigin(ticketUrl, allowedHttpOrigins).fold(
+                ifLeft = { throw it },
+                ifRight = { it },
+            )
+        val response =
+            ticketHttpClient.post(validatedUrl) {
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
+            }
+        if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
+            val detail =
+                Either.catch { response.bodyAsText() }.getOrNull()?.let {
+                    extractRedactedProblemDetail(it, config.apiKey)
+                }
+            val suffix = detail?.let { ": $it" }.orEmpty()
+            throw SiloWsAuthRejectedException(
+                statusCode = response.status.value,
+                message = "Silo rejected WebSocket ticket request (HTTP ${response.status.value})$suffix",
+            )
+        }
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("Silo returned HTTP ${response.status.value} while minting WebSocket ticket")
+        }
+        val body = response.bodyAsText()
+        return MiruJson.decodeFromString<SiloEventsSocketTicketDto>(body)
+    }
+}
+
+/**
+ * Consumes Silo's ticket-authenticated `/api/v2/events/ws` WebSocket (`sessions` and `catalog`
+ * channels), emits canonical [app.hononeko.miru.adapter.MediaServerEvent]s, and reconnects cleanly
+ * across Silo's 4-hour connection lifetime (`4003`), access changes (`4001`), and transient outages.
+ */
+class SiloNotificationListener(
+    private val connector: SiloNotificationConnector,
+    scope: CoroutineScope,
+    backoff: BackoffPolicy = BackoffPolicy(),
+    random: Random = Random.Default,
+    timeSource: TimeSource = TimeSource.Monotonic,
+    private val secretToRedact: String? = null,
+    private val subscribedChannels: List<String> =
+        listOf(
+            SiloNotificationParser.CHANNEL_SESSIONS,
+            SiloNotificationParser.CHANNEL_CATALOG,
+        ),
+) : ReconnectingNotificationListener(
+        scope = scope,
+        backoff = backoff,
+        random = random,
+        timeSource = timeSource,
+        coroutineName = "silo-ws-listener",
+        transportLabel = "Silo notification socket",
+        stateLogKey = "silo.ws.state",
+        logger = LoggerFactory.getLogger(SiloNotificationListener::class.java),
+        authRejectedReason = "auth rejected by Silo (check server API key and admin:monitor:read scope)",
+    ) {
+    override suspend fun runSession(session: NotificationSessionHandle): NotificationSessionDisconnect {
+        var accessChangedFrame = false
+        val closeOutcome =
+            connector.connect(
+                onConnected = { _ -> session.markConnected() },
+                onFrame = { text, sendText ->
+                    session.markFrameReceived()
+                    if (handleFrame(text, sendText, session)) {
+                        accessChangedFrame = true
+                    }
+                },
+            )
+        val closeCode = closeOutcome.code
+        val authFailure = closeCode == CLOSE_CODE_CREDENTIAL_INVALID
+        val immediateRotate =
+            !authFailure &&
+                (
+                    accessChangedFrame ||
+                        closeCode == CLOSE_CODE_ACCESS_CHANGED ||
+                        closeCode == CLOSE_CODE_LIFETIME_ENDED
+                )
+        val reason =
+            when {
+                authFailure -> "auth rejected by Silo (check server API key and admin:monitor:read scope)"
+                closeCode == CLOSE_CODE_LIFETIME_ENDED -> "Silo socket lifetime ended; rotating ticket"
+                accessChangedFrame || closeCode == CLOSE_CODE_ACCESS_CHANGED -> "Silo access changed; rotating ticket"
+                !closeOutcome.reason.isNullOrBlank() -> redactSiloSecrets(closeOutcome.reason, secretToRedact)
+                else -> "socket closed"
+            }
+        return NotificationSessionDisconnect(
+            authFailure = authFailure,
+            immediateReconnectDelay = if (immediateRotate) IMMEDIATE_RECONNECT_DELAY else null,
+            reason = reason,
+        )
+    }
+
+    override fun sanitizeReason(raw: String?): String = redactSiloSecrets(raw, secretToRedact)
+
+    override fun isAuthFailure(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.any { it is SiloWsAuthRejectedException } ||
+            super.isAuthFailure(error)
+
+    override fun classifyFailure(error: Throwable): NotificationSessionDisconnect =
+        if (error is SiloWsAuthRejectedException) {
+            NotificationSessionDisconnect(
+                authFailure = true,
+                reason = redactSiloSecrets(error.message, secretToRedact),
+            )
+        } else {
+            super.classifyFailure(error)
+        }
+
+    /** Returns true when Silo sent `access_changed` and the connection is rotating immediately. */
+    private suspend fun handleFrame(
+        text: String,
+        sendText: suspend (String) -> Unit,
+        session: NotificationSessionHandle,
+    ): Boolean {
+        var accessChanged = false
+        SiloNotificationParser.parse(text).fold(
+            ifLeft = { error ->
+                logger.debug("Dropping unparseable Silo notification: {}", redactSiloSecrets(error.message, secretToRedact))
+            },
+            ifRight = { result ->
+                when (result) {
+                    is SiloWsParseResult.Hello -> {
+                        if (result.requiresSubscribe) {
+                            sendText(MiruJson.encodeToString(SiloWsSubscribeFrame(channels = subscribedChannels)))
+                        }
+                    }
+
+                    is SiloWsParseResult.SessionLifecycle -> session.emitEvent(result.event)
+
+                    SiloWsParseResult.SessionsRefreshCue -> session.emitReconnectCue()
+
+                    is SiloWsParseResult.CatalogChanged -> session.emitEvent(result.event)
+
+                    SiloWsParseResult.AccessChanged -> accessChanged = true
+
+                    is SiloWsParseResult.ServerError -> {
+                        logger.warn(
+                            "Silo WebSocket server error {} {}",
+                            kv("code", result.code ?: "unknown"),
+                            kv("reason", redactSiloSecrets(result.message ?: "unknown error", secretToRedact)),
+                        )
+                    }
+
+                    SiloWsParseResult.Ignored -> Unit
+                }
+            },
+        )
+        return accessChanged
+    }
+}

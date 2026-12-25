@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
@@ -12,6 +12,7 @@ import app.hononeko.miru.importer.TAUTULLI_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
+import app.hononeko.miru.importer.tautulliUploadTooLarge
 import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.reconcile.DEFAULT_RECONCILE_PAIRS_LIMIT
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobPort
@@ -24,7 +25,7 @@ import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
 import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
 import app.hononeko.miru.importer.tracearr.TracearrImportJobPort
 import app.hononeko.miru.leadership.LeadershipState
-import app.hononeko.miru.persistence.withBackgroundWritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -49,7 +50,6 @@ import io.ktor.utils.io.readAvailable
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Locale
 import java.util.UUID
 
 /** Largest Tautulli database the admin import endpoint accepts. */
@@ -63,7 +63,6 @@ const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
 const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
 private const val TAUTULLI_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
-private const val BYTES_PER_MIB = 1024.0 * 1024.0
 /** Maximum character length of non-file multipart form fields accepted by the Tautulli upload endpoint. */
 const val MAX_MULTIPART_FORM_FIELD_LENGTH: Int = 1_024
 private const val MAX_MULTIPART_PARTS = 16
@@ -653,30 +652,6 @@ private fun Route.tautulliChunkedImportRoutes(
         }
     }
 }
-
-/** The 413 returned when a Tautulli database is larger than [maxBytes]. */
-fun tautulliUploadTooLarge(
-    maxBytes: Long,
-    receivedBytes: Long? = null,
-): MiruError.PayloadTooLarge {
-    val limit = formatBinarySize(maxBytes)
-    val received =
-        if (receivedBytes != null) {
-            "is about ${formatMebibytes(receivedBytes)}"
-        } else {
-            "is larger than $limit"
-        }
-    return MiruError.PayloadTooLarge(
-        maxBytes = maxBytes,
-        field = "file",
-        message =
-            "The Tautulli database upload $received, which exceeds the maximum upload size of $limit. " +
-                "SQLite keeps the space of deleted rows until a VACUUM, so run VACUUM on a copy of " +
-                "tautulli.db (or prune its history) and upload the smaller copy.",
-    )
-}
-
-private fun formatMebibytes(bytes: Long): String = String.format(Locale.ROOT, "%.1f MiB", bytes / BYTES_PER_MIB)
 
 private data class ParsedMultipartUpload(
     val file: Path,

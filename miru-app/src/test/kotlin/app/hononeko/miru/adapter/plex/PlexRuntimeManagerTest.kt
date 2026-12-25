@@ -22,7 +22,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
@@ -32,7 +32,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either

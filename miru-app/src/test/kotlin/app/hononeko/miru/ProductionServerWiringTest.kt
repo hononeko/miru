@@ -54,7 +54,7 @@ class ProductionServerWiringTest :
                         appConfig = appConfig,
                         appVersion = "test-prod-wiring",
                         databaseHandle = handle,
-                    )
+                    ).shouldBeRight()
                 runtime = createdRuntime
 
                 // Seed after runtime creation so no live media server adapter attempts outbound I/O on startup.

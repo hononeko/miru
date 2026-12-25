@@ -3,14 +3,14 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec

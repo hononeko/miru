@@ -2,7 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ExcludedLibraryRecord
-import app.hononeko.miru.persistence.runAfterTransactionCommit
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /**

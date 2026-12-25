@@ -11,33 +11,6 @@ import io.kotest.matchers.shouldBe
 private const val ROOT_PKG = "app.hononeko.miru"
 
 /**
- * Existing `auth.. -> http..` coupling allowlist:
- * - `AuthMiddleware.kt` and `RouteAuthPolicyAudit.kt` are Ktor HTTP middleware/auditors.
- * - `AuthService.kt` currently returns/accepts HTTP DTOs from `AuthDtos.kt`.
- * TODO(MRU-307): decouple `AuthService` from HTTP DTOs and remove its entries here.
- */
-private val ALLOWED_AUTH_HTTP_IMPORTS: Map<String, Set<String>> =
-    mapOf(
-        "AuthMiddleware.kt" to setOf("$ROOT_PKG.http.respondError"),
-        "RouteAuthPolicyAudit.kt" to
-            setOf(
-                "$ROOT_PKG.http.LeadershipPolicyRouteSelector",
-                "$ROOT_PKG.http.RouteLeadershipPolicy",
-                "$ROOT_PKG.http.RouteLeadershipPolicyKey",
-            ),
-        "AuthService.kt" to
-            setOf(
-                "$ROOT_PKG.http.AccountResponse",
-                "$ROOT_PKG.http.LinkedMediaUserDto",
-                "$ROOT_PKG.http.PrincipalResponse",
-                "$ROOT_PKG.http.UpdateProfileRequest",
-                "$ROOT_PKG.http.UpdateUserPreferencesRequest",
-                "$ROOT_PKG.http.UserPreferencesResponse",
-                "$ROOT_PKG.http.toResponse",
-            ),
-    )
-
-/**
  * Pre-existing `runCatching` sites inside `suspend`/`either` blocks in legacy importer files.
  * TODO(MRU-304): remove once importer refactoring migrates these to `Either.catch`.
  */
@@ -48,31 +21,10 @@ private val LEGACY_IMPORTER_RUN_CATCHING_ALLOWLIST: Set<String> =
     )
 
 /**
- * Split-package ratchet locking the exact set of packages currently spanning multiple coarse
- * Gradle modules. No new split packages or additional module spreads may be introduced.
- * TODO(MRU-307): shrink and eliminate entries here as packages are consolidated per module.
+ * Split-package ratchet: all 8 Gradle modules own disjoint package roots (`emptyMap()`).
+ * No production package may span multiple Gradle modules.
  */
-private val ALLOWED_SPLIT_PACKAGES: Map<String, Set<String>> =
-    mapOf(
-        "$ROOT_PKG.adapter.runtime" to setOf("miru-app", "miru-core"),
-        "$ROOT_PKG.analytics.persistence" to setOf("miru-analytics", "miru-persistence"),
-        "$ROOT_PKG.artwork" to setOf("miru-app", "miru-core"),
-        "$ROOT_PKG.auth" to setOf("miru-api", "miru-core"),
-        "$ROOT_PKG.auth.oidc" to setOf("miru-api", "miru-app"),
-        "$ROOT_PKG.backup" to setOf("miru-app", "miru-core"),
-        "$ROOT_PKG.importer" to setOf("miru-api", "miru-app"),
-        "$ROOT_PKG.importer.core" to setOf("miru-analytics", "miru-app", "miru-core"),
-        "$ROOT_PKG.importer.reconcile" to setOf("miru-api", "miru-app"),
-        "$ROOT_PKG.importer.server" to setOf("miru-api", "miru-app"),
-        "$ROOT_PKG.importer.tracearr" to setOf("miru-api", "miru-app"),
-        "$ROOT_PKG.leadership" to setOf("miru-app", "miru-core", "miru-persistence"),
-        "$ROOT_PKG.logging" to setOf("miru-app", "miru-core"),
-        "$ROOT_PKG.persistence" to setOf("miru-core", "miru-persistence"),
-        "$ROOT_PKG.persistence.repository" to setOf("miru-analytics", "miru-core", "miru-persistence"),
-        "$ROOT_PKG.scheduler" to setOf("miru-app", "miru-core"),
-        "$ROOT_PKG.service" to setOf("miru-analytics", "miru-app", "miru-core"),
-        "$ROOT_PKG.webhook" to setOf("miru-app", "miru-core"),
-    )
+private val ALLOWED_SPLIT_PACKAGES: Map<String, Set<String>> = emptyMap()
 
 private val BLOCK_COMMENT_REGEX = Regex("""/\*.*?\*/""", setOf(RegexOption.DOT_MATCHES_ALL))
 private val TRIPLE_QUOTED_STRING_REGEX = Regex("""["]{3}[\s\S]*?["]{3}""")
@@ -95,7 +47,7 @@ private fun stripCommentsAndStrings(source: String): String {
 
 /**
  * Hexagonal architecture boundary tests locking Miru's package dependency DAG, module boundaries,
- * coroutine/Arrow safety invariants, and split-package ratchets across all 5 Gradle subprojects.
+ * coroutine/Arrow safety invariants, and zero split packages across all 8 Gradle subprojects.
  */
 class ArchitectureBoundaryTest :
     FunSpec({
@@ -111,7 +63,9 @@ class ArchitectureBoundaryTest :
                 .sorted()
 
         val providerAdapterPackages: List<String> =
-            adapterSubpackages.filterNot { it in setOf("$ROOT_PKG.adapter.http", "$ROOT_PKG.adapter.runtime") }
+            adapterSubpackages.filterNot {
+                it in setOf("$ROOT_PKG.adapter.http", "$ROOT_PKG.adapter.runtime", "$ROOT_PKG.adapter.providers")
+            }
 
         val concreteProviderAdapterPackages: List<String> =
             providerAdapterPackages.filterNot { it == "$ROOT_PKG.adapter.subsonic" }
@@ -203,7 +157,9 @@ class ArchitectureBoundaryTest :
             providerAdapterPackages.shouldNotBeEmpty()
             concreteProviderAdapterPackages.shouldNotBeEmpty()
             withClue("Shared infrastructure subpackages must not be classified as provider adapters") {
-                providerAdapterPackages.none { it == "$ROOT_PKG.adapter.http" || it == "$ROOT_PKG.adapter.runtime" } shouldBe true
+                providerAdapterPackages.none {
+                    it in setOf("$ROOT_PKG.adapter.http", "$ROOT_PKG.adapter.runtime", "$ROOT_PKG.adapter.providers")
+                } shouldBe true
             }
         }
 
@@ -301,8 +257,20 @@ class ArchitectureBoundaryTest :
                 ignoreImport = { _, imp -> matchesPrefix(imp, "$ROOT_PKG.importer.core") },
             )
 
-            val coreModuleImporterFiles = coreFiles.filter { it.moduleName == "miru-core" }
-            val coreModuleForbidden =
+            val pureImporterCoreFiles =
+                coreFiles.filter { file ->
+                    file.nameWithExtension in
+                        setOf(
+                            "CanonicalImportModels.kt",
+                            "CanonicalImportNdjson.kt",
+                            "CanonicalHistoryImportPort.kt",
+                            "DuplicateClusterer.kt",
+                            "ImportOperationCoordinator.kt",
+                            "ImportPlayNormalizer.kt",
+                            "SemanticDeduplicator.kt",
+                        )
+                }
+            val pureImporterCoreForbidden =
                 listOf(
                     "io.ktor",
                     "org.jetbrains.exposed",
@@ -312,8 +280,8 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
                 ) + providerAdapterPackages
-            assertNoForbiddenImports("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
-            assertNoForbiddenFqns("miru-core importer.core..", coreModuleImporterFiles, coreModuleForbidden)
+            assertNoForbiddenImports("pure importer.core..", pureImporterCoreFiles, pureImporterCoreForbidden)
+            assertNoForbiddenFqns("pure importer.core..", pureImporterCoreFiles, pureImporterCoreForbidden)
 
             val tautulliFiles = filesInExactPackage("$ROOT_PKG.importer")
             assertNoForbiddenImports(
@@ -447,9 +415,9 @@ class ArchitectureBoundaryTest :
             val forbiddenWriteAndCompositePorts =
                 listOf(
                     "$ROOT_PKG.persistence.repository.PlaybackWriteRepository",
-                    "$ROOT_PKG.persistence.repository.ExposedPlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.exposed.ExposedPlaybackWriteRepository",
                     "$ROOT_PKG.persistence.repository.PlaybackHistoryRepository",
-                    "$ROOT_PKG.persistence.repository.ExposedPlaybackHistoryRepository",
+                    "$ROOT_PKG.persistence.exposed.ExposedPlaybackHistoryRepository",
                 )
             val analyticsReadFiles =
                 filesInPackageOrSubpackages("$ROOT_PKG.analytics.service") +
@@ -495,21 +463,24 @@ class ArchitectureBoundaryTest :
                 historyReadRepoFiles,
                 listOf(
                     "$ROOT_PKG.persistence.repository.PlaybackWriteRepository",
-                    "$ROOT_PKG.persistence.repository.ExposedPlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.exposed.ExposedPlaybackWriteRepository",
                     "$ROOT_PKG.persistence.exposedQuery",
                 ),
             )
         }
 
-        test("auth.. isolates persistence internals, adapters, backup, importers, and ratchets HTTP DTO coupling") {
+        test("auth.. has zero Ktor, HTTP DTO/route, persistence internal, adapter, backup, or importer dependencies") {
             val authFiles = filesInPackageOrSubpackages("$ROOT_PKG.auth")
             val forbidden =
                 listOf(
+                    "io.ktor",
                     "org.jetbrains.exposed",
                     "java.sql",
                     "org.flywaydb",
+                    "$ROOT_PKG.http",
                     "$ROOT_PKG.persistence.table",
                     "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.persistence.exposed",
                     "$ROOT_PKG.analytics",
                     "$ROOT_PKG.backup",
                     "$ROOT_PKG.importer",
@@ -521,43 +492,11 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.integration",
                     "$ROOT_PKG.runtime",
                     "$ROOT_PKG.adapter.runtime",
-                    "$ROOT_PKG.webhook.WebhookDispatcher",
+                    "$ROOT_PKG.webhook.delivery",
                     "$ROOT_PKG.webhook.WebhookRail",
-                    "$ROOT_PKG.webhook.PinnedWebhookHttpPoster",
                 ) + providerAdapterPackages
-            assertNoForbiddenImports("auth.. (non-HTTP boundaries)", authFiles, forbidden)
-            assertNoForbiddenFqns("auth.. (non-HTTP boundaries)", authFiles, forbidden)
-
-            val allowAuthHttp: (KoFileDeclaration, String) -> Boolean = { file, importName ->
-                val allowedForFile = ALLOWED_AUTH_HTTP_IMPORTS[file.nameWithExtension].orEmpty()
-                importName in allowedForFile
-            }
-            assertNoForbiddenImports(
-                scopeLabel = "auth.. -> http.. (ratchet)",
-                files = authFiles,
-                forbiddenPrefixes = listOf("$ROOT_PKG.http"),
-                ignoreImport = allowAuthHttp,
-            )
-            assertNoForbiddenFqns(
-                scopeLabel = "auth.. -> http.. (ratchet)",
-                files = authFiles,
-                forbiddenPrefixes = listOf("$ROOT_PKG.http"),
-                ignoreFqn = allowAuthHttp,
-            )
-
-            // Verify every allowlisted auth -> http entry is still needed so the ratchet tightens in MRU-307
-            val staleAuthAllowlist =
-                ALLOWED_AUTH_HTTP_IMPORTS.flatMap { (fileName, allowedImports) ->
-                    val file = authFiles.firstOrNull { it.nameWithExtension == fileName }
-                    val actualImports = file?.imports?.map { it.name }?.toSet().orEmpty()
-                    (allowedImports - actualImports).map { "$fileName -> $it" }
-                }
-            withClue(
-                "Stale entries in ALLOWED_AUTH_HTTP_IMPORTS (remove them to tighten the ratchet):\n" +
-                    staleAuthAllowlist.joinToString("\n"),
-            ) {
-                staleAuthAllowlist.shouldBeEmpty()
-            }
+            assertNoForbiddenImports("auth..", authFiles, forbidden)
+            assertNoForbiddenFqns("auth..", authFiles, forbidden)
 
             val coreAuthFiles = authFiles.filter { it.moduleName == "miru-core" }
             val coreAuthForbidden =
@@ -659,6 +598,8 @@ class ArchitectureBoundaryTest :
             val coreArtworkForbidden =
                 listOf(
                     "io.ktor",
+                    "java.lang.foreign",
+                    "java.nio.file.attribute.PosixFilePermissions",
                     "$ROOT_PKG.adapter",
                     "$ROOT_PKG.service",
                     "$ROOT_PKG.persistence.repository",
@@ -803,14 +744,42 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenFqns("config..", files, forbidden)
         }
 
-        test("Konsist scans production sources across all 5 coarse Gradle subprojects") {
-            val expectedModules = listOf("miru-core", "miru-analytics", "miru-persistence", "miru-api", "miru-app")
+        test("Konsist scans production sources across all 8 Gradle subprojects and locks module boundaries") {
+            val expectedModules =
+                listOf(
+                    "miru-core",
+                    "miru-auth",
+                    "miru-analytics",
+                    "miru-persistence",
+                    "miru-adapters",
+                    "miru-importers",
+                    "miru-api",
+                    "miru-app",
+                )
             expectedModules.forEach { moduleName ->
                 val moduleFiles = productionFiles.filter { it.moduleName == moduleName }
                 withClue("Expected Konsist to discover production Kotlin files in Gradle module '$moduleName'") {
                     moduleFiles.shouldNotBeEmpty()
                 }
             }
+
+            // :miru-core stays pure JVM domain with zero FFM native bindings
+            val coreFiles = productionFiles.filter { it.moduleName == "miru-core" }
+            assertNoForbiddenImports("miru-core -> FFM", coreFiles, listOf("java.lang.foreign"))
+            assertNoForbiddenFqns("miru-core -> FFM", coreFiles, listOf("java.lang.foreign"))
+
+            // :miru-persistence depends strictly on :miru-core (never :miru-analytics or :miru-importers)
+            val persistenceFiles = productionFiles.filter { it.moduleName == "miru-persistence" }
+            val forbiddenInPersistence =
+                listOf(
+                    "$ROOT_PKG.analytics.service",
+                    "$ROOT_PKG.analytics.patterns",
+                    "$ROOT_PKG.analytics.cache",
+                    "$ROOT_PKG.analytics.http",
+                    "$ROOT_PKG.importer",
+                )
+            assertNoForbiddenImports("miru-persistence -> analytics/importers", persistenceFiles, forbiddenInPersistence)
+            assertNoForbiddenFqns("miru-persistence -> analytics/importers", persistenceFiles, forbiddenInPersistence)
         }
 
         test("service.., analytics.service.., and analytics.cache.. have zero HTTP DTO or route imports") {

@@ -10,13 +10,13 @@ import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.service.AdminBundleMemberDetail
 import app.hononeko.miru.service.AdminLibraryBundleDetail
-import app.hononeko.miru.service.BundleHygieneSummaryResult
-import app.hononeko.miru.service.BundleRecentResult
-import app.hononeko.miru.service.BundleStaleResult
+import app.hononeko.miru.analytics.service.BundleHygieneSummaryResult
+import app.hononeko.miru.analytics.service.BundleRecentResult
+import app.hononeko.miru.analytics.service.BundleStaleResult
 import app.hononeko.miru.service.BundleSuggestionMember
-import app.hononeko.miru.service.LibraryBundleDetailResult
+import app.hononeko.miru.analytics.service.LibraryBundleDetailResult
 import app.hononeko.miru.service.LibraryBundleSuggestion
-import app.hononeko.miru.service.LibraryBundleSummaryResult
+import app.hononeko.miru.analytics.service.LibraryBundleSummaryResult
 import kotlinx.serialization.Serializable
 
 @Serializable

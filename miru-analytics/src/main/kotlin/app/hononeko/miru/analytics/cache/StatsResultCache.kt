@@ -346,6 +346,7 @@ class StatsResultCache(
     refreshScope: CoroutineScope? = null,
     private val clock: (() -> Long)? = null,
     val analyticsTelemetry: AnalyticsQueryTelemetry? = null,
+    @Volatile var listener: StatsCacheListener? = null,
 ) : AutoCloseable {
     init {
         require(maxBytes >= 0) { "maxBytes must be >= 0" }
@@ -457,9 +458,6 @@ class StatsResultCache(
 
     val managedRefreshScope: CoroutineScope?
         get() = if (ownsRefreshScope) effectiveRefreshScope else null
-
-    @Volatile
-    var listener: StatsCacheListener? = null
 
     val enabled: Boolean
         get() = maxBytes > 0 && maxEntries > 0 && isCacheActive()

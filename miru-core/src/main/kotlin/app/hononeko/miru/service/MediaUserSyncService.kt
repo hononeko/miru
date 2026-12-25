@@ -4,10 +4,10 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.logging.kv
+import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.persistence.withBackgroundWritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either

@@ -6,7 +6,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.SqliteWriteGateRegistry
 import app.hononeko.miru.persistence.exposedQuery
-import app.hononeko.miru.persistence.withBackgroundWritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable

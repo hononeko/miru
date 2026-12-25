@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.MountedApiRoute
+import app.hononeko.miru.http.auth.MountedApiRoute
 import app.hononeko.miru.auth.TestCredentials
-import app.hononeko.miru.auth.inspectMountedApiRoutes
+import app.hononeko.miru.http.auth.inspectMountedApiRoutes
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -114,7 +114,7 @@ class OpenApiRouteParityTest :
                     appConfig = appConfig,
                     appVersion = "test-openapi-parity",
                     databaseHandle = handle,
-                )
+                ).shouldBeRight()
 
             try {
                 lateinit var mountedRoutes: List<MountedApiRoute>

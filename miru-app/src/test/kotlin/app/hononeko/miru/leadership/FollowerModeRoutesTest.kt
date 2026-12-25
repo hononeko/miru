@@ -5,16 +5,16 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.PlexOAuthService
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.BoundedPrincipalCache
-import app.hononeko.miru.auth.CachedAuthEntry
-import app.hononeko.miru.auth.CachedCredentialKind
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.BoundedPrincipalCache
+import app.hononeko.miru.auth.service.CachedAuthEntry
+import app.hononeko.miru.auth.service.CachedCredentialKind
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.PrincipalCacheLookup
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.auth.service.PrincipalCacheLookup
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -34,7 +34,7 @@ import app.hononeko.miru.createTautulliImporterService
 import app.hononeko.miru.http.ConnectMediaServerRequest
 import app.hononeko.miru.http.JellyfinQuickConnectStartRequest
 import app.hononeko.miru.http.PlexSelectServerRequest
-import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.RunTautulliImportRequest
@@ -55,15 +55,15 @@ import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.session.SessionStateEngine
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -96,24 +96,13 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.readLine
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
-
-private class MutableLeadershipState(
-    initialLeader: Boolean = false,
-) : LeadershipState {
-    private val _state = MutableStateFlow(initialLeader)
-    override val state: StateFlow<Boolean> = _state.asStateFlow()
-    override val isLeader: Boolean
-        get() = _state.value
-
-    fun setLeader(leader: Boolean) {
-        _state.value = leader
-    }
-}
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private suspend fun HttpResponse.shouldBeStandby503() {
     status shouldBe HttpStatusCode.ServiceUnavailable
@@ -454,12 +443,26 @@ class FollowerModeRoutesTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            streamsAndUsersService = wiring.streamsAndUsersService,
-                            streamControlService = wiring.streamControlService,
-                            webhookService = wiring.webhookBundle.service,
-                            sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                            analyticsServices =
+                            serverOptions = HttpServerOptions(leadershipState = leadership),
+                            auth = AuthRouteDeps(authService = authService),
+                            media =
+                                MediaRouteDeps(
+                                libraryQueryService = wiring.libraryQueryService,
+                                librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
+                                plexOAuthService = plexOAuthService,
+                                jellyfinQuickConnectService = jfQuickConnectService,
+                                mediaServerRegistry = wiring.mediaServerRegistry,
+                                mediaServerStatusService = wiring.mediaServerStatusService,
+                                mediaServerManagementService =
+                                createMediaServerManagementService(appConfig, wiring, serverRepo, null, authService),
+                                mediaServerOnboardingService = wiring.mediaServerOnboardingService,
+                                ),
+                            streaming =
+                                StreamingRouteDeps(
+                                streamsAndUsersService = wiring.streamsAndUsersService,
+                                streamControlService = wiring.streamControlService,
+                                sessionEvents = wiring.mediaServerRegistry.sessionEvents,
+                                analyticsServices =
                                 createAnalyticsServices(
                                     historyRepo,
                                     userRepo,
@@ -468,19 +471,14 @@ class FollowerModeRoutesTest :
                                     statsCache,
                                     wiring.libraryRepository,
                                 ),
-                            libraryQueryService = wiring.libraryQueryService,
-                            librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-                            tautulliImporterService =
+                                ),
+                            operations =
+                                OperationsRouteDeps(
+                                webhookService = wiring.webhookBundle.service,
+                                tautulliImporterService =
                                 createTautulliImporterService(serverRepo, userRepo, historyRepo, appConfig, accountRepo) {},
-                            tautulliImportJobManager = importManager,
-                            plexOAuthService = plexOAuthService,
-                            jellyfinQuickConnectService = jfQuickConnectService,
-                            mediaServerRegistry = wiring.mediaServerRegistry,
-                            mediaServerStatusService = wiring.mediaServerStatusService,
-                            mediaServerManagementService =
-                                createMediaServerManagementService(appConfig, wiring, serverRepo, null, authService),
-                            mediaServerOnboardingService = wiring.mediaServerOnboardingService,
-                            leadershipState = leadership,
+                                tautulliImportJobManager = importManager,
+                                ),
                         )
                     }
                     startApplication()

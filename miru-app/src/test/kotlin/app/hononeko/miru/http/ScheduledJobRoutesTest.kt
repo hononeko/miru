@@ -1,11 +1,11 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -16,11 +16,11 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
 import arrow.core.right
@@ -53,6 +53,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class ScheduledJobRoutesHarness(
     val tempDir: Path,
@@ -148,9 +151,9 @@ class ScheduledJobRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(scheduledJobService = harness.scheduledJobService),
                         )
                     }
 
@@ -271,9 +274,9 @@ class ScheduledJobRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(scheduledJobService = harness.scheduledJobService),
                         )
                     }
 
@@ -338,9 +341,9 @@ class ScheduledJobRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            scheduledJobService = harness.scheduledJobService,
-                            leadershipState = harness.leadershipState,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(scheduledJobService = harness.scheduledJobService),
                         )
                     }
 

@@ -14,6 +14,11 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.persistence.port.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseTelemetry
+import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.port.SqliteWritePriorityGate
+import app.hononeko.miru.persistence.port.WritePriority
 
 private const val SQLITE_ANALYSIS_LIMIT = 1000
 
@@ -25,8 +30,13 @@ class DatabaseHandle(
     val readDatabase: Database = database,
     val writeGate: SqliteWritePriorityGate? = if (dialect == DatabaseDialect.SQLITE) SqliteWritePriorityGate() else null,
     val slowQueryThresholdMs: Long = DatabaseConfig.DEFAULT_SLOW_QUERY_MS,
+    telemetryListener: DatabaseTelemetryListener? = null,
 ) : AutoCloseable {
-    val telemetry: DatabaseTelemetry = DatabaseTelemetry(slowQueryThresholdMs = slowQueryThresholdMs)
+    val telemetry: DatabaseTelemetry =
+        DatabaseTelemetry(
+            slowQueryThresholdMs = slowQueryThresholdMs,
+            listener = telemetryListener,
+        )
 
     init {
         if (writeGate != null) {
@@ -150,7 +160,10 @@ object DatabaseFactory {
     private const val POSTGRES_KEEPALIVE_TIME_MS = 300_000L
     private const val POSTGRES_CONNECT_TIMEOUT_SECONDS = "10"
 
-    fun createAndMigrate(config: DatabaseConfig): Either<MiruError.PersistenceError, DatabaseHandle> {
+    fun createAndMigrate(
+        config: DatabaseConfig,
+        telemetryListener: DatabaseTelemetryListener? = null,
+    ): Either<MiruError.PersistenceError, DatabaseHandle> {
         var dataSource: HikariDataSource? = null
         var readDataSource: HikariDataSource? = null
         return try {
@@ -236,6 +249,7 @@ object DatabaseFactory {
                     readDataSource = resolvedReadDataSource,
                     readDatabase = resolvedReadDatabase,
                     slowQueryThresholdMs = config.slowQueryMs,
+                    telemetryListener = telemetryListener,
                 ),
             )
         } catch (ex: Exception) {

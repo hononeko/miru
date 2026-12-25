@@ -1,8 +1,8 @@
 package app.hononeko.miru.persistence
 
-import app.hononeko.miru.persistence.repository.HistoryDeviceDimKey
-import app.hononeko.miru.persistence.repository.HistoryMediaDimKey
-import app.hononeko.miru.persistence.repository.HistoryStreamProfileDimKey
+import app.hononeko.miru.persistence.exposed.HistoryDeviceDimKey
+import app.hononeko.miru.persistence.exposed.HistoryMediaDimKey
+import app.hononeko.miru.persistence.exposed.HistoryStreamProfileDimKey
 import org.flywaydb.core.api.MigrationVersion
 import org.flywaydb.core.api.migration.Context
 import org.flywaydb.core.api.migration.JavaMigration

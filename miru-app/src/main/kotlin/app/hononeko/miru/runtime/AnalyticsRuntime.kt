@@ -1,13 +1,9 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
-import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetryListener
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
-import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
-import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
-import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
-import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryService
@@ -17,8 +13,7 @@ import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.createAnalyticsServices
-import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.metrics.MiruMetricsService
+import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import kotlin.time.Duration.Companion.seconds
 
 private const val MILLIS_PER_SECOND = 1_000L
@@ -61,39 +56,6 @@ internal class AnalyticsRuntime(
     fun invalidateCaches() {
         statsCache.invalidateAll()
     }
-
-    fun attachMetricsListener(metricsService: MiruMetricsService) {
-        statsCache.listener =
-            object : StatsCacheListener {
-                override fun onLookup(
-                    endpoint: StatsCacheEndpoint<*>,
-                    hit: Boolean,
-                ) {
-                    metricsService.recordStatsCacheLookup(endpoint.label, hit)
-                }
-
-                override fun onStaleHit(endpoint: StatsCacheEndpoint<*>) {
-                    metricsService.recordStatsCacheStaleHit(endpoint.label)
-                }
-
-                override fun onEviction(reason: StatsCacheEvictionReason) {
-                    metricsService.recordStatsCacheEviction(reason)
-                }
-
-                override fun onInvalidation(scope: StatsCacheInvalidationScope) {
-                    metricsService.recordStatsCacheInvalidation(scope)
-                }
-            }
-        metricsService.registerStatsCacheGauges(
-            bytesProvider = statsCache::sizeBytes,
-            entriesProvider = statsCache::entryCount,
-        )
-        analyticsTelemetry.attachListener(
-            AnalyticsQueryTelemetryListener { endpoint, range, durationNanos ->
-                metricsService.recordAnalyticsQueryDuration(endpoint, range, durationNanos)
-            },
-        )
-    }
 }
 
 internal fun createAnalyticsReadBulkhead(appConfig: AppConfig): AnalyticsReadBulkhead =
@@ -106,8 +68,12 @@ internal fun createAnalyticsStatsCache(
     appConfig: AppConfig,
     isCacheActive: () -> Boolean = { true },
     readBulkhead: AnalyticsReadBulkhead = createAnalyticsReadBulkhead(appConfig),
+    metricsTelemetry: MiruMetricsTelemetry? = null,
     analyticsTelemetry: AnalyticsQueryTelemetry =
-        AnalyticsQueryTelemetry(slowQueryThresholdMs = appConfig.database.slowQueryMs),
+        AnalyticsQueryTelemetry(
+            slowQueryThresholdMs = appConfig.database.slowQueryMs,
+            listener = metricsTelemetry?.analyticsQueryTelemetryListener(),
+        ),
 ): StatsResultCache =
     StatsResultCache(
         maxBytes = StatsResultCache.megabytes(appConfig.statsCache.maxMegabytes),
@@ -116,13 +82,14 @@ internal fun createAnalyticsStatsCache(
         readBulkhead = readBulkhead,
         staleWhileRevalidateMs = appConfig.statsCache.staleWhileRevalidateSeconds * MILLIS_PER_SECOND,
         analyticsTelemetry = analyticsTelemetry,
+        listener = metricsTelemetry?.statsCacheListener(),
     )
 
 internal fun createAnalyticsRuntime(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
     statsCache: StatsResultCache,
-    adapterResolverProvider: () -> ServerAdapterResolver? = { null },
+    adapterResolver: ServerAdapterResolver? = null,
 ): AnalyticsRuntime {
     val readBulkhead = statsCache.readBulkhead ?: createAnalyticsReadBulkhead(appConfig)
     val analyticsTelemetry =
@@ -168,7 +135,7 @@ internal fun createAnalyticsRuntime(
             identityCache = persistenceRuntime.identityCache,
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,
-            adapterResolverProvider = adapterResolverProvider,
+            adapterResolverProvider = { adapterResolver },
             featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
         )
     return AnalyticsRuntime(

@@ -6,7 +6,7 @@ import app.hononeko.miru.adapter.EmbeddedPlexTestServer
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -26,7 +26,7 @@ import app.hononeko.miru.http.CreateWebhookTargetRequest
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.http.UpdateGuardrailRuleRequest
@@ -42,10 +42,10 @@ import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.webhook.WebhookPayload
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -89,6 +89,7 @@ import java.util.Properties
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
+import app.hononeko.miru.persistence.leadership.PostgresAdvisoryLeaderLock
 
 private const val IT_SESSION_SECRET = "miru-pg-ha-session-secret-32-chars!"
 private const val IT_ADMIN_PASSWORD = "Very-strong-password-123"
@@ -604,7 +605,12 @@ class PostgresLeaderElectionIntegrationTest :
                         ),
                     ).shouldBeRight()
 
-                val rt1 = createServerRuntime(buildItAppConfig(pgConfig, plexServer, lockKey, tempDir1.toString()), "1.0.0-ha-it", handle1)
+                val rt1 =
+                    createServerRuntime(
+                        appConfig = buildItAppConfig(pgConfig, plexServer, lockKey, tempDir1.toString()),
+                        appVersion = "1.0.0-ha-it",
+                        databaseHandle = handle1,
+                    ).shouldBeRight()
                 rt1Ref.set(rt1)
                 rt1.server.start(wait = false)
                 val url1 = "http://127.0.0.1:${rt1.server.engine.resolvedConnectors().first().port}"
@@ -619,7 +625,12 @@ class PostgresLeaderElectionIntegrationTest :
                         ExposedUserRepository(handle1).findAll().shouldBeRight().size >= 2
                 }
 
-                val rt2 = createServerRuntime(buildItAppConfig(pgConfig, plexServer, lockKey, tempDir2.toString()), "1.0.0-ha-it", handle2)
+                val rt2 =
+                    createServerRuntime(
+                        appConfig = buildItAppConfig(pgConfig, plexServer, lockKey, tempDir2.toString()),
+                        appVersion = "1.0.0-ha-it",
+                        databaseHandle = handle2,
+                    ).shouldBeRight()
                 rt2Ref.set(rt2)
                 rt2.server.start(wait = false)
                 val url2 = "http://127.0.0.1:${rt2.server.engine.resolvedConnectors().first().port}"

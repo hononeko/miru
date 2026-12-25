@@ -5,15 +5,16 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.config.AppConfig
@@ -31,15 +32,15 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.MediaServerManagementService
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -91,6 +92,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val SSE_ENC_KEY = "server-status-sse-encryption-key-32"
 private const val SSE_SESSION_SECRET = "server-status-sse-session-secret-32"
@@ -405,13 +410,19 @@ class ServerStatusSseTest :
                         application {
                             miruModule(
                                 config = h.appConfig,
-                                authService = h.authService,
-                                streamsAndUsersService = h.streamsService,
-                                sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 16),
-                                sseKeepaliveInterval = 30.seconds,
-                                mediaServerRegistry = h.registry,
-                                mediaServerStatusService = h.statusService,
-                                mediaServerManagementService = h.managementService,
+                                serverOptions = HttpServerOptions(sseKeepaliveInterval = 30.seconds),
+                                auth = AuthRouteDeps(authService = h.authService),
+                                media =
+                                    MediaRouteDeps(
+                                    mediaServerRegistry = h.registry,
+                                    mediaServerStatusService = h.statusService,
+                                    mediaServerManagementService = h.managementService,
+                                    ),
+                                streaming =
+                                    StreamingRouteDeps(
+                                    streamsAndUsersService = h.streamsService,
+                                    sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 16),
+                                    ),
                             )
                         }
 

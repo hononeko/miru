@@ -7,21 +7,21 @@ import app.hononeko.miru.SyncServices
 import app.hononeko.miru.WebhookServicesBundle
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
-import app.hononeko.miru.artwork.ArtworkProxyService
-import app.hononeko.miru.artwork.TieredArtworkCache
+import app.hononeko.miru.analytics.service.LibraryQueryService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
+import app.hononeko.miru.artwork.runtime.ArtworkProxyService
+import app.hononeko.miru.artwork.runtime.TieredArtworkCache
 import app.hononeko.miru.config.AppConfig
-import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
+import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
-import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaSeerrContextResolver
@@ -30,12 +30,14 @@ import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
-import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.session.LiveActiveSessionRepository
+import arrow.core.Either
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -134,8 +136,6 @@ internal class CoreRuntime(
 
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(
-            CacheInvalidatable { wiring.webhookBundle.targetRepository.invalidateCache() },
-            CacheInvalidatable { wiring.guardrailRuleRepository.invalidateCache() },
             CacheInvalidatable { wiring.liveActiveSessionRepository.invalidateCache() },
             CacheInvalidatable { wiring.sectionAccessChecker.invalidateCache() },
         )
@@ -193,9 +193,13 @@ internal class CoreRuntime(
             metricsRuntime?.scope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.dedicatedServer?.let { server ->
                 add {
-                    runCatching { server.stop(CORE_METRICS_SERVER_STOP_GRACE_MS, CORE_METRICS_SERVER_STOP_TIMEOUT_MS) }
-                        .onFailure { err ->
-                            coreRuntimeLogger.warn("Failed to stop Prometheus metrics listener on shutdown: {}", err.message)
+                    Either
+                        .catch { server.stop(CORE_METRICS_SERVER_STOP_GRACE_MS, CORE_METRICS_SERVER_STOP_TIMEOUT_MS) }
+                        .onLeft { err ->
+                            coreRuntimeLogger.warn(
+                                "Failed to stop Prometheus metrics listener on shutdown: {}",
+                                err.message,
+                            )
                         }
                 }
             }
@@ -225,6 +229,15 @@ internal class CoreRuntime(
         }
 }
 
+internal data class PrebuiltCoreComponents(
+    val mediaInfrastructure: MediaServerInfrastructure? = null,
+    val artworkCache: TieredArtworkCache? = null,
+    val artworkProxyService: ArtworkProxyService? = null,
+    val webhookBundle: WebhookServicesBundle? = null,
+    val userSyncScope: CoroutineScope? = null,
+    val metricsTelemetry: MiruMetricsTelemetry? = null,
+)
+
 internal fun createCoreRuntime(
     appConfig: AppConfig,
     appVersion: String,
@@ -236,6 +249,7 @@ internal fun createCoreRuntime(
     seerrRequestSyncService: SeerrRequestSyncService? = null,
     mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
     extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
+    prebuilt: PrebuiltCoreComponents = PrebuiltCoreComponents(),
 ): CoreRuntime {
     val wiring =
         createCoreServiceWiring(
@@ -260,10 +274,16 @@ internal fun createCoreRuntime(
             refreshPersonalHighlights = { analyticsRuntime.personalHighlightsService.refreshCurrentSnapshots() },
             onDeepLibrarySynced = {
                 persistenceRuntime.personalHighlightsSnapshotRepository.deleteAll().onLeft { error ->
-                    coreRuntimeLogger.warn("Failed to invalidate personal highlights snapshots after deep library sync: {}", error.message)
+                    coreRuntimeLogger.warn(
+                        "Failed to invalidate personal highlights snapshots after deep library sync: {}",
+                        error.message,
+                    )
                 }
                 persistenceRuntime.wrappedSnapshotRepository.deleteAll().onLeft { error ->
-                    coreRuntimeLogger.warn("Failed to invalidate wrapped snapshots after deep library sync: {}", error.message)
+                    coreRuntimeLogger.warn(
+                        "Failed to invalidate wrapped snapshots after deep library sync: {}",
+                        error.message,
+                    )
                 }
             },
             statsCache = analyticsRuntime.statsCache,
@@ -279,11 +299,16 @@ internal fun createCoreRuntime(
             telemetryStateRepositoryOverride = persistenceRuntime.telemetryStateRepository,
             backupSettingsRepositoryOverride = persistenceRuntime.backupSettingsRepository,
             backupS3ConfigRepositoryOverride = persistenceRuntime.backupS3ConfigRepository,
+            guardrailRuleRepositoryOverride = persistenceRuntime.guardrailRuleRepository,
+            streamTerminationAuditRepositoryOverride = persistenceRuntime.streamTerminationAuditRepository,
+            webhookTargetRepositoryOverride = persistenceRuntime.webhookTargetRepository,
+            webhookDeliveryRepositoryOverride = persistenceRuntime.webhookDeliveryRepository,
             mediaServerHttpEngineOverride = mediaServerHttpEngine,
             seerrRequestSyncService = seerrRequestSyncService,
             mediaSeerrContextResolver = mediaSeerrContextResolver,
             extraScheduledJobs = extraScheduledJobs,
             adminProbeRateLimiter = authRuntime.adminProbeRateLimiter,
+            prebuilt = prebuilt,
         )
     val metricsRuntime =
         createMetricsRuntime(
@@ -293,13 +318,10 @@ internal fun createCoreRuntime(
             mediaServerRegistry = wiring.mediaServerRegistry,
             librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
             artworkCacheStatsProvider = wiring.artworkCache::statsFor,
+            statsCacheBytesProvider = analyticsRuntime.statsCache::sizeBytes,
+            statsCacheEntriesProvider = analyticsRuntime.statsCache::entryCount,
+            metricsTelemetry = prebuilt.metricsTelemetry,
         )
-    metricsRuntime?.service?.let { metrics ->
-        analyticsRuntime.attachMetricsListener(metrics)
-        persistenceRuntime.databaseHandle.attachTelemetryListener(metrics.databaseTelemetryListener())
-        wiring.artworkCache.metricsListener = ArtworkCacheMetricsListener(metrics::recordArtworkCacheLookup)
-        wiring.databaseBackupService.attachMetricsListener(metrics.backupMetricsListener())
-    }
     val mediaServerManagementService =
         createMediaServerManagementService(
             appConfig = appConfig,

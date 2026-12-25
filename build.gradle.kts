@@ -20,8 +20,11 @@ repositories {
 
 dependencies {
     kover(project(":miru-core"))
+    kover(project(":miru-auth"))
     kover(project(":miru-analytics"))
     kover(project(":miru-persistence"))
+    kover(project(":miru-adapters"))
+    kover(project(":miru-importers"))
     kover(project(":miru-api"))
     kover(project(":miru-app"))
 }
@@ -46,8 +49,11 @@ kover {
 tasks.named("check") {
     dependsOn(
         ":miru-core:check",
+        ":miru-auth:check",
         ":miru-analytics:check",
         ":miru-persistence:check",
+        ":miru-adapters:check",
+        ":miru-importers:check",
         ":miru-api:check",
         ":miru-app:check",
         "koverXmlReport",

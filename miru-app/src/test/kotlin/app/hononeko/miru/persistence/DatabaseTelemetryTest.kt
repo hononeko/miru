@@ -10,13 +10,13 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.right
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
@@ -45,6 +45,11 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.sql.SQLException
 import java.util.concurrent.CopyOnWriteArrayList
+import app.hononeko.miru.persistence.port.CoreWriteOperation
+import app.hononeko.miru.persistence.port.DatabaseTelemetry
+import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.port.WritePriority
+import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 
 class DatabaseTelemetryTest :
     FunSpec({

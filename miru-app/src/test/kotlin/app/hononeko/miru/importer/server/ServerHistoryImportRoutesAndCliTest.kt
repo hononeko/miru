@@ -2,18 +2,28 @@ package app.hononeko.miru.importer.server
 
 import app.hononeko.miru.ImportCli
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.HistoryExportMode
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamMedia
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -22,17 +32,24 @@ import app.hononeko.miru.config.DatabaseAndSessionConfig
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -57,6 +74,105 @@ import java.io.PrintStream
 import java.nio.file.Files
 import kotlin.io.path.absolutePathString
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.OperationsRouteDeps
+
+private const val DEFAULT_TEST_CLOCK_MS = 1_750_000_100_000L
+
+private class StubHistoryAdapter(
+    override val serverType: String,
+    override val capabilities: MediaServerCapabilities,
+    private val pageHandler: suspend (
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+    ) -> Either<MiruError, MediaServerHistoryPage> = { _, _, _, _ -> MediaServerHistoryPage(emptyList()).right() },
+) : MediaServerAdapter {
+    override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
+        ServerIdentity("mid-$serverType", "Stub $serverType", "1.0").right()
+
+    override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = emptyList<ActiveStreamSnapshot>().right()
+
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
+
+    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
+
+    override suspend fun fetchLibraryCount(
+        sectionKey: String,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, Int> = 0.right()
+
+    override suspend fun fetchLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, start, emptyList()).right()
+
+    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
+        Either.Left(MiruError.NotFound("Media", ratingKey))
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+    ): Either<MiruError, ArtworkData> = Either.Left(MiruError.NotFound("Artwork", path))
+
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
+    override suspend fun terminateSession(
+        sessionId: String,
+        reason: String,
+    ): Either<MiruError, Unit> = Unit.right()
+
+    override suspend fun fetchPlaybackHistory(
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+        allowedExternalUserIds: Set<String>?,
+    ): Either<MiruError, MediaServerHistoryPage> = pageHandler(cursor, pageSize, sinceMs, excludedSectionKeys)
+}
+
+private fun createServerHistoryTestService(
+    handle: DatabaseHandle,
+    adaptersByServerId: Map<String, MediaServerAdapter>,
+    clock: () -> Long = { DEFAULT_TEST_CLOCK_MS },
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+): MediaServerHistoryImporterService {
+    val serverRepo = ExposedMediaServerRepository(handle)
+    val userRepo = ExposedUserRepository(handle)
+    val writeRepo = ExposedPlaybackWriteRepository(handle)
+    val readRepo = ExposedHistoryReadRepository(handle)
+    val accountRepo = ExposedAuthAccountRepository(handle)
+    val importPort =
+        MiruCanonicalHistoryImportPort(
+            mediaServerRepository = serverRepo,
+            userRepository = userRepo,
+            playbackHistoryRepository = writeRepo,
+            authAccountRepository = accountRepo,
+            historyReadRepository = readRepo,
+            clock = clock,
+            featurePolicy = featurePolicy,
+        )
+    return MediaServerHistoryImporterService(
+        mediaServerRepository = serverRepo,
+        adapterResolver = ServerAdapterResolver.of(adapterForServer = { id -> adaptersByServerId[id] }),
+        importPort = importPort,
+        userRepository = userRepo,
+        libraryRepository = ExposedLibraryRepository(handle),
+        libraryExclusionRepository = ExposedLibraryExclusionRepository(handle),
+        activeSessionRepository = ExposedActiveSessionRepository(handle),
+        authAccountRepository = accountRepo,
+        clock = clock,
+        featurePolicy = featurePolicy,
+    )
+}
 
 class ServerHistoryImportRoutesAndCliTest :
     FunSpec({
@@ -140,9 +256,9 @@ class ServerHistoryImportRoutesAndCliTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            serverHistoryImportJobManager = jobManager,
-                            leadershipState = leadership,
+                            serverOptions = HttpServerOptions(leadershipState = leadership),
+                            auth = AuthRouteDeps(authService = authService),
+                            operations = OperationsRouteDeps(serverHistoryImportJobManager = jobManager),
                         )
                     }
 

@@ -3,8 +3,8 @@ package app.hononeko.miru.analytics.cache
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
@@ -20,14 +20,14 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.LibraryQueryService
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.analytics.service.LibraryQueryService
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -45,6 +45,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 class AnalyticsReadBulkheadTest :
     FunSpec({
@@ -262,9 +265,9 @@ class AnalyticsReadBulkheadTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            analyticsServices = analyticsServices,
-                            libraryQueryService = libraryQueryService,
+                            auth = AuthRouteDeps(authService = authService),
+                            media = MediaRouteDeps(libraryQueryService = libraryQueryService),
+                            streaming = StreamingRouteDeps(analyticsServices = analyticsServices),
                         )
                     }
                     val blocker =

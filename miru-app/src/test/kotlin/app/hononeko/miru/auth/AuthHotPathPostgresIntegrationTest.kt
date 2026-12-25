@@ -17,7 +17,7 @@ import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.SetupAdminRequest
 import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.miruModule
-import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseDialect
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SharedPostgresContainer
@@ -31,12 +31,12 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -57,6 +57,12 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.runtime.AuthRouteDeps
 
 private class PgCountingAccountRepo(
     private val delegate: AuthAccountRepository,
@@ -237,7 +243,7 @@ class AuthHotPathPostgresIntegrationTest :
 
             testApplication {
                 application {
-                    miruModule(config = appConfig, authService = authService)
+                    miruModule(config = appConfig, auth = AuthRouteDeps(authService = authService))
                 }
 
                 val setupResp =

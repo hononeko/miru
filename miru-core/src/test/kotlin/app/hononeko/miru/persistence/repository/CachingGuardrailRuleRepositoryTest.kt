@@ -1,7 +1,7 @@
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.persistence.PostCommitCoroutineContext
-import app.hononeko.miru.persistence.PostCommitHookRegistry
+import app.hononeko.miru.persistence.port.PostCommitCoroutineContext
+import app.hononeko.miru.persistence.port.PostCommitHookRegistry
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.GuardrailRuleRecord
 import app.hononeko.miru.persistence.model.GuardrailRuleType

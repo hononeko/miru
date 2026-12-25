@@ -2,11 +2,11 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.artwork.DnsResolver
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -22,18 +22,18 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.service.WebhookService
-import app.hononeko.miru.webhook.WebhookDispatcher
+import app.hononeko.miru.webhook.delivery.WebhookDispatcher
 import app.hononeko.miru.webhook.WebhookPayload
 import app.hononeko.miru.webhook.WebhookServerPayload
-import app.hononeko.miru.webhook.createWebhookHttpClient
+import app.hononeko.miru.webhook.delivery.createWebhookHttpClient
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -64,6 +64,8 @@ import kotlinx.coroutines.cancel
 import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private const val ROUTES_TEST_ENC_KEY = "webhook-routes-test-encryption-key-32-chars"
 
@@ -188,8 +190,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -331,8 +333,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -423,7 +425,11 @@ class WebhookRoutesTest :
 
                 testApplication {
                     application {
-                        miruModule(config = h.appConfig, authService = h.authService, webhookService = h.webhookService)
+                        miruModule(
+                            config = h.appConfig,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
+                        )
                     }
 
                     suspend fun create(body: String) =
@@ -540,8 +546,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -660,8 +666,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -746,8 +752,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -943,8 +949,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -1057,8 +1063,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 
@@ -1219,8 +1225,8 @@ class WebhookRoutesTest :
                     application {
                         miruModule(
                             config = h.appConfig,
-                            authService = h.authService,
-                            webhookService = h.webhookService,
+                            auth = AuthRouteDeps(authService = h.authService),
+                            operations = OperationsRouteDeps(webhookService = h.webhookService),
                         )
                     }
 

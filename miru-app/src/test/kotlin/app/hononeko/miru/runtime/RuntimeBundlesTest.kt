@@ -8,8 +8,10 @@ import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.publicApi
-import app.hononeko.miru.auth.requireFeatureFlag
+import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.auth.publicApi
+import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -41,6 +43,7 @@ import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import arrow.core.Either
 import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -51,6 +54,7 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -237,7 +241,7 @@ class RuntimeBundlesTest :
             testApplication {
                 application {
                     registerLifecycleHandlers(bundles = listOf(bundle))
-                    miruModule(config = config, realtime = realtime)
+                    miruModule(config = config, serverOptions = HttpServerOptions(realtime = realtime))
                 }
                 client.get("/healthz").status shouldBe HttpStatusCode.OK
             }
@@ -283,7 +287,6 @@ class RuntimeBundlesTest :
             createLeaderElectionCoordinator(
                 appConfig = pgLeaderConfig.copy(leaderElection = LeaderElectionConfig(enabled = false)),
                 bundles = listOf(bundle),
-                applicationProvider = { null },
             ).shouldBeNull()
 
             val lock = SingleNodeTestLeaderLock()
@@ -291,7 +294,6 @@ class RuntimeBundlesTest :
                 createLeaderElectionCoordinator(
                     appConfig = pgLeaderConfig,
                     bundles = listOf(bundle),
-                    applicationProvider = { null },
                     leaderLockFactory = { _, _ -> lock },
                     onBeforeLeaderReady = { events += "before-leader-ready" },
                 ).shouldNotBeNull()
@@ -349,7 +351,7 @@ class RuntimeBundlesTest :
                         appConfig = config,
                         appVersion = "1.0.0-test",
                         databaseHandle = handle,
-                    )
+                    ).shouldBeRight()
 
                 runtime.bundles.map { it.name } shouldContainExactly
                     listOf("core", "auth", "analytics", "import", "integration", "persistence")
@@ -407,7 +409,7 @@ class RuntimeBundlesTest :
                         auth = AuthConfig(mode = AuthMode.NONE),
                         tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
                     )
-                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle)
+                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle).shouldBeRight()
                 val cleanupCalled = AtomicBoolean(false)
                 val engineClosedAtCleanup = AtomicBoolean(true)
                 val mockQuickConnect =
@@ -490,6 +492,10 @@ class RuntimeBundlesTest :
                         backupS3ConfigRepository = base.backupS3ConfigRepository,
                         externalIntegrationRepository = base.externalIntegrationRepository,
                         seerrRequestRepository = base.seerrRequestRepository,
+                        guardrailRuleRepository = base.guardrailRuleRepository,
+                        streamTerminationAuditRepository = base.streamTerminationAuditRepository,
+                        webhookTargetRepository = base.webhookTargetRepository,
+                        webhookDeliveryRepository = base.webhookDeliveryRepository,
                         identityCache = base.identityCache,
                         exposedLibraryRepository = mockk(relaxed = true),
                         cachingLibraryExclusionRepository = mockk(relaxed = true),
@@ -512,7 +518,6 @@ class RuntimeBundlesTest :
                     createLeaderElectionCoordinator(
                         appConfig = pgLeaderConfig,
                         bundles = listOf(persistenceRuntime),
-                        applicationProvider = { null },
                         leaderLockFactory = { _, _ -> lock },
                     ).shouldNotBeNull()
 
@@ -553,7 +558,7 @@ class RuntimeBundlesTest :
                         mediaServers = MediaServersConfig(plexTvBaseUrl = "https://plex.tv"),
                         tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
                     )
-                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle)
+                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle).shouldBeRight()
                 try {
                     val sharedLimiter = runtime.authRuntime.adminProbeRateLimiter
                     runtime.integrationRuntime.probeRateLimiter shouldBeSameInstanceAs sharedLimiter
@@ -738,6 +743,38 @@ class RuntimeBundlesTest :
                     httpEngine.close()
                     persistence.close()
                 }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("createServerRuntime returns Either.Left cleanly when initial admin bootstrap fails") {
+            val dir = Files.createTempDirectory("miru-bootstrap-fail-")
+            try {
+                val dbPath = dir.resolve("bootstrap-fail.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth =
+                            AuthConfig(
+                                mode = AuthMode.LOCAL,
+                                sessionSecret = TestCredentials.sessionSecret(seed = "bootstrap-fail"),
+                                adminUsername = "admin",
+                                adminPassword = TestCredentials.weakPassword(seed = "bootstrap-fail"),
+                            ),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+
+                val error =
+                    createServerRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        databaseHandle = handle,
+                    ).shouldBeLeft()
+                error.shouldBeInstanceOf<MiruError.ValidationError>()
             } finally {
                 dir.toFile().deleteRecursively()
             }

@@ -1,8 +1,8 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
-import app.hononeko.miru.persistence.repository.HistoryMediaEntityInput
-import app.hononeko.miru.persistence.repository.MediaGraphStore
+import app.hononeko.miru.persistence.exposed.HistoryMediaEntityInput
+import app.hononeko.miru.persistence.exposed.MediaGraphStore
 import org.flywaydb.core.api.MigrationVersion
 import org.flywaydb.core.api.migration.Context
 import org.flywaydb.core.api.migration.JavaMigration

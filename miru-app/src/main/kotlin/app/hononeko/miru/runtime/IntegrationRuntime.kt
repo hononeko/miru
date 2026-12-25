@@ -9,7 +9,7 @@ import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.leadership.LeadershipState
-import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -104,7 +104,8 @@ internal fun createIntegrationRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     statsCache: StatsResultCache? = null,
-    sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
+    sectionAccessChecker: MediaSectionAccessChecker? = null,
+    sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { sectionAccessChecker },
     onCacheInvalidated: () -> Unit = {},
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime =

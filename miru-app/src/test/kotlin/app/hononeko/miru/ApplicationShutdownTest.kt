@@ -2,12 +2,12 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -20,17 +20,17 @@ import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.runtime.buildAllShutdownTasks
 import app.hononeko.miru.runtime.testLifecycleBundle
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -63,6 +63,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 class ApplicationShutdownTest :
     FunSpec({
@@ -174,7 +177,7 @@ class ApplicationShutdownTest :
                         metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 0),
                         tautulliImport = TautulliImportConfig(tmpDir = stagingDir.toString()),
                     )
-                val runtime = createServerRuntime(appConfig = config, appVersion = "test", databaseHandle = handle)
+                val runtime = createServerRuntime(appConfig = config, appVersion = "test", databaseHandle = handle).shouldBeRight()
                 val names = buildAllShutdownTasks(runtime.bundles).map { it.name }
                 names shouldContainExactlyInAnyOrder
                     listOf(
@@ -249,7 +252,7 @@ class ApplicationShutdownTest :
                 val bundle1 = testLifecycleBundle(name = "coord-1", syncServices = syncServices, realtime = fakeRealtime)
                 testApplication {
                     application {
-                        miruModule(config = config, realtime = fakeRealtime)
+                        miruModule(config = config, serverOptions = HttpServerOptions(realtime = fakeRealtime))
                         registerLifecycleHandlers(bundles = listOf(bundle1))
                     }
                     startApplication()
@@ -266,7 +269,7 @@ class ApplicationShutdownTest :
                 testApplication {
                     application {
                         registerLifecycleHandlers(bundles = listOf(bundle2))
-                        miruModule(config = config, realtime = fakeRealtime)
+                        miruModule(config = config, serverOptions = HttpServerOptions(realtime = fakeRealtime))
                     }
                     startApplication()
                     started.get() shouldBe 2
@@ -316,10 +319,13 @@ class ApplicationShutdownTest :
                     application {
                         miruModule(
                             config = appConfig,
-                            authService = authService,
-                            streamsAndUsersService = streamsService,
-                            sessionEvents = eventsFlow,
-                            sseKeepaliveInterval = 30.seconds,
+                            serverOptions = HttpServerOptions(sseKeepaliveInterval = 30.seconds),
+                            auth = AuthRouteDeps(authService = authService),
+                            streaming =
+                                StreamingRouteDeps(
+                                streamsAndUsersService = streamsService,
+                                sessionEvents = eventsFlow,
+                                ),
                         )
                     }
                     startApplication()
@@ -384,7 +390,7 @@ class ApplicationShutdownTest :
                         metrics = MetricsConfig(enabled = false),
                         tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
                     )
-                val runtime = createServerRuntime(appConfig = appConfig, appVersion = appVersion, databaseHandle = handle)
+                val runtime = createServerRuntime(appConfig = appConfig, appVersion = appVersion, databaseHandle = handle).shouldBeRight()
                 val server = runtime.server
 
                 server.engineConfig.shutdownGracePeriod shouldBe NETTY_SHUTDOWN_GRACE_PERIOD_MS

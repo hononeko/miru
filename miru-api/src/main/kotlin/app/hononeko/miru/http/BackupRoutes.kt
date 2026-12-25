@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.backup.BackupDeleteScope
 import app.hononeko.miru.backup.BackupDownloadHandle
 import app.hononeko.miru.backup.BackupPolicyUpdate

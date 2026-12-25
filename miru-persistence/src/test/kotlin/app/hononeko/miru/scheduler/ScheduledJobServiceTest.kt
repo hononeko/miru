@@ -3,11 +3,11 @@ package app.hononeko.miru.scheduler
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.DbWritePriorityContext
-import app.hononeko.miru.persistence.WritePriority
+import app.hononeko.miru.persistence.port.DbWritePriorityContext
+import app.hononeko.miru.persistence.port.WritePriority
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
-import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right

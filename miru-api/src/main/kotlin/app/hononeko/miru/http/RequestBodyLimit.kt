@@ -23,6 +23,7 @@ import io.ktor.server.routing.RoutingNode
 import io.ktor.server.routing.RoutingResolveContext
 import io.ktor.server.routing.RoutingRoot
 import io.ktor.util.AttributeKey
+import app.hononeko.miru.domain.error.formatBinarySize
 
 /**
  * Route-scoped request body size policy attached via [routeBodyLimit].

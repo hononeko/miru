@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate

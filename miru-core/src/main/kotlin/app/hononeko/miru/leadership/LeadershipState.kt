@@ -24,6 +24,25 @@ interface LeadershipState {
 }
 
 /**
+ * Mutable [LeadershipState] backed by a [MutableStateFlow], enabling constructor-time wiring of
+ * leadership checks across runtimes before [LeaderElectionCoordinator] starts acquiring locks.
+ */
+class MutableLeadershipState(
+    initialLeader: Boolean = false,
+) : LeadershipState {
+    private val mutableState = MutableStateFlow(initialLeader)
+
+    override val state: StateFlow<Boolean> = mutableState.asStateFlow()
+
+    override val isLeader: Boolean
+        get() = mutableState.value
+
+    fun setLeader(leader: Boolean) {
+        mutableState.value = leader
+    }
+}
+
+/**
  * Mutual-exclusion lease primitive backed by a database advisory lock or test double.
  */
 interface LeaderLock {

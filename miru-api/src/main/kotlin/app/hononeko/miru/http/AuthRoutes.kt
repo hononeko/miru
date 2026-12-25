@@ -1,16 +1,17 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.artwork.AvatarImageValidator
-import app.hononeko.miru.auth.AuthCapability
-import app.hononeko.miru.auth.AuthRateLimiter
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.ProfileImportSources
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.AuthCapability
+import app.hononeko.miru.auth.service.AuthRateLimiter
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.ProfileImportSources
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.auth.publicApi
-import app.hononeko.miru.auth.requireAdmin
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.publicApi
+import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.resolveAuthClientIp
 import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
@@ -84,7 +85,7 @@ fun Route.authRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        authService.resolvePrincipalResponse(principal).bind()
+                        authService.accountProfiles.resolvePrincipalProfile(principal).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -93,7 +94,7 @@ fun Route.authRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        authService.getPreferences(principal).bind()
+                        authService.preferences.getPreferences(principal).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -107,7 +108,10 @@ fun Route.authRoutes(
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            authService.updateOwnProfile(principal = principal, request = request).bind()
+                            authService.accountProfiles
+                                .updateOwnProfile(principal = principal, command = request.toCommand())
+                                .bind()
+                                .toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -119,12 +123,13 @@ fun Route.authRoutes(
                                 val principal = call.requireMiruPrincipal().bind()
                                 val bytes = call.receiveBoundedAvatarBytes().bind()
                                 val declaredContentType = call.request.headers[HttpHeaders.ContentType]
-                                authService
+                                authService.accountProfiles
                                     .uploadOwnAvatar(
                                         principal = principal,
                                         bytes = bytes,
                                         declaredContentType = declaredContentType,
                                     ).bind()
+                                    .toResponse()
                             }
                         call.respondEither(result)
                     }
@@ -134,7 +139,7 @@ fun Route.authRoutes(
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            authService.deleteOwnAvatar(principal).bind()
+                            authService.accountProfiles.deleteOwnAvatar(principal).bind().toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -144,7 +149,10 @@ fun Route.authRoutes(
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            authService.updatePreferences(principal, request).bind()
+                            authService.preferences
+                                .updatePreferences(principal, request.toCommand())
+                                .bind()
+                                .toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -198,7 +206,7 @@ private fun Route.passwordChangeRoutes(
                     },
                     ifRight = { it },
                 )
-            val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+            val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
             authRateLimiter.checkAndConsumePasswordChangeIpAttempt(clientIp).onLeft { err ->
                 webhookEmitter.emitRateLimited("password_change", "ip", clientIp, principal.username, err)
                 call.respondError(err)
@@ -296,7 +304,7 @@ private fun Route.publicAuthRoutes(
             detail = "First-run setup is only available on the active leader instance",
         ) {
             post("/setup") {
-                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
                 authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
                     webhookEmitter.emitRateLimited("setup", "ip", clientIp, error = err)
                     call.respondError(err)
@@ -323,7 +331,7 @@ private fun Route.publicAuthRoutes(
 
         followerSafe {
             post("/login") {
-                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
                 authRateLimiter.checkAndConsumeLoginIpAttempt(clientIp).onLeft { err ->
                     webhookEmitter.emitRateLimited("login", "ip", clientIp, error = err)
                     call.respondError(err)
@@ -341,7 +349,7 @@ private fun Route.publicAuthRoutes(
                 val result =
                     either {
                         val loginResult = authService.login(username = request.username, password = request.password).bind()
-                        val response = authService.resolvePrincipalResponse(loginResult.principal).bind()
+                        val response = authService.accountProfiles.resolvePrincipalProfile(loginResult.principal).bind().toResponse()
                         loginResult to response
                     }
                 result.fold(
@@ -385,7 +393,7 @@ private fun Route.oidcRoutes(
     route("/oidc") {
         publicApi(AuthCapability.OIDC) {
             get("/login") {
-                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
                 authRateLimiter.checkAndConsumeOidcLoginAttempt(clientIp).onLeft { err ->
                     webhookEmitter.emit(
                         WebhookEvent.AuthRateLimited(
@@ -416,7 +424,7 @@ private fun Route.oidcRoutes(
 
         publicApi(AuthCapability.OIDC, onError = { call, error -> call.respondOidcFailure(error) }) {
             get("/callback") {
-                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
                 authRateLimiter.checkAndConsumeOidcCallbackAttempt(clientIp).onLeft { err ->
                     webhookEmitter.emit(
                         WebhookEvent.AuthRateLimited(
@@ -497,9 +505,9 @@ private fun Route.adminAccountRoutes(
         requireAdmin {
             get {
                 val result =
-                    authService.listAccountResponses().map { accounts ->
+                    authService.listAccounts().map { accounts ->
                         AccountListResponse(
-                            accounts = accounts,
+                            accounts = accounts.map { it.toAccountResponse() },
                             emailLinkingEnabled = authService.emailLinkingEnabled,
                         )
                     }
@@ -538,7 +546,7 @@ private fun Route.adminAccountRoutes(
                                         importAvatarFromServerId = request.importAvatarFromServerId,
                                         profileImport = profileImport,
                                     ).bind()
-                            authService.toAccountResponse(updated).bind()
+                            updated.toAccountResponse()
                         }
                     call.respondEither(result)
                 }
@@ -557,7 +565,7 @@ private fun Route.adminAccountRoutes(
                                             bytes = bytes,
                                             declaredContentType = declaredContentType,
                                         ).bind()
-                                authService.toAccountResponse(updated).bind()
+                                updated.toAccountResponse()
                             }
                         call.respondEither(result)
                     }
@@ -568,7 +576,7 @@ private fun Route.adminAccountRoutes(
                     val result =
                         either {
                             val updated = authService.deleteAccountAvatar(targetId).bind()
-                            authService.toAccountResponse(updated).bind()
+                            updated.toAccountResponse()
                         }
                     call.respondEither(result)
                 }
@@ -610,7 +618,7 @@ private fun Route.adminLocalAccountRoutes(
                                     displayName = request.displayName,
                                     profileImport = profileImport,
                                 ).bind()
-                        authService.toAccountResponse(created).bind()
+                        created.toAccountResponse()
                     }
                 call.respondEither(result, HttpStatusCode.Created)
             }
@@ -629,7 +637,7 @@ private fun Route.adminLocalAccountRoutes(
                                     email = request.email,
                                     role = request.role,
                                 ).bind()
-                        authService.toAccountResponse(activated).bind()
+                        activated.toAccountResponse()
                     }
                 call.respondEither(result)
             }
@@ -657,7 +665,7 @@ private fun Route.adminUnclaimedAccountRoutes(
                                 linkedMediaUserIds = request.linkedMediaUserIds,
                                 profileImport = profileImport,
                             ).bind()
-                    authService.toAccountResponse(created).bind()
+                    created.toAccountResponse()
                 }
             call.respondEither(result, HttpStatusCode.Created)
         }
@@ -675,7 +683,7 @@ private fun Route.adminUnclaimedAccountRoutes(
                                 replaceConflictingServerLinks = request.replaceConflictingServerLinks,
                                 profileImport = profileImport,
                             ).bind()
-                    authService.toAccountResponse(merged).bind()
+                    merged.toAccountResponse()
                 }
             call.respondEither(result)
         }
@@ -711,7 +719,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
                             mediaUserIds = request.linkedMediaUserIds,
                             profileImport = profileImport,
                         ).bind()
-                authService.toAccountResponse(updated).bind()
+                updated.toAccountResponse()
             }
         call.respondEither(result)
     }
@@ -728,7 +736,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
                             mode = request.mode,
                             profileImport = profileImport,
                         ).bind()
-                authService.toAccountResponse(updated).bind()
+                updated.toAccountResponse()
             }
         call.respondEither(result)
     }

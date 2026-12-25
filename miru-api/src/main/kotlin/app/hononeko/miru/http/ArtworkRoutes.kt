@@ -4,8 +4,8 @@ import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxy
 import app.hononeko.miru.artwork.CachedArtwork
 import app.hononeko.miru.artwork.ImageOutputFormat
-import app.hononeko.miru.auth.requireAuth
-import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.getOrElse

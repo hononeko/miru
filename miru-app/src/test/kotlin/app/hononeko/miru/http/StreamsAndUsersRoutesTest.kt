@@ -7,13 +7,13 @@ import app.hononeko.miru.analytics.http.toHistoryItemDto
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamTechnicalInfo
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -36,15 +36,15 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.StopReason
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -88,6 +88,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withTimeout
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val SECRET_PLEX_TOKEN = "plex-secret-token-xyz"
 private const val INTERNAL_PLEX_URL = "http://plex.internal.local:32400"
@@ -219,10 +222,13 @@ private fun ApplicationTestBuilder.setupStreamsApp(
     application {
         miruModule(
             config = harness.appConfig,
-            authService = harness.authService,
-            streamsAndUsersService = harness.service,
-            sessionEvents = harness.sessionEvents,
-            sseKeepaliveInterval = sseKeepaliveInterval,
+            serverOptions = HttpServerOptions(sseKeepaliveInterval = sseKeepaliveInterval),
+            auth = AuthRouteDeps(authService = harness.authService),
+            streaming =
+                StreamingRouteDeps(
+                streamsAndUsersService = harness.service,
+                sessionEvents = harness.sessionEvents,
+                ),
         )
     }
 }
@@ -1611,10 +1617,13 @@ class StreamsAndUsersRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = noCacheAuthService,
-                            streamsAndUsersService = harness.service,
-                            sessionEvents = harness.sessionEvents,
-                            sseKeepaliveInterval = 150.milliseconds,
+                            serverOptions = HttpServerOptions(sseKeepaliveInterval = 150.milliseconds),
+                            auth = AuthRouteDeps(authService = noCacheAuthService),
+                            streaming =
+                                StreamingRouteDeps(
+                                streamsAndUsersService = harness.service,
+                                sessionEvents = harness.sessionEvents,
+                                ),
                         )
                     }
 

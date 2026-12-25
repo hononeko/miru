@@ -1,14 +1,20 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AccountWithLinks
-import app.hononeko.miru.auth.AuthProvidersInfo
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.RoleMode
+import app.hononeko.miru.auth.service.AccountWithLinks
+import app.hononeko.miru.auth.service.AuthProvidersInfo
+import app.hononeko.miru.auth.service.LinkedMediaUserSummary
+import app.hononeko.miru.auth.service.ResolvedPrincipalProfile
+import app.hononeko.miru.auth.service.UpdateOwnProfileCommand
+import app.hononeko.miru.auth.service.UpdateUserPreferencesCommand
+import app.hononeko.miru.auth.service.UserPreferences
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
+import app.hononeko.miru.service.ViewerIdentityResolver
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -147,7 +153,8 @@ data class CreateAccountRequest(
     val linkedMediaUserIds: Set<String> = emptySet(),
 ) {
     override fun toString(): String =
-        "CreateAccountRequest(username=$username, password=***, email=$email, displayName=$displayName, role=$role, linkedMediaUserIds=$linkedMediaUserIds)"
+        "CreateAccountRequest(username=$username, password=***, email=$email, " +
+            "displayName=$displayName, role=$role, linkedMediaUserIds=$linkedMediaUserIds)"
 }
 
 @Serializable
@@ -321,6 +328,62 @@ fun ApiKeyRecord.toResponse(): ApiKeyResponse =
         expiresAtMs = expiresAtMs,
         revokedAtMs = revokedAtMs,
         createdAtMs = createdAtMs,
+    )
+
+fun UpdateProfileRequest.toCommand(): UpdateOwnProfileCommand =
+    UpdateOwnProfileCommand(
+        displayName = displayName,
+        clearDisplayName = clearDisplayName,
+        clearAvatar = clearAvatar,
+    )
+
+fun UpdateUserPreferencesRequest.toCommand(): UpdateUserPreferencesCommand =
+    UpdateUserPreferencesCommand(
+        theme = theme,
+        palette = palette,
+        timeFormat = timeFormat,
+        dateFormat = dateFormat,
+        defaultStatsRange = defaultStatsRange,
+        relativeTimestamps = relativeTimestamps,
+        analyticsMetric = analyticsMetric,
+        motionPreference = motionPreference,
+        smoothLiveProgress = smoothLiveProgress,
+        showDashboardHighlights = showDashboardHighlights,
+        timeZone = timeZone,
+    )
+
+fun LinkedMediaUserSummary.toDto(): LinkedMediaUserDto =
+    LinkedMediaUserDto(
+        id = id,
+        serverId = serverId,
+        username = username,
+        displayName = displayName,
+    )
+
+fun ResolvedPrincipalProfile.toResponse(): PrincipalResponse =
+    principal.toResponse(
+        avatarUrl = avatarUrl,
+        resolvedDisplayName = resolvedDisplayName,
+        linkedMediaUsers = linkedMediaUsers.map { it.toDto() },
+    )
+
+fun AccountWithLinks.toAccountResponse(): AccountResponse =
+    toResponse(avatarUrl = ViewerIdentityResolver.accountAvatarUrl(account.id, account.avatarUpdatedAtMs))
+
+fun UserPreferences.toResponse(): UserPreferencesResponse =
+    UserPreferencesResponse(
+        theme = theme,
+        palette = palette,
+        timeFormat = timeFormat,
+        dateFormat = dateFormat,
+        defaultStatsRange = defaultStatsRange,
+        relativeTimestamps = relativeTimestamps,
+        analyticsMetric = analyticsMetric,
+        motionPreference = motionPreference,
+        smoothLiveProgress = smoothLiveProgress,
+        showDashboardHighlights = showDashboardHighlights,
+        timeZone = timeZone,
+        updatedAtMs = updatedAtMs,
     )
 
 fun UserPreferencesRecord.toResponse(): UserPreferencesResponse =

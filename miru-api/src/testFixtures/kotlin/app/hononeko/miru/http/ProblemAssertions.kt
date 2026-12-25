@@ -10,6 +10,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import app.hononeko.miru.domain.error.ProblemDetails
 
 /**
  * Asserts that the response is an RFC 7807 problem with [status], and that its field errors name [field]

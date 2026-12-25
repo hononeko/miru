@@ -1,11 +1,11 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -19,12 +19,12 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -52,6 +52,12 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import app.hononeko.miru.domain.error.ProblemDetails
+import app.hononeko.miru.domain.error.formatBinarySize
+import app.hononeko.miru.importer.tautulliUploadTooLarge
+import app.hononeko.miru.domain.error.toProblemDetails
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class AdminImportHarness(
     val tempDir: Path,
@@ -149,9 +155,12 @@ class AdminImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
-                            tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                tautulliImporterService = harness.importerService,
+                                tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
+                                ),
                         )
                     }
 
@@ -273,10 +282,13 @@ class AdminImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
-                            tautulliMaxUploadBytes = 1024L,
-                            tautulliTempDir = uploadTempDir,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                tautulliImporterService = harness.importerService,
+                                tautulliMaxUploadBytes = 1024L,
+                                tautulliTempDir = uploadTempDir,
+                                ),
                         )
                     }
 
@@ -314,9 +326,12 @@ class AdminImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
-                            tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                tautulliImporterService = harness.importerService,
+                                tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
+                                ),
                         )
                     }
 
@@ -386,8 +401,8 @@ class AdminImportRoutesTest :
                     application {
                         miruModule(
                             config = harness.appConfig,
-                            authService = harness.authService,
-                            tautulliImporterService = harness.importerService,
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations = OperationsRouteDeps(tautulliImporterService = harness.importerService),
                         )
                     }
 

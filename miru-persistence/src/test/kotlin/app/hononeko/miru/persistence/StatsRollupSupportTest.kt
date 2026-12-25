@@ -5,7 +5,7 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
-import app.hononeko.miru.persistence.repository.isCompilationArtistName
+import app.hononeko.miru.persistence.exposed.isCompilationArtistName
 import app.hononeko.miru.persistence.rollup.RebuildChunkOutcome
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
@@ -50,7 +50,7 @@ import app.hononeko.miru.analytics.rollup.utcMonthStartMs
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.buildDailyPlayStatsFromRollup
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -731,8 +731,8 @@ class StatsRollupSupportTest :
             val dbPath = dir.resolve("crosscursor.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
             try {
-                val servers = app.hononeko.miru.persistence.repository.ExposedMediaServerRepository(handle)
-                val users = app.hononeko.miru.persistence.repository.ExposedUserRepository(handle)
+                val servers = app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository(handle)
+                val users = app.hononeko.miru.persistence.exposed.ExposedUserRepository(handle)
                 val repo = ExposedPlaybackHistoryRepository(handle)
                 servers
                     .upsert(
@@ -835,8 +835,8 @@ class StatsRollupSupportTest :
             val dir = Files.createTempDirectory("miru-rollup-sync-drift-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("sync.db").toString())).shouldBeRight()
             try {
-                val servers = app.hononeko.miru.persistence.repository.ExposedMediaServerRepository(handle)
-                val users = app.hononeko.miru.persistence.repository.ExposedUserRepository(handle)
+                val servers = app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository(handle)
+                val users = app.hononeko.miru.persistence.exposed.ExposedUserRepository(handle)
                 val repo = ExposedPlaybackHistoryRepository(handle)
                 servers
                     .upsert(

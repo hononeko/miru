@@ -44,6 +44,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.oidc.client.OidcClient
 
 private val b64Url = Base64.getUrlEncoder().withoutPadding()
 

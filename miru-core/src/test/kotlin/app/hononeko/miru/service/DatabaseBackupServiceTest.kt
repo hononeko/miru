@@ -30,7 +30,7 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.resolveBackupDir
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.port.DatabaseDialect
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.BackupSettingsRecord

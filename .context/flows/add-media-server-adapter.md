@@ -2,9 +2,9 @@
 
 Checklist for adding a new media server provider or extending Plex/Jellyfin/Silo capabilities.
 Domain map: `domains/media-servers-and-realtime.md`. Reference implementations:
-`miru-app/src/main/kotlin/app/hononeko/miru/adapter/plex`,
-`miru-app/src/main/kotlin/app/hononeko/miru/adapter/jellyfin`, and
-`miru-app/src/main/kotlin/app/hononeko/miru/adapter/silo`.
+`miru-adapters/src/main/kotlin/app/hononeko/miru/adapter/plex`,
+`miru-adapters/src/main/kotlin/app/hononeko/miru/adapter/jellyfin`, and
+`miru-adapters/src/main/kotlin/app/hononeko/miru/adapter/silo`.
 
 ## 1. Provider Catalog, Configuration & API Schema
 
@@ -17,7 +17,7 @@ Domain map: `domains/media-servers-and-realtime.md`. Reference implementations:
 
 ## 2. Adapter, Optional Notification Source & `MediaServerProvider`
 
-Create a package under `miru-app/src/main/kotlin/app/hononeko/miru/adapter/<type>/`. You do **not**
+Create a package under `miru-adapters/src/main/kotlin/app/hononeko/miru/adapter/<type>/`. You do **not**
 need a bespoke runtime manager—`ServerInstanceRuntime` manages credentials, hot-reload, session
 reconciliation, and capability-gated sync workers for every provider.
 
@@ -30,8 +30,8 @@ reconciliation, and capability-gated sync workers for every provider.
 
 ## 3. Registry Wiring & Capability Gating
 
-1. Instantiate `<Type>MediaServerProvider` in `createMediaServerRegistry` in
-   `miru-app/src/main/kotlin/app/hononeko/miru/Application.kt` and add it to the `providers` map.
+1. Instantiate `<Type>MediaServerProvider` in `createBuiltInMediaServerProviders` in
+   `miru-adapters/src/main/kotlin/app/hononeko/miru/adapter/providers/BuiltInMediaServerProviders.kt` and add it to the `providers` map.
 2. `ServerInstanceRuntime`, `MediaServerRegistry`, `LibraryStatsCollector`, `MediaUserSyncService`,
    `MediaSectionAccessChecker`, `StreamControlService`, and `StreamGuardrailRunner` automatically
    respect `provider.capabilities`:
@@ -49,7 +49,7 @@ reconciliation, and capability-gated sync workers for every provider.
 
 | Test File | What to Add |
 |---|---|
-| `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerAdapterContractTest.kt` | Add a `MediaServerAdapterContractSpec.Harness` setting `expectedCapabilities` and provider-specific harness flags; verify provider `capabilities`, `sortOrder`, `MediaServerProviderCatalog` parity, and `buildMediaItemUrl(...)` |
+| `miru-adapters/src/test/kotlin/app/hononeko/miru/adapter/MediaServerAdapterContractTest.kt` | Add a `MediaServerAdapterContractSpec.Harness` setting `expectedCapabilities` and provider-specific harness flags; verify provider `capabilities`, `sortOrder`, `MediaServerProviderCatalog` parity, and `buildMediaItemUrl(...)` |
 | `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerCapabilitiesTest.kt` | Verify runtime, sync, access, guardrail, and status behavior for any new capability combinations |
 | `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerRegistryAndMultiServerTest.kt` | Multi-server routing, status, and event merging |
 | `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerDisconnectAndRemoveTest.kt` | Disconnect (keep history) vs permanent delete |

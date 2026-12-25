@@ -3,12 +3,12 @@ package app.hononeko.miru.adapter
 import app.hononeko.miru.CoreServiceWiring
 import app.hononeko.miru.MetricsRuntime
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.auth.service.EmailMediaUserLinker
 import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -33,12 +33,12 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SharedPostgresContainer
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.createAnalyticsServices
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -63,6 +63,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.MediaRouteDeps
+import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.StreamingRouteDeps
 
 private const val IT_SESSION_SECRET = "miru-integration-session-secret-32c!"
 
@@ -404,18 +409,24 @@ private fun mediaServerPipelineIntegrationSpec(
                 application {
                     miruModule(
                         config = env.appConfig,
-                        appVersion = "1.0.0-it",
-                        authService = env.authService,
-                        artworkProxyService = env.wiring.artworkProxyService,
-                        streamsAndUsersService = env.wiring.streamsAndUsersService,
-                        streamControlService = env.wiring.streamControlService,
-                        analyticsServices = env.analyticsServices,
-                        libraryQueryService = env.wiring.libraryQueryService,
-                        librarySyncTrigger = env.wiring.syncServices.compositeLibrarySyncTrigger,
-                        mediaDetailsService = env.wiring.mediaDetailsService,
-                        metricsService = env.metricsRuntime.service,
-                        mediaServerRegistry = env.wiring.mediaServerRegistry,
-                        mediaServerStatusService = env.wiring.mediaServerStatusService,
+                        serverOptions = HttpServerOptions(appVersion = "1.0.0-it"),
+                        auth = AuthRouteDeps(authService = env.authService),
+                        media =
+                            MediaRouteDeps(
+                            artworkProxyService = env.wiring.artworkProxyService,
+                            libraryQueryService = env.wiring.libraryQueryService,
+                            librarySyncTrigger = env.wiring.syncServices.compositeLibrarySyncTrigger,
+                            mediaDetailsService = env.wiring.mediaDetailsService,
+                            mediaServerRegistry = env.wiring.mediaServerRegistry,
+                            mediaServerStatusService = env.wiring.mediaServerStatusService,
+                            ),
+                        streaming =
+                            StreamingRouteDeps(
+                            streamsAndUsersService = env.wiring.streamsAndUsersService,
+                            streamControlService = env.wiring.streamControlService,
+                            analyticsServices = env.analyticsServices,
+                            ),
+                        operations = OperationsRouteDeps(metricsService = env.metricsRuntime.service),
                     )
                 }
                 verifyServersAndCatalog(client, ctx)

@@ -647,11 +647,30 @@ private suspend fun HttpResponse.windows(): List<Triple<Int, Long, Int>> {
 
 class TautulliCompatRoutesTest :
     FunSpec({
-        test("does not exist unless it is enabled") {
+        test("returns 401/403 before RFC 7807 409 Conflict Problem Details unless enabled") {
             createTautulliHarness().use { harness ->
                 testApplication {
                     setupTautulliApp(harness, enabled = false)
-                    client.tautulli("apikey" to harness.adminKey, "cmd" to "status").status shouldBe HttpStatusCode.NotFound
+
+                    // Auth/RBAC run before the feature flag check on /api/v2
+                    client.tautulli("cmd" to "status").status shouldBe HttpStatusCode.Unauthorized
+                    client.tautulli("apikey" to harness.userKey, "cmd" to "status").status shouldBe HttpStatusCode.Forbidden
+
+                    // Authorized admin receives consistent RFC 7807 409 Conflict Problem Details
+                    val apiDisabled =
+                        client
+                            .tautulli("apikey" to harness.adminKey, "cmd" to "status")
+                            .shouldBeProblem(HttpStatusCode.Conflict)
+                    apiDisabled.type shouldBe "https://miru.hononeko.app/errors/conflict"
+                    apiDisabled.detail shouldBe "Tautulli compatibility API is disabled"
+
+                    // Public /info redirect also fails closed with RFC 7807 409 Conflict Problem Details
+                    val infoDisabled =
+                        client
+                            .get("/tautulli/$SERVER_SLUG/info")
+                            .shouldBeProblem(HttpStatusCode.Conflict)
+                    infoDisabled.type shouldBe "https://miru.hononeko.app/errors/conflict"
+                    infoDisabled.detail shouldBe "Tautulli compatibility API is disabled"
                 }
             }
         }

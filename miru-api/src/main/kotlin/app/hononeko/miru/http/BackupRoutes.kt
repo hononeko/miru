@@ -1,5 +1,6 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.backup.BackupDeleteScope
@@ -40,28 +41,21 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 private const val BACKUPS_LEADER_ONLY_DETAIL =
     "Database backup creation, verification, policy/S3 updates, and deletion are only accepted by the active leader instance."
 private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
 private const val HEADER_BACKUP_SHA256 = "X-Miru-Backup-Sha256"
+private const val BACKUP_S3_TEST_PROBE_SCOPE = "backup-s3-test"
 private const val S3_TEST_RATE_LIMIT_MAX_ATTEMPTS = 10
-private const val S3_TEST_RATE_LIMIT_WINDOW_MS = 60_000L
-private const val MILLIS_PER_SECOND = 1_000L
 
 @Suppress("LongMethod")
 fun Route.backupRoutes(
     backupService: DatabaseBackupService,
     scheduledJobService: ScheduledJobService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
-    s3TestMaxPerWindow: Int = S3_TEST_RATE_LIMIT_MAX_ATTEMPTS,
-    s3TestWindowMs: Long = S3_TEST_RATE_LIMIT_WINDOW_MS,
-    clock: () -> Long = System::currentTimeMillis,
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
-    val s3TestRateLimiter = S3TestFixedWindowLimiter(s3TestMaxPerWindow, s3TestWindowMs, clock)
-
     requireAdmin {
         route("/api/v1/admin/backups") {
             get {
@@ -162,8 +156,14 @@ fun Route.backupRoutes(
                 post("/s3/test") {
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            s3TestRateLimiter.checkAndConsume().bind()
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            probeRateLimiter
+                                .checkAndRecord(
+                                    scope = BACKUP_S3_TEST_PROBE_SCOPE,
+                                    accountId = principal.accountId,
+                                    maxRequestsOverride = S3_TEST_RATE_LIMIT_MAX_ATTEMPTS,
+                                ).bind()
                             val draft = call.receiveOptionalBackupS3TestRequest().bind()
                             backupService.testS3Connection(draft).bind().toDto()
                         }
@@ -213,38 +213,6 @@ fun Route.backupRoutes(
                 }
             }
         }
-    }
-}
-
-private class S3TestFixedWindowLimiter(
-    private val maxPerWindow: Int,
-    private val windowMs: Long,
-    private val clock: () -> Long,
-) {
-    private val windowStartMs = AtomicLong(0L)
-    private val count = AtomicInteger(0)
-
-    @Synchronized
-    fun checkAndConsume(): Either<MiruError.TooManyRequests, Unit> {
-        val now = clock()
-        val start = windowStartMs.get()
-        if (start == 0L || now - start >= windowMs) {
-            windowStartMs.set(now)
-            count.set(1)
-            return Either.Right(Unit)
-        }
-        if (count.get() >= maxPerWindow) {
-            val remainingMs = (windowMs - (now - start)).coerceAtLeast(MILLIS_PER_SECOND)
-            val retryAfterSeconds = ((remainingMs + MILLIS_PER_SECOND - 1) / MILLIS_PER_SECOND).coerceAtLeast(1L)
-            return Either.Left(
-                MiruError.TooManyRequests(
-                    message = "Too many S3 connection tests. Please wait before retrying.",
-                    retryAfterSeconds = retryAfterSeconds,
-                ),
-            )
-        }
-        count.incrementAndGet()
-        return Either.Right(Unit)
     }
 }
 

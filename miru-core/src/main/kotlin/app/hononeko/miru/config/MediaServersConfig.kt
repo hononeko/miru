@@ -143,7 +143,7 @@ data class MediaServersConfig(
     val requestTimeoutSeconds: Int = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     val websocketEnabled: Boolean = true,
     val maxServers: Int = DEFAULT_MAX_SERVERS,
-    val plexTvBaseUrl: String = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
+    val plexTvBaseUrl: String = DEFAULT_PLEX_TV_BASE_URL,
     val servers: List<DeclaredMediaServerConfig> = emptyList(),
     val features: MediaServerFeaturesConfig = MediaServerFeaturesConfig(),
 ) {
@@ -155,6 +155,7 @@ data class MediaServersConfig(
         const val DEFAULT_MAX_SERVERS = 10
         const val MIN_MAX_SERVERS = 1
         const val MAX_MAX_SERVERS = 50
+        const val DEFAULT_PLEX_TV_BASE_URL = "https://plex.tv"
     }
 }
 
@@ -203,7 +204,7 @@ internal fun parseMediaServersConfig(
     }
 
     val plexTvBaseUrl =
-        (get("PLEX_TV_BASE_URL", "miru.mediaServers.plexTvBaseUrl", null) ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL)
+        (get("PLEX_TV_BASE_URL", "miru.mediaServers.plexTvBaseUrl", null) ?: MediaServersConfig.DEFAULT_PLEX_TV_BASE_URL)
             .trimEnd('/')
     if (!isValidHttpUrl(plexTvBaseUrl)) {
         errors["PLEX_TV_BASE_URL"] = "must be a valid http:// or https:// URL"

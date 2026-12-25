@@ -23,7 +23,7 @@ class ConfigSourceTest :
             ConfigSource.fromClasspathResource("does-not-exist.conf").shouldBeNull()
         }
 
-        test("fromHoconString handles comments, colons, inline blocks, escapes, and URLs with slashes") {
+        test("fromHoconString handles comments, colons, inline blocks, escapes, and quoted URLs with slashes") {
             val hocon =
                 """
                 # full-line hash comment
@@ -44,5 +44,32 @@ class ConfigSourceTest :
                 """escaped "quote" \slash""" + '\n' + '\t' + '\r' + """\x"""
             source.stringOrNull("miru.inline.a") shouldBe "1"
             source.stringOrNull("miru.assignedBlock.b") shouldBe "true"
+        }
+
+        test("fromHoconString preserves unquoted URL schemes while still stripping // and # comments") {
+            val hocon =
+                """
+                // leading comment
+                miru {
+                  plexTvBaseUrl = https://plex.tv
+                  plainHttp = http://plex.local:32400/library // trailing comment after unquoted URL
+                  pgUrl = jdbc:postgresql://postgres.db.svc:5432/miru?sslmode=require # hash comment
+                  colonAssigned: https://sso.example.com/application/o/miru // trailing comment
+                  fileUri = file:///data/miru.db
+                  wsUri = wss://media.example.com:8443/socket
+                  emptyAfterColon: // comment after colon separator
+                  nonUrl = value // stripped comment
+                }
+                """.trimIndent()
+            val source = ConfigSource.fromHoconString(hocon)
+
+            source.stringOrNull("miru.plexTvBaseUrl") shouldBe "https://plex.tv"
+            source.stringOrNull("miru.plainHttp") shouldBe "http://plex.local:32400/library"
+            source.stringOrNull("miru.pgUrl") shouldBe "jdbc:postgresql://postgres.db.svc:5432/miru?sslmode=require"
+            source.stringOrNull("miru.colonAssigned") shouldBe "https://sso.example.com/application/o/miru"
+            source.stringOrNull("miru.fileUri") shouldBe "file:///data/miru.db"
+            source.stringOrNull("miru.wsUri") shouldBe "wss://media.example.com:8443/socket"
+            source.stringOrNull("miru.emptyAfterColon") shouldBe ""
+            source.stringOrNull("miru.nonUrl") shouldBe "value"
         }
     })

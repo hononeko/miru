@@ -2,7 +2,14 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.NamedShutdownTask
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.ServerOriginViolationException
+import app.hononeko.miru.adapter.plex.PlexOAuthClient
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.publicApi
+import app.hononeko.miru.auth.requireFeatureFlag
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -10,7 +17,9 @@ import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.IntegrationsConfig
 import app.hononeko.miru.config.LeaderElectionConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
@@ -19,15 +28,21 @@ import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.createCacheInvalidator
 import app.hononeko.miru.createLeaderElectionCoordinator
 import app.hononeko.miru.createServerRuntime
+import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
+import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.leadership.LeaderLock
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.registerLifecycleHandlers
+import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import arrow.core.Either
+import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
@@ -36,8 +51,17 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -509,6 +533,210 @@ class RuntimeBundlesTest :
                     lock.releaseCalls.get() shouldBe 1
                 } finally {
                     cleanupOnStartupFailure(bundles = listOf(persistenceRuntime), leaderElectionCoordinator = coordinator)
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("production wiring shares one AdminProbeRateLimiter and pins plexOAuthHttpClient strictly to plexTvBaseUrl") {
+            val dir = Files.createTempDirectory("miru-shared-limiter-pin-")
+            try {
+                val dbPath = dir.resolve("miru.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        mediaServers = MediaServersConfig(plexTvBaseUrl = "https://plex.tv"),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle)
+                try {
+                    val sharedLimiter = runtime.authRuntime.adminProbeRateLimiter
+                    runtime.integrationRuntime.probeRateLimiter shouldBeSameInstanceAs sharedLimiter
+                    runtime.coreRuntime.wiring.adminProbeRateLimiter shouldBeSameInstanceAs sharedLimiter
+
+                    // Verify every core service received the exact same shared AdminProbeRateLimiter instance
+                    fun readLimiter(service: Any): AdminProbeRateLimiter {
+                        val field = service.javaClass.getDeclaredField("probeRateLimiter")
+                        field.isAccessible = true
+                        return field.get(service) as AdminProbeRateLimiter
+                    }
+                    readLimiter(runtime.coreRuntime.mediaServerOnboardingService) shouldBeSameInstanceAs sharedLimiter
+                    readLimiter(runtime.coreRuntime.plexOAuthService) shouldBeSameInstanceAs sharedLimiter
+                    readLimiter(runtime.coreRuntime.jellyfinQuickConnectService) shouldBeSameInstanceAs sharedLimiter
+                    readLimiter(runtime.coreRuntime.webhookBundle.service) shouldBeSameInstanceAs sharedLimiter
+
+                    // Verify plexOAuthHttpClient rejects requests to any non-plex.tv origin via ServerOriginGuard
+                    shouldThrow<ServerOriginViolationException> {
+                        runtime.coreRuntime.wiring.plexOAuthHttpClient.client.get("https://evil.example.com/api/v2/pins")
+                    }
+                    shouldThrow<ServerOriginViolationException> {
+                        runtime.coreRuntime.wiring.plexOAuthHttpClient.client.get("http://plex.tv/api/v2/pins")
+                    }
+                } finally {
+                    cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
+                }
+
+                // Verify PlexOAuthClient with plexTv-pinned primary client + target-pinned identityHttpClientFactory
+                val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                val mockEngine =
+                    MockEngine { req ->
+                        if (req.url.host == "192.168.1.50" && req.url.encodedPath == "/identity") {
+                            respond("""{"MediaContainer":{"machineIdentifier":"custom-plex-mid"}}""", HttpStatusCode.OK, jsonHeaders)
+                        } else {
+                            respond("Not found", HttpStatusCode.NotFound)
+                        }
+                    }
+                val pinnedPrimary =
+                    createPlexHttpClient(
+                        engine = mockEngine,
+                        allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl("https://plex.tv")),
+                    )
+                try {
+                    val oauthClient =
+                        PlexOAuthClient(
+                            httpClientProvider = { pinnedPrimary },
+                            plexTvBaseUrl = "https://plex.tv",
+                            identityHttpClientFactory = { targetBaseUrl ->
+                                createPlexHttpClient(
+                                    engine = mockEngine,
+                                    allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(targetBaseUrl)),
+                                )
+                            },
+                        )
+                    oauthClient.verifyServerIdentity("http://192.168.1.50:32400").shouldBeRight() shouldBe "custom-plex-mid"
+                } finally {
+                    pinnedPrimary.close()
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("IntegrationRuntime activates custom ExternalIntegrationModule plugins with zero runtime branching") {
+            val dir = Files.createTempDirectory("miru-integration-module-")
+            try {
+                val dbPath = dir.resolve("miru.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true)),
+                    )
+                val persistence =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = StatsResultCache(),
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val httpEngine = app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine()
+                val invalidated = AtomicBoolean(false)
+                val closed = AtomicBoolean(false)
+                val started = AtomicBoolean(false)
+                val stopped = AtomicBoolean(false)
+                val customSpec =
+                    object : ExternalIntegrationConfigSpec {
+                        override val type: IntegrationType = IntegrationType.SEERR
+                        override val requiredFeature: MiruFeature = MiruFeature.SEERR_INTEGRATION
+                        override val allowedConfigKeys: Set<String> = setOf("customKey")
+                    }
+                val customModule =
+                    object : ExternalIntegrationModule {
+                        override val configSpec: ExternalIntegrationConfigSpec = customSpec
+
+                        override fun activate(context: ExternalIntegrationModuleContext): ActivatedExternalIntegration =
+                            object : ActivatedExternalIntegration {
+                                override val type: IntegrationType = IntegrationType.SEERR
+                                override val scheduledJobs: List<ScheduledJobDefinition> =
+                                    listOf(
+                                        ScheduledJobDefinition(
+                                            id = "custom_integration_sync",
+                                            name = "Custom Integration Sync",
+                                            description = "Test module sync job",
+                                            category = "sync",
+                                            defaultCron = "0 * * * *",
+                                            action = { "ok".right() },
+                                        ),
+                                    )
+                                override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                                    listOf(
+                                        leaderManagedLifecycle(
+                                            name = "custom-integration-worker",
+                                            start = { started.set(true) },
+                                            stop = { stopped.set(true) },
+                                        ),
+                                    )
+                                override val cacheInvalidatables: List<CacheInvalidatable> =
+                                    listOf(CacheInvalidatable { invalidated.set(true) })
+                                override val closeables: List<AutoCloseable> =
+                                    listOf(AutoCloseable { closed.set(true) })
+
+                                override fun registerRoutes(
+                                    route: Route,
+                                    leadershipState: LeadershipState,
+                                ) {
+                                    route.publicApi {
+                                        requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
+                                            get("/api/v1/test/custom-module") { call.respondText("active") }
+                                        }
+                                    }
+                                }
+                            }
+
+                        override fun registerDisabledRoutes(
+                            route: Route,
+                            leadershipState: LeadershipState,
+                            probeRateLimiter: AdminProbeRateLimiter,
+                        ) {
+                            route.publicApi {
+                                requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
+                                    get("/api/v1/test/custom-module") { call.respondText("disabled") }
+                                }
+                            }
+                        }
+                    }
+
+                try {
+                    val disabledRuntime =
+                        createIntegrationRuntime(
+                            appConfig = config.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = false))),
+                            persistenceRuntime = persistence,
+                            mediaServerHttpEngine = httpEngine,
+                            modules = listOf(customModule),
+                        )
+                    disabledRuntime.isEnabled(IntegrationType.SEERR).shouldBeFalse()
+                    disabledRuntime.scheduledJobs shouldBe emptyList()
+                    disabledRuntime.leaderLifecycles shouldBe emptyList()
+                    disabledRuntime.closeables shouldBe emptyList()
+
+                    val enabledRuntime =
+                        createIntegrationRuntime(
+                            appConfig = config,
+                            persistenceRuntime = persistence,
+                            mediaServerHttpEngine = httpEngine,
+                            modules = listOf(customModule),
+                        )
+                    enabledRuntime.isEnabled(IntegrationType.SEERR).shouldBeTrue()
+                    enabledRuntime.scheduledJobs.map { it.id } shouldContainExactly listOf("custom_integration_sync")
+                    invalidateRuntimeCaches(listOf(enabledRuntime))
+                    invalidated.get().shouldBeTrue()
+                    startLeaderManagedLifecycles(listOf(enabledRuntime))
+                    started.get().shouldBeTrue()
+                    buildLeaderManagedShutdownTasks(listOf(enabledRuntime)).forEach { it.stop() }
+                    stopped.get().shouldBeTrue()
+                    closeRuntimeResources(listOf(enabledRuntime), phase = "test")
+                    closed.get().shouldBeTrue()
+                } finally {
+                    httpEngine.close()
+                    persistence.close()
                 }
             } finally {
                 dir.toFile().deleteRecursively()

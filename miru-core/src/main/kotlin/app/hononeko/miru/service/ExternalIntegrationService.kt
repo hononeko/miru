@@ -7,6 +7,8 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
+import app.hononeko.miru.integration.ExternalIntegrationSpecs
 import app.hononeko.miru.integration.ExternalIntegrationSummary
 import app.hononeko.miru.integration.ExternalIntegrationUpsertInput
 import app.hononeko.miru.integration.IntegrationType
@@ -16,30 +18,16 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 private const val MAX_SECRET_LENGTH = 1_024
 private const val MAX_CONFIG_JSON_BYTES = 16 * 1024
-private val DISALLOWED_CONFIG_SECRET_KEYS =
-    setOf(
-        "secret",
-        "apikey",
-        "api_key",
-        "token",
-        "accesstoken",
-        "access_token",
-        "password",
-        "authorization",
-        "clientsecret",
-        "client_secret",
-    )
 
 /**
  * Core orchestration service managing persisted external API integration connections with SSRF
- * base-URL validation, record-bound AES-256-GCM credential encryption, and strict secret redaction.
+ * base-URL validation, record-bound AES-256-GCM credential encryption, per-integration allowlist
+ * config validation ([ExternalIntegrationConfigSpec]), and strict secret redaction.
  */
 class ExternalIntegrationService(
     private val repository: ExternalIntegrationRepository,
@@ -48,6 +36,7 @@ class ExternalIntegrationService(
     private val validateSsrfDns: Boolean = true,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val configSpecs: Map<IntegrationType, ExternalIntegrationConfigSpec> = ExternalIntegrationSpecs.defaultSpecs(),
 ) {
     suspend fun list(): Either<MiruError, List<ExternalIntegrationSummary>> =
         repository.findAll().map { records -> records.map(ExternalIntegrationRecord::toSummary) }
@@ -86,8 +75,9 @@ class ExternalIntegrationService(
         requireSecret: Boolean = false,
     ): Either<MiruError, ExternalIntegrationSummary> =
         either {
+            val spec = resolveSpec(type).bind()
             val normalizedBaseUrl = validateBaseUrl(type = type, rawUrl = input.baseUrl).bind()
-            val normalizedConfigJson = validateAndNormalizeConfigJson(input.configJson).bind()
+            val normalizedConfigJson = validateAndNormalizeConfigJson(spec = spec, rawConfigJson = input.configJson).bind()
             val existing = repository.findByType(type).bind()
             val nowMs = clock()
             val recordId = existing?.id ?: idGenerator()
@@ -95,6 +85,7 @@ class ExternalIntegrationService(
 
             val nextEncryptedSecret =
                 resolveNextEncryptedSecret(
+                    spec = spec,
                     recordId = recordId,
                     existingEncryptedSecret = existing?.encryptedSecret,
                     input = input,
@@ -117,6 +108,17 @@ class ExternalIntegrationService(
 
     suspend fun delete(type: IntegrationType): Either<MiruError, Boolean> = repository.deleteByType(type)
 
+    private fun resolveSpec(type: IntegrationType): Either<MiruError.ValidationError, ExternalIntegrationConfigSpec> =
+        either {
+            configSpecs[type]
+                ?: raise(
+                    MiruError.ValidationError(
+                        message = "Unsupported external integration type '${type.wireValue}'",
+                        fieldErrors = mapOf("type" to "no config specification registered for '${type.wireValue}'"),
+                    ),
+                )
+        }
+
     private fun validateBaseUrl(
         type: IntegrationType,
         rawUrl: String,
@@ -136,16 +138,20 @@ class ExternalIntegrationService(
         }
 
     private fun resolveNextEncryptedSecret(
+        spec: ExternalIntegrationConfigSpec,
         recordId: String,
         existingEncryptedSecret: String?,
         input: ExternalIntegrationUpsertInput,
         requireSecret: Boolean,
     ): Either<MiruError, String?> =
         either {
+            val fieldName = spec.secretFieldName
+            val label = spec.secretDisplayName
+
             ensure(!(input.clearSecret && input.secret != null)) {
                 MiruError.ValidationError(
-                    message = "Cannot both set and clear an integration secret",
-                    fieldErrors = mapOf("secret" to "cannot be provided when clearSecret is true"),
+                    message = "Cannot both set and clear $label",
+                    fieldErrors = mapOf(fieldName to "cannot be provided when clearSecret is true"),
                 )
             }
 
@@ -161,8 +167,8 @@ class ExternalIntegrationService(
                                 trimmed.none { it.isISOControl() },
                         ) {
                             MiruError.ValidationError(
-                                message = "Integration secret must be a non-blank single-line value",
-                                fieldErrors = mapOf("secret" to "must be between 1 and $MAX_SECRET_LENGTH printable characters"),
+                                message = "$label must be a non-blank single-line value",
+                                fieldErrors = mapOf(fieldName to "must be between 1 and $MAX_SECRET_LENGTH printable characters"),
                             )
                         }
                         CredentialCrypto.validateKey(encryptionKey).bind()
@@ -180,15 +186,18 @@ class ExternalIntegrationService(
 
             ensure(!requireSecret || nextEncrypted != null) {
                 MiruError.ValidationError(
-                    message = "Integration secret is required",
-                    fieldErrors = mapOf("secret" to "is required"),
+                    message = "$label is required",
+                    fieldErrors = mapOf(fieldName to "is required"),
                 )
             }
 
             nextEncrypted
         }
 
-    private fun validateAndNormalizeConfigJson(rawConfigJson: String): Either<MiruError.ValidationError, String> =
+    private fun validateAndNormalizeConfigJson(
+        spec: ExternalIntegrationConfigSpec,
+        rawConfigJson: String,
+    ): Either<MiruError.ValidationError, String> =
         either {
             val trimmed = rawConfigJson.trim().ifEmpty { "{}" }
             ensure(trimmed.toByteArray(Charsets.UTF_8).size <= MAX_CONFIG_JSON_BYTES) {
@@ -214,32 +223,26 @@ class ExternalIntegrationService(
                             fieldErrors = mapOf("configJson" to "must be a JSON object"),
                         ),
                     )
-            val forbiddenKey = findDisallowedSecretKey(obj)
-            ensure(forbiddenKey == null) {
+            val unknownKeys = obj.keys.filterNot { it in spec.allowedConfigKeys }.sorted()
+            ensure(unknownKeys.isEmpty()) {
+                val allowedSummary =
+                    if (spec.allowedConfigKeys.isEmpty()) {
+                        "none"
+                    } else {
+                        spec.allowedConfigKeys.sorted().joinToString(", ")
+                    }
                 MiruError.ValidationError(
-                    message = "Integration secrets must not be stored in configJson",
-                    fieldErrors = mapOf("configJson" to "disallowed secret key '$forbiddenKey'"),
+                    message = "Unsupported ${spec.type.displayName} config key(s): ${unknownKeys.joinToString(", ")}",
+                    fieldErrors =
+                        mapOf(
+                            "configJson" to
+                                "unsupported key(s): ${unknownKeys.joinToString(", ")} " +
+                                "(allowed non-secret keys for ${spec.type.displayName}: $allowedSummary)",
+                        ),
                 )
             }
-            obj.toString()
-        }
-
-    private fun findDisallowedSecretKey(element: JsonElement): String? =
-        when (element) {
-            is JsonObject -> {
-                for ((key, value) in element) {
-                    val normalized = key.trim().lowercase()
-                    if (normalized in DISALLOWED_CONFIG_SECRET_KEYS) {
-                        return key
-                    }
-                    findDisallowedSecretKey(value)?.let { return it }
-                }
-                null
-            }
-
-            is JsonArray -> element.firstNotNullOfOrNull(::findDisallowedSecretKey)
-
-            else -> null
+            val normalizedObj = spec.validateConfigObject(obj).bind()
+            normalizedObj.toString()
         }
 }
 

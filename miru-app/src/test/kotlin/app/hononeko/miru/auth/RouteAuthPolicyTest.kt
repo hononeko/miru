@@ -354,9 +354,11 @@ class RouteAuthPolicyTest :
                     byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.SEERR_INTEGRATION))
 
-                    // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect)
-                    byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)
-                    byKey["GET /tautulli/{serverRef}/info"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
+                    // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect, gated by TAUTULLI_COMPAT)
+                    byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.API_KEY_ADMIN, features = setOf(MiruFeature.TAUTULLI_COMPAT))
+                    byKey["GET /tautulli/{serverRef}/info"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, features = setOf(MiruFeature.TAUTULLI_COMPAT))
 
                     // Non-/api routes are not in the API audit list
                     audited.map { it.path }.none { it == "/healthz" || it == "/readyz" || it == "/metrics" } shouldBe true
@@ -968,6 +970,71 @@ class RouteAuthPolicyTest :
                         audited["POST /api/v1/test/leader-post"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     }
                     startApplication()
+                }
+            }
+        }
+
+        test("requireFeatureFlag enforces auth before RFC 7807 409 Conflict and fails audit if placed outside auth policy") {
+            createPolicyHarness().use { h ->
+                val adminRecord =
+                    h.authService
+                        .createAccount("flagadmin", TestCredentials.password(), role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .account
+                val userRecord =
+                    h.authService
+                        .createAccount("flaguser", TestCredentials.password(), role = MiruRole.USER)
+                        .shouldBeRight()
+                        .account
+                val adminKey =
+                    h.authService.createApiKey(adminRecord.id, "flag-admin-key", role = MiruRole.ADMIN).shouldBeRight().rawKey
+                val userKey =
+                    h.authService.createApiKey(userRecord.id, "flag-user-key", role = MiruRole.USER).shouldBeRight().rawKey
+
+                // 1. Misplaced requireFeatureFlag outside requireAdmin fails startup route-tree audit
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
+                                requireAdmin {
+                                    get("/api/v1/test/misordered-flag") { call.respondText("bad") }
+                                }
+                            }
+                        }
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
+                        ex.message shouldContain "GET /api/v1/test/misordered-flag"
+                        ex.message shouldContain "requireFeatureFlag must be nested inside"
+                    }
+                    startApplication()
+                }
+
+                // 2. Properly nested requireFeatureFlag inside auth enforces 401/403 before 409 RFC 7807 Problem Details
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService)
+                        routing {
+                            requireAdmin {
+                                requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT) {
+                                    get("/api/v1/test/nested-flag") { call.respondText("ok") }
+                                }
+                            }
+                        }
+                        val audited = verifyApiRouteAuthPolicies(this).associateBy { "${it.method} ${it.path}" }
+                        audited["GET /api/v1/test/nested-flag"]?.policy shouldBe
+                            RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.TAUTULLI_COMPAT))
+                    }
+
+                    client.get("/api/v1/test/nested-flag").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/test/nested-flag") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    val problem =
+                        client
+                            .get("/api/v1/test/nested-flag") { header("X-Api-Key", adminKey) }
+                            .shouldBeProblem(HttpStatusCode.Conflict)
+                    problem.type shouldBe "https://miru.hononeko.app/errors/conflict"
+                    problem.detail shouldBe "Tautulli compatibility API is disabled"
                 }
             }
         }

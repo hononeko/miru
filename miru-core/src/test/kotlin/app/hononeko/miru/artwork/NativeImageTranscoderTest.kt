@@ -134,30 +134,28 @@ class NativeImageTranscoderTest :
             error.provider shouldBe "image_transcoder"
         }
 
-        test("resolveLibraryPath follows explicit > systemProperty > envValue > default precedence") {
+        test("resolveLibraryPath follows configuredPath > systemProperty > default precedence without reading raw env") {
             NativeImageTranscoder.resolveLibraryPath(
-                explicitPath = " /custom/a.so ",
+                configuredPath = " /custom/a.so ",
                 systemProperty = "/prop/b.so",
-                envValue = "/env/c.so",
             ) shouldBe Path.of("/custom/a.so")
 
             NativeImageTranscoder.resolveLibraryPath(
-                explicitPath = "  ",
+                configuredPath = "  ",
                 systemProperty = "/prop/b.so",
-                envValue = "/env/c.so",
             ) shouldBe Path.of("/prop/b.so")
 
             NativeImageTranscoder.resolveLibraryPath(
-                explicitPath = null,
+                configuredPath = null,
                 systemProperty = null,
-                envValue = "/env/c.so",
-            ) shouldBe Path.of("/env/c.so")
+            ) shouldBe Path.of("/opt/miru/native/libmiru_img.so")
 
             NativeImageTranscoder.resolveLibraryPath(
-                explicitPath = null,
+                configuredPath = null,
                 systemProperty = "",
-                envValue = "",
             ) shouldBe Path.of("/opt/miru/native/libmiru_img.so")
+
+            NativeImageTranscoder.tryLoad(configuredPath = "/nonexistent/configured-miru-img.so") shouldBe NoOpImageTranscoder
         }
 
         test("tryLoad returns NoOpImageTranscoder when file is missing or loader fails, and NativeImageTranscoder when valid") {

@@ -22,7 +22,6 @@ import java.nio.file.Path
 
 private const val DEFAULT_NATIVE_LIB_PATH = "/opt/miru/native/libmiru_img.so"
 private const val LIB_PATH_SYSTEM_PROPERTY = "miru.image.lib.path"
-private const val LIB_PATH_ENV_VAR = "MIRU_IMAGE_LIB_PATH"
 
 internal const val NATIVE_ERR_INVALID_ARGS = -1
 internal const val NATIVE_ERR_UNSUPPORTED_OR_CORRUPT = -2
@@ -288,23 +287,26 @@ class NativeImageTranscoder internal constructor(
     companion object {
         private val logger = LoggerFactory.getLogger(NativeImageTranscoder::class.java)
 
-        internal fun resolveLibraryPath(
-            explicitPath: String? = null,
+        /**
+         * Resolves the native image transcoder library path using precedence:
+         * configured path (`MIRU_IMAGE_LIB_PATH` via `ArtworkCacheConfig`) > `-Dmiru.image.lib.path`
+         * > `/opt/miru/native/libmiru_img.so`.
+         */
+        fun resolveLibraryPath(
+            configuredPath: String? = null,
             systemProperty: String? = System.getProperty(LIB_PATH_SYSTEM_PROPERTY),
-            envValue: String? = System.getenv(LIB_PATH_ENV_VAR),
         ): Path {
             val raw =
-                explicitPath?.trim()?.takeIf { it.isNotEmpty() }
+                configuredPath?.trim()?.takeIf { it.isNotEmpty() }
                     ?: systemProperty?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: envValue?.trim()?.takeIf { it.isNotEmpty() }
                     ?: DEFAULT_NATIVE_LIB_PATH
             return Path.of(raw)
         }
 
         /**
-         * Attempts to load `libmiru_img.so` from [libraryPath] (defaulting to `-Dmiru.image.lib.path`,
-         * `MIRU_IMAGE_LIB_PATH`, or `/opt/miru/native/libmiru_img.so`). Returns [NoOpImageTranscoder]
-         * if the library is absent or cannot be loaded on the current host.
+         * Attempts to load `libmiru_img.so` from [libraryPath] (defaulting to `-Dmiru.image.lib.path`
+         * or `/opt/miru/native/libmiru_img.so`). Returns [NoOpImageTranscoder] if the library is
+         * absent or cannot be loaded on the current host.
          */
         fun tryLoad(
             libraryPath: Path = resolveLibraryPath(),
@@ -316,6 +318,21 @@ class NativeImageTranscoder internal constructor(
                 maxConcurrency = maxConcurrency,
                 dispatcher = dispatcher,
                 kernelLoader = ::FfmResizeKernel,
+            )
+
+        /**
+         * Attempts to load `libmiru_img.so` using [configuredPath] (from `ArtworkCacheConfig.imageLibPath`)
+         * with fallback to `-Dmiru.image.lib.path` and `/opt/miru/native/libmiru_img.so`.
+         */
+        fun tryLoad(
+            configuredPath: String?,
+            maxConcurrency: Int = DEFAULT_MAX_CONCURRENT_TRANSCODES,
+            dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        ): ImageTranscoder =
+            tryLoad(
+                libraryPath = resolveLibraryPath(configuredPath = configuredPath),
+                maxConcurrency = maxConcurrency,
+                dispatcher = dispatcher,
             )
 
         internal fun tryLoad(

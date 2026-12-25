@@ -112,20 +112,22 @@ fun Route.authRoutes(
                     call.respondEither(result)
                 }
 
-                put("/me/avatar") {
-                    val result =
-                        either {
-                            val principal = call.requireMiruPrincipal().bind()
-                            val bytes = call.receiveBoundedAvatarBytes().bind()
-                            val declaredContentType = call.request.headers[HttpHeaders.ContentType]
-                            authService
-                                .uploadOwnAvatar(
-                                    principal = principal,
-                                    bytes = bytes,
-                                    declaredContentType = declaredContentType,
-                                ).bind()
-                        }
-                    call.respondEither(result)
+                routeBodyLimit(maxBytes = Long.MAX_VALUE) {
+                    put("/me/avatar") {
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                val bytes = call.receiveBoundedAvatarBytes().bind()
+                                val declaredContentType = call.request.headers[HttpHeaders.ContentType]
+                                authService
+                                    .uploadOwnAvatar(
+                                        principal = principal,
+                                        bytes = bytes,
+                                        declaredContentType = declaredContentType,
+                                    ).bind()
+                            }
+                        call.respondEither(result)
+                    }
                 }
 
                 delete("/me/avatar") {
@@ -541,22 +543,24 @@ private fun Route.adminAccountRoutes(
                     call.respondEither(result)
                 }
 
-                put("/{id}/avatar") {
-                    val targetId = call.parameters["id"].orEmpty()
-                    val result =
-                        either {
-                            val bytes = call.receiveBoundedAvatarBytes().bind()
-                            val declaredContentType = call.request.headers[HttpHeaders.ContentType]
-                            val updated =
-                                authService
-                                    .uploadAccountAvatar(
-                                        id = targetId,
-                                        bytes = bytes,
-                                        declaredContentType = declaredContentType,
-                                    ).bind()
-                            authService.toAccountResponse(updated).bind()
-                        }
-                    call.respondEither(result)
+                routeBodyLimit(maxBytes = Long.MAX_VALUE) {
+                    put("/{id}/avatar") {
+                        val targetId = call.parameters["id"].orEmpty()
+                        val result =
+                            either {
+                                val bytes = call.receiveBoundedAvatarBytes().bind()
+                                val declaredContentType = call.request.headers[HttpHeaders.ContentType]
+                                val updated =
+                                    authService
+                                        .uploadAccountAvatar(
+                                            id = targetId,
+                                            bytes = bytes,
+                                            declaredContentType = declaredContentType,
+                                        ).bind()
+                                authService.toAccountResponse(updated).bind()
+                            }
+                        call.respondEither(result)
+                    }
                 }
 
                 delete("/{id}/avatar") {

@@ -110,6 +110,12 @@
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean" },
+        "lockKey": {
+          "type": "string",
+          "pattern": "^(|-?[0-9]+)$"
+        },
+        "retryIntervalSeconds": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "healthCheckIntervalSeconds": { "type": "integer", "minimum": 1, "maximum": 60 },
         "preStopSleepSeconds": { "type": "integer", "minimum": 0, "maximum": 60 }
       }
     },
@@ -468,7 +474,8 @@
         "sqlite": {
           "type": "object",
           "properties": {
-            "path": { "type": "string", "minLength": 1 }
+            "path": { "type": "string", "minLength": 1 },
+            "readPoolSize": { "type": "integer", "minimum": 1 }
           }
         },
         "postgres": {
@@ -481,7 +488,8 @@
             "maxPoolSize": { "type": "integer", "minimum": 1 },
             "readMaxPoolSize": { "type": "integer", "minimum": 1 },
             "statementTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
-            "readStatementTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+            "readStatementTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
+            "brinIndexEnabled": { "type": "boolean" }
           }
         }
       }
@@ -575,7 +583,8 @@
     "telemetry": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" }
+        "enabled": { "type": "boolean" },
+        "doNotTrack": { "type": "boolean" }
       }
     },
     "tautulliImport": {
@@ -611,6 +620,14 @@
             "retentionDays": { "type": ["integer", "null"], "minimum": 0, "maximum": 3650 }
           }
         }
+      }
+    },
+    "statsCache": {
+      "type": "object",
+      "properties": {
+        "maxMb": { "type": "integer", "minimum": 0, "maximum": 1024 },
+        "ttlSeconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "staleWhileRevalidateSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 }
       }
     },
     "analytics": {

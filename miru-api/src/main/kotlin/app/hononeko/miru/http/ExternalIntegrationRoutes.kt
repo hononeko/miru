@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireAuth
+import app.hononeko.miru.auth.requireFeatureFlag
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MiruJson
@@ -39,17 +40,21 @@ fun Route.externalIntegrationRoutes(
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
-    requireAdmin(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
-        registerSeerrAdminRoutes(
-            seerrIntegrationService = seerrIntegrationService,
-            probeRateLimiter = probeRateLimiter,
-            leadershipState = leadershipState,
-        )
-        registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
-        registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+    requireAdmin {
+        requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
+            registerSeerrAdminRoutes(
+                seerrIntegrationService = seerrIntegrationService,
+                probeRateLimiter = probeRateLimiter,
+                leadershipState = leadershipState,
+            )
+            registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
+            registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+        }
     }
-    requireAuth(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
-        registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
+    requireAuth {
+        requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
+            registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
+        }
     }
 }
 
@@ -64,7 +69,7 @@ private fun Route.registerSeerrAdminRoutes(
             val result =
                 either {
                     call.requireMiruPrincipal().bind().requireAdmin().bind()
-                    val service = requireSeerrService(seerrIntegrationService).bind()
+                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
                     service.getConfig().bind().toDto()
                 }
             call.respondEither(result)
@@ -79,7 +84,7 @@ private fun Route.registerSeerrAdminRoutes(
                 val result =
                     either {
                         call.requireMiruPrincipal().bind().requireAdmin().bind()
-                        val service = requireSeerrService(seerrIntegrationService).bind()
+                        val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
                         val request = call.receive<UpsertSeerrConfigRequest>()
                         service
                             .saveConfig(
@@ -98,7 +103,7 @@ private fun Route.registerSeerrAdminRoutes(
                 val result =
                     either {
                         call.requireMiruPrincipal().bind().requireAdmin().bind()
-                        val service = requireSeerrService(seerrIntegrationService).bind()
+                        val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
                         val clearCache = call.parseClearCacheQueryParam().bind()
                         service.deleteConfig(clearCache = clearCache).bind()
                     }
@@ -114,7 +119,7 @@ private fun Route.registerSeerrAdminRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         principal.requireAdmin().bind()
-                        val service = requireSeerrService(seerrIntegrationService).bind()
+                        val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
                         probeRateLimiter.checkAndRecord(SEERR_TEST_PROBE_SCOPE, principal.accountId).bind()
                         val request = call.receiveOptionalTestSeerrRequest().bind()
                         service
@@ -139,7 +144,7 @@ private fun Route.registerZombieRequestsRoute(zombieRequestService: ZombieReques
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireZombieRequestService(zombieRequestService).bind()
+                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, zombieRequestService).bind()
                     val unwatchedDays =
                         parseOptionalSeerrIntParam(
                             params = query,
@@ -186,7 +191,7 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
                     service
                         .getRequestFunnelEncoded(
                             principal = principal,
@@ -205,7 +210,7 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
                     val limit =
                         parseOptionalSeerrIntParam(
                             params = query,
@@ -242,7 +247,7 @@ private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: Reque
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
-                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
                     val limit =
                         parseOptionalSeerrIntParam(
                             params = query,
@@ -261,19 +266,12 @@ private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: Reque
     }
 }
 
-private fun requireSeerrService(service: SeerrIntegrationService?): Either<MiruError, SeerrIntegrationService> =
+private fun <T : Any> requireFeatureService(
+    feature: MiruFeature,
+    service: T?,
+): Either<MiruError, T> =
     either {
-        service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
-    }
-
-private fun requireZombieRequestService(service: ZombieRequestService?): Either<MiruError, ZombieRequestService> =
-    either {
-        service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
-    }
-
-private fun requireRequestFunnelService(service: RequestFunnelService?): Either<MiruError, RequestFunnelService> =
-    either {
-        service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
+        service ?: raise(feature.disabledError())
     }
 
 private fun parseOptionalSeerrIntParam(

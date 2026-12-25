@@ -8,6 +8,7 @@ import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.StartTautulliApiImportRequest
+import app.hononeko.miru.importer.TAUTULLI_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.TautulliDirectImporter
 import app.hononeko.miru.importer.TautulliImportJobPort
 import app.hononeko.miru.importer.TautulliImportOptions
@@ -60,6 +61,7 @@ const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
  * never trip before Miru's own check, because its failure surfaces as an unhandled 500.
  */
 const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
+private const val TAUTULLI_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
 private const val BYTES_PER_MIB = 1024.0 * 1024.0
 /** Maximum character length of non-file multipart form fields accepted by the Tautulli upload endpoint. */
@@ -89,7 +91,13 @@ fun Route.adminImportRoutes(
                         "Tautulli imports are temporarily unavailable while this instance is standing by " +
                             "during a rolling update; please retry shortly.",
                 ) {
-                    post("/tautulli") {
+                    routeBodyLimit(
+                        maxBytes = maxUploadBytes + MULTIPART_OVERHEAD_BYTES,
+                        onPayloadTooLarge = { call ->
+                            tautulliUploadTooLarge(maxUploadBytes, receivedBytes = call.request.contentLength())
+                        },
+                    ) {
+                        post("/tautulli") {
                         val query = call.request.queryParameters
                         val queryDryRun =
                             parseOptionalBoolean(query, "dryRun").fold(
@@ -184,6 +192,7 @@ fun Route.adminImportRoutes(
                                 Either.catch { Files.deleteIfExists(path) }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -543,32 +552,34 @@ private fun Route.tautulliChunkedImportRoutes(
             call.respondEither(result, HttpStatusCode.Created)
         }
 
-        put("/uploads/{uploadId}/chunks/{index}") {
-            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-            if (uploadId == null) {
-                call.respondError(
-                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                )
-                return@put
+        routeBodyLimit(maxBytes = TAUTULLI_MAX_CHUNK_BYTES + TAUTULLI_CHUNK_OVERHEAD_BYTES) {
+            put("/uploads/{uploadId}/chunks/{index}") {
+                val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (uploadId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                    )
+                    return@put
+                }
+                val chunkIndex = call.parameters["index"]?.toIntOrNull()
+                if (chunkIndex == null || chunkIndex < 0) {
+                    call.respondError(
+                        MiruError.ValidationError(
+                            "Chunk index must be a non-negative integer",
+                            fieldErrors = mapOf("index" to "must be a non-negative integer"),
+                        ),
+                    )
+                    return@put
+                }
+                val result =
+                    jobManager.appendChunk(
+                        uploadId = uploadId,
+                        chunkIndex = chunkIndex,
+                        channel = call.receiveChannel(),
+                        declaredLength = call.request.contentLength(),
+                    )
+                call.respondEither(result)
             }
-            val chunkIndex = call.parameters["index"]?.toIntOrNull()
-            if (chunkIndex == null || chunkIndex < 0) {
-                call.respondError(
-                    MiruError.ValidationError(
-                        "Chunk index must be a non-negative integer",
-                        fieldErrors = mapOf("index" to "must be a non-negative integer"),
-                    ),
-                )
-                return@put
-            }
-            val result =
-                jobManager.appendChunk(
-                    uploadId = uploadId,
-                    chunkIndex = chunkIndex,
-                    channel = call.receiveChannel(),
-                    declaredLength = call.request.contentLength(),
-                )
-            call.respondEither(result)
         }
 
         post("/uploads/{uploadId}/finalize") {

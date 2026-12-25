@@ -15,6 +15,7 @@ import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
+import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
@@ -234,6 +235,7 @@ internal fun createCoreRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine = SharedMediaServerHttpEngine(),
     seerrRequestSyncService: SeerrRequestSyncService? = null,
     mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
+    extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
 ): CoreRuntime {
     val wiring =
         createCoreServiceWiring(
@@ -280,6 +282,8 @@ internal fun createCoreRuntime(
             mediaServerHttpEngineOverride = mediaServerHttpEngine,
             seerrRequestSyncService = seerrRequestSyncService,
             mediaSeerrContextResolver = mediaSeerrContextResolver,
+            extraScheduledJobs = extraScheduledJobs,
+            adminProbeRateLimiter = authRuntime.adminProbeRateLimiter,
         )
     val metricsRuntime =
         createMetricsRuntime(

@@ -79,15 +79,12 @@ class SeerrIntegrationService(
         either {
             val validatedExternalUrl = MediaServerExternalUrl.validate(externalUrl).bind()
             val effectiveShowToViewers = validatedExternalUrl != null && showExternalUrlToViewers
-            val existingSummary = externalIntegrationService.get(IntegrationType.SEERR).bind()
-            val mergedConfigJson =
-                SeerrConfigJson.mergeInto(
-                    existingConfigJson = existingSummary?.configJson,
-                    settings =
-                        SeerrConfigSettings(
-                            externalUrl = validatedExternalUrl,
-                            showExternalUrlToViewers = effectiveShowToViewers,
-                        ),
+            val serializedConfigJson =
+                SeerrConfigJson.serialize(
+                    SeerrConfigSettings(
+                        externalUrl = validatedExternalUrl,
+                        showExternalUrlToViewers = effectiveShowToViewers,
+                    ),
                 )
             val normalizedApiKey = apiKey?.trim()?.takeIf { it.isNotEmpty() }
             val saved =
@@ -99,11 +96,10 @@ class SeerrIntegrationService(
                                 baseUrl = baseUrl,
                                 secret = normalizedApiKey,
                                 enabled = enabled,
-                                configJson = mergedConfigJson,
+                                configJson = serializedConfigJson,
                             ),
                         requireSecret = true,
-                    ).mapLeft(::remapSecretFieldError)
-                    .bind()
+                    ).bind()
             val savedSettings = SeerrConfigJson.parse(saved.configJson)
             val cachedCount = seerrRequestRepository.count().bind()
             onConfigChanged()
@@ -162,26 +158,4 @@ class SeerrIntegrationService(
                     )
             mediaRequestClient.testConnection(baseUrl = effectiveBaseUrl, apiKey = effectiveApiKey).bind()
         }
-
-    private fun remapSecretFieldError(error: MiruError): MiruError {
-        val secretError = (error as? MiruError.ValidationError)?.fieldErrors?.get("secret")
-        return if (error !is MiruError.ValidationError || secretError == null) {
-            error
-        } else {
-            val updatedFields = LinkedHashMap<String, String>(error.fieldErrors.size)
-            for ((key, value) in error.fieldErrors) {
-                updatedFields[if (key == "secret") "apiKey" else key] = value
-            }
-            val message =
-                if (error.message == "Integration secret is required") {
-                    "Seerr API key is required"
-                } else {
-                    error.message.replace("Integration secret", "Seerr API key")
-                }
-            error.copy(
-                message = message,
-                fieldErrors = updatedFields + ("apiKey" to secretError),
-            )
-        }
-    }
 }

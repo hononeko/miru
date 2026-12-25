@@ -33,8 +33,16 @@ class AdminProbeRateLimiter(
     suspend fun checkAndRecord(
         scope: String,
         accountId: String,
+        maxRequestsOverride: Int? = null,
     ): Either<MiruError.TooManyRequests, Unit> =
         mutex.withLock {
+            val effectiveMax =
+                if (maxRequestsOverride != null) {
+                    require(maxRequestsOverride > 0) { "maxRequestsOverride must be > 0" }
+                    minOf(maxRequestsPerWindow, maxRequestsOverride)
+                } else {
+                    maxRequestsPerWindow
+                }
             val now = clock()
             val key = "$scope:$accountId"
             val existing = buckets[key]
@@ -44,7 +52,7 @@ class AdminProbeRateLimiter(
                 return@withLock Unit.right()
             }
 
-            if (existing.count >= maxRequestsPerWindow) {
+            if (existing.count >= effectiveMax) {
                 val remainingMs = (existing.windowStartMs + windowMs - now).coerceAtLeast(MILLIS_PER_SECOND)
                 val retryAfterSeconds = ((remainingMs + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND).coerceAtLeast(1L)
                 return@withLock MiruError

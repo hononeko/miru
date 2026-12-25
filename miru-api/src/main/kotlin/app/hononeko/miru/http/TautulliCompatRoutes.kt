@@ -3,6 +3,8 @@ package app.hononeko.miru.http
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.publicApi
 import app.hononeko.miru.auth.requireApiKey
+import app.hononeko.miru.auth.requireFeatureFlag
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
@@ -132,86 +134,90 @@ fun Route.tautulliCompatRoutes(
         forbiddenMessage = "The apikey must belong to an administrator",
         onError = { call, error -> call.respondTautulliError(error) },
     ) {
-        get("/tautulli/{serverRef}/api/v2") {
-            val serverRef = call.parameters["serverRef"].orEmpty()
-            val params = call.request.queryParameters
-            val outcome: Either<MiruError, TautulliAnswer> =
-                try {
-                    either<MiruError, TautulliAnswer> {
-                        tautulliCompatService.resolvePlexServer(serverRef).bind()
-                        val command = requireCommand(params)
-                        rejectUnsupported(command, params)
-                        when (command) {
-                            "get_tautulli_info" -> TautulliAnswer({ writeTautulliInfo(appVersion) })
-                            "get_server_info" -> {
-                                val info = tautulliCompatService.serverInfo(serverRef).bind()
-                                TautulliAnswer({ writeTautulliServerInfo(info) })
+        requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT) {
+            get("/tautulli/{serverRef}/api/v2") {
+                val serverRef = call.parameters["serverRef"].orEmpty()
+                val params = call.request.queryParameters
+                val outcome: Either<MiruError, TautulliAnswer> =
+                    try {
+                        either<MiruError, TautulliAnswer> {
+                            tautulliCompatService.resolvePlexServer(serverRef).bind()
+                            val command = requireCommand(params)
+                            rejectUnsupported(command, params)
+                            when (command) {
+                                "get_tautulli_info" -> TautulliAnswer({ writeTautulliInfo(appVersion) })
+                                "get_server_info" -> {
+                                    val info = tautulliCompatService.serverInfo(serverRef).bind()
+                                    TautulliAnswer({ writeTautulliServerInfo(info) })
+                                }
+                                "get_activity" -> activity(serverRef, params, tautulliCompatService)
+                                "get_libraries" -> {
+                                    val libs = tautulliCompatService.libraries(serverRef).bind()
+                                    TautulliAnswer({ writeTautulliLibraries(libs) })
+                                }
+                                "get_library_names" -> {
+                                    val libs = tautulliCompatService.libraries(serverRef).bind()
+                                    TautulliAnswer({ writeTautulliLibraryNames(libs) })
+                                }
+                                "get_libraries_table" -> librariesTable(serverRef, params, tautulliCompatService)
+                                "get_metadata" -> {
+                                    val meta = tautulliCompatService.metadata(serverRef, requiredId(params, "rating_key")).bind()
+                                    TautulliAnswer({ writeTautulliMetadata(meta) })
+                                }
+                                "get_children_metadata" -> {
+                                    val children = tautulliCompatService.children(serverRef, requiredId(params, "rating_key")).bind()
+                                    TautulliAnswer({ writeTautulliChildren(children) })
+                                }
+                                "get_users" -> {
+                                    val users = tautulliCompatService.users(serverRef).bind()
+                                    TautulliAnswer({ writeTautulliUsers(users) })
+                                }
+                                "get_home_stats" -> homeStats(serverRef, params, tautulliCompatService)
+                                "get_history" -> history(serverRef, params, tautulliCompatService, watchedThresholdPercent)
+                                "get_item_watch_time_stats" -> itemWatchTimeStats(serverRef, params, tautulliCompatService)
+                                "get_item_user_stats" -> itemUserStats(serverRef, params, tautulliCompatService)
+                                "get_user_watch_time_stats" -> userWatchTimeStats(serverRef, params, tautulliCompatService)
+                                "status" -> TautulliAnswer(WRITE_EMPTY_DATA, message = "Ok")
+                                else -> TautulliAnswer({ value("Get to the chopper!") })
                             }
-                            "get_activity" -> activity(serverRef, params, tautulliCompatService)
-                            "get_libraries" -> {
-                                val libs = tautulliCompatService.libraries(serverRef).bind()
-                                TautulliAnswer({ writeTautulliLibraries(libs) })
-                            }
-                            "get_library_names" -> {
-                                val libs = tautulliCompatService.libraries(serverRef).bind()
-                                TautulliAnswer({ writeTautulliLibraryNames(libs) })
-                            }
-                            "get_libraries_table" -> librariesTable(serverRef, params, tautulliCompatService)
-                            "get_metadata" -> {
-                                val meta = tautulliCompatService.metadata(serverRef, requiredId(params, "rating_key")).bind()
-                                TautulliAnswer({ writeTautulliMetadata(meta) })
-                            }
-                            "get_children_metadata" -> {
-                                val children = tautulliCompatService.children(serverRef, requiredId(params, "rating_key")).bind()
-                                TautulliAnswer({ writeTautulliChildren(children) })
-                            }
-                            "get_users" -> {
-                                val users = tautulliCompatService.users(serverRef).bind()
-                                TautulliAnswer({ writeTautulliUsers(users) })
-                            }
-                            "get_home_stats" -> homeStats(serverRef, params, tautulliCompatService)
-                            "get_history" -> history(serverRef, params, tautulliCompatService, watchedThresholdPercent)
-                            "get_item_watch_time_stats" -> itemWatchTimeStats(serverRef, params, tautulliCompatService)
-                            "get_item_user_stats" -> itemUserStats(serverRef, params, tautulliCompatService)
-                            "get_user_watch_time_stats" -> userWatchTimeStats(serverRef, params, tautulliCompatService)
-                            "status" -> TautulliAnswer(WRITE_EMPTY_DATA, message = "Ok")
-                            else -> TautulliAnswer({ value("Get to the chopper!") })
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Either.Left(MiruError.InternalError(message = e.message ?: "Unhandled server exception", cause = e))
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Either.Left(MiruError.InternalError(message = e.message ?: "Unhandled server exception", cause = e))
-                }
 
-            outcome.fold(
-                ifLeft = { error -> call.respondTautulliError(error) },
-                ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.writeData) },
-            )
+                outcome.fold(
+                    ifLeft = { error -> call.respondTautulliError(error) },
+                    ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.writeData) },
+                )
+            }
         }
     }
 
     publicApi {
-        get("/tautulli/{serverRef}/info") {
-            val serverRef = call.parameters["serverRef"].orEmpty()
-            tautulliCompatService.resolvePlexServer(serverRef).fold(
-                ifLeft = { error -> call.respondError(error) },
-                ifRight = { server ->
-                    val rawRatingKey = call.request.queryParameters["rating_key"]?.trim().orEmpty()
-                    val encodedServerId = server.id.encodeURLParameter()
-                    val target =
-                        when {
-                            rawRatingKey.isNotEmpty() && INFO_RATING_KEY_REGEX.matches(rawRatingKey) ->
-                                "/history?media=$rawRatingKey&serverId=$encodedServerId"
-                            rawRatingKey.isNotEmpty() ->
-                                "/info?rating_key=${rawRatingKey.encodeURLParameter()}&serverId=$encodedServerId"
-                            else ->
-                                "/info?serverId=$encodedServerId"
-                        }
-                    call.response.header(HttpHeaders.CacheControl, "no-store")
-                    call.respondRedirect(target, permanent = false)
-                },
-            )
+        requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT) {
+            get("/tautulli/{serverRef}/info") {
+                val serverRef = call.parameters["serverRef"].orEmpty()
+                tautulliCompatService.resolvePlexServer(serverRef).fold(
+                    ifLeft = { error -> call.respondError(error) },
+                    ifRight = { server ->
+                        val rawRatingKey = call.request.queryParameters["rating_key"]?.trim().orEmpty()
+                        val encodedServerId = server.id.encodeURLParameter()
+                        val target =
+                            when {
+                                rawRatingKey.isNotEmpty() && INFO_RATING_KEY_REGEX.matches(rawRatingKey) ->
+                                    "/history?media=$rawRatingKey&serverId=$encodedServerId"
+                                rawRatingKey.isNotEmpty() ->
+                                    "/info?rating_key=${rawRatingKey.encodeURLParameter()}&serverId=$encodedServerId"
+                                else ->
+                                    "/info?serverId=$encodedServerId"
+                            }
+                        call.response.header(HttpHeaders.CacheControl, "no-store")
+                        call.respondRedirect(target, permanent = false)
+                    },
+                )
+            }
         }
     }
 }

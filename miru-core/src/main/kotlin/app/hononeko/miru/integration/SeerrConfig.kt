@@ -1,10 +1,14 @@
 package app.hononeko.miru.integration
 
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.raise.either
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -18,6 +22,85 @@ data class SeerrConfigSettings(
 )
 
 /**
+ * Explicit schema & allowlist validator for Seerr's `external_integrations.config_json` payload.
+ */
+object SeerrConfigSpec : ExternalIntegrationConfigSpec {
+    internal const val KEY_EXTERNAL_URL = "externalUrl"
+    internal const val KEY_SHOW_EXTERNAL_URL_TO_VIEWERS = "showExternalUrlToViewers"
+
+    override val type: IntegrationType = IntegrationType.SEERR
+    override val requiredFeature: MiruFeature = MiruFeature.SEERR_INTEGRATION
+    override val secretFieldName: String = "apiKey"
+    override val secretDisplayName: String = "Seerr API key"
+    override val allowedConfigKeys: Set<String> = setOf(KEY_EXTERNAL_URL, KEY_SHOW_EXTERNAL_URL_TO_VIEWERS)
+
+    override fun validateConfigObject(obj: JsonObject): Either<MiruError.ValidationError, JsonObject> =
+        either {
+            val normalized = LinkedHashMap<String, JsonElement>()
+
+            val externalUrlElement = obj[KEY_EXTERNAL_URL]
+            val normalizedExternalUrl =
+                when (externalUrlElement) {
+                    null, JsonNull -> null
+                    is JsonPrimitive -> {
+                        if (!externalUrlElement.isString) {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Invalid Seerr externalUrl configuration",
+                                    fieldErrors = mapOf(KEY_EXTERNAL_URL to "must be a string"),
+                                ),
+                            )
+                        }
+                        MediaServerExternalUrl.validate(externalUrlElement.content).bind()
+                    }
+                    else ->
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Invalid Seerr externalUrl configuration",
+                                fieldErrors = mapOf(KEY_EXTERNAL_URL to "must be a string"),
+                            ),
+                        )
+                }
+
+            val showToViewersElement = obj[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS]
+            val showToViewers =
+                when (showToViewersElement) {
+                    null, JsonNull -> false
+                    is JsonPrimitive ->
+                        if (showToViewersElement.isString) {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Invalid Seerr showExternalUrlToViewers configuration",
+                                    fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
+                                ),
+                            )
+                        } else {
+                            showToViewersElement.booleanOrNull
+                                ?: raise(
+                                    MiruError.ValidationError(
+                                        message = "Invalid Seerr showExternalUrlToViewers configuration",
+                                        fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
+                                    ),
+                                )
+                        }
+                    else ->
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Invalid Seerr showExternalUrlToViewers configuration",
+                                fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
+                            ),
+                        )
+                }
+
+            if (normalizedExternalUrl != null) {
+                normalized[KEY_EXTERNAL_URL] = JsonPrimitive(normalizedExternalUrl)
+                normalized[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] = JsonPrimitive(showToViewers)
+            }
+            JsonObject(normalized)
+        }
+}
+
+/**
  * Safe parser and serializer for Seerr's `external_integrations.config_json` payload.
  *
  * Clearing [SeerrConfigSettings.externalUrl] always resets [SeerrConfigSettings.showExternalUrlToViewers]
@@ -25,9 +108,6 @@ data class SeerrConfigSettings(
  * cannot reactivate unexpectedly.
  */
 object SeerrConfigJson {
-    private const val KEY_EXTERNAL_URL = "externalUrl"
-    private const val KEY_SHOW_EXTERNAL_URL_TO_VIEWERS = "showExternalUrlToViewers"
-
     fun parse(configJson: String?): SeerrConfigSettings {
         val trimmed = configJson?.trim()?.takeIf { it.isNotEmpty() } ?: return SeerrConfigSettings()
         val obj =
@@ -36,40 +116,25 @@ object SeerrConfigJson {
                 .getOrNull() as? JsonObject
                 ?: return SeerrConfigSettings()
 
-        val rawExternalUrl = (obj[KEY_EXTERNAL_URL] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val rawExternalUrl = (obj[SeerrConfigSpec.KEY_EXTERNAL_URL] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val externalUrl = MediaServerExternalUrl.validate(rawExternalUrl).getOrNull()
-        val rawShowToViewers = (obj[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] as? JsonPrimitive)?.booleanOrNull == true
+        val rawShowToViewers =
+            (obj[SeerrConfigSpec.KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] as? JsonPrimitive)?.booleanOrNull == true
         return SeerrConfigSettings(
             externalUrl = externalUrl,
             showExternalUrlToViewers = externalUrl != null && rawShowToViewers,
         )
     }
 
-    fun mergeInto(
-        existingConfigJson: String?,
-        settings: SeerrConfigSettings,
-    ): String {
-        val existingObj =
-            existingConfigJson
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { raw -> Either.catch { MiruJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject }
-
-        val merged = LinkedHashMap<String, JsonElement>()
-        if (existingObj != null) {
-            for ((key, value) in existingObj) {
-                if (key != KEY_EXTERNAL_URL && key != KEY_SHOW_EXTERNAL_URL_TO_VIEWERS) {
-                    merged[key] = value
-                }
-            }
-        }
-
+    /** Serializes strictly the allowlisted Seerr non-secret config settings. */
+    fun serialize(settings: SeerrConfigSettings): String {
+        val fields = LinkedHashMap<String, JsonElement>()
         val normalizedExternalUrl = MediaServerExternalUrl.validate(settings.externalUrl).getOrNull()
         if (normalizedExternalUrl != null) {
-            merged[KEY_EXTERNAL_URL] = JsonPrimitive(normalizedExternalUrl)
-            merged[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] = JsonPrimitive(settings.showExternalUrlToViewers)
+            fields[SeerrConfigSpec.KEY_EXTERNAL_URL] = JsonPrimitive(normalizedExternalUrl)
+            fields[SeerrConfigSpec.KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] = JsonPrimitive(settings.showExternalUrlToViewers)
         }
-        return JsonObject(merged).toString()
+        return JsonObject(fields).toString()
     }
 }
 

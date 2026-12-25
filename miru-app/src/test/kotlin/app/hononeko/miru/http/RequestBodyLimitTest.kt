@@ -642,4 +642,61 @@ class RequestBodyLimitTest :
                 }
             }
         }
+
+        test("routeBodyLimit overrides default body cap declaratively per route without hardcoded path matching") {
+            createBodyLimitHarness().use { harness ->
+                testApplication {
+                    application {
+                        miruModule(config = harness.appConfig, jsonMaxBodyBytes = 128L)
+                        routing {
+                            routeBodyLimit(
+                                maxBytes = 1024L,
+                                onPayloadTooLarge = {
+                                    app.hononeko.miru.domain.error.MiruError.PayloadTooLarge(
+                                        maxBytes = 1024L,
+                                        field = "payload",
+                                        message = "Custom route payload limit exceeded",
+                                    )
+                                },
+                            ) {
+                                post("/test/custom-limit/{bucket}/upload") {
+                                    val body = call.receiveText()
+                                    call.respondEither(arrow.core.Either.Right(mapOf("length" to body.length)))
+                                }
+                            }
+                            post("/test/default-limit") {
+                                val body = call.receiveText()
+                                call.respondEither(arrow.core.Either.Right(mapOf("length" to body.length)))
+                            }
+                        }
+                    }
+
+                    // Route with routeBodyLimit accepts > 128 bytes up to 1024 bytes
+                    client
+                        .post("/test/custom-limit/alpha/upload") {
+                            setBody("a".repeat(512))
+                        }.shouldHaveStatus(HttpStatusCode.OK)
+
+                    // Exceeding routeBodyLimit uses route's custom 413 error formatter
+                    val customTooLarge =
+                        client
+                            .post("/test/custom-limit/alpha/upload") {
+                                setBody("a".repeat(1025))
+                            }.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "payload")
+                    customTooLarge.detail shouldContain "Custom route payload limit exceeded"
+
+                    // Empty parameter segment does not match routeBodyLimit and falls back to 128 bytes
+                    client
+                        .post("/test/custom-limit//upload") {
+                            setBody("a".repeat(200))
+                        }.assertPayloadTooLargeProblem("128 bytes")
+
+                    // Default route stays bounded at 128 bytes
+                    client
+                        .post("/test/default-limit") {
+                            setBody("a".repeat(129))
+                        }.assertPayloadTooLargeProblem("128 bytes")
+                }
+            }
+        }
     })

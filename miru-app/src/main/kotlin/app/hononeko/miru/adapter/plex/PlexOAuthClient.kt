@@ -105,13 +105,15 @@ class PlexOAuthClient(
     plexTvBaseUrl: String = DEFAULT_PLEX_TV_BASE_URL,
     private val appVersion: String = "0.1.0",
     private val clock: () -> Long = System::currentTimeMillis,
+    private val identityHttpClientFactory: ((String) -> HttpClient)? = null,
 ) : PlexOAuthClientPort {
     constructor(
         httpClient: HttpClient,
         plexTvBaseUrl: String = DEFAULT_PLEX_TV_BASE_URL,
         appVersion: String = "0.1.0",
         clock: () -> Long = System::currentTimeMillis,
-    ) : this({ httpClient }, plexTvBaseUrl, appVersion, clock)
+        identityHttpClientFactory: ((String) -> HttpClient)? = null,
+    ) : this({ httpClient }, plexTvBaseUrl, appVersion, clock, identityHttpClientFactory)
 
     private val httpClient: HttpClient
         get() = httpClientProvider()
@@ -405,35 +407,44 @@ class PlexOAuthClient(
      */
     override suspend fun verifyServerIdentity(baseUrl: String): Either<MiruError, String> =
         either {
-            val targetUrl = "${baseUrl.trimEnd('/')}/identity"
-            val response =
+            val normalizedBaseUrl = baseUrl.trimEnd('/')
+            val targetUrl = "$normalizedBaseUrl/identity"
+            val dedicatedClient = identityHttpClientFactory?.invoke(normalizedBaseUrl)
+            val body =
                 try {
-                    httpClient.get(targetUrl) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.ValidationError(
-                            message = "Unable to verify Plex server identity at custom connection URI",
-                            fieldErrors =
-                                mapOf(
-                                    "connectionUri" to
-                                        "could not reach Plex /identity endpoint: ${sanitizeMessage(e.message, null)}",
+                    val activeClient = dedicatedClient ?: httpClient
+                    val response =
+                        try {
+                            activeClient.get(targetUrl) {
+                                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Unable to verify Plex server identity at custom connection URI",
+                                    fieldErrors =
+                                        mapOf(
+                                            "connectionUri" to
+                                                "could not reach Plex /identity endpoint: ${sanitizeMessage(e.message, null)}",
+                                        ),
                                 ),
-                        ),
-                    )
+                            )
+                        }
+
+                    ensure(response.status.isSuccess()) {
+                        MiruError.ValidationError(
+                            message =
+                                "Custom Plex connection URI did not return a valid Plex server identity (HTTP ${response.status.value})",
+                            fieldErrors =
+                                mapOf("connectionUri" to "failed Plex /identity verification (HTTP ${response.status.value})"),
+                        )
+                    }
+                    response.bodyAsText()
+                } finally {
+                    dedicatedClient?.close()
                 }
-
-            ensure(response.status.isSuccess()) {
-                MiruError.ValidationError(
-                    message = "Custom Plex connection URI did not return a valid Plex server identity (HTTP ${response.status.value})",
-                    fieldErrors = mapOf("connectionUri" to "failed Plex /identity verification (HTTP ${response.status.value})"),
-                )
-            }
-
-            val body = response.bodyAsText()
             val machineId =
                 try {
                     MiruJson

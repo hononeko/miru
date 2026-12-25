@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
 import app.hononeko.miru.adapter.runtime.createBuiltInMediaServerProviders
+import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
@@ -152,6 +153,7 @@ import app.hononeko.miru.runtime.createPersistenceRuntime
 import app.hononeko.miru.runtime.invalidateRuntimeCaches
 import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
+import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runStatsRollupMaintenance
@@ -270,6 +272,7 @@ fun main(args: Array<String>) {
 }
 
 internal data class CoreServiceWiring(
+    val adminProbeRateLimiter: AdminProbeRateLimiter,
     val mediaServerHttpEngine: SharedMediaServerHttpEngine,
     val mediaServerRegistry: MediaServerRegistry,
     val mediaServerStatusService: MediaServerStatusService,
@@ -375,6 +378,23 @@ private fun runServer() {
     }
 }
 
+private fun runStartupPersistenceChecks(
+    appConfig: AppConfig,
+    persistenceRuntime: PersistenceRuntime,
+) {
+    if (!appConfig.leaderElection.enabled) {
+        runBlocking { persistenceRuntime.reconcileRollups("startup") }
+    }
+    if (!appConfig.mediaServers.features.music) {
+        runBlocking {
+            warnIfLegacyMusicDataPresent(
+                libraryRepository = persistenceRuntime.libraryRepository,
+                historyReadRepository = persistenceRuntime.historyReadRepository,
+            )
+        }
+    }
+}
+
 internal fun createServerRuntime(
     appConfig: AppConfig,
     appVersion: String,
@@ -402,17 +422,7 @@ internal fun createServerRuntime(
             singleReplicaCacheActive = singleReplicaCacheActive,
             reconcileOnLeaderTakeover = appConfig.leaderElection.enabled,
         )
-    if (!appConfig.leaderElection.enabled) {
-        runBlocking { persistenceRuntime.reconcileRollups("startup") }
-    }
-    if (!appConfig.mediaServers.features.music) {
-        runBlocking {
-            warnIfLegacyMusicDataPresent(
-                libraryRepository = persistenceRuntime.libraryRepository,
-                historyReadRepository = persistenceRuntime.historyReadRepository,
-            )
-        }
-    }
+    runStartupPersistenceChecks(appConfig, persistenceRuntime)
     val adapterResolverRef = AtomicReference<app.hononeko.miru.adapter.ServerAdapterResolver?>(null)
     val baseAuthRuntime =
         createAuthRuntime(
@@ -436,6 +446,7 @@ internal fun createServerRuntime(
             appConfig = appConfig,
             persistenceRuntime = persistenceRuntime,
             mediaServerHttpEngine = mediaServerHttpEngine,
+            probeRateLimiter = baseAuthRuntime.adminProbeRateLimiter,
             statsCache = statsCache,
             sectionAccessCheckerProvider = { sectionAccessCheckerRef.get() },
             onCacheInvalidated = { statsCache.invalidateAll() },
@@ -451,6 +462,7 @@ internal fun createServerRuntime(
             mediaServerHttpEngine = mediaServerHttpEngine,
             seerrRequestSyncService = integrationRuntime.seerrRequestSyncService,
             mediaSeerrContextResolver = integrationRuntime.mediaSeerrContextResolver,
+            extraScheduledJobs = integrationRuntime.scheduledJobs,
         )
     adapterResolverRef.set(coreRuntime.mediaServerRegistry)
     sectionAccessCheckerRef.set(coreRuntime.sectionAccessChecker)
@@ -605,7 +617,9 @@ internal fun Application.installProductionMiruModule(
         seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
         zombieRequestService = integrationRuntime?.zombieRequestService,
         requestFunnelService = integrationRuntime?.requestFunnelService,
-        integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
+        adminProbeRateLimiter = authRuntime.adminProbeRateLimiter,
+        integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
+        integrationRuntime = integrationRuntime,
     )
 }
 
@@ -662,6 +676,8 @@ internal fun createCoreServiceWiring(
     mediaServerHttpEngineOverride: SharedMediaServerHttpEngine? = null,
     seerrRequestSyncService: SeerrRequestSyncService? = null,
     mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
+    extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
+    adminProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ): CoreServiceWiring {
     val mediaServerHttpEngine = mediaServerHttpEngineOverride ?: SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -719,15 +735,24 @@ internal fun createCoreServiceWiring(
             encryptionKey = appConfig.security.encryptionKey,
             libraryExclusionRepository = libraryExclusionRepository,
             onExclusionsChanged = { sectionAccessChecker.invalidateCache() },
+            probeRateLimiter = adminProbeRateLimiter,
         )
+    val plexTvAllowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(appConfig.mediaServers.plexTvBaseUrl))
     val plexOAuthHttpClient =
-        LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }
+        LazyCloseableHttpClient {
+            createPlexHttpClient(
+                engine = mediaServerHttpEngine.engine,
+                allowedOrigins = plexTvAllowedOrigins,
+            )
+        }
     val plexOAuthService =
         createPlexOAuthService(
             appConfig = appConfig,
             plexOAuthHttpClient = plexOAuthHttpClient,
+            mediaServerHttpEngine = mediaServerHttpEngine,
             appVersion = appVersion,
             onboardingService = mediaServerOnboardingService,
+            probeRateLimiter = adminProbeRateLimiter,
         )
     val jellyfinQuickConnectService =
         createJellyfinQuickConnectService(
@@ -735,8 +760,9 @@ internal fun createCoreServiceWiring(
             jellyfinQuickConnectClient = jellyfinQuickConnectClient,
             mediaServerRepository = mediaServerRepository,
             onboardingService = mediaServerOnboardingService,
+            probeRateLimiter = adminProbeRateLimiter,
         )
-    val imageTranscoder = NativeImageTranscoder.tryLoad()
+    val imageTranscoder = NativeImageTranscoder.tryLoad(configuredPath = appConfig.artworkCache.imageLibPath)
     val artworkCache = TieredArtworkCache.fromConfig(appConfig)
     val artworkProxyService =
         createArtworkProxyService(
@@ -764,8 +790,16 @@ internal fun createCoreServiceWiring(
         )
     val webhookBundle =
         createWebhookServices(
-            databaseHandle, mediaServerRegistry, mediaServerRepository, userRepository,
-            historyReadRepository, appConfig, appVersion, accountRepository, isCacheActive,
+            databaseHandle = databaseHandle,
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            playbackHistoryRepository = historyReadRepository,
+            appConfig = appConfig,
+            appVersion = appVersion,
+            authAccountRepository = accountRepository,
+            isCacheActive = isCacheActive,
+            probeRateLimiter = adminProbeRateLimiter,
         )
     val guardrailRuleRepository =
         CachingGuardrailRuleRepository(
@@ -885,12 +919,14 @@ internal fun createCoreServiceWiring(
             sessionCleanupScopeOverride = sessionCleanupScopeOverride,
             sessionCleanupServiceOverride = sessionCleanupServiceOverride,
             seerrRequestSyncService = seerrRequestSyncService,
+            extraScheduledJobs = extraScheduledJobs,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
             }
         }
     return CoreServiceWiring(
+        adminProbeRateLimiter = adminProbeRateLimiter,
         mediaServerHttpEngine = mediaServerHttpEngine,
         mediaServerRegistry = mediaServerRegistry,
         mediaServerStatusService = mediaServerStatusService,
@@ -1125,12 +1161,26 @@ private fun createMediaDetailsService(
 private fun createPlexOAuthService(
     appConfig: AppConfig,
     plexOAuthHttpClient: LazyCloseableHttpClient,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine,
     appVersion: String,
     onboardingService: MediaServerOnboardingService,
+    probeRateLimiter: AdminProbeRateLimiter,
 ): PlexOAuthService =
     PlexOAuthService(
-        oauthClient = PlexOAuthClient({ plexOAuthHttpClient.client }, appConfig.mediaServers.plexTvBaseUrl, appVersion),
+        oauthClient =
+            PlexOAuthClient(
+                httpClientProvider = { plexOAuthHttpClient.client },
+                plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
+                appVersion = appVersion,
+                identityHttpClientFactory = { targetBaseUrl ->
+                    createPlexHttpClient(
+                        engine = mediaServerHttpEngine.engine,
+                        allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(targetBaseUrl)),
+                    )
+                },
+            ),
         onboarding = onboardingService,
+        probeRateLimiter = probeRateLimiter,
     )
 
 private fun createJellyfinQuickConnectService(
@@ -1138,12 +1188,14 @@ private fun createJellyfinQuickConnectService(
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     mediaServerRepository: MediaServerRepository,
     onboardingService: MediaServerOnboardingService,
+    probeRateLimiter: AdminProbeRateLimiter,
 ): JellyfinQuickConnectService =
     JellyfinQuickConnectService(
         encryptionKey = appConfig.security.encryptionKey,
         quickConnectClient = jellyfinQuickConnectClient,
         mediaServerRepository = mediaServerRepository,
         onboarding = onboardingService,
+        probeRateLimiter = probeRateLimiter,
     )
 
 internal data class WebhookServicesBundle(
@@ -1165,6 +1217,7 @@ private fun createWebhookServices(
     appVersion: String,
     authAccountRepository: AuthAccountRepository?,
     isCacheActive: () -> Boolean = { true },
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ): WebhookServicesBundle {
     val targetRepository =
         CachingWebhookTargetRepository(
@@ -1236,6 +1289,7 @@ private fun createWebhookServices(
             serverInfoProvider = { defaultServerSummary()?.toWebhookServerPayload() },
             serverInfoByIdProvider = { sid -> mediaServerRegistry.serverSummaryById(sid)?.toWebhookServerPayload() },
             mediaServerRepository = mediaServerRepository,
+            probeRateLimiter = probeRateLimiter,
         )
     return WebhookServicesBundle(
         scope = scope,
@@ -1407,6 +1461,7 @@ internal fun createSyncServices(
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
     seerrRequestSyncService: SeerrRequestSyncService? = null,
+    extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1504,6 +1559,7 @@ internal fun createSyncServices(
                         webhookTargetRepository = webhookTargetRepository,
                         webhookEmitter = webhookEmitter,
                         seerrRequestSyncService = seerrRequestSyncService,
+                        extraJobDefinitions = extraScheduledJobs,
                     ),
                 scope = scheduledJobScope,
             )
@@ -1692,7 +1748,9 @@ fun Application.miruModule(
     seerrIntegrationService: SeerrIntegrationService? = null,
     zombieRequestService: ZombieRequestService? = null,
     requestFunnelService: RequestFunnelService? = null,
-    integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    adminProbeRateLimiter: AdminProbeRateLimiter = authRuntime?.adminProbeRateLimiter ?: AdminProbeRateLimiter(),
+    integrationProbeRateLimiter: AdminProbeRateLimiter = adminProbeRateLimiter,
+    integrationRuntime: IntegrationRuntime? = null,
 ) {
     val effectiveImportRuntime =
         resolveEffectiveImportRuntime(
@@ -1746,8 +1804,8 @@ fun Application.miruModule(
         corsAllowedOrigins = config.server.corsAllowedOrigins,
         trustProxyHeaders = config.server.trustProxyHeaders,
     )
-    installRequestBodyLimit(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
-    installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
+    installRequestBodyLimit(jsonMaxBodyBytes = jsonMaxBodyBytes)
+    installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes)
 
     val readinessService = ReadinessService(readinessChecks)
     if (authRuntime != null) {
@@ -1797,7 +1855,9 @@ fun Application.miruModule(
                 seerrIntegrationService = seerrIntegrationService,
                 zombieRequestService = zombieRequestService,
                 requestFunnelService = requestFunnelService,
+                adminProbeRateLimiter = adminProbeRateLimiter,
                 integrationProbeRateLimiter = integrationProbeRateLimiter,
+                integrationRuntime = integrationRuntime,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1847,7 +1907,9 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
     zombieRequestService: ZombieRequestService? = null,
     requestFunnelService: RequestFunnelService? = null,
-    integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    adminProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    integrationProbeRateLimiter: AdminProbeRateLimiter = adminProbeRateLimiter,
+    integrationRuntime: IntegrationRuntime? = null,
 ) {
     authRoutes(
         authService = authService,
@@ -1935,11 +1997,12 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             serverHistoryImportJobManager = importRuntime.serverHistoryImportJobManager,
             duplicateReconciliationJobManager = importRuntime.duplicateReconciliationJobManager,
             importCoordinator = importRuntime.importOperationCoordinator,
+            probeRateLimiter = adminProbeRateLimiter,
             leadershipState = leadershipState,
             tempDir = tautulliTempDir,
         )
     }
-    if (tautulliCompatService != null && config.tautulliCompat.enabled) {
+    if (tautulliCompatService != null) {
         tautulliCompatRoutes(
             tautulliCompatService = tautulliCompatService,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
@@ -1961,15 +2024,20 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             backupService = databaseBackupService,
             scheduledJobService = scheduledJobService,
             leadershipState = leadershipState,
+            probeRateLimiter = adminProbeRateLimiter,
         )
     }
-    externalIntegrationRoutes(
-        seerrIntegrationService = seerrIntegrationService,
-        zombieRequestService = zombieRequestService,
-        requestFunnelService = requestFunnelService,
-        probeRateLimiter = integrationProbeRateLimiter,
-        leadershipState = leadershipState,
-    )
+    if (integrationRuntime != null) {
+        integrationRuntime.registerRoutes(this, leadershipState)
+    } else {
+        externalIntegrationRoutes(
+            seerrIntegrationService = seerrIntegrationService,
+            zombieRequestService = zombieRequestService,
+            requestFunnelService = requestFunnelService,
+            probeRateLimiter = integrationProbeRateLimiter,
+            leadershipState = leadershipState,
+        )
+    }
 }
 
 private fun Application.installResponseCompression() {
@@ -2021,18 +2089,15 @@ private fun Application.installConfiguredCors(allowedOrigins: List<String>) {
     }
 }
 
-private fun Application.installDefaultStatusPages(
-    jsonMaxBodyBytes: Long,
-    tautulliMaxUploadBytes: Long,
-) {
+private fun Application.installDefaultStatusPages(jsonMaxBodyBytes: Long) {
     install(StatusPages) {
         exception<PayloadTooLargeException> { call, _ ->
-            call.respondError(payloadTooLargeErrorForCall(call, jsonMaxBodyBytes, tautulliMaxUploadBytes))
+            call.respondError(payloadTooLargeErrorForCall(call, jsonMaxBodyBytes))
         }
         exception<BadRequestException> { call, cause ->
             val error =
                 if (findPayloadTooLargeCause(cause) != null) {
-                    payloadTooLargeErrorForCall(call, jsonMaxBodyBytes, tautulliMaxUploadBytes)
+                    payloadTooLargeErrorForCall(call, jsonMaxBodyBytes)
                 } else {
                     MiruError.ValidationError(
                         message = cause.message ?: "Malformed request payload",

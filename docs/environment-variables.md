@@ -132,6 +132,7 @@ Miru caches proxied and locally compressed artwork thumbnails in a bounded in-me
 | `ARTWORK_CACHE_DISK_MAX_MB` | `128` | On-disk L2 artwork cache budget in MiB (0 to 4096; `0` disables disk caching). |
 | `ARTWORK_CACHE_DISK_TTL_SECONDS` | `604800` | On-disk L2 artwork cache TTL in seconds (60 to 2592000; default 7 days). |
 | `ARTWORK_CACHE_DISK_DIR` | *(auto)* | Optional directory for the L2 disk cache. Defaults to `<sqlite-dir>/cache/artwork` on SQLite (persistent on `/data`), or a writable non-`tmpfs` `/data/cache/artwork` on PostgreSQL. Never auto-defaults to `tmpfs` or the system temp directory. |
+| `MIRU_IMAGE_LIB_PATH` | `-Dmiru.image.lib.path`, else `/opt/miru/native/libmiru_img.so` | Optional path to Miru's native Rust artwork resizing library (`libmiru_img.so`). When set, overrides the JVM `-Dmiru.image.lib.path` property; if the library is absent, Miru falls back to upstream artwork delivery. |
 
 ## Tautulli API
 

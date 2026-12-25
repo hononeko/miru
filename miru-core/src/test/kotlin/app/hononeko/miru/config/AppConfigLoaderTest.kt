@@ -1718,4 +1718,35 @@ class AppConfigLoaderTest :
             badFlags.fieldErrors shouldContainKey "ENABLE_MUSIC"
             badFlags.fieldErrors shouldContainKey "ENABLE_LIVE_TV"
         }
+
+        test("loads MIRU_IMAGE_LIB_PATH via env and HOCON fallback and rejects control characters") {
+            val defaultConfig = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaultConfig.artworkCache.imageLibPath shouldBe null
+
+            val fromHocon =
+                AppConfigLoader
+                    .load(
+                        env = baseSqliteEnv(),
+                        hocon = ConfigSource.of("miru.artworkCache.imageLibPath" to " /custom/hocon/libmiru_img.so "),
+                    ).shouldBeRight()
+            fromHocon.artworkCache.imageLibPath shouldBe "/custom/hocon/libmiru_img.so"
+
+            val envOverridesHocon =
+                AppConfigLoader
+                    .load(
+                        env = baseSqliteEnv(mapOf("MIRU_IMAGE_LIB_PATH" to " /custom/env/libmiru_img.so ")),
+                        hocon = ConfigSource.of("miru.artworkCache.imageLibPath" to "/custom/hocon/libmiru_img.so"),
+                    ).shouldBeRight()
+            envOverridesHocon.artworkCache.imageLibPath shouldBe "/custom/env/libmiru_img.so"
+
+            val controlCharErr =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("MIRU_IMAGE_LIB_PATH" to "/opt/miru/\nlibmiru_img.so")))
+                    .shouldBeLeft()
+            controlCharErr.fieldErrors shouldContainKey "MIRU_IMAGE_LIB_PATH"
+
+            PlexConfig.DEFAULT_PLEX_TV_BASE_URL shouldBe MediaServersConfig.DEFAULT_PLEX_TV_BASE_URL
+            MiruFeature.TAUTULLI_COMPAT.disabledError().message shouldBe "Tautulli compatibility API is disabled"
+            MiruFeature.SEERR_INTEGRATION.disabledError().message shouldBe "Seerr integration is disabled"
+        }
     })

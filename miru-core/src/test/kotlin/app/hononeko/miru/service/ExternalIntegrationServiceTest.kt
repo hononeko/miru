@@ -4,7 +4,9 @@ import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalIntegrationUpsertInput
 import app.hononeko.miru.integration.IntegrationType
@@ -87,7 +89,7 @@ class ExternalIntegrationServiceTest :
             service.get(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
             service.resolve(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
 
-            // Create with secret
+            // Create with secret and allowlisted Seerr config keys
             val initialApiKey = TestCredentials.apiKey(prefix = "seerr")
             val rotatedApiKey = TestCredentials.apiKey(prefix = "seerr")
             val createInput =
@@ -95,7 +97,7 @@ class ExternalIntegrationServiceTest :
                     baseUrl = "http://seerr.local:5055/",
                     secret = "  $initialApiKey  ",
                     enabled = true,
-                    configJson = """{ "syncIntervalMinutes": 60 }""",
+                    configJson = """{ "externalUrl": "https://seerr.example.com/", "showExternalUrlToViewers": true }""",
                 )
             createInput.toString() shouldNotContain initialApiKey
             createInput.toString() shouldContain "***"
@@ -106,7 +108,7 @@ class ExternalIntegrationServiceTest :
             created.baseUrl shouldBe "http://seerr.local:5055"
             created.enabled shouldBe true
             created.hasSecret shouldBe true
-            created.configJson shouldBe """{"syncIntervalMinutes":60}"""
+            created.configJson shouldBe """{"externalUrl":"https://seerr.example.com","showExternalUrlToViewers":true}"""
             created.createdAtMs shouldBe 1_700_000_000_000L
             created.updatedAtMs shouldBe 1_700_000_000_000L
 
@@ -190,7 +192,7 @@ class ExternalIntegrationServiceTest :
             service.get(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
         }
 
-        test("rejects SSRF targets, secret-bearing configJson, invalid secrets, and missing encryption key") {
+        test("rejects SSRF targets, non-allowlisted or secret configJson keys, invalid secrets, and missing encryption key") {
             val repo = InMemoryExternalIntegrationRepository()
             val service =
                 ExternalIntegrationService(
@@ -223,14 +225,16 @@ class ExternalIntegrationServiceTest :
                 .shouldBeRight()
             syntaxOnlyService.delete(IntegrationType.SEERR).shouldBeRight()
 
-            // Conflicting clearSecret + secret
-            service
-                .upsert(
-                    IntegrationType.SEERR,
-                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "abc", clearSecret = true),
-                ).shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.ValidationError>()
-                .fieldErrors shouldContainKey "secret"
+            // Conflicting clearSecret + secret uses spec secretFieldName ("apiKey") directly without string rewriting
+            val conflictErr =
+                service
+                    .upsert(
+                        IntegrationType.SEERR,
+                        ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "abc", clearSecret = true),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            conflictErr.fieldErrors shouldContainKey "apiKey"
+            conflictErr.message shouldContain "Seerr API key"
 
             // Blank / control-char secret
             service
@@ -239,30 +243,34 @@ class ExternalIntegrationServiceTest :
                     ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "   "),
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
-                .fieldErrors shouldContainKey "secret"
+                .fieldErrors shouldContainKey "apiKey"
             service
                 .upsert(
                     IntegrationType.SEERR,
                     ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "bad\nsecret"),
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
-                .fieldErrors shouldContainKey "secret"
+                .fieldErrors shouldContainKey "apiKey"
 
             // Missing required secret
-            service
-                .upsert(
-                    IntegrationType.SEERR,
-                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055"),
-                    requireSecret = true,
-                ).shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.ValidationError>()
-                .fieldErrors shouldContainKey "secret"
+            val missingRequired =
+                service
+                    .upsert(
+                        IntegrationType.SEERR,
+                        ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055"),
+                        requireSecret = true,
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            missingRequired.message shouldBe "Seerr API key is required"
+            missingRequired.fieldErrors shouldContainKey "apiKey"
 
-            // Invalid configJson (malformed, non-object, oversized, secret keys top-level & nested)
+            // Invalid configJson: malformed, non-object, oversized, unknown keys, and secret keys
             for (badConfig in listOf(
                 "{not-json}",
                 "[1, 2, 3]",
+                """{"syncIntervalMinutes":60}""",
                 """{"apiKey":"leaked"}""",
+                """{"secret":"leaked"}""",
                 """{"nested":[{"Authorization":"Bearer xyz"}]}""",
                 """{"pad":"${"a".repeat(20_000)}"}""",
             )) {
@@ -289,5 +297,54 @@ class ExternalIntegrationServiceTest :
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
                 .fieldErrors shouldContainKey "encryptionKey"
+        }
+
+        test("enforces per-integration ExternalIntegrationConfigSpec registry and rejects unregistered types") {
+            val repo = InMemoryExternalIntegrationRepository()
+            val unregisteredService =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = validEncryptionKey,
+                    validateSsrfDns = false,
+                    configSpecs = emptyMap(),
+                )
+            unregisteredService
+                .upsert(IntegrationType.SEERR, ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "type"
+
+            val strictEmptySpec =
+                object : ExternalIntegrationConfigSpec {
+                    override val type: IntegrationType = IntegrationType.SEERR
+                    override val requiredFeature: MiruFeature = MiruFeature.SEERR_INTEGRATION
+                    override val allowedConfigKeys: Set<String> = emptySet()
+                }
+            val strictService =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = validEncryptionKey,
+                    validateSsrfDns = false,
+                    configSpecs = mapOf(IntegrationType.SEERR to strictEmptySpec),
+                )
+            strictService
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(
+                        baseUrl = "http://seerr.local:5055",
+                        configJson = """{"externalUrl":"https://x.test"}""",
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors["configJson"] shouldContain "none"
+            // Default secretFieldName/secretDisplayName on custom spec
+            strictService
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055"),
+                    requireSecret = true,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "secret"
         }
     })

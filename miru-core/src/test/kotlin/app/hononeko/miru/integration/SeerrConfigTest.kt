@@ -1,10 +1,86 @@
 package app.hononeko.miru.integration
 
+import app.hononeko.miru.config.MiruFeature
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.shouldBe
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class SeerrConfigTest :
     FunSpec({
+        context("SeerrConfigSpec") {
+            test("declares Seerr metadata, allowlisted config keys, and normalizes valid config objects") {
+                SeerrConfigSpec.type shouldBe IntegrationType.SEERR
+                SeerrConfigSpec.requiredFeature shouldBe MiruFeature.SEERR_INTEGRATION
+                SeerrConfigSpec.secretFieldName shouldBe "apiKey"
+                SeerrConfigSpec.secretDisplayName shouldBe "Seerr API key"
+                SeerrConfigSpec.allowedConfigKeys shouldBe setOf("externalUrl", "showExternalUrlToViewers")
+
+                val normalized =
+                    SeerrConfigSpec
+                        .validateConfigObject(
+                            JsonObject(
+                                mapOf(
+                                    "externalUrl" to JsonPrimitive("https://requests.example.com/"),
+                                    "showExternalUrlToViewers" to JsonPrimitive(true),
+                                ),
+                            ),
+                        ).shouldBeRight()
+                normalized.toString() shouldBe
+                    """{"externalUrl":"https://requests.example.com","showExternalUrlToViewers":true}"""
+
+                // Null / absent externalUrl clears both fields
+                val cleared =
+                    SeerrConfigSpec
+                        .validateConfigObject(
+                            JsonObject(
+                                mapOf(
+                                    "externalUrl" to JsonNull,
+                                    "showExternalUrlToViewers" to JsonPrimitive(true),
+                                ),
+                            ),
+                        ).shouldBeRight()
+                cleared.toString() shouldBe "{}"
+            }
+
+            test("rejects malformed externalUrl or non-boolean showExternalUrlToViewers values") {
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("externalUrl" to JsonPrimitive(123))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "externalUrl"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("externalUrl" to JsonArray(emptyList()))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "externalUrl"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("externalUrl" to JsonPrimitive("ftp://bad.example.com"))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "externalUrl"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("showExternalUrlToViewers" to JsonPrimitive("true"))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "showExternalUrlToViewers"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("showExternalUrlToViewers" to JsonPrimitive(1))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "showExternalUrlToViewers"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("showExternalUrlToViewers" to JsonObject(emptyMap()))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "showExternalUrlToViewers"
+            }
+        }
+
         context("SeerrConfigJson") {
             test("returns defaults for blank or malformed config JSON") {
                 SeerrConfigJson.parse(null) shouldBe SeerrConfigSettings()
@@ -37,27 +113,23 @@ class SeerrConfigTest :
                     SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false)
             }
 
-            test("mergeInto writes normalized fields, preserves unrelated keys, and clears both when externalUrl is null") {
-                val initial = """{"customFlag":42,"externalUrl":"https://old.example.com","showExternalUrlToViewers":true}"""
-                val updated =
-                    SeerrConfigJson.mergeInto(
-                        existingConfigJson = initial,
-                        settings =
-                            SeerrConfigSettings(
-                                externalUrl = "https://seerr.example.com/",
-                                showExternalUrlToViewers = false,
-                            ),
+            test("serialize writes strictly normalized allowlisted fields and clears both when externalUrl is null") {
+                val serialized =
+                    SeerrConfigJson.serialize(
+                        SeerrConfigSettings(
+                            externalUrl = "https://seerr.example.com/",
+                            showExternalUrlToViewers = false,
+                        ),
                     )
-                updated shouldBe """{"customFlag":42,"externalUrl":"https://seerr.example.com","showExternalUrlToViewers":false}"""
-                SeerrConfigJson.parse(updated) shouldBe
+                serialized shouldBe """{"externalUrl":"https://seerr.example.com","showExternalUrlToViewers":false}"""
+                SeerrConfigJson.parse(serialized) shouldBe
                     SeerrConfigSettings(externalUrl = "https://seerr.example.com", showExternalUrlToViewers = false)
 
                 val cleared =
-                    SeerrConfigJson.mergeInto(
-                        existingConfigJson = updated,
-                        settings = SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = true),
+                    SeerrConfigJson.serialize(
+                        SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = true),
                     )
-                cleared shouldBe """{"customFlag":42}"""
+                cleared shouldBe "{}"
                 SeerrConfigJson.parse(cleared) shouldBe
                     SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false)
             }

@@ -124,21 +124,39 @@ private fun stripCommentsOutsideQuotes(line: String): String {
     var i = 0
     while (i < line.length) {
         val ch = line[i]
-        if (escaped) {
-            escaped = false
-        } else if (ch == '\\' && inQuotes) {
-            escaped = true
-        } else if (ch == '"') {
-            inQuotes = !inQuotes
-        } else if (!inQuotes) {
-            val isSlashComment = ch == '/' && i + 1 < line.length && line[i + 1] == '/'
-            if (ch == '#' || isSlashComment) {
+        when {
+            escaped -> escaped = false
+            ch == '\\' && inQuotes -> escaped = true
+            ch == '"' -> inQuotes = !inQuotes
+            !inQuotes && ch == '#' -> return line.substring(0, i)
+            !inQuotes && isDoubleSlashAt(line, i) -> {
+                if (i > 0 && line[i - 1] == ':') {
+                    // Preserve unquoted URI scheme slashes (e.g. https://, jdbc:postgresql://, file:///).
+                    i = skipConsecutiveSlashes(line, i)
+                    continue
+                }
                 return line.substring(0, i)
             }
         }
         i++
     }
     return line
+}
+
+private fun isDoubleSlashAt(
+    line: String,
+    index: Int,
+): Boolean = line[index] == '/' && index + 1 < line.length && line[index + 1] == '/'
+
+private fun skipConsecutiveSlashes(
+    line: String,
+    startIndex: Int,
+): Int {
+    var idx = startIndex
+    while (idx < line.length && line[idx] == '/') {
+        idx++
+    }
+    return idx
 }
 
 private fun findOutsideQuotes(

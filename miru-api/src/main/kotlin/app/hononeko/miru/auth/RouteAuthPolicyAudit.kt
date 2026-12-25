@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth
 
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.http.LeadershipPolicyRouteSelector
 import app.hononeko.miru.http.RouteLeadershipPolicy
 import app.hononeko.miru.http.RouteLeadershipPolicyKey
@@ -90,48 +91,102 @@ fun inspectMountedApiRoutes(application: Application): List<MountedApiRoute> {
 
 /**
  * Walks Ktor's [RoutingRoot] tree and collects every leaf HTTP and SSE handler under `/api`,
- * reporting any handler missing an explicit [RouteAuthPolicy] or carrying nested/conflicting policies.
+ * reporting any handler missing an explicit [RouteAuthPolicy], carrying nested/conflicting policies,
+ * or placing [requireFeatureFlag] outside an auth policy.
  */
 fun inspectApiRouteAuthPolicies(application: Application): RouteAuthAuditReport {
     val audited = mutableListOf<AuditedApiRoute>()
     val violations = mutableListOf<RouteAuthPolicyViolation>()
 
-    walkAuditedApiRoutes(
-        application = application,
-        extractPolicy = { node ->
-            (node.selector as? AuthPolicyRouteSelector)?.policy ?: node.attributes.getOrNull(RouteAuthPolicyKey)
-        },
-    ) { formattedMethod, formattedPath, policies ->
-        when (policies.size) {
-            0 -> {
-                violations +=
-                    RouteAuthPolicyViolation(
-                        method = formattedMethod,
-                        path = formattedPath,
-                        reason = "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, or requireApiKey)",
-                    )
-            }
+    val routingRoot = application.pluginOrNull(RoutingRoot) ?: return RouteAuthAuditReport(audited, violations)
 
-            1 -> {
-                audited +=
-                    AuditedApiRoute(
-                        method = formattedMethod,
-                        path = formattedPath,
-                        policy = policies.single(),
-                    )
+    fun walk(
+        node: RoutingNode,
+        pathSegments: List<RoutePathComponent>,
+        method: String?,
+        policies: List<RouteAuthPolicy>,
+        featureFlags: Set<MiruFeature>,
+        featureBeforeAuth: Boolean,
+    ) {
+        val selector = node.selector
+        val nextSegments =
+            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
+                pathSegments + selector
+            } else {
+                pathSegments
             }
+        val nextMethod = (selector as? HttpMethodRouteSelector)?.method?.value ?: method
+        val nodePolicy =
+            (selector as? AuthPolicyRouteSelector)?.policy ?: node.attributes.getOrNull(RouteAuthPolicyKey)
+        val nodeFeatures =
+            (selector as? FeatureFlagRouteSelector)?.features ?: node.attributes.getOrNull(RouteFeatureFlagsKey).orEmpty()
+        val nextPolicies = if (nodePolicy != null) policies + nodePolicy else policies
+        val nextFeatures = if (nodeFeatures.isNotEmpty()) featureFlags + nodeFeatures else featureFlags
+        val nextFeatureBeforeAuth = featureBeforeAuth || (nodeFeatures.isNotEmpty() && nextPolicies.isEmpty())
 
-            else -> {
-                val chain = policies.joinToString(" -> ") { it.describe() }
-                violations +=
-                    RouteAuthPolicyViolation(
-                        method = formattedMethod,
-                        path = formattedPath,
-                        reason = "conflicting/nested RouteAuthPolicy declarations ($chain)",
-                    )
+        if (node.hasHandler() && isAuditedPath(nextSegments)) {
+            val formattedMethod = nextMethod?.uppercase() ?: "ANY"
+            val formattedPath = formatPath(nextSegments)
+            when {
+                nextPolicies.isEmpty() ->
+                    violations +=
+                        RouteAuthPolicyViolation(
+                            method = formattedMethod,
+                            path = formattedPath,
+                            reason = "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, or requireApiKey)",
+                        )
+
+                nextPolicies.size > 1 -> {
+                    val chain = nextPolicies.joinToString(" -> ") { it.describe() }
+                    violations +=
+                        RouteAuthPolicyViolation(
+                            method = formattedMethod,
+                            path = formattedPath,
+                            reason = "conflicting/nested RouteAuthPolicy declarations ($chain)",
+                        )
+                }
+
+                nextFeatureBeforeAuth ->
+                    violations +=
+                        RouteAuthPolicyViolation(
+                            method = formattedMethod,
+                            path = formattedPath,
+                            reason =
+                                "requireFeatureFlag must be nested inside publicApi, requireAuth, requireAdmin, " +
+                                    "or requireApiKey so auth/RBAC runs before feature-flag checks",
+                        )
+
+                else -> {
+                    val basePolicy = nextPolicies.single()
+                    val mergedPolicy =
+                        if (nextFeatures.isEmpty()) {
+                            basePolicy
+                        } else {
+                            basePolicy.copy(features = basePolicy.features + nextFeatures)
+                        }
+                    audited +=
+                        AuditedApiRoute(
+                            method = formattedMethod,
+                            path = formattedPath,
+                            policy = mergedPolicy,
+                        )
+                }
             }
         }
+
+        for (child in node.children) {
+            walk(child, nextSegments, nextMethod, nextPolicies, nextFeatures, nextFeatureBeforeAuth)
+        }
     }
+
+    walk(
+        node = routingRoot,
+        pathSegments = emptyList(),
+        method = null,
+        policies = emptyList(),
+        featureFlags = emptySet(),
+        featureBeforeAuth = false,
+    )
 
     return RouteAuthAuditReport(auditedRoutes = audited, violations = violations)
 }

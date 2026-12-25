@@ -3,6 +3,7 @@ package app.hononeko.miru.runtime
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.auth.AccountProfileAutoImporter
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthRateLimiter
 import app.hononeko.miru.auth.AuthService
@@ -40,6 +41,7 @@ class AuthRuntime internal constructor(
     val emailLinker: EmailMediaUserLinker,
     val authService: AuthService,
     val authRateLimiter: AuthRateLimiter,
+    val adminProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     val authActivityScope: CoroutineScope,
     val sessionCleanupScope: CoroutineScope,
     val sessionCleanupService: SessionCleanupService,
@@ -92,6 +94,7 @@ class AuthRuntime internal constructor(
             emailLinker = emailLinker,
             authService = authService,
             authRateLimiter = authRateLimiter,
+            adminProbeRateLimiter = adminProbeRateLimiter,
             authActivityScope = authActivityScope,
             sessionCleanupScope = sessionCleanupScope,
             sessionCleanupService = sessionCleanupService,
@@ -170,6 +173,7 @@ internal fun createAuthRuntime(
         emailLinker = emailLinker,
         authService = authService,
         authRateLimiter = AuthRateLimiter(appConfig.auth.rateLimit),
+        adminProbeRateLimiter = AdminProbeRateLimiter(),
         authActivityScope = authActivityScope,
         sessionCleanupScope = sessionCleanupScope,
         sessionCleanupService = sessionCleanupService,

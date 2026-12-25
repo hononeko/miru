@@ -40,10 +40,14 @@ tasks.named<Test>("test") {
     // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest
     inputs.file(rootProject.layout.projectDirectory.file("docs/grafana/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("charts/miru/files/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
-    // Checked for env-var, logback, and webhook documentation parity by RepoDocumentationParityTest
+    // Checked for env-var, logback, and webhook documentation parity by RepoDocumentationParityTest & HelmChartConfigParityTest
     inputs.file(rootProject.layout.projectDirectory.file("docs/environment-variables.md")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file(".env.example")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("docs/webhooks.md")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("charts/miru/templates/configmap.yaml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("charts/miru/templates/secret.yaml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("charts/miru/values.yaml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("charts/miru/values.schema.json")).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 tasks.shadowJar {

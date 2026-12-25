@@ -1,77 +1,144 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.TAUTULLI_MAX_CHUNK_BYTES
 import io.ktor.http.HttpMethod
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
+import io.ktor.server.application.pluginOrNull
 import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
-import io.ktor.server.request.contentLength
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
-
-private const val TAUTULLI_IMPORT_PATH = "/api/v1/admin/imports/tautulli"
-private const val TAUTULLI_UPLOADS_PREFIX = "/api/v1/admin/imports/tautulli/uploads/"
-private const val TAUTULLI_CHUNK_OVERHEAD_BYTES = 64L * 1024L
-private const val TAUTULLI_CHUNK_PATH_PARTS = 3
-private const val SELF_AVATAR_PATH = "/api/v1/auth/me/avatar"
-private const val ADMIN_ACCOUNTS_PREFIX = "/api/v1/admin/accounts/"
-private const val AVATAR_SUFFIX = "/avatar"
+import io.ktor.server.routing.HttpMethodRouteSelector
+import io.ktor.server.routing.PathSegmentConstantRouteSelector
+import io.ktor.server.routing.PathSegmentParameterRouteSelector
+import io.ktor.server.routing.PathSegmentWildcardRouteSelector
+import io.ktor.server.routing.RootRouteSelector
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutePathComponent
+import io.ktor.server.routing.RouteSelector
+import io.ktor.server.routing.RouteSelectorEvaluation
+import io.ktor.server.routing.RoutingNode
+import io.ktor.server.routing.RoutingResolveContext
+import io.ktor.server.routing.RoutingRoot
+import io.ktor.util.AttributeKey
 
 /**
- * Enforces bounded request bodies across all routes: [jsonMaxBodyBytes] by default, the Tautulli
- * multipart ceiling on `/api/v1/admin/imports/tautulli`, and `Long.MAX_VALUE` on avatar PUT routes
- * so [receiveBoundedAvatarBytes] preserves its 512 KiB `413 Payload Too Large` + `errors.avatar` contract.
+ * Route-scoped request body size policy attached via [routeBodyLimit].
+ *
+ * Setting [maxBytes] to [Long.MAX_VALUE] delegates size enforcement to the route handler itself
+ * (e.g. avatar uploads enforcing a dedicated 512 KiB `413` with `errors.avatar`).
  */
-fun Application.installRequestBodyLimit(
-    jsonMaxBodyBytes: Long,
-    tautulliMaxUploadBytes: Long,
+data class RouteBodyLimitPolicy(
+    val maxBytes: Long,
+    val onPayloadTooLarge: ((ApplicationCall) -> MiruError.PayloadTooLarge)? = null,
 ) {
+    init {
+        require(maxBytes > 0L) { "maxBytes must be > 0" }
+    }
+}
+
+val RouteBodyLimitPolicyKey = AttributeKey<RouteBodyLimitPolicy>("MiruRouteBodyLimitPolicy")
+private val ResolvedRouteBodyLimitKey = AttributeKey<RouteBodyLimitPolicy>("MiruResolvedRouteBodyLimitPolicy")
+private val CompiledBodyLimitRoutesKey = AttributeKey<List<CompiledBodyLimitRoute>>("MiruCompiledBodyLimitRoutes")
+
+private data class CompiledBodyLimitRoute(
+    val method: HttpMethod?,
+    val segments: List<RoutePathComponent>,
+    val policy: RouteBodyLimitPolicy,
+) {
+    fun matches(
+        requestMethod: HttpMethod,
+        pathSegments: List<String>,
+    ): Boolean {
+        if (method != null && method != requestMethod) return false
+        if (segments.size != pathSegments.size) return false
+        for (i in segments.indices) {
+            if (!matchesSegment(segments[i], pathSegments[i])) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun matchesSegment(
+        selector: RoutePathComponent,
+        segment: String,
+    ): Boolean =
+        when (selector) {
+            is PathSegmentConstantRouteSelector -> selector.value == segment
+            is PathSegmentParameterRouteSelector -> {
+                val prefix = selector.prefix.orEmpty()
+                val suffix = selector.suffix.orEmpty()
+                segment.length > prefix.length + suffix.length &&
+                    segment.startsWith(prefix) &&
+                    segment.endsWith(suffix)
+            }
+            is PathSegmentWildcardRouteSelector -> segment.isNotEmpty()
+            else -> false
+        }
+}
+
+internal class RouteBodyLimitSelector(
+    val policy: RouteBodyLimitPolicy,
+) : RouteSelector() {
+    override suspend fun evaluate(
+        context: RoutingResolveContext,
+        segmentIndex: Int,
+    ): RouteSelectorEvaluation = RouteSelectorEvaluation.Transparent
+
+    override fun toString(): String = "bodyLimit(${policy.maxBytes})"
+}
+
+/**
+ * Attaches an explicit [RouteBodyLimitPolicy] override to all leaf routes declared inside [build],
+ * overriding the application's default JSON body limit without hardcoding URL paths.
+ */
+fun Route.routeBodyLimit(
+    maxBytes: Long,
+    onPayloadTooLarge: ((ApplicationCall) -> MiruError.PayloadTooLarge)? = null,
+    build: Route.() -> Unit,
+): Route {
+    val policy = RouteBodyLimitPolicy(maxBytes = maxBytes, onPayloadTooLarge = onPayloadTooLarge)
+    val child = createChild(RouteBodyLimitSelector(policy))
+    child.attributes.put(RouteBodyLimitPolicyKey, policy)
+    child.build()
+    return child
+}
+
+/**
+ * Enforces bounded request bodies across all routes: [jsonMaxBodyBytes] by default, honoring any
+ * route-scoped [routeBodyLimit] override declared on the matched Ktor route subtree.
+ */
+fun Application.installRequestBodyLimit(jsonMaxBodyBytes: Long) {
     install(RequestBodyLimit) {
         bodyLimit { call ->
             resolveRequestBodyLimitBytes(
                 call = call,
                 jsonMaxBodyBytes = jsonMaxBodyBytes,
-                tautulliMaxUploadBytes = tautulliMaxUploadBytes,
             )
         }
     }
 }
 
-/** Resolves the effective `RequestBodyLimit` byte cap for [call]. */
+/** Resolves the effective `RequestBodyLimit` byte cap for [call] from mounted [routeBodyLimit] declarations. */
 fun resolveRequestBodyLimitBytes(
     call: ApplicationCall,
     jsonMaxBodyBytes: Long,
-    tautulliMaxUploadBytes: Long,
 ): Long {
-    val method = call.request.httpMethod
-    val path = call.request.path()
-    return when {
-        isTautulliImportRequest(method, path) -> tautulliMaxUploadBytes + MULTIPART_OVERHEAD_BYTES
-        isTautulliChunkUploadRequest(method, path) ->
-            TAUTULLI_MAX_CHUNK_BYTES + TAUTULLI_CHUNK_OVERHEAD_BYTES
-        isAvatarUploadRequest(method, path) -> Long.MAX_VALUE
-        else -> jsonMaxBodyBytes
-    }
+    val policy = resolveRouteBodyLimitPolicy(call)
+    return policy?.maxBytes ?: jsonMaxBodyBytes
 }
 
 /** Builds the RFC 7807 `413 Payload Too Large` domain error for [call] when [RequestBodyLimit] trips. */
 fun payloadTooLargeErrorForCall(
     call: ApplicationCall,
     jsonMaxBodyBytes: Long,
-    tautulliMaxUploadBytes: Long,
 ): MiruError.PayloadTooLarge {
-    if (isTautulliImportRequest(call.request.httpMethod, call.request.path())) {
-        return tautulliUploadTooLarge(tautulliMaxUploadBytes, receivedBytes = call.request.contentLength())
-    }
-    val effectiveLimit =
-        resolveRequestBodyLimitBytes(
-            call = call,
-            jsonMaxBodyBytes = jsonMaxBodyBytes,
-            tautulliMaxUploadBytes = tautulliMaxUploadBytes,
-        )
+    val policy = call.attributes.getOrNull(ResolvedRouteBodyLimitKey) ?: resolveRouteBodyLimitPolicy(call)
+    policy?.onPayloadTooLarge?.invoke(call)?.let { return it }
+    val effectiveLimit = policy?.maxBytes ?: jsonMaxBodyBytes
     return MiruError.PayloadTooLarge(
         maxBytes = effectiveLimit,
         message = "Request body exceeds maximum allowed size of ${formatBinarySize(effectiveLimit)}",
@@ -87,35 +154,76 @@ fun findPayloadTooLargeCause(cause: Throwable): PayloadTooLargeException? =
         .filterIsInstance<PayloadTooLargeException>()
         .firstOrNull()
 
-private fun isTautulliImportRequest(
-    method: HttpMethod,
-    path: String,
-): Boolean = method == HttpMethod.Post && path == TAUTULLI_IMPORT_PATH
-
-private fun isTautulliChunkUploadRequest(
-    method: HttpMethod,
-    path: String,
-): Boolean {
-    if (method != HttpMethod.Put || !path.startsWith(TAUTULLI_UPLOADS_PREFIX)) return false
-    val parts = path.removePrefix(TAUTULLI_UPLOADS_PREFIX).split('/')
-    return parts.size == TAUTULLI_CHUNK_PATH_PARTS &&
-        parts[0].isNotEmpty() &&
-        parts[1] == "chunks" &&
-        parts[2].isNotEmpty()
+private fun resolveRouteBodyLimitPolicy(call: ApplicationCall): RouteBodyLimitPolicy? {
+    val routes = call.application.compiledBodyLimitRoutes()
+    if (routes.isEmpty()) return null
+    val method = call.request.httpMethod
+    val pathSegments = splitPathSegments(call.request.path())
+    val matched = routes.firstOrNull { it.matches(method, pathSegments) }?.policy
+    if (matched != null) {
+        call.attributes.put(ResolvedRouteBodyLimitKey, matched)
+    }
+    return matched
 }
 
-private fun isAvatarUploadRequest(
-    method: HttpMethod,
-    path: String,
-): Boolean {
-    if (method != HttpMethod.Put) return false
-    if (path == SELF_AVATAR_PATH) return true
-    if (path.length <= ADMIN_ACCOUNTS_PREFIX.length + AVATAR_SUFFIX.length ||
-        !path.startsWith(ADMIN_ACCOUNTS_PREFIX) ||
-        !path.endsWith(AVATAR_SUFFIX)
-    ) {
-        return false
+private fun Application.compiledBodyLimitRoutes(): List<CompiledBodyLimitRoute> =
+    attributes.computeIfAbsent(CompiledBodyLimitRoutesKey) {
+        val routingRoot = pluginOrNull(RoutingRoot) ?: return@computeIfAbsent emptyList()
+        collectBodyLimitRoutes(routingRoot)
     }
-    val accountId = path.substring(ADMIN_ACCOUNTS_PREFIX.length, path.length - AVATAR_SUFFIX.length)
-    return '/' !in accountId
+
+private fun collectBodyLimitRoutes(routingRoot: RoutingRoot): List<CompiledBodyLimitRoute> {
+    val collected = mutableListOf<CompiledBodyLimitRoute>()
+
+    fun walk(
+        node: RoutingNode,
+        pathSegments: List<RoutePathComponent>,
+        method: HttpMethod?,
+        activePolicy: RouteBodyLimitPolicy?,
+    ) {
+        val selector = node.selector
+        val nextSegments =
+            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
+                pathSegments + selector
+            } else {
+                pathSegments
+            }
+        val nextMethod = (selector as? HttpMethodRouteSelector)?.method ?: method
+        val nodePolicy =
+            (selector as? RouteBodyLimitSelector)?.policy ?: node.attributes.getOrNull(RouteBodyLimitPolicyKey)
+        val nextPolicy = nodePolicy ?: activePolicy
+
+        if (node.hasHandler() && nextPolicy != null) {
+            collected +=
+                CompiledBodyLimitRoute(
+                    method = nextMethod,
+                    segments = nextSegments,
+                    policy = nextPolicy,
+                )
+        }
+
+        for (child in node.children) {
+            walk(child, nextSegments, nextMethod, nextPolicy)
+        }
+    }
+
+    walk(
+        node = routingRoot,
+        pathSegments = emptyList(),
+        method = null,
+        activePolicy = null,
+    )
+    return collected.toList()
+}
+
+private fun splitPathSegments(path: String): List<String> {
+    if (path.isEmpty() || path == "/") return emptyList()
+    val withoutLeading = if (path.startsWith('/')) path.substring(1) else path
+    val normalized =
+        if (withoutLeading.endsWith('/') && withoutLeading.length > 1 && !withoutLeading.endsWith("//")) {
+            withoutLeading.dropLast(1)
+        } else {
+            withoutLeading
+        }
+    return normalized.split('/')
 }

@@ -57,6 +57,7 @@ internal fun createBuiltInScheduledJobDefinitions(
     webhookTargetRepository: WebhookTargetRepository? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     seerrRequestSyncService: SeerrRequestSyncService? = null,
+    extraJobDefinitions: List<ScheduledJobDefinition> = emptyList(),
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -238,7 +239,9 @@ internal fun createBuiltInScheduledJobDefinitions(
                 ),
             )
         }
-        if (seerrRequestSyncService != null) {
+        val registeredExtraIds = extraJobDefinitions.mapTo(linkedSetOf()) { it.id }
+        addAll(extraJobDefinitions)
+        if (seerrRequestSyncService != null && BuiltInScheduledJobs.SEERR_REQUESTS_SYNC !in registeredExtraIds) {
             add(
                 ScheduledJobDefinition(
                     id = BuiltInScheduledJobs.SEERR_REQUESTS_SYNC,

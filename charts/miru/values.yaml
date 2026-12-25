@@ -45,6 +45,13 @@ strategy:
 leaderElection:
   # -- Enable PostgreSQL advisory-lock leader election (requires database.engine=postgres).
   enabled: false
+  # -- Optional 64-bit signed integer advisory lock key as a string (defaults to Miru's built-in key
+  # 5569072940525633860 when empty; passed as a string to preserve full 64-bit precision in YAML/JSON).
+  lockKey: ""
+  # -- Seconds a standby follower waits between attempts to acquire the advisory lock (1..60).
+  retryIntervalSeconds: 1
+  # -- Seconds the active leader waits between verifying that its PostgreSQL session still holds the lock (1..60).
+  healthCheckIntervalSeconds: 5
   # -- Seconds a terminating pod sleeps in lifecycle.preStop before SIGTERM while continuing to pass
   # /readyz as a standby follower so Services/Endpoints drain traffic cleanly (requires Kubernetes >= 1.30;
   # set to 0 to omit the preStop hook on older clusters).
@@ -286,6 +293,8 @@ database:
   slowQueryMs: 500
   sqlite:
     path: /data/miru.db
+    # -- Maximum number of pooled read-only SQLite WAL connections for file-backed databases (>= 1).
+    readPoolSize: 4
   postgres:
     # -- JDBC URL, e.g. jdbc:postgresql://postgres.database.svc:5432/miru. Written to the ConfigMap, so keep the password out of it.
     url: ""
@@ -301,6 +310,8 @@ database:
     statementTimeoutMs: 30000
     # -- Per-statement timeout in milliseconds for PostgreSQL read connections (0..600000; 0 disables).
     readStatementTimeoutMs: 60000
+    # -- Enable opt-in PostgreSQL BRIN index on playback_history(stopped_at_ms) (recommended only for >= 1M plays).
+    brinIndexEnabled: false
 
 # -- Security keys.
 security:
@@ -371,6 +382,8 @@ updateCheck:
 # -- Daily anonymous version telemetry heartbeat (random UUIDv4 + version only; also honors DO_NOT_TRACK=1).
 telemetry:
   enabled: true
+  # -- When true, sets DO_NOT_TRACK=1 to opt out of anonymous version telemetry regardless of telemetry.enabled.
+  doNotTrack: false
 
 # -- Chunked Tautulli SQLite database import settings.
 tautulliImport:
@@ -420,6 +433,15 @@ backup:
     retentionCount: null
     # -- Optional S3 scheduled backup retention days override (0..3650; null inherits local backup.retentionDays).
     retentionDays: null
+
+# -- In-memory stats result cache (pre-serialized, pre-gzipped payloads with bounded stale-while-revalidate).
+statsCache:
+  # -- Memory budget in MiB for cached stats results (0..1024; 0 disables caching).
+  maxMb: 16
+  # -- Maximum TTL in seconds for cached stats results (1..86400).
+  ttlSeconds: 300
+  # -- Bounded stale-while-revalidate grace window in seconds for coarse analytics queries (0..3600; 0 disables SWR).
+  staleWhileRevalidateSeconds: 30
 
 # -- Analytics read concurrency bulkhead (bounds concurrent uncached stats/wrapped/highlights/storage-roi scans).
 analytics:

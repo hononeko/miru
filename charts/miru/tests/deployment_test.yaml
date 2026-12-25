@@ -464,3 +464,68 @@ tests:
         equal:
           path: data.ENABLE_SEERR_INTEGRATION
           value: "true"
+
+  - it: renders SQLite read pool, statsCache, and telemetry.doNotTrack ConfigMap settings
+    set:
+      database:
+        sqlite:
+          readPoolSize: 8
+      statsCache:
+        maxMb: 32
+        ttlSeconds: 600
+        staleWhileRevalidateSeconds: 45
+      telemetry:
+        doNotTrack: true
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SQLITE_READ_POOL_SIZE
+          value: "8"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.STATS_CACHE_MAX_MB
+          value: "32"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.STATS_CACHE_TTL_SECONDS
+          value: "600"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.STATS_CACHE_SWR_SECONDS
+          value: "45"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DO_NOT_TRACK
+          value: "1"
+
+  - it: renders PostgreSQL BRIN and leaderElection tuning ConfigMap settings
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          user: miru
+          password: pg-password
+          brinIndexEnabled: true
+      leaderElection:
+        enabled: true
+        lockKey: "5569072940525633861"
+        retryIntervalSeconds: 3
+        healthCheckIntervalSeconds: 10
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DATABASE_PG_BRIN_ENABLED
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.LEADER_ELECTION_LOCK_KEY
+          value: "5569072940525633861"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.LEADER_ELECTION_RETRY_INTERVAL_SECONDS
+          value: "3"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS
+          value: "10"

@@ -24,6 +24,7 @@ const val SESSION_COOKIE_NAME = "miru_session"
 val MiruPrincipalKey = AttributeKey<MiruPrincipal>("MiruPrincipal")
 val MiruAuthContextKey = AttributeKey<MiruAuthContext>("MiruAuthContext")
 val RouteAuthPolicyKey = AttributeKey<RouteAuthPolicy>("MiruRouteAuthPolicy")
+val RouteFeatureFlagsKey = AttributeKey<Set<MiruFeature>>("MiruRouteFeatureFlags")
 
 /**
  * Explicit route access tier enforced at the Ktor routing boundary.
@@ -230,6 +231,68 @@ internal class AuthPolicyRouteSelector(
     ): RouteSelectorEvaluation = RouteSelectorEvaluation.Transparent
 
     override fun toString(): String = "authPolicy(${policy.describe()})"
+}
+
+private class MiruFeatureFlagPluginConfig {
+    var features: Set<MiruFeature> = emptySet()
+    var authContext: MiruAuthContext? = null
+}
+
+private val MiruFeatureFlagPlugin =
+    createRouteScopedPlugin(
+        name = "MiruFeatureFlagPlugin",
+        createConfiguration = ::MiruFeatureFlagPluginConfig,
+    ) {
+        val features = pluginConfig.features
+        val authContext = requireNotNull(pluginConfig.authContext) { "authContext must be configured" }
+
+        onCall { call ->
+            if (call.isHandled) {
+                return@onCall
+            }
+            for (feature in features) {
+                if (!authContext.isFeatureEnabled(feature)) {
+                    call.respondError(featureDisabledError(feature))
+                    return@onCall
+                }
+            }
+        }
+    }
+
+internal class FeatureFlagRouteSelector(
+    val features: Set<MiruFeature>,
+) : RouteSelector() {
+    override suspend fun evaluate(
+        context: RoutingResolveContext,
+        segmentIndex: Int,
+    ): RouteSelectorEvaluation = RouteSelectorEvaluation.Transparent
+
+    override fun toString(): String = "featureFlags(${features.joinToString(",") { it.name }})"
+}
+
+/**
+ * Gates a route subtree on one or more [MiruFeature] flags, consistently responding with RFC 7807
+ * `409 Conflict` Problem Details when any required feature is disabled.
+ *
+ * Must be nested inside [publicApi], [requireAuth], [requireAdmin], or [requireApiKey] so
+ * authentication and RBAC checks always execute before feature-flag checks (enforced at startup
+ * by [verifyApiRouteAuthPolicies]).
+ */
+fun Route.requireFeatureFlag(
+    vararg features: MiruFeature,
+    build: Route.() -> Unit,
+): Route {
+    require(features.isNotEmpty()) { "requireFeatureFlag requires at least one MiruFeature" }
+    val featureSet = features.toCollection(LinkedHashSet())
+    val guardedRoute = createChild(FeatureFlagRouteSelector(featureSet))
+    guardedRoute.attributes.put(RouteFeatureFlagsKey, featureSet)
+    val authContext = application.requireMiruAuthContext()
+    guardedRoute.install(MiruFeatureFlagPlugin) {
+        this.features = featureSet
+        this.authContext = authContext
+    }
+    guardedRoute.build()
+    return guardedRoute
 }
 
 /**
@@ -447,10 +510,4 @@ private fun capabilityDisabledError(capability: AuthCapability): MiruError.Confl
         AuthCapability.OIDC -> MiruError.Conflict("OIDC authentication is disabled")
     }
 
-private fun featureDisabledError(feature: MiruFeature): MiruError.Conflict =
-    when (feature) {
-        MiruFeature.TAUTULLI_COMPAT -> MiruError.Conflict("${feature.displayName} is disabled")
-        MiruFeature.SEERR_INTEGRATION -> MiruError.Conflict("${feature.displayName} is disabled")
-        MiruFeature.MUSIC -> MiruError.Conflict("${feature.displayName} is disabled")
-        MiruFeature.LIVE_TV -> MiruError.Conflict("${feature.displayName} is disabled")
-    }
+private fun featureDisabledError(feature: MiruFeature): MiruError.Conflict = feature.disabledError()

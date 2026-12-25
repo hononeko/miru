@@ -19,6 +19,9 @@ data:
   {{- end }}
   {{- if eq (lower .Values.database.engine) "sqlite" }}
   SQLITE_PATH: {{ .Values.database.sqlite.path | quote }}
+  {{- if not (kindIs "invalid" .Values.database.sqlite.readPoolSize) }}
+  SQLITE_READ_POOL_SIZE: {{ .Values.database.sqlite.readPoolSize | int | quote }}
+  {{- end }}
   {{- else }}
   {{- with .Values.database.postgres.url }}
   DATABASE_URL: {{ . | quote }}
@@ -39,8 +42,20 @@ data:
   {{- if not (kindIs "invalid" .Values.database.postgres.readStatementTimeoutMs) }}
   DATABASE_READ_STATEMENT_TIMEOUT_MS: {{ .Values.database.postgres.readStatementTimeoutMs | int | quote }}
   {{- end }}
+  {{- if not (kindIs "invalid" .Values.database.postgres.brinIndexEnabled) }}
+  DATABASE_PG_BRIN_ENABLED: {{ .Values.database.postgres.brinIndexEnabled | quote }}
+  {{- end }}
   {{- end }}
   LEADER_ELECTION_ENABLED: {{ .Values.leaderElection.enabled | quote }}
+  {{- if .Values.leaderElection.lockKey }}
+  LEADER_ELECTION_LOCK_KEY: {{ .Values.leaderElection.lockKey | toString | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .Values.leaderElection.retryIntervalSeconds) }}
+  LEADER_ELECTION_RETRY_INTERVAL_SECONDS: {{ .Values.leaderElection.retryIntervalSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .Values.leaderElection.healthCheckIntervalSeconds) }}
+  LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS: {{ .Values.leaderElection.healthCheckIntervalSeconds | int | quote }}
+  {{- end }}
   MEDIA_SERVERS_POLL_INTERVAL_SECONDS: {{ .Values.mediaServers.pollIntervalSeconds | int | quote }}
   MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS: {{ .Values.mediaServers.requestTimeoutSeconds | int | quote }}
   MEDIA_SERVERS_WEBSOCKET_ENABLED: {{ .Values.mediaServers.websocketEnabled | quote }}
@@ -103,6 +118,9 @@ data:
   UPDATE_CHECK_ENABLED: {{ .Values.updateCheck.enabled | quote }}
   {{- if not (kindIs "invalid" .Values.telemetry) }}
   TELEMETRY_ENABLED: {{ .Values.telemetry.enabled | quote }}
+  {{- if .Values.telemetry.doNotTrack }}
+  DO_NOT_TRACK: "1"
+  {{- end }}
   {{- end }}
   {{- with .Values.tautulliImport }}
   {{- if not (kindIs "invalid" .maxUploadBytes) }}
@@ -159,6 +177,17 @@ data:
   {{- if not (kindIs "invalid" .retentionDays) }}
   BACKUP_S3_RETENTION_DAYS: {{ .retentionDays | int | quote }}
   {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.statsCache }}
+  {{- if not (kindIs "invalid" .maxMb) }}
+  STATS_CACHE_MAX_MB: {{ .maxMb | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .ttlSeconds) }}
+  STATS_CACHE_TTL_SECONDS: {{ .ttlSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .staleWhileRevalidateSeconds) }}
+  STATS_CACHE_SWR_SECONDS: {{ .staleWhileRevalidateSeconds | int | quote }}
   {{- end }}
   {{- end }}
   {{- with .Values.analytics }}

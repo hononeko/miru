@@ -446,7 +446,7 @@
 		<!-- Mobile category strip (unified nav semantics + 44px touch targets) -->
 		<nav
 			aria-label="Webhook event categories"
-			class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-elevated/50 px-3 py-2 md:hidden"
+			class="miru-no-scrollbar miru-scroll-fade-x flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-elevated/50 px-3 py-2 md:hidden"
 		>
 			<button
 				type="button"

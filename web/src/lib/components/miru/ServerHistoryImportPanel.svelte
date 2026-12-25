@@ -634,7 +634,7 @@
 				{:else if preflight}
 					<!-- 1. Fidelity tier row -->
 					<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3">
-						<div class="shrink-0">
+						<div class="shrink-0 sm:w-36">
 							{#if preflight.historyExportMode === 'LAST_PLAYED_ONLY'}
 								<StatusBadge tone="warning">Latest play only</StatusBadge>
 							{:else}
@@ -648,9 +648,11 @@
 
 					<!-- 2. Library sync readiness row -->
 					{#if preflight.deepSynced}
-						<div class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2.5 text-xs">
-							<StatusBadge tone="success">Libraries synced</StatusBadge>
-							<span class="text-fg-secondary">
+						<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:gap-3">
+							<div class="shrink-0 sm:w-36">
+								<StatusBadge tone="success">Libraries synced</StatusBadge>
+							</div>
+							<span class="min-w-0 text-fg-secondary text-pretty">
 								<span class="font-mono font-semibold text-fg-primary tabular-nums">
 									{preflight.cachedItemCount.toLocaleString()}
 								</span>

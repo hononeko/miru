@@ -1,6 +1,6 @@
 # Frontend Guidelines (`web/AGENTS.md`)
 
-Miru's web client is a SvelteKit 5 SPA (`ssr = false`, `prerender = false`) built with Bun, Tailwind CSS, and headless `bits-ui`. Read `../.context/domains/frontend-web.md` before searching `web/` for route, store, helper, and component paths, and follow `../DESIGN.md` and `../PRODUCT.md` for visual tokens, typography, and layout contracts.
+Miru's web client is a SvelteKit 5 SPA (`ssr = false`, `prerender = false`) built with Bun, Tailwind CSS, and headless `bits-ui`. Read `../.context/domains/frontend-web.md` before searching `web/` for route, store, helper, and component paths, follow `../DESIGN.md` and `../PRODUCT.md` for visual tokens, typography, and layout contracts, and follow `UI_GUIDELINES.md` for Impeccable-vetted CSS, typography, scroll-affordance, and microinteraction practices.
 
 ## 1. Tooling & API Client
 
@@ -17,7 +17,7 @@ Miru's web client is a SvelteKit 5 SPA (`ssr = false`, `prerender = false`) buil
 
 ## 3. Headless Bits UI & `$components/ui` Contracts
 
-* **Reuse `$components/ui` exclusively:** All `bits-ui` primitives are wrapped in `src/lib/components/ui/` (`Modal`, `Sheet`, `DialogShell`, `DropdownMenu`, `MultiSelect`, `Popover`, `ConfirmDialog`, `ConfirmPopover`, `Select`, `Switch`, `Checkbox`, `ActionMenu`, `DatePicker`, `RangeTabs`, `SegmentedControl`, `Button`); direct `bits-ui` imports outside `src/lib/components/ui/` are forbidden and guarded by `bitsUiContainment.test.ts`. Miru does not use `shadcn-svelte` (`components.json`, `Card.*`, `Field.*`, `Badge`).
+* **Reuse `$components/ui` exclusively:** All `bits-ui` primitives are wrapped in `src/lib/components/ui/` (`Modal`, `Sheet`, `DialogShell`, `DropdownMenu`, `MultiSelect`, `Popover`, `ConfirmDialog`, `ConfirmPopover`, `Select`, `Switch`, `Checkbox`, `ActionMenu`, `DatePicker`, `RangeTabs`, `SegmentedControl`, `Button`, `MiddleTruncate`); direct `bits-ui` imports outside `src/lib/components/ui/` are forbidden and guarded by `bitsUiContainment.test.ts`. Miru does not use `shadcn-svelte` (`components.json`, `Card.*`, `Field.*`, `Badge`).
 * **Verify unfamiliar APIs via `llms.txt`:** Before wiring an unwrapped `bits-ui` primitive or checking its `data-*` state attributes, fetch `https://bits-ui.com/docs/components/<kebab-name>/llms.txt` (root index at `https://bits-ui.com/llms.txt`).
 * **Svelte 5 delegation & refs:** Never use legacy `asChild`, `let:` slot props, or `el`. Use `{#snippet child({ props })}` with `{...props}` for render delegation, `bind:ref` for DOM element references, and `bits-ui` type helpers (`WithoutChild`, `WithoutChildrenOrChild`, `WithElementRef`) on wrapper `$props()`.
 * **Explicit portals & WCAG 2.2 AA overlays:** `Dialog`, `AlertDialog`, `Popover`, `Select`, `Combobox`, and `DropdownMenu` do not auto-portal—always wrap `*.Content` in `<*.Portal>`. Provide `*.Title` and `*.Description` (`sr-only` when visually hidden) so `e2e/accessibility.spec.ts` stays green, and wrap tooltips in `<Tooltip.Provider>`.

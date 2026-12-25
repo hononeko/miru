@@ -22,6 +22,7 @@
 		TautulliImportResponse
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -715,9 +716,9 @@
 							/>
 						</label>
 						{#if selectedImportFile}
-							<div class="min-w-0">
-								<p class="truncate font-mono text-xs font-semibold text-fg-primary">
-									{selectedImportFile.name}
+							<div class="min-w-0 flex-1">
+								<p class="font-mono text-xs font-semibold text-fg-primary">
+									<MiddleTruncate text={selectedImportFile.name} />
 								</p>
 								<p class="text-xs text-fg-muted">
 									<span class="font-mono tabular-nums">{formatBytes(selectedImportFile.size)}</span>

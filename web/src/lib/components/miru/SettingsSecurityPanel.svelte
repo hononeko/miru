@@ -1,12 +1,11 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import Check from '@lucide/svelte/icons/check';
-	import Circle from '@lucide/svelte/icons/circle';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import { api, MiruApiError } from '$api/client';
 	import Button from '$components/ui/Button.svelte';
+	import PasswordStrengthChecklist from '$components/miru/PasswordStrengthChecklist.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { formatUnsavedSignOutWarning } from '$lib/settingsDirty.svelte';
@@ -70,13 +69,6 @@
 	const canSubmitPassword = $derived(
 		Boolean(currentPassword && newPassword && confirmNewPassword) && !passwordSubmitting
 	);
-
-	const passwordRequirements = $derived([
-		{ id: 'length', label: '12+ characters', met: newPassword.length >= 12 },
-		{ id: 'lower', label: '1 lowercase', met: /[a-z]/.test(newPassword) },
-		{ id: 'upper', label: '1 uppercase', met: /[A-Z]/.test(newPassword) },
-		{ id: 'digit', label: '1 number', met: /[0-9]/.test(newPassword) }
-	]);
 
 	const liveConfirmMismatch = $derived(
 		Boolean(confirmNewPassword) && newPassword !== confirmNewPassword
@@ -357,28 +349,12 @@
 									{passwordError}
 								</p>
 							{/if}
-							<ul
+							<PasswordStrengthChecklist
 								id="settings-password-rules"
-								aria-label="Password requirements"
-								class="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 text-xs"
-							>
-								{#each passwordRequirements as req (req.id)}
-									<li
-										class={cn(
-											'inline-flex items-center gap-1',
-											req.met ? 'text-success' : 'text-fg-muted'
-										)}
-									>
-										{#if req.met}
-											<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-										{:else}
-											<Circle class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-										{/if}
-										<span class="sr-only">{req.met ? 'Met: ' : 'Not met: '}</span>
-										<span>{req.label}</span>
-									</li>
-								{/each}
-							</ul>
+								password={newPassword}
+								alwaysShow
+								class="mt-0.5"
+							/>
 						</div>
 						<div class="flex flex-col gap-1">
 							<label for="settings-confirm-password" class="font-heading text-xs font-semibold text-fg-primary">

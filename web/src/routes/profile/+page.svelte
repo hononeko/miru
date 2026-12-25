@@ -46,6 +46,7 @@
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { runThemeTransition } from '$lib/motion';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
@@ -559,7 +560,7 @@
 					</a>
 					<button
 						type="button"
-						onclick={() => void preferencesStore.toggleTheme()}
+						onclick={(e) => runThemeTransition(() => void preferencesStore.toggleTheme(), { origin: e.currentTarget })}
 						aria-label="Toggle color theme"
 						title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
 						class="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border bg-surface text-fg-secondary transition-[background-color,border-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"

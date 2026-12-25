@@ -48,9 +48,9 @@
 				<Icon class="h-4 w-4" />
 			</div>
 		{/if}
-		<p class="font-heading text-xs font-semibold text-fg-primary">{title}</p>
+		<p class="font-heading text-xs font-semibold text-balance text-fg-primary">{title}</p>
 		{#if description}
-			<p class="max-w-sm text-xs text-fg-secondary">{description}</p>
+			<p class="max-w-sm text-xs text-pretty text-fg-secondary">{description}</p>
 		{/if}
 		{@render actionControl()}
 	</div>
@@ -67,9 +67,9 @@
 				<Icon class="h-5 w-5" />
 			</div>
 		{/if}
-		<p class="font-heading text-sm font-semibold text-fg-primary">{title}</p>
+		<p class="font-heading text-sm font-semibold text-balance text-fg-primary">{title}</p>
 		{#if description}
-			<p class="max-w-sm text-xs text-fg-secondary">{description}</p>
+			<p class="max-w-sm text-xs text-pretty text-fg-secondary">{description}</p>
 		{/if}
 		{#if action}
 			<div class="mt-1">{@render actionControl()}</div>

@@ -256,4 +256,18 @@ describe('SegmentedControl', () => {
 			rafSpy.mockRestore();
 		}
 	});
+
+	it('reserves semibold width on auto-width segments without duplicating textContent and matches canvas fade surface', () => {
+		render(SegmentedControl, {
+			props: { options: OPTIONS, value: '30d', onchange: vi.fn(), label: 'Range', surface: 'canvas' }
+		});
+
+		const radio = screen.getByRole('radio', { name: '30d' });
+		expect(radio.textContent?.trim()).toBe('30d');
+		const reserved = radio.querySelector('.miru-reserve-bold');
+		expect(reserved?.getAttribute('data-text')).toBe('30d');
+
+		expect(screen.getByTestId('segmented-scroll-left').className).toContain('from-canvas');
+		expect(screen.getByTestId('segmented-scroll-right').className).toContain('from-canvas');
+	});
 });

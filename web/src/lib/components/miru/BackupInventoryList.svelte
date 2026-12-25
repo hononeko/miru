@@ -13,6 +13,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -81,27 +82,27 @@
 		<table class="w-full border-collapse text-left text-xs">
 			<thead>
 				<tr class="border-b border-border bg-elevated/35 font-heading text-xs font-semibold text-fg-muted">
-					<th class="px-4 py-2.5">Backup</th>
-					<th class="px-4 py-2.5">Size</th>
-					<th class="px-4 py-2.5">Version</th>
-					<th class="px-4 py-2.5">Integrity</th>
-					<th class="px-4 py-2.5">SHA-256</th>
-					<th class="px-4 py-2.5 text-right">Actions</th>
+					<th class="px-3 py-2.5 lg:px-3.5">Backup</th>
+					<th class="px-3 py-2.5 lg:px-3.5">Size</th>
+					<th class="px-3 py-2.5 lg:px-3.5">Version</th>
+					<th class="px-3 py-2.5 lg:px-3.5">Integrity</th>
+					<th class="px-3 py-2.5 lg:px-3.5">SHA-256</th>
+					<th class="px-3 py-2.5 text-right lg:px-3.5">Actions</th>
 				</tr>
 			</thead>
 			<tbody class={cn('divide-y divide-border transition-opacity duration-150', refreshing && 'opacity-65')}>
 				{#each backups as backup (backup.id)}
 					<tr class="transition-colors hover:bg-elevated/40 motion-reduce:transition-none">
-						<td class="px-4 py-3 align-top">
+						<td class="px-3 py-3 align-top lg:px-3.5">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<span class="font-medium text-fg-primary">
 									<Timestamp at={backup.createdAtMs} />
 								</span>
-								<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
-									{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
-								</Tag>
 								<Tag tone={locationTone(backup.location)}>
 									{locationLabel(backup.location)}
+								</Tag>
+								<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
+									{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
 								</Tag>
 								{#if backup.encrypted}
 									<Tag tone="primary">
@@ -110,8 +111,8 @@
 									</Tag>
 								{/if}
 							</div>
-							<div class="mt-1 font-mono text-xs text-fg-muted">
-								{backup.filename}
+							<div class="mt-1 max-w-[15rem] font-mono text-xs text-fg-muted xl:max-w-[18rem]">
+								<MiddleTruncate text={backup.filename} />
 							</div>
 							{#if backup.note}
 								<div class="mt-1 text-xs text-fg-secondary">{backup.note}</div>
@@ -123,7 +124,7 @@
 								</div>
 							{/if}
 						</td>
-						<td class="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-fg-primary">
+						<td class="whitespace-nowrap px-3 py-3 align-top font-mono tabular-nums text-fg-primary lg:px-3.5">
 							<div class="font-medium">{formatBytes(backup.compressedSizeBytes)}</div>
 							{#if backup.uncompressedSizeBytes != null}
 								<div class="mt-0.5 text-xs text-fg-muted">
@@ -131,13 +132,13 @@
 								</div>
 							{/if}
 						</td>
-						<td class="whitespace-nowrap px-4 py-3 align-top font-mono text-xs text-fg-secondary tabular-nums">
+						<td class="whitespace-nowrap px-3 py-3 align-top font-mono text-xs text-fg-secondary tabular-nums lg:px-3.5">
 							<div>{backup.schemaVersion ? `Schema v${backup.schemaVersion}` : '—'}</div>
 							{#if backup.appVersion}
 								<div class="mt-0.5 text-fg-muted">Miru {backup.appVersion}</div>
 							{/if}
 						</td>
-						<td class="whitespace-nowrap px-4 py-3 align-top">
+						<td class="whitespace-nowrap px-3 py-3 align-top lg:px-3.5">
 							<StatusBadge
 								tone={backup.verified ? 'success' : 'warning'}
 								confirmPulse={getBadgePulse(`backup:${backup.id}`)}
@@ -150,7 +151,7 @@
 								</div>
 							{/if}
 						</td>
-						<td class="whitespace-nowrap px-4 py-3 align-top">
+						<td class="whitespace-nowrap px-3 py-3 align-top lg:px-3.5">
 							{#if backup.sha256}
 								<div class="flex items-center gap-1">
 									<code class="font-mono text-xs text-fg-secondary tabular-nums" title={backup.sha256}>
@@ -176,7 +177,7 @@
 								<span class="text-fg-muted">—</span>
 							{/if}
 						</td>
-						<td class="px-4 py-3 align-top">
+						<td class="px-3 py-3 align-top lg:px-3.5">
 							<div class="flex items-center justify-end gap-1.5">
 								<a
 									href={downloadHref(backup)}
@@ -266,18 +267,15 @@
 							<span class="text-sm font-medium text-fg-primary">
 								<Timestamp at={backup.createdAtMs} />
 							</span>
-							<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
-								{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
-							</Tag>
 							<Tag tone={locationTone(backup.location)}>
 								{locationLabel(backup.location)}
+							</Tag>
+							<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
+								{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
 							</Tag>
 							{#if backup.encrypted}
 								<Tag tone="primary">Encrypted</Tag>
 							{/if}
-						</div>
-						<div class="mt-1 break-all font-mono text-xs text-fg-muted">
-							{backup.filename}
 						</div>
 					</div>
 					<StatusBadge
@@ -286,6 +284,9 @@
 					>
 						{backup.verified ? 'Verified' : 'Unverified'}
 					</StatusBadge>
+				</div>
+				<div class="mt-1.5 font-mono text-xs text-fg-muted">
+					<MiddleTruncate text={backup.filename} />
 				</div>
 
 				{#if backup.note}

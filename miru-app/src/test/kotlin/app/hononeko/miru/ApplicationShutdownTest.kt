@@ -196,14 +196,14 @@ class ApplicationShutdownTest :
                     )
 
                 // Exercise stopping all tasks under budget via bundle-driven cleanupOnStartupFailure too.
-                runtime.tautulliImportJobManager.createUpload("tautulli.db", "identity", 1024L).shouldBeRight()
+                runtime.importRuntime.tautulliImportJobManager.createUpload("tautulli.db", "identity", 1024L).shouldBeRight()
                 Files.list(stagingDir).use { it.count() } shouldBe 1L
 
                 cleanupOnStartupFailure(
                     bundles = runtime.bundles,
                     leaderElectionCoordinator = runtime.leaderElectionCoordinator,
                 )
-                runtime.coreRuntime.mediaServerHttpEngine.isClosed shouldBe true
+                runtime.coreRuntime.mediaInfrastructure.mediaServerHttpEngine.isClosed shouldBe true
                 Files.list(stagingDir).use { it.count() } shouldBe 0L
             } finally {
                 dir.toFile().deleteRecursively()
@@ -248,11 +248,14 @@ class ApplicationShutdownTest :
                         auth = AuthConfig(mode = AuthMode.NONE),
                     )
 
-                // Order 1: miruModule called first, then registerLifecycleHandlers with same realtime instance.
+                // Order 1: miruModule called first with manageRealtimeLifecycle=false, then registerLifecycleHandlers.
                 val bundle1 = testLifecycleBundle(name = "coord-1", syncServices = syncServices, realtime = fakeRealtime)
                 testApplication {
                     application {
-                        miruModule(config = config, serverOptions = HttpServerOptions(realtime = fakeRealtime))
+                        miruModule(
+                            config = config,
+                            serverOptions = HttpServerOptions(realtime = fakeRealtime, manageRealtimeLifecycle = false),
+                        )
                         registerLifecycleHandlers(bundles = listOf(bundle1))
                     }
                     startApplication()
@@ -263,13 +266,16 @@ class ApplicationShutdownTest :
                 started.get() shouldBe 1
                 stopped.get() shouldBe 1
 
-                // Order 2 (production order): registerLifecycleHandlers first, then miruModule with same realtime.
+                // Order 2 (production order): registerLifecycleHandlers first, then miruModule with manageRealtimeLifecycle=false.
                 val syncServices2 = createSyncServices(registry, libraryRepo, userRepo)
                 val bundle2 = testLifecycleBundle(name = "coord-2", syncServices = syncServices2, realtime = fakeRealtime)
                 testApplication {
                     application {
                         registerLifecycleHandlers(bundles = listOf(bundle2))
-                        miruModule(config = config, serverOptions = HttpServerOptions(realtime = fakeRealtime))
+                        miruModule(
+                            config = config,
+                            serverOptions = HttpServerOptions(realtime = fakeRealtime, manageRealtimeLifecycle = false),
+                        )
                     }
                     startApplication()
                     started.get() shouldBe 2
@@ -434,7 +440,7 @@ class ApplicationShutdownTest :
                 val stopElapsedMs = System.currentTimeMillis() - stopStartMs
                 // SSE stream closes on ApplicationStopPreparing, so Netty shuts down within grace+budget rather than hanging.
                 stopElapsedMs shouldBeLessThan 4_000L
-                runtime.coreRuntime.mediaServerHttpEngine.isClosed shouldBe true
+                runtime.coreRuntime.mediaInfrastructure.mediaServerHttpEngine.isClosed shouldBe true
             } finally {
                 httpClient.close()
                 handle.close()

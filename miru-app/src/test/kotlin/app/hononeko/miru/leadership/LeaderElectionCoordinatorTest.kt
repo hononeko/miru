@@ -380,10 +380,10 @@ class LeaderElectionCoordinatorTest :
 
                 // Exercise bundle-driven createCacheInvalidator across all runtime caches
                 val now = System.currentTimeMillis()
-                runtime.statsCache.getOrCompute(
+                runtime.analyticsRuntime.statsCache.getOrCompute(
                     key =
                         StatsCacheKey(
-                            generation = runtime.statsCache.currentGeneration(),
+                            generation = runtime.analyticsRuntime.statsCache.currentGeneration(),
                             endpoint = StatsCacheEndpoint.Overview,
                             serverId = null,
                             scopedUserIds = null,
@@ -419,15 +419,15 @@ class LeaderElectionCoordinatorTest :
                         ),
                     )
                 }.shouldBeRight()
-                runtime.statsCache.entryCount() shouldBe 1
-                runtime.mediaServerRepository.findAll().shouldBeRight()
-                runtime.wiring.webhookBundle.targetRepository.findAll().shouldBeRight()
-                val prevServerGen = runtime.mediaServerRepository.snapshotGeneration()
+                runtime.analyticsRuntime.statsCache.entryCount() shouldBe 1
+                runtime.persistenceRuntime.mediaServerRepository.findAll().shouldBeRight()
+                runtime.coreRuntime.webhookBundle.targetRepository.findAll().shouldBeRight()
+                val prevServerGen = runtime.persistenceRuntime.mediaServerRepository.snapshotGeneration()
 
                 val invalidator = createCacheInvalidator(bundles)
                 invalidator()
-                runtime.statsCache.entryCount() shouldBe 0
-                runtime.mediaServerRepository.snapshotGeneration() shouldBe prevServerGen + 1
+                runtime.analyticsRuntime.statsCache.entryCount() shouldBe 0
+                runtime.persistenceRuntime.mediaServerRepository.snapshotGeneration() shouldBe prevServerGen + 1
 
                 // Exercise bundle-driven registerLifecycleHandlers + miruModule with leaderElectionCoordinator != null
                 val fakeToken = FakeSharedLeaderLock().newToken()
@@ -460,11 +460,12 @@ class LeaderElectionCoordinatorTest :
                             config = pgAppConfig,
                             serverOptions =
                                 HttpServerOptions(
-                                    realtime = runtime.coreRuntime.mediaServerRegistry,
+                                    realtime = runtime.coreRuntime.mediaInfrastructure.mediaServerRegistry,
+                                    manageRealtimeLifecycle = false,
                                     leadershipState = coordinator,
                                     sseShutdownController = sseController,
                                 ),
-                            auth = AuthRouteDeps(authService = runtime.authService),
+                            auth = AuthRouteDeps(authService = runtime.authRuntime.authService),
                         )
                     }
                     startApplication()
@@ -537,16 +538,16 @@ class LeaderElectionCoordinatorTest :
                     ).shouldBeRight()
                 val coordinator = runtime.leaderElectionCoordinator!!
                 coordinator.isLeader.shouldBeFalse()
-                runtime.statsCache.enabled.shouldBeFalse()
+                runtime.analyticsRuntime.statsCache.enabled.shouldBeFalse()
                 runtime.server.start(wait = false)
                 pollUntil { coordinator.isLeader }
-                runtime.statsCache.enabled.shouldBeTrue()
-                runtime.wiring.syncServices.webhookRail shouldBe runtime.wiring.webhookBundle.rail
-                runtime.mediaServerRepository.findAll().shouldBeRight() shouldBe emptyList()
-                runtime.authService.listAccounts().shouldBeRight() shouldBe emptyList()
-                runtime.tautulliImportJobManager.createUpload("t.db").shouldBeRight()
-                runtime.metricsRuntime shouldBe null
-                runtime.oidcClient shouldBe null
+                runtime.analyticsRuntime.statsCache.enabled.shouldBeTrue()
+                runtime.coreRuntime.syncServices.webhookRail shouldBe runtime.coreRuntime.webhookBundle.rail
+                runtime.persistenceRuntime.mediaServerRepository.findAll().shouldBeRight() shouldBe emptyList()
+                runtime.authRuntime.authService.listAccounts().shouldBeRight() shouldBe emptyList()
+                runtime.importRuntime.tautulliImportJobManager.createUpload("t.db").shouldBeRight()
+                runtime.coreRuntime.metricsRuntime shouldBe null
+                runtime.authRuntime.oidcClient shouldBe null
                 runtime.server.stop(100, 500)
                 coordinator.isLeader.shouldBeFalse()
                 (fakeToken.releaseCalls.get() >= 1).shouldBeTrue()
@@ -564,7 +565,7 @@ class LeaderElectionCoordinatorTest :
                         databaseHandle = handle2,
                     ).shouldBeRight()
                 singleRuntime.leaderElectionCoordinator shouldBe null
-                singleRuntime.statsCache.enabled.shouldBeTrue()
+                singleRuntime.analyticsRuntime.statsCache.enabled.shouldBeTrue()
                 singleRuntime.server.start(wait = false)
                 singleRuntime.server.stop(100, 500)
             } finally {

@@ -1,6 +1,5 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.http.cancelSseStreams as httpCancelSseStreams
 import app.hononeko.miru.http.ensureSseShutdownJob as httpEnsureSseShutdownJob
 import app.hononeko.miru.http.resetSseStreamsIfNotStopping as httpResetSseStreamsIfNotStopping
@@ -11,26 +10,25 @@ import app.hononeko.miru.runtime.buildAlwaysOnShutdownTasks
 import app.hononeko.miru.runtime.closeRuntimeResources
 import app.hononeko.miru.runtime.runRuntimeScopeShutdownHooks
 import app.hononeko.miru.runtime.startAlwaysOnRuntimeHooks
+import app.hononeko.miru.runtime.startLeaderManagedLifecycles
+import arrow.core.Either
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.ApplicationStopping
-import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
-import java.util.Collections
-import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -38,8 +36,6 @@ private val logger = LoggerFactory.getLogger("app.hononeko.miru.ShutdownCoordina
 
 internal val OVERALL_SHUTDOWN_BUDGET = 8.seconds
 internal val LEADER_STOP_BUDGET = OVERALL_SHUTDOWN_BUDGET + 2.seconds
-
-private val LifecycleShutdownStateKey = AttributeKey<LifecycleShutdownState>("MiruLifecycleShutdownState")
 
 data class NamedShutdownTask(
     val name: String,
@@ -61,31 +57,62 @@ private sealed interface TaskOutcome {
     ) : TaskOutcome
 }
 
-internal class LifecycleShutdownState {
-    val hasUnifiedHandler = AtomicBoolean(false)
-    val deferRealtimeStartToLeader = AtomicBoolean(false)
-    private val lock = Any()
-    private val realtimeList = CopyOnWriteArrayList<RealtimeLifecycle>()
-    private val startedSet = Collections.newSetFromMap(IdentityHashMap<RealtimeLifecycle, Boolean>())
-
-    fun registerRealtime(realtime: RealtimeLifecycle) {
-        synchronized(lock) {
-            if (realtimeList.none { it === realtime }) {
-                realtimeList.add(realtime)
-            }
-        }
-    }
-
-    fun markStartedIfNew(realtime: RealtimeLifecycle): Boolean =
-        synchronized(lock) {
-            startedSet.add(realtime)
-        }
-
-    fun registeredRealtimes(): List<RealtimeLifecycle> = realtimeList.toList()
+internal fun interface CleanupHandle {
+    fun disarm()
 }
 
-internal fun Application.lifecycleShutdownState(): LifecycleShutdownState =
-    attributes.computeIfAbsent(LifecycleShutdownStateKey) { LifecycleShutdownState() }
+/**
+ * Tracks partially constructed resources and [RuntimeBundle] instances during startup so any
+ * failure (`Either.Left` or thrown [Throwable]) tears down every active resource in reverse (LIFO)
+ * registration order while isolating individual cleanup failures.
+ */
+internal class StartupCleanupStack {
+    private class Entry(
+        val name: String,
+        val cleanup: () -> Unit,
+    ) {
+        var active: Boolean = true
+    }
+
+    private val entries = ArrayDeque<Entry>()
+
+    fun register(
+        name: String,
+        cleanup: () -> Unit,
+    ): CleanupHandle {
+        val entry = Entry(name, cleanup)
+        entries.addLast(entry)
+        return CleanupHandle { entry.active = false }
+    }
+
+    fun registerCloseable(
+        name: String,
+        closeable: AutoCloseable,
+    ): CleanupHandle = register(name) { closeable.close() }
+
+    fun registerScope(
+        name: String,
+        scope: CoroutineScope,
+    ): CleanupHandle = register(name) { scope.cancel() }
+
+    fun registerBundle(bundle: RuntimeBundle): CleanupHandle =
+        register("bundle:${bundle.name}") {
+            cleanupOnStartupFailure(bundles = listOf(bundle))
+        }
+
+    fun cleanupAll(phase: String = "startup failure cleanup") {
+        while (entries.isNotEmpty()) {
+            val entry = entries.removeLast()
+            if (!entry.active) continue
+            Either.catch { entry.cleanup() }.fold(
+                ifLeft = { err ->
+                    logger.warn("Failed cleaning up '{}' during {}: {}", entry.name, phase, err.message)
+                },
+                ifRight = {},
+            )
+        }
+    }
+}
 
 /**
  * Returns the shared [CompletableJob] that terminates active `/api/v1/streams/events` SSE connections as soon as
@@ -196,19 +223,15 @@ internal suspend fun stopLeaderCoordinatorWithBudget(
 /**
  * Registers Ktor lifecycle handlers iterating uniformly over [bundles] so startup, graceful
  * shutdown, and resource teardown cannot drift as runtime bundles evolve.
+ *
+ * Hosts that call [registerLifecycleHandlers] own realtime and background worker lifecycles
+ * exclusively and should pass `HttpServerOptions(manageRealtimeLifecycle = false)` to `miruModule`.
  */
 internal fun Application.registerLifecycleHandlers(
     bundles: List<RuntimeBundle>,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
 ) {
     ensureSseShutdownJob()
-    val shutdownState = lifecycleShutdownState()
-    shutdownState.hasUnifiedHandler.set(true)
-    if (leaderElectionCoordinator != null) {
-        shutdownState.deferRealtimeStartToLeader.set(true)
-    }
-    val bundleRealtimes = bundles.flatMap { it.leaderLifecycles }.mapNotNull { it.realtime }
-    bundleRealtimes.forEach(shutdownState::registerRealtime)
 
     monitor.subscribe(ApplicationStarted) {
         if (leaderElectionCoordinator != null) {
@@ -217,19 +240,7 @@ internal fun Application.registerLifecycleHandlers(
             leaderElectionCoordinator.start()
         } else {
             logger.info("Starting runtime bundle lifecycles ({})", bundles.joinToString(", ") { bundle -> bundle.name })
-            bundles.forEach { bundle ->
-                bundle.leaderLifecycles.forEach { lifecycle ->
-                    val realtime = lifecycle.realtime
-                    if (realtime == null || shutdownState.markStartedIfNew(realtime)) {
-                        lifecycle.start()
-                    }
-                }
-            }
-            shutdownState.registeredRealtimes().forEach { extraRealtime ->
-                if (shutdownState.markStartedIfNew(extraRealtime)) {
-                    extraRealtime.start()
-                }
-            }
+            startLeaderManagedLifecycles(bundles)
             startAlwaysOnRuntimeHooks(bundles)
         }
     }
@@ -243,7 +254,7 @@ internal fun Application.registerLifecycleHandlers(
             logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
         } else {
             logger.info("Stopping runtime bundle lifecycles ({})", bundles.joinToString(", ") { bundle -> bundle.name })
-            val tasks = buildBundleShutdownTasksWithExtraRealtimes(bundles, shutdownState)
+            val tasks = buildAllShutdownTasks(bundles)
             val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
             logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
         }
@@ -253,24 +264,6 @@ internal fun Application.registerLifecycleHandlers(
         logger.info("Closing runtime bundle resources ({})", bundles.joinToString(", ") { bundle -> bundle.name })
         closeRuntimeResources(bundles, phase = "shutdown")
     }
-}
-
-private fun buildBundleShutdownTasksWithExtraRealtimes(
-    bundles: List<RuntimeBundle>,
-    shutdownState: LifecycleShutdownState,
-): List<NamedShutdownTask> {
-    val coveredRealtimes =
-        Collections.newSetFromMap(IdentityHashMap<RealtimeLifecycle, Boolean>()).apply {
-            bundles.flatMap { it.leaderLifecycles }.mapNotNullTo(this) { it.realtime }
-        }
-    val extraRealtimes = shutdownState.registeredRealtimes().filterNot { it in coveredRealtimes }
-    val baseTasks = buildAllShutdownTasks(bundles)
-    if (extraRealtimes.isEmpty()) return baseTasks
-    return baseTasks +
-        extraRealtimes.mapIndexed { idx, rt ->
-            val name = if (extraRealtimes.size == 1) "extra-realtime-pipeline" else "extra-realtime-pipeline-${idx + 1}"
-            NamedShutdownTask(name) { rt.stop() }
-        }
 }
 
 internal fun cleanupOnStartupFailure(

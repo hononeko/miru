@@ -621,7 +621,7 @@ class PostgresLeaderElectionIntegrationTest :
                 }
                 plexServer.waitForWsConnected(1)
                 pollUntilIt {
-                    rt1.wiring.mediaServerRegistry.runtimes.firstOrNull()?.cachedServerIdOrNull() != null &&
+                    rt1.coreRuntime.mediaInfrastructure.mediaServerRegistry.runtimes.firstOrNull()?.cachedServerIdOrNull() != null &&
                         ExposedUserRepository(handle1).findAll().shouldBeRight().size >= 2
                 }
 
@@ -655,7 +655,7 @@ class PostgresLeaderElectionIntegrationTest :
                         url1 = url1,
                         url2 = url2,
                         adminCookie = loginCookie(http, url1, "admin", IT_ADMIN_PASSWORD),
-                        serverId = rt1.wiring.mediaServerRegistry.runtimes.first().cachedServerIdOrNull()!!,
+                        serverId = rt1.coreRuntime.mediaInfrastructure.mediaServerRegistry.runtimes.first().cachedServerIdOrNull()!!,
                     )
 
                 val createdHook = configureLeaderGuardrailAndWebhook(ctx)

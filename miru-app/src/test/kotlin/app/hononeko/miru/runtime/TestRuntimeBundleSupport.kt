@@ -26,7 +26,7 @@ internal fun testLifecycleBundle(
         override val leaderLifecycles: List<LeaderManagedLifecycle> =
             buildList {
                 realtime?.let { rt ->
-                    add(leaderManagedLifecycle("realtime-pipeline", realtime = rt, start = rt::start, stop = rt::stop))
+                    add(leaderManagedLifecycle("realtime-pipeline", start = rt::start, stop = rt::stop))
                 }
                 syncServices?.streamGuardrailRunner?.let { runner ->
                     add(leaderManagedLifecycle("stream-guardrail-runner", start = runner::start, stop = runner::stop))

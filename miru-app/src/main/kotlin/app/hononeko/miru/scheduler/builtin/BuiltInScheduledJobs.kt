@@ -14,7 +14,6 @@ import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.ReleaseCheckService
-import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -57,7 +56,6 @@ internal fun createBuiltInScheduledJobDefinitions(
     libraryRepository: LibraryRepository? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
-    seerrRequestSyncService: SeerrRequestSyncService? = null,
     extraJobDefinitions: List<ScheduledJobDefinition> = emptyList(),
 ): List<ScheduledJobDefinition> =
     buildList {
@@ -240,25 +238,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                 ),
             )
         }
-        val registeredExtraIds = extraJobDefinitions.mapTo(linkedSetOf()) { it.id }
         addAll(extraJobDefinitions)
-        if (seerrRequestSyncService != null && BuiltInScheduledJobs.SEERR_REQUESTS_SYNC !in registeredExtraIds) {
-            add(
-                ScheduledJobDefinition(
-                    id = BuiltInScheduledJobs.SEERR_REQUESTS_SYNC,
-                    name = "Seerr Request Sync",
-                    description =
-                        "Synchronizes media requests from Seerr, resolves titles against the Canonical Media Graph " +
-                            "and Miru users, and refreshes the local request cache.",
-                    category = "sync",
-                    defaultCron = "30 * * * *",
-                    defaultEnabled = true,
-                    defaultRunOnStartup = false,
-                    supportsManualRun = true,
-                    action = { seerrRequestSyncService.runScheduledSync() },
-                ),
-            )
-        }
     }
 
 private fun createLibraryHygieneAlertsJobDefinition(

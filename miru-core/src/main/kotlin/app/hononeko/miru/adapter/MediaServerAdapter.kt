@@ -25,6 +25,10 @@ interface MediaServerAdapter {
     val capabilities: MediaServerCapabilities
         get() = MediaServerCapabilities.FULL
 
+    /** Optional provider policy for placeholder local-owner IDs (e.g. Plex account ID `"1"`). */
+    val localOwnerPolicy: LocalOwnerPolicy?
+        get() = MediaServerProviderCatalog.localOwnerPolicyFor(serverType)
+
     suspend fun checkHealth(): Either<MiruError, ServerIdentity>
 
     suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>>

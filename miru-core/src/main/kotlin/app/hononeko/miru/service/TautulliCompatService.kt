@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerIdentity
@@ -264,7 +265,7 @@ class TautulliCompatService(
                 ensureNotNull(mediaServerRepository.findByIdOrSlug(trimmed).bind()) {
                     MiruError.NotFound("MediaServer", trimmed)
                 }
-            ensure(server.serverType.equals("plex", ignoreCase = true)) {
+            ensure(MediaServerProviderCatalog.supportsTautulliCompat(server.serverType)) {
                 val label = server.slug.ifBlank { server.id }
                 MiruError.ValidationError(
                     "Tautulli compatibility API only supports Plex servers; '$label' is a ${server.serverType} server",

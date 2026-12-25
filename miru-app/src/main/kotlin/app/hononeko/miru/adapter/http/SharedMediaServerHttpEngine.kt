@@ -46,7 +46,7 @@ internal suspend fun readBoundedBodyBytes(
     maxBytes: Int,
     payloadLabel: String = "Response payload",
     sanitizeMessage: (String?) -> String = { it.orEmpty() },
-    attachCause: Boolean = true,
+    attachCause: Boolean = false,
 ): Either<MiruError, ByteArray> {
     val declaredLength = response.contentLength()
     if (declaredLength != null && declaredLength > maxBytes) {
@@ -108,7 +108,7 @@ internal suspend fun readBoundedBodyText(
     maxBytes: Int,
     payloadLabel: String = "Response payload",
     sanitizeMessage: (String?) -> String = { it.orEmpty() },
-    attachCause: Boolean = true,
+    attachCause: Boolean = false,
 ): Either<MiruError, String> =
     readBoundedBodyBytes(
         response = response,
@@ -128,7 +128,7 @@ internal suspend fun readBoundedArtworkBytes(
     provider: String,
     maxBytes: Int = MAX_UPSTREAM_ARTWORK_BYTES,
     sanitizeMessage: (String?) -> String = { it.orEmpty() },
-    attachCause: Boolean = true,
+    attachCause: Boolean = false,
 ): Either<MiruError, ByteArray> =
     readBoundedBodyBytes(
         response = response,

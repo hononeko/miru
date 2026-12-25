@@ -22,11 +22,10 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.TranscodeCauseClassifier
-import arrow.core.Either
-import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -953,15 +952,9 @@ object SiloMapper {
         return trimmed
     }
 
-    private fun parseEpochSeconds(raw: String?): Long? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
-    }
+    private fun parseEpochSeconds(raw: String?): Long? = IsoTimestampParser.parseEpochSeconds(raw)
 
-    private fun parseEpochMillis(raw: String?): Long? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.takeIf { it > 0L }
-    }
+    private fun parseEpochMillis(raw: String?): Long? = IsoTimestampParser.parsePositiveEpochMillis(raw)
 
     private fun parseYearPrefix(raw: String?): Int? =
         raw?.trim()?.take(YEAR_PREFIX_LENGTH)?.toIntOrNull()?.takeIf { it > 0 }

@@ -302,71 +302,256 @@ object MediaServerProviderCatalog {
     const val OPENSUBSONIC = "opensubsonic"
     const val DISPATCHARR = "dispatcharr"
 
+    private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
+    private val JELLYFIN_IMAGE_PATH_REGEX =
+        Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
+    private val DISPATCHARR_LOGO_PATH_REGEX = Regex("""^/api/channels/logos/\d+/cache/?$""")
+
+    val PLEX_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = PLEX,
+            displayName = "Plex",
+            category = MediaServerCategory.VIDEO,
+            requiredFeature = null,
+            sortOrder = 0,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN),
+            capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
+            supportsTautulliCompat = true,
+            localOwnerPolicy =
+                LocalOwnerPolicy(
+                    placeholderExternalId = "1",
+                    ignoredCandidateExternalIds = setOf("0", "1"),
+                ),
+            relativeAvatarExactPaths = setOf(PLEX_TRANSCODE_PATH),
+            relativeAvatarPathPrefixes =
+                listOf(
+                    "$PLEX_TRANSCODE_PATH/",
+                    "/library/metadata/",
+                    "/library/sections/",
+                    "/:/resources/",
+                    "/users/",
+                ),
+            fidelityNoticeProvider = {
+                "Imports dated plays from Plex history; codecs and transcode causes are not recorded by Plex."
+            },
+            orderingHintsProvider = { context ->
+                buildList {
+                    add(
+                        "If you already use Tautulli or Tracearr for this Plex server, import their history first to preserve " +
+                            "full codec and transcode telemetry.",
+                    )
+                    context.defaultMultiServerHintOrNull()?.let(::add)
+                }
+            },
+        )
+
+    val JELLYFIN_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = JELLYFIN,
+            displayName = "Jellyfin",
+            category = MediaServerCategory.VIDEO,
+            requiredFeature = null,
+            sortOrder = 1,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN),
+            capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY),
+            relativeAvatarPathPatterns = listOf(JELLYFIN_IMAGE_PATH_REGEX),
+            historyUserIdNormalizer = MediaServerProviderDescriptor::compactLowercaseUuid,
+            fidelityNoticeProvider = {
+                "Stock Jellyfin only keeps each item's most recent play date. Earlier rewatches and items marked " +
+                    "watched without a date are skipped."
+            },
+        )
+
+    val SILO_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = SILO,
+            displayName = "Silo",
+            category = MediaServerCategory.VIDEO,
+            requiredFeature = null,
+            sortOrder = 2,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN),
+            capabilities =
+                MediaServerCapabilities.FULL.copy(
+                    supportsMediaChildren = false,
+                    historyExportMode = HistoryExportMode.PER_PLAY_LOG,
+                    supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
+                ),
+            relativeAvatarPathPrefixes = listOf("/avatars/", "/api/v2/item-posters/"),
+            fidelityNoticeProvider = {
+                "Imports plays streamed on Silo with full codec and transcode telemetry. History imported into Silo " +
+                    "from Plex or Jellyfin stays in Silo's profile store and should be imported directly from the original server."
+            },
+            orderingHintsProvider = { context ->
+                buildList {
+                    context.defaultMultiServerHintOrNull()?.let(::add)
+                    if (context.multiServerContext && context.hasUnlinkedUsers) {
+                        add(
+                            "Silo sub-profiles do not carry an email address for automatic linking — link them manually in People " +
+                                "before importing.",
+                        )
+                    }
+                }
+            },
+        )
+
+    val NAVIDROME_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = NAVIDROME,
+            displayName = "Navidrome",
+            category = MediaServerCategory.MUSIC,
+            requiredFeature = MiruFeature.MUSIC,
+            sortOrder = 10,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
+            capabilities =
+                MediaServerCapabilities(
+                    supportsLibraries = true,
+                    supportsLibraryAccess = true,
+                    supportsUserRoster = true,
+                    supportsTermination = false,
+                    supportsRealtime = true,
+                    supportsDeepLinks = true,
+                    supportsMediaChildren = true,
+                    supportsMediaDetails = true,
+                    supportsPlaybackProgress = false,
+                    supportsUserIdentity = true,
+                    historyExportMode = HistoryExportMode.NONE,
+                    supportedMediaTypes = MediaServerCapabilities.MUSIC_MEDIA_TYPES,
+                ),
+            relativeAvatarPathPrefixes = listOf("/rest/getCoverArt/"),
+        )
+
+    val OPENSUBSONIC_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = OPENSUBSONIC,
+            displayName = "OpenSubsonic",
+            category = MediaServerCategory.MUSIC,
+            requiredFeature = MiruFeature.MUSIC,
+            sortOrder = 11,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
+            capabilities =
+                MediaServerCapabilities(
+                    supportsLibraries = true,
+                    supportsLibraryAccess = true,
+                    supportsUserRoster = true,
+                    supportsTermination = false,
+                    supportsRealtime = false,
+                    supportsDeepLinks = false,
+                    supportsMediaChildren = true,
+                    supportsMediaDetails = true,
+                    supportsPlaybackProgress = false,
+                    supportsUserIdentity = true,
+                    historyExportMode = HistoryExportMode.NONE,
+                    supportedMediaTypes = MediaServerCapabilities.MUSIC_MEDIA_TYPES,
+                ),
+            relativeAvatarPathPrefixes = listOf("/rest/getCoverArt/"),
+        )
+
+    val DISPATCHARR_DESCRIPTOR: MediaServerProviderDescriptor =
+        MediaServerProviderDescriptor(
+            serverType = DISPATCHARR,
+            displayName = "Dispatcharr",
+            category = MediaServerCategory.LIVE_TV,
+            requiredFeature = MiruFeature.LIVE_TV,
+            sortOrder = 20,
+            supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
+            capabilities =
+                MediaServerCapabilities(
+                    supportsLibraries = false,
+                    supportsLibraryAccess = false,
+                    supportsUserRoster = false,
+                    supportsTermination = false,
+                    supportsRealtime = false,
+                    supportsDeepLinks = false,
+                    supportsMediaChildren = false,
+                    supportsMediaDetails = false,
+                    supportsPlaybackProgress = false,
+                    supportsUserIdentity = false,
+                    historyExportMode = HistoryExportMode.NONE,
+                    supportedMediaTypes = MediaServerCapabilities.LIVE_TV_MEDIA_TYPES,
+                ),
+            relativeAvatarPathPatterns = listOf(DISPATCHARR_LOGO_PATH_REGEX),
+        )
+
+    /** Single canonical ordered list of all known media server provider descriptors. */
+    val DESCRIPTORS: List<MediaServerProviderDescriptor> =
+        listOf(
+            PLEX_DESCRIPTOR,
+            JELLYFIN_DESCRIPTOR,
+            SILO_DESCRIPTOR,
+            NAVIDROME_DESCRIPTOR,
+            OPENSUBSONIC_DESCRIPTOR,
+            DISPATCHARR_DESCRIPTOR,
+        )
+
+    private val DESCRIPTORS_BY_TYPE: Map<String, MediaServerProviderDescriptor> =
+        DESCRIPTORS.associateByTo(LinkedHashMap()) { it.serverType }
+
     /** Always-enabled built-in video server types. */
-    val BUILT_IN_SERVER_TYPES: Set<String> = linkedSetOf(PLEX, JELLYFIN, SILO)
+    val BUILT_IN_SERVER_TYPES: Set<String> =
+        DESCRIPTORS.filter { it.isBuiltIn }.mapTo(linkedSetOf()) { it.serverType }
 
     /** Complete catalog including feature-gated music and Live TV server types. */
     val ALL_SERVER_TYPES: Set<String> =
-        linkedSetOf(PLEX, JELLYFIN, SILO, NAVIDROME, OPENSUBSONIC, DISPATCHARR)
+        DESCRIPTORS.mapTo(linkedSetOf()) { it.serverType }
 
-    private val REQUIRED_FEATURES: Map<String, MiruFeature> =
-        mapOf(
-            NAVIDROME to MiruFeature.MUSIC,
-            OPENSUBSONIC to MiruFeature.MUSIC,
-            DISPATCHARR to MiruFeature.LIVE_TV,
-        )
+    fun descriptorFor(serverType: String?): MediaServerProviderDescriptor? =
+        serverType?.trim()?.lowercase(Locale.ROOT)?.let(DESCRIPTORS_BY_TYPE::get)
 
-    private val CATEGORIES: Map<String, MediaServerCategory> =
-        mapOf(
-            PLEX to MediaServerCategory.VIDEO,
-            JELLYFIN to MediaServerCategory.VIDEO,
-            SILO to MediaServerCategory.VIDEO,
-            NAVIDROME to MediaServerCategory.MUSIC,
-            OPENSUBSONIC to MediaServerCategory.MUSIC,
-            DISPATCHARR to MediaServerCategory.LIVE_TV,
-        )
+    fun isKnownServerType(serverType: String): Boolean = descriptorFor(serverType) != null
 
-    private val SUPPORTED_AUTH_METHODS: Map<String, Set<ServerAuthMethod>> =
-        mapOf(
-            PLEX to linkedSetOf(ServerAuthMethod.TOKEN),
-            JELLYFIN to linkedSetOf(ServerAuthMethod.TOKEN),
-            SILO to linkedSetOf(ServerAuthMethod.TOKEN),
-            NAVIDROME to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
-            OPENSUBSONIC to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
-            DISPATCHARR to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
-        )
-
-    private val DISPLAY_NAMES: Map<String, String> =
-        mapOf(
-            PLEX to "Plex",
-            JELLYFIN to "Jellyfin",
-            SILO to "Silo",
-            NAVIDROME to "Navidrome",
-            OPENSUBSONIC to "OpenSubsonic",
-            DISPATCHARR to "Dispatcharr",
-        )
-
-    fun isKnownServerType(serverType: String): Boolean =
-        serverType.trim().lowercase(Locale.ROOT) in ALL_SERVER_TYPES
-
-    fun requiredFeatureFor(serverType: String): MiruFeature? =
-        REQUIRED_FEATURES[serverType.trim().lowercase(Locale.ROOT)]
+    fun requiredFeatureFor(serverType: String): MiruFeature? = descriptorFor(serverType)?.requiredFeature
 
     fun categoryFor(serverType: String): MediaServerCategory =
-        CATEGORIES[serverType.trim().lowercase(Locale.ROOT)] ?: MediaServerCategory.VIDEO
+        descriptorFor(serverType)?.category ?: MediaServerCategory.VIDEO
 
     fun supportedAuthMethodsFor(serverType: String): Set<ServerAuthMethod> =
-        SUPPORTED_AUTH_METHODS[serverType.trim().lowercase(Locale.ROOT)] ?: setOf(ServerAuthMethod.TOKEN)
+        descriptorFor(serverType)?.supportedAuthMethods ?: setOf(ServerAuthMethod.TOKEN)
 
     fun displayNameFor(serverType: String): String =
-        DISPLAY_NAMES[serverType.trim().lowercase(Locale.ROOT)]
+        descriptorFor(serverType)?.displayName
             ?: serverType.trim().replaceFirstChar { it.uppercase(Locale.ROOT) }
 
-    fun enabledServerTypes(enabledFeatures: Set<MiruFeature>): Set<String> =
-        ALL_SERVER_TYPES.filterTo(linkedSetOf()) { type ->
-            val required = REQUIRED_FEATURES[type]
-            required == null || required in enabledFeatures
+    fun supportsTautulliCompat(serverType: String): Boolean =
+        descriptorFor(serverType)?.supportsTautulliCompat == true
+
+    fun localOwnerPolicyFor(serverType: String?): LocalOwnerPolicy? =
+        descriptorFor(serverType)?.localOwnerPolicy
+
+    fun isAllowedRelativeAvatarPath(
+        path: String,
+        serverType: String? = null,
+    ): Boolean {
+        val descriptor = descriptorFor(serverType)
+        return if (descriptor != null) {
+            descriptor.isAllowedRelativeAvatarPath(path)
+        } else {
+            DESCRIPTORS.any { it.isAllowedRelativeAvatarPath(path) }
         }
+    }
+
+    fun normalizeHistoryUserId(
+        serverType: String?,
+        externalUserId: String,
+    ): String = descriptorFor(serverType)?.normalizeHistoryUserId(externalUserId) ?: externalUserId.trim()
+
+    fun historyFidelityNoticeFor(
+        serverType: String?,
+        mode: HistoryExportMode,
+    ): String =
+        descriptorFor(serverType)?.historyFidelityNotice(mode)
+            ?: MediaServerProviderDescriptor.defaultHistoryFidelityNotice(mode)
+
+    fun historyOrderingHintsFor(
+        serverType: String?,
+        context: HistoryImportContext,
+    ): List<String> =
+        descriptorFor(serverType)?.historyOrderingHints(context)
+            ?: listOfNotNull(context.defaultMultiServerHintOrNull())
+
+    fun enabledServerTypes(enabledFeatures: Set<MiruFeature>): Set<String> =
+        DESCRIPTORS
+            .filter { descriptor -> descriptor.requiredFeature == null || descriptor.requiredFeature in enabledFeatures }
+            .mapTo(linkedSetOf()) { it.serverType }
 
     /**
      * Conservative fallback capabilities used for historical/preserved DB records whose provider
@@ -436,6 +621,30 @@ interface MediaServerProvider {
      */
     val sortOrder: Int
         get() = DEFAULT_SORT_ORDER
+
+    /** Whether this provider is eligible for Miru's opt-in Tautulli compatibility API endpoints. */
+    val supportsTautulliCompat: Boolean
+        get() = MediaServerProviderCatalog.supportsTautulliCompat(serverType)
+
+    /** Optional local-owner placeholder deduplication/exemption policy (e.g., Plex account ID `"1"`). */
+    val localOwnerPolicy: LocalOwnerPolicy?
+        get() = MediaServerProviderCatalog.localOwnerPolicyFor(serverType)
+
+    /** Returns `true` when [path] is an allowlisted relative server image/avatar path for this provider. */
+    fun isAllowedRelativeAvatarPath(path: String): Boolean =
+        MediaServerProviderCatalog.isAllowedRelativeAvatarPath(path = path, serverType = serverType)
+
+    /** Normalizes an external user ID for native watch-history matching (e.g. compact UUIDs on Jellyfin). */
+    fun normalizeHistoryUserId(externalUserId: String): String =
+        MediaServerProviderCatalog.normalizeHistoryUserId(serverType = serverType, externalUserId = externalUserId)
+
+    /** Human-readable fidelity notice shown in native watch-history import preflight. */
+    fun historyFidelityNotice(mode: HistoryExportMode = capabilities.historyExportMode): String =
+        MediaServerProviderCatalog.historyFidelityNoticeFor(serverType = serverType, mode = mode)
+
+    /** Provider-specific ordering hints shown in native watch-history import preflight. */
+    fun historyOrderingHints(context: HistoryImportContext): List<String> =
+        MediaServerProviderCatalog.historyOrderingHintsFor(serverType = serverType, context = context)
 
     /**
      * Builds a browser-reachable deep-link URL to open a media item directly in this provider's

@@ -1,6 +1,7 @@
 package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.LocalOwnerPolicy
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
@@ -75,8 +76,8 @@ class SessionStateEngine(
     private val activeSessionPersistThrottleMs: Long = DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS,
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
     private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
-    private val serverType: String? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    private val localOwnerPolicy: LocalOwnerPolicy? = null,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -1095,11 +1096,11 @@ class SessionStateEngine(
             return existing.id
         }
 
-        val isPlexLocalOwner =
-            (serverType == null || serverType.equals("plex", ignoreCase = true)) &&
-                user.externalId == LOCAL_OWNER_EXTERNAL_ID
-        if (isPlexLocalOwner) {
-            val matchedOwner = findFallbackLocalOwner(serverId = serverId, username = user.username).bind()
+        val policy = localOwnerPolicy
+        val isLocalOwnerPlaceholder = policy != null && policy.isPlaceholder(user.externalId)
+        if (isLocalOwnerPlaceholder) {
+            val existingUsers = userRepository.findByServer(serverId).bind()
+            val matchedOwner = policy.findFallbackOwner(existingUsers, user.username)
             if (matchedOwner != null) {
                 userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).bind()
                 return matchedOwner.id
@@ -1116,7 +1117,7 @@ class SessionStateEngine(
                         username = user.username,
                         displayName = user.username,
                         thumbUrl = user.thumbUrl,
-                        isAdmin = isPlexLocalOwner,
+                        isAdmin = isLocalOwnerPlaceholder,
                         lastSeenAtMs = nowMs,
                         createdAtMs = nowMs,
                         updatedAtMs = nowMs,
@@ -1124,30 +1125,6 @@ class SessionStateEngine(
                 ).bind()
         return created.id
     }
-
-    private suspend fun findFallbackLocalOwner(
-        serverId: String,
-        username: String,
-    ): Either<MiruError, UserRecord?> =
-        userRepository.findByServer(serverId).map { users ->
-            val candidates =
-                users.filter { it.externalUserId != "0" && it.externalUserId != LOCAL_OWNER_EXTERNAL_ID }
-            val normalizedName = username.trim()
-            candidates.firstOrNull { candidate ->
-                candidate.isAdmin &&
-                    normalizedName.isNotEmpty() &&
-                    (
-                        candidate.username.equals(normalizedName, ignoreCase = true) ||
-                            candidate.displayName?.equals(normalizedName, ignoreCase = true) == true
-                    )
-            }
-                ?: candidates.singleOrNull { it.isAdmin }
-                ?: if (normalizedName.isNotEmpty()) {
-                    candidates.singleOrNull { it.username.equals(normalizedName, ignoreCase = true) }
-                } else {
-                    null
-                }
-        }
 
     private fun accumulatePauseDurationMs(
         prev: TrackedSession,
@@ -1265,6 +1242,5 @@ class SessionStateEngine(
         const val DEFAULT_MISSED_POLLS_THRESHOLD = 2
         const val DEFAULT_USER_LAST_SEEN_THROTTLE_MS = 60_000L
         const val DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS = 60_000L
-        private const val LOCAL_OWNER_EXTERNAL_ID = "1"
     }
 }

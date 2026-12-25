@@ -23,6 +23,9 @@ class DelegatingMediaServerAdapter(
 
     override val capabilities: MediaServerCapabilities
         get() = delegateRef.get()?.capabilities ?: defaultCapabilities
+
+    override val localOwnerPolicy: LocalOwnerPolicy?
+        get() = delegateRef.get()?.localOwnerPolicy ?: MediaServerProviderCatalog.localOwnerPolicyFor(serverType)
     private val _events =
         MutableSharedFlow<MediaServerEvent>(
             extraBufferCapacity = EVENT_BUFFER_CAPACITY,
@@ -152,16 +155,11 @@ class DelegatingMediaServerAdapter(
     private fun notConfiguredError(): MiruError.UpstreamUnavailable =
         MiruError.UpstreamUnavailable(
             provider = serverType,
-            message =
-                if (serverType == DEFAULT_SERVER_TYPE) {
-                    "Plex server is not configured"
-                } else {
-                    "Media server ($serverType) is not configured"
-                },
+            message = "Media server ($serverType) is not configured",
         )
 
     private companion object {
-        const val DEFAULT_SERVER_TYPE = "plex"
+        const val DEFAULT_SERVER_TYPE = "unknown"
         const val EVENT_BUFFER_CAPACITY = 256
     }
 }

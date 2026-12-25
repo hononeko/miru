@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
@@ -16,47 +17,28 @@ class CachingUserPreferencesRepository(
     private val isCacheActive: () -> Boolean = { true },
     maxEntries: Int = DEFAULT_PREFS_CACHE_MAX_ENTRIES,
 ) : UserPreferencesRepository by delegate {
-    private data class CachedPreference(
-        val record: UserPreferencesRecord?,
-    )
-
-    private val lock = Any()
-    private val generation = AtomicLong(0L)
     private val cache =
-        object : LinkedHashMap<String, CachedPreference>(PREFS_CACHE_INITIAL_CAPACITY, PREFS_CACHE_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPreference>?): Boolean = size > maxEntries
-        }
+        BoundedTtlCache<String, UserPreferencesRecord?>(
+            maxEntries = maxEntries,
+            initialCapacity = PREFS_CACHE_INITIAL_CAPACITY,
+        )
 
     fun invalidateAccount(accountId: String) {
-        synchronized(lock) {
-            generation.incrementAndGet()
-            cache.remove(accountId)
-        }
+        cache.invalidateKey(accountId)
     }
 
     fun invalidateCache() {
-        synchronized(lock) {
-            generation.incrementAndGet()
-            cache.clear()
-        }
+        cache.clear()
     }
 
     override suspend fun findByAccountId(accountId: String): Either<MiruError.PersistenceError, UserPreferencesRecord?> {
         if (!isCacheActive()) return delegate.findByAccountId(accountId)
-        val gen = generation.get()
-        val cached =
-            synchronized(lock) {
-                if (!isCacheActive()) null else cache[accountId]
-            }
-        if (cached != null) return Either.Right(cached.record)
+        val gen = cache.currentGeneration()
+        cache.getEntry(accountId)?.let { return Either.Right(it.value) }
         val fetched = delegate.findByAccountId(accountId)
         fetched.onRight { record ->
             if (isCacheActive()) {
-                synchronized(lock) {
-                    if (isCacheActive() && generation.get() == gen) {
-                        cache[accountId] = CachedPreference(record)
-                    }
-                }
+                cache.putIfGeneration(gen, accountId, record)
             }
         }
         return fetched
@@ -77,7 +59,6 @@ class CachingUserPreferencesRepository(
     private companion object {
         const val DEFAULT_PREFS_CACHE_MAX_ENTRIES = 1_024
         const val PREFS_CACHE_INITIAL_CAPACITY = 32
-        const val PREFS_CACHE_LOAD_FACTOR = 0.75f
     }
 }
 

@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.server
 
+import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
@@ -196,15 +197,16 @@ object ServerHistoryCli {
                 providers[normalizedType]
                     ?: run {
                         sharedHttpEngine.close()
-                        if (normalizedType in MediaServerProviderCatalog.ALL_SERVER_TYPES) {
-                            raise(
-                                MiruError.Conflict(
-                                    "Media server '${record.name}' (${record.serverType}) does not support native watch-history export.",
-                                ),
-                            )
-                        }
                         raise(MiruError.Conflict("Unsupported media server type '${record.serverType}'"))
                     }
+            if (provider.capabilities.historyExportMode == HistoryExportMode.NONE) {
+                sharedHttpEngine.close()
+                raise(
+                    MiruError.Conflict(
+                        "Media server '${record.name}' (${record.serverType}) does not support native watch-history export.",
+                    ),
+                )
+            }
 
             val credentials =
                 resolveCredentialsForRecord(env = env, hocon = hocon, record = record).fold(

@@ -2,14 +2,15 @@ package app.hononeko.miru.adapter.subsonic
 
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
 import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
-import app.hononeko.miru.adapter.http.ServerOriginGuard
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.http.readBoundedBodyText
-import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -17,13 +18,9 @@ import arrow.core.left
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -31,7 +28,6 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import java.nio.charset.StandardCharsets
 
-private const val DEFAULT_SUBSONIC_REQUEST_TIMEOUT_MS = 15_000L
 private const val MAX_COVER_ART_ERROR_BODY_BYTES = 1 * 1024 * 1024
 private val XML_ERROR_TAG_REGEX = Regex("""<error\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
 private val XML_CODE_ATTR_REGEX = Regex("""\bcode\s*=\s*["'](\d+)["']""", RegexOption.IGNORE_CASE)
@@ -42,26 +38,20 @@ internal fun subsonicAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
 
 /**
  * Creates a hardened Ktor [HttpClient] for Subsonic / OpenSubsonic REST calls using
- * [app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine], [ServerOriginGuard], and `Redirect.NEVER`.
+ * [app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine], [app.hononeko.miru.adapter.http.ServerOriginGuard],
+ * and `Redirect.NEVER`.
  */
 fun createSubsonicHttpClient(
     engine: HttpClientEngine? = null,
-    requestTimeoutMs: Long = DEFAULT_SUBSONIC_REQUEST_TIMEOUT_MS,
+    requestTimeoutMs: Long = DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS,
     allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS) {
-        followRedirects = false
-        install(HttpTimeout) {
-            requestTimeoutMillis = requestTimeoutMs
-            connectTimeoutMillis = DEFAULT_SHARED_CONNECT_TIMEOUT_MS
-            socketTimeoutMillis = requestTimeoutMs
-        }
-        if (allowedOrigins != null) {
-            install(ServerOriginGuard) {
-                this.allowedOrigins = allowedOrigins
-            }
-        }
-    }
+    createMediaServerRestHttpClient(
+        engine = engine,
+        requestTimeoutMs = requestTimeoutMs,
+        connectTimeoutMs = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
+        allowedOrigins = allowedOrigins,
+    )
 
 /**
  * Shared Subsonic / OpenSubsonic REST client unwrapping `subsonic-response` envelopes, mapping
@@ -72,7 +62,7 @@ class SubsonicHttpClient(
     val providerName: String,
     baseUrl: String,
     private val credentials: ServerCredentials,
-    private val httpClient: HttpClient,
+    httpClient: HttpClient,
     private val clientName: String = SubsonicAuthSigner.DEFAULT_CLIENT_NAME,
     private val authSigner: SubsonicAuthSigner = SubsonicAuthSigner(),
     private val authParamsOverride: (suspend () -> Either<MiruError, List<Pair<String, String>>>)? = null,
@@ -80,6 +70,15 @@ class SubsonicHttpClient(
     val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
     private val allowedOrigins: Set<ServerOrigin> = subsonicAllowedRestOrigins(normalizedBaseUrl)
     private val secretsToRedact: List<String> = SubsonicAuthSigner.secretsForRedaction(credentials)
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = providerName,
+            displayName = providerName,
+            httpClient = httpClient,
+            allowedOrigins = allowedOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.FORBIDDEN,
+            sanitizeMessage = { sanitize(it.orEmpty()) },
+        )
 
     internal data class JsonCallFailure(
         val error: MiruError,
@@ -97,21 +96,30 @@ class SubsonicHttpClient(
         params: List<Pair<String, String>> = emptyList(),
     ): Either<JsonCallFailure, SubsonicResponse> {
         val url = "$normalizedBaseUrl/rest/${endpoint.trimStart('/')}"
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return JsonCallFailure(
-                error = MiruError.UpstreamUnavailable(provider = providerName, message = sanitize(violation.message.orEmpty())),
-            ).left()
-        }
         val authParams =
             resolveAuthParams().fold(
                 ifLeft = { return JsonCallFailure(error = it).left() },
                 ifRight = { it },
             )
         val response =
-            executeGet(url = url, authParams = authParams, extraParams = params, acceptJson = true).fold(
-                ifLeft = { return JsonCallFailure(error = it).left() },
-                ifRight = { it },
-            )
+            sharedHttp
+                .executeRaw(
+                    url = url,
+                    operation = endpoint,
+                    notFoundResource = "Media item",
+                    notFoundId = endpoint,
+                ) {
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    for ((k, v) in authParams) {
+                        parameter(k, v)
+                    }
+                    for ((k, v) in params) {
+                        parameter(k, v)
+                    }
+                }.fold(
+                    ifLeft = { return JsonCallFailure(error = it).left() },
+                    ifRight = { it },
+                )
         return parseSubsonicResponseDetailed(response, resourceHint = endpoint)
     }
 
@@ -120,9 +128,6 @@ class SubsonicHttpClient(
         size: Int? = null,
     ): Either<MiruError, ArtworkData> {
         val url = "$normalizedBaseUrl/rest/getCoverArt"
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError.UpstreamUnavailable(provider = providerName, message = sanitize(violation.message.orEmpty())).left()
-        }
         val authParams =
             resolveAuthParams().fold(
                 ifLeft = { return it.left() },
@@ -135,13 +140,19 @@ class SubsonicHttpClient(
                     add("size" to size.coerceIn(1, MAX_ARTWORK_DIMENSION).toString())
                 }
             }
-        return executeStreamingGet(
+        return sharedHttp.executeStreamingRaw(
             url = url,
-            authParams = authParams,
-            extraParams = extraParams,
-            acceptJson = false,
-        ) { response ->
-            handleCoverArtResponse(response, coverArtId)
+            operation = "fetch cover art",
+            notFoundResource = "Media item",
+            notFoundId = coverArtId,
+            onResponse = { response -> handleCoverArtResponse(response, coverArtId) },
+        ) {
+            for ((k, v) in authParams) {
+                parameter(k, v)
+            }
+            for ((k, v) in extraParams) {
+                parameter(k, v)
+            }
         }
     }
 
@@ -226,79 +237,6 @@ class SubsonicHttpClient(
     private suspend fun resolveAuthParams(): Either<MiruError, List<Pair<String, String>>> =
         authParamsOverride?.invoke() ?: authSigner.buildAuthParams(credentials, clientName).right()
 
-    private suspend inline fun <T> executeStreamingGet(
-        url: String,
-        authParams: List<Pair<String, String>>,
-        extraParams: List<Pair<String, String>>,
-        acceptJson: Boolean,
-        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
-    ): Either<MiruError, T> =
-        Either
-            .catch {
-                httpClient
-                    .prepareGet(url) {
-                        if (acceptJson) {
-                            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                        }
-                        for ((k, v) in authParams) {
-                            parameter(k, v)
-                        }
-                        for ((k, v) in extraParams) {
-                            parameter(k, v)
-                        }
-                    }.execute { response ->
-                        onResponse(response)
-                    }
-            }.fold(
-                ifLeft = { e ->
-                    // Omit raw Throwable cause: Ktor transport exceptions embed query-string credentials.
-                    MiruError
-                        .UpstreamUnavailable(
-                            provider = providerName,
-                            message = "Failed to reach $providerName server: ${sanitize(e.message ?: e::class.simpleName.orEmpty())}",
-                        ).left()
-                },
-                ifRight = { it },
-            )
-
-    private suspend fun executeGet(
-        url: String,
-        authParams: List<Pair<String, String>>,
-        extraParams: List<Pair<String, String>>,
-        acceptJson: Boolean,
-    ): Either<MiruError, HttpResponse> =
-        Either
-            .catch {
-                httpClient.get(url) {
-                    if (acceptJson) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                    for ((k, v) in authParams) {
-                        parameter(k, v)
-                    }
-                    for ((k, v) in extraParams) {
-                        parameter(k, v)
-                    }
-                }
-            }.mapLeft { e ->
-                // Omit raw Throwable cause: Ktor transport exceptions embed query-string credentials.
-                MiruError.UpstreamUnavailable(
-                    provider = providerName,
-                    message = "Failed to reach $providerName server: ${sanitize(e.message ?: e::class.simpleName.orEmpty())}",
-                )
-            }
-
-    private suspend fun readResponseTextSafely(response: HttpResponse): Either<MiruError, String> =
-        Either
-            .catch { response.bodyAsText() }
-            .mapLeft { e ->
-                val reason = sanitize(e.message ?: e::class.simpleName.orEmpty())
-                MiruError.UpstreamUnavailable(
-                    provider = providerName,
-                    message = "Failed to read $providerName response: $reason",
-                )
-            }
-
     private suspend fun parseSubsonicResponseDetailed(
         response: HttpResponse,
         resourceHint: String,
@@ -307,7 +245,7 @@ class SubsonicHttpClient(
             return JsonCallFailure(error = it, httpStatus = response.status).left()
         }
         val body =
-            readResponseTextSafely(response).fold(
+            sharedHttp.readBodyText(response, resourceHint).fold(
                 ifLeft = { return JsonCallFailure(error = it, httpStatus = response.status).left() },
                 ifRight = { it },
             )
@@ -445,28 +383,15 @@ class SubsonicHttpClient(
         status: HttpStatusCode,
         resourceHint: String,
     ): MiruError? =
-        when {
-            status == HttpStatusCode.Unauthorized ->
-                MiruError.UpstreamAuthError(
-                    provider = providerName,
-                    message = "$providerName rejected credentials (HTTP ${status.value})",
-                )
-
-            status == HttpStatusCode.Forbidden ->
-                MiruError.Forbidden(
-                    message = "$providerName denied access (HTTP ${status.value})",
-                )
-
-            status == HttpStatusCode.NotFound ->
-                MiruError.NotFound(resource = "Media item", id = resourceHint)
-
-            !status.isSuccess() ->
-                MiruError.UpstreamUnavailable(
-                    provider = providerName,
-                    message = "$providerName returned HTTP ${status.value}",
-                )
-
-            else -> null
+        if (status.isSuccess()) {
+            null
+        } else {
+            sharedHttp.mapStatusError(
+                status = status,
+                operation = resourceHint,
+                notFoundResource = "Media item",
+                notFoundId = resourceHint,
+            )
         }
 
     companion object {

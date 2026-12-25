@@ -3,6 +3,7 @@ package app.hononeko.miru.session
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import arrow.core.Either
@@ -26,30 +27,21 @@ class ExcludedLibrarySessionFilter(
     private val excludedSectionsProvider: suspend (String) -> Set<String>,
     private val adapter: MediaServerAdapter,
     private val libraryRepository: LibraryRepository? = null,
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
+    clock: () -> Long = System::currentTimeMillis,
+    cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
 ) : ActiveSessionsSink {
-    private data class CachedSection(
-        val sectionKey: String?,
-        val cachedAtMs: Long,
-    )
-
-    private class BoundedLruCache(
-        private val maxEntries: Int,
-    ) : LinkedHashMap<String, CachedSection>(INITIAL_CACHE_CAPACITY, LRU_LOAD_FACTOR, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSection>?): Boolean =
-            size > maxEntries
-    }
-
     private val logger = LoggerFactory.getLogger(ExcludedLibrarySessionFilter::class.java)
-    private val cacheLock = Any()
-    private val sectionCache = BoundedLruCache(maxCacheEntries)
+    private val sectionCache =
+        BoundedTtlCache<String, String?>(
+            maxEntries = maxCacheEntries,
+            defaultTtlMs = cacheTtlMs,
+            clock = clock,
+            initialCapacity = INITIAL_CACHE_CAPACITY,
+        )
 
     fun clearCache() {
-        synchronized(cacheLock) {
-            sectionCache.clear()
-        }
+        sectionCache.clear()
     }
 
     override suspend fun onSnapshots(
@@ -99,8 +91,7 @@ class ExcludedLibrarySessionFilter(
         val normalizedKey = ratingKey.trim()
         if (normalizedKey.isEmpty()) return null
         val cacheKey = "$serverId:$normalizedKey"
-        val nowMs = clock()
-        readCache(cacheKey, nowMs)?.let { return it.sectionKey }
+        sectionCache.getEntry(cacheKey)?.let { return it.value }
 
         val fromDb =
             libraryRepository
@@ -109,7 +100,7 @@ class ExcludedLibrarySessionFilter(
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
         if (fromDb != null) {
-            writeCache(cacheKey, fromDb, nowMs)
+            sectionCache.put(cacheKey, fromDb)
             return fromDb
         }
 
@@ -126,7 +117,7 @@ class ExcludedLibrarySessionFilter(
                 },
                 ifRight = { raw -> raw?.trim()?.takeIf { it.isNotEmpty() } },
             )
-        writeCache(cacheKey, fetched, nowMs)
+        sectionCache.put(cacheKey, fetched)
         return fetched
     }
 
@@ -141,34 +132,9 @@ class ExcludedLibrarySessionFilter(
         return resolveSectionKeyForRatingKey(serverId, snapshot.media.ratingKey)
     }
 
-    private fun readCache(
-        key: String,
-        nowMs: Long,
-    ): CachedSection? =
-        synchronized(cacheLock) {
-            val entry = sectionCache[key] ?: return null
-            if (nowMs - entry.cachedAtMs < cacheTtlMs) {
-                entry
-            } else {
-                sectionCache.remove(key)
-                null
-            }
-        }
-
-    private fun writeCache(
-        key: String,
-        sectionKey: String?,
-        nowMs: Long,
-    ) {
-        synchronized(cacheLock) {
-            sectionCache[key] = CachedSection(sectionKey = sectionKey, cachedAtMs = nowMs)
-        }
-    }
-
     companion object {
         const val DEFAULT_MAX_CACHE_ENTRIES = 2_048
         const val DEFAULT_CACHE_TTL_MS = 15L * 60L * 1_000L
         private const val INITIAL_CACHE_CAPACITY = 64
-        private const val LRU_LOAD_FACTOR = 0.75f
     }
 }

@@ -1,6 +1,5 @@
 package app.hononeko.miru.adapter.jellyfin
 
-import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
@@ -17,15 +16,17 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
 import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
-import app.hononeko.miru.adapter.http.ServerOriginGuard
-import app.hononeko.miru.adapter.http.ServerOriginViolationException
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
-import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
@@ -34,66 +35,41 @@ import arrow.core.raise.ensure
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.ResponseException
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.prepareRequest
-import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
-import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
-import java.util.concurrent.ConcurrentHashMap
 
-private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
-private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+private const val MAX_SECTION_TITLE_TYPES_CACHE_ENTRIES = 256
 
 internal fun jellyfinAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
     setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
 
 fun createJellyfinHttpClient(
     engine: HttpClientEngine? = null,
-    requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
-    connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    requestTimeoutMs: Long = DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS,
+    connectTimeoutMs: Long = DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS,
     allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    createHardenedMediaServerHttpClient(
+    createMediaServerRestHttpClient(
         engine = engine,
+        requestTimeoutMs = requestTimeoutMs,
         connectTimeoutMs = connectTimeoutMs,
-    ) {
-        expectSuccess = false
-        followRedirects = false
-        if (allowedOrigins != null) {
-            install(ServerOriginGuard) {
-                this.allowedOrigins = allowedOrigins
-            }
-        }
-        install(ContentNegotiation) {
-            json(MiruJson)
-        }
-        install(HttpTimeout) {
-            requestTimeoutMillis = requestTimeoutMs
-            connectTimeoutMillis = connectTimeoutMs
-        }
-    }
+        allowedOrigins = allowedOrigins,
+        installJsonNegotiation = true,
+    )
 
 internal fun buildMediaBrowserAuthHeader(
     apiKey: String?,
@@ -117,38 +93,10 @@ internal fun buildMediaBrowserAuthHeader(
 private fun sanitizeHeaderValue(value: String): String =
     value.replace("\"", "").filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }
 
-private fun mapJellyfinErrorStatus(
-    status: HttpStatusCode,
-    operation: String,
-    notFoundResource: String,
-    notFoundId: String?,
-): MiruError =
-    when (status) {
-        HttpStatusCode.Unauthorized,
-        HttpStatusCode.Forbidden,
-        ->
-            MiruError.UpstreamAuthError(
-                provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                message = "Jellyfin rejected authentication during $operation (HTTP ${status.value})",
-            )
-
-        HttpStatusCode.NotFound ->
-            MiruError.NotFound(
-                resource = notFoundResource,
-                id = notFoundId,
-            )
-
-        else ->
-            MiruError.UpstreamUnavailable(
-                provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                message = "Jellyfin returned HTTP ${status.value} during $operation",
-            )
-    }
-
 @Suppress("TooManyFunctions")
 class JellyfinMediaServerAdapter(
     private val config: JellyfinConfig,
-    private val httpClient: HttpClient = createJellyfinHttpClient(),
+    httpClient: HttpClient = createJellyfinHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     appVersion: String = "1.0.0",
 ) : MediaServerAdapter {
@@ -162,9 +110,19 @@ class JellyfinMediaServerAdapter(
     private val authHeaderValue: String = buildMediaBrowserAuthHeader(config.apiKey, deviceId, appVersion)
 
     /** Each library's title item types, by section key, as of the last [fetchLibrarySections] */
-    private val sectionTitleTypes = ConcurrentHashMap<String, String>()
+    private val sectionTitleTypes = BoundedTtlCache<String, String>(maxEntries = MAX_SECTION_TITLE_TYPES_CACHE_ENTRIES)
     private val historyPlanMutex = Mutex()
     private var cachedHistoryPlan: HistoryExportPlan? = null
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = PROVIDER_NAME,
+            displayName = JellyfinMediaServerProvider.DISPLAY_NAME,
+            httpClient = httpClient,
+            allowedOrigins = allowedOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = ::sanitizeMessage,
+            applyDefaultHeaders = { header(HttpHeaders.Authorization, authHeaderValue) },
+        )
 
     private data class HistoryExportPlan(
         val users: List<MediaUser>,
@@ -233,10 +191,10 @@ class JellyfinMediaServerAdapter(
                 val collectionType = collectionTypes[section.sectionKey]
                 if (JellyfinMapper.isMixedCollection(collectionType)) {
                     val (type, titleTypes) = classifyMixedLibrary(section.sectionKey)
-                    sectionTitleTypes[section.sectionKey] = titleTypes
+                    sectionTitleTypes.put(section.sectionKey, titleTypes)
                     section.copy(type = type)
                 } else {
-                    sectionTitleTypes[section.sectionKey] = JellyfinMapper.titleItemTypes(collectionType)
+                    sectionTitleTypes.put(section.sectionKey, JellyfinMapper.titleItemTypes(collectionType))
                     section
                 }
             }
@@ -265,9 +223,9 @@ class JellyfinMediaServerAdapter(
 
     /** The item types to use for a library when no type is requested; see [JellyfinMapper.titleItemTypes] */
     private suspend fun titleTypesFor(sectionKey: String): String {
-        sectionTitleTypes[sectionKey]?.let { return it }
+        sectionTitleTypes.get(sectionKey)?.let { return it }
         fetchLibrarySections()
-        return sectionTitleTypes[sectionKey] ?: JellyfinMapper.GENERIC_TITLE_ITEM_TYPES
+        return sectionTitleTypes.get(sectionKey) ?: JellyfinMapper.GENERIC_TITLE_ITEM_TYPES
     }
 
     override suspend fun fetchLibraryCount(
@@ -696,159 +654,59 @@ class JellyfinMediaServerAdapter(
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
+        noinline block: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, T> =
-        either {
-            val response =
-                executeRequest(
-                    url = url,
-                    acceptHeader = ContentType.Application.Json.toString(),
-                    operation = operation,
-                    notFoundResource = notFoundResource,
-                    notFoundId = notFoundId,
-                    block = block,
-                ).bind()
-
-            val bodyText =
-                try {
-                    response.bodyAsText()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed reading Jellyfin response during $operation: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
-                }
-
-            try {
-                MiruJson.decodeFromString<T>(bodyText)
-            } catch (e: SerializationException) {
-                raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Invalid JSON payload from Jellyfin during $operation",
-                        cause = e,
-                    ),
-                )
-            } catch (e: IllegalArgumentException) {
-                raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Malformed payload from Jellyfin during $operation",
-                        cause = e,
-                    ),
-                )
-            }
+        sharedHttp.executeJson(
+            url = url,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+        ) {
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            block()
         }
 
-    private suspend inline fun executeRequest(
+    private suspend fun executeRequest(
         url: String,
         acceptHeader: String,
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
         method: HttpMethod = HttpMethod.Get,
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
-    ): Either<MiruError, HttpResponse> {
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(violation.message)}",
-                    cause = violation,
-                ).left()
+        block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, HttpResponse> =
+        sharedHttp.executeRequest(
+            url = url,
+            method = method,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+        ) {
+            header(HttpHeaders.Accept, acceptHeader)
+            block()
         }
-        val response =
-            try {
-                httpClient.request(url) {
-                    this.method = method
-                    header(HttpHeaders.Authorization, authHeaderValue)
-                    header(HttpHeaders.Accept, acceptHeader)
-                    block()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ServerOriginViolationException) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Jellyfin request blocked during $operation: ${sanitizeMessage(e.message)}",
-                        cause = e,
-                    ).left()
-            } catch (e: ResponseException) {
-                return mapJellyfinErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Jellyfin request failed during $operation: ${sanitizeMessage(e.message)}",
-                        cause = e,
-                    ).left()
-            }
 
-        return if (response.status.isSuccess()) {
-            response.right()
-        } else {
-            mapJellyfinErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
-        }
-    }
-
-    private suspend inline fun <T> executeStreamingRequest(
+    private suspend fun <T> executeStreamingRequest(
         url: String,
         acceptHeader: String,
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
         method: HttpMethod = HttpMethod.Get,
-        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
-    ): Either<MiruError, T> {
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(violation.message)}",
-                    cause = violation,
-                ).left()
+        onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+        block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, T> =
+        sharedHttp.executeStreaming(
+            url = url,
+            method = method,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+            onResponse = onResponse,
+        ) {
+            header(HttpHeaders.Accept, acceptHeader)
+            block()
         }
-        return try {
-            httpClient
-                .prepareRequest(url) {
-                    this.method = method
-                    header(HttpHeaders.Authorization, authHeaderValue)
-                    header(HttpHeaders.Accept, acceptHeader)
-                    block()
-                }.execute { response ->
-                    if (response.status.isSuccess()) {
-                        onResponse(response)
-                    } else {
-                        mapJellyfinErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
-                    }
-                }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ServerOriginViolationException) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(e.message)}",
-                    cause = e,
-                ).left()
-        } catch (e: ResponseException) {
-            mapJellyfinErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
-        } catch (e: Exception) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Jellyfin request failed during $operation: ${sanitizeMessage(e.message)}",
-                    cause = e,
-                ).left()
-        }
-    }
 
     private fun validateId(
         id: String,

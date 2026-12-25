@@ -1,20 +1,20 @@
 package app.hononeko.miru.adapter.navidrome
 
 import app.hononeko.miru.adapter.BackoffPolicy
-import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.MediaServerEvent
-import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.http.DEFAULT_SHARED_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.NotificationSessionDisconnect
+import app.hononeko.miru.adapter.http.NotificationSessionHandle
+import app.hononeko.miru.adapter.http.ReconnectingNotificationListener
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
-import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
+import app.hononeko.miru.adapter.http.requireAllowedHttpOrigin
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.logging.kv
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
@@ -30,24 +30,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readLineStrict
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -57,10 +40,8 @@ import java.io.IOException
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-private const val SSE_EVENT_BUFFER_CAPACITY = 256
 private const val EVENTS_SSE_PATH = "/api/events"
 private const val MAX_SSE_LINE_CHARS = 65_536L
 private const val MAX_SSE_FRAME_CHARS = 262_144
@@ -252,9 +233,11 @@ class KtorNavidromeSseConnector(
         onConnected: suspend () -> Unit,
         onFrame: suspend (NavidromeSseFrame) -> Unit,
     ) {
-        validateHttpOriginBeforeCredentials(eventsUrl, allowedOrigins)?.let { violation ->
-            throw IllegalStateException(authSession.sanitize(violation.message.orEmpty()))
-        }
+        val validatedUrl =
+            requireAllowedHttpOrigin(eventsUrl, allowedOrigins).fold(
+                ifLeft = { violation -> throw IllegalStateException(authSession.sanitize(violation.message.orEmpty())) },
+                ifRight = { it },
+            )
         val initialLease =
             authSession.currentJwtLease().fold(
                 ifLeft = { err -> throw mapJwtError(err) },
@@ -262,6 +245,7 @@ class KtorNavidromeSseConnector(
             )
         val needsRetry =
             openAndStream(
+                url = validatedUrl,
                 lease = initialLease,
                 allowUnauthorizedRetry = true,
                 onConnected = onConnected,
@@ -274,6 +258,7 @@ class KtorNavidromeSseConnector(
                     ifRight = { it },
                 )
             openAndStream(
+                url = validatedUrl,
                 lease = refreshedLease,
                 allowUnauthorizedRetry = false,
                 onConnected = onConnected,
@@ -283,6 +268,7 @@ class KtorNavidromeSseConnector(
     }
 
     private suspend fun openAndStream(
+        url: String,
         lease: NavidromeJwtLease,
         allowUnauthorizedRetry: Boolean,
         onConnected: suspend () -> Unit,
@@ -290,7 +276,7 @@ class KtorNavidromeSseConnector(
     ): Boolean {
         var retryWithFreshJwt = false
         httpClient
-            .prepareGet(eventsUrl) {
+            .prepareGet(url) {
                 header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
                 header(HttpHeaders.CacheControl, "no-cache")
                 header(NAVIDROME_AUTH_HEADER, "Bearer ${lease.jwt}")
@@ -403,153 +389,56 @@ class KtorNavidromeSseConnector(
 }
 
 /**
- * [MediaServerNotificationSource] consuming Navidrome's `/api/events` SSE endpoint
- * with exponential [BackoffPolicy], [ConnectionState] transitions, and strict token redaction.
+ * [app.hononeko.miru.adapter.MediaServerNotificationSource] consuming Navidrome's `/api/events` SSE
+ * endpoint with exponential [BackoffPolicy], [app.hononeko.miru.adapter.ConnectionState] transitions,
+ * and strict token redaction.
  */
 class NavidromeNotificationListener(
     private val connector: NavidromeSseConnector,
-    private val scope: CoroutineScope,
-    private val backoff: BackoffPolicy = BackoffPolicy(),
-    private val random: Random = Random.Default,
-    private val timeSource: TimeSource = TimeSource.Monotonic,
+    scope: CoroutineScope,
+    backoff: BackoffPolicy = BackoffPolicy(),
+    random: Random = Random.Default,
+    timeSource: TimeSource = TimeSource.Monotonic,
     private val sanitizer: (String) -> String = { UrlRedactor.sanitizeErrorText(it) },
     private val defaultSectionIdProvider: () -> String? = { null },
-) : MediaServerNotificationSource {
-    private val logger = LoggerFactory.getLogger(NavidromeNotificationListener::class.java)
-    private val lock = Any()
-    private var job: Job? = null
-
-    private val _events =
-        MutableSharedFlow<MediaServerEvent>(
-            extraBufferCapacity = SSE_EVENT_BUFFER_CAPACITY,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-        )
-    override val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
-
-    private val _reconnected =
-        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    override val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
-
-    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
-    override val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
-
-    private val wakeupChannel = Channel<Unit>(Channel.CONFLATED)
-
-    override fun wakeUp() {
-        if (_state.value is ConnectionState.Backoff) {
-            wakeupChannel.trySend(Unit)
-        }
-    }
-
-    override fun start(): Job =
-        synchronized(lock) {
-            job?.takeIf { it.isActive }
-                ?: scope.launch(CoroutineName("navidrome-sse-listener")) { runLoop() }.also { job = it }
-        }
-
-    override suspend fun stop() {
-        val current = synchronized(lock) { job.also { job = null } }
-        current?.cancelAndJoin()
-        val stillStopped = synchronized(lock) { job == null }
-        if (stillStopped) {
-            transition(ConnectionState.Stopped, reason = "stopped")
-        }
-    }
-
-    private suspend fun runLoop() {
-        var failures = 0
-        var everConnected = false
-        while (currentCoroutineContext().isActive) {
-            transition(ConnectionState.Connecting(failures + 1), reason = "connecting")
-            var connectedAt: TimeMark? = null
-
-            val failure =
-                Either
-                    .catch {
-                        connector.connect(
-                            onConnected = {
-                                connectedAt = timeSource.markNow()
-                                transition(ConnectionState.Connected, reason = "connected")
-                                if (everConnected) {
-                                    _reconnected.tryEmit(Unit)
-                                }
-                                everConnected = true
-                            },
-                            onFrame = { frame ->
-                                NavidromeSseParser.parse(frame, defaultSectionIdProvider()).forEach { event ->
-                                    _events.tryEmit(event)
-                                }
-                            },
-                        )
-                    }.fold(
-                        ifLeft = { err ->
-                            if (err is CancellationException) throw err
-                            err
-                        },
-                        ifRight = { null },
-                    )
-
-            currentCoroutineContext().ensureActive()
-
-            val authFailure = failure is NavidromeSseAuthRejectedException
-            // Base stability solely on connection duration (not receivedFrame) so an immediate
-            // serverStart hello followed by instant disconnect still backs off exponentially.
-            val stable = connectedAt?.let { it.elapsedNow() >= backoff.resetAfter } == true
-            failures = if (stable) 1 else failures + 1
-            val delay = if (authFailure) backoff.max else backoff.delayFor(failures, random)
-            val reason =
-                sanitizer(
-                    failure?.message?.takeIf { it.isNotBlank() }
-                        ?: failure?.let { it::class.simpleName }
-                        ?: "SSE stream closed",
-                )
-
-            if (authFailure) {
-                logger.error(
-                    "Navidrome SSE authentication failed {} {}",
-                    kv("navidrome.sse.state", "auth_error"),
-                    kv("reason", reason),
-                )
-            }
-
-            while (wakeupChannel.tryReceive().isSuccess) {
-                // drain stale wakeups
-            }
-            transition(ConnectionState.Backoff(failures, delay), reason = reason)
-            val woken = withTimeoutOrNull(delay) { wakeupChannel.receive() } != null
-            if (woken) {
-                failures = 0
-            }
-        }
-    }
-
-    private fun transition(
-        state: ConnectionState,
-        reason: String,
+) : ReconnectingNotificationListener(
+        scope = scope,
+        backoff = backoff,
+        random = random,
+        timeSource = timeSource,
+        coroutineName = "navidrome-sse-listener",
+        transportLabel = "Navidrome SSE",
+        stateLogKey = "navidrome.sse.state",
+        logger = LoggerFactory.getLogger(NavidromeNotificationListener::class.java),
+        // Base stability solely on connection duration (not receivedFrame) so an immediate
+        // serverStart hello followed by instant disconnect still backs off exponentially.
+        countFrameAsStable = false,
+        defaultClosedReason = "SSE stream closed",
     ) {
-        _state.value = state
-        val name =
-            when (state) {
-                is ConnectionState.Disconnected -> "disconnected"
-                is ConnectionState.Connecting -> "connecting"
-                is ConnectionState.Connected -> "connected"
-                is ConnectionState.Backoff -> "backoff"
-                is ConnectionState.Stopped -> "stopped"
-            }
-        val attempt =
-            when (state) {
-                is ConnectionState.Connecting -> state.attempt
-                is ConnectionState.Backoff -> state.attempt
-                else -> null
-            }
-        val delayMs = (state as? ConnectionState.Backoff)?.delay?.inWholeMilliseconds
-        val event = if (state is ConnectionState.Backoff && attempt != 0) logger.atWarn() else logger.atInfo()
-        event
-            .setMessage("Navidrome SSE state change {} {} {} {}")
-            .addArgument(kv("navidrome.sse.state", name))
-            .addArgument(kv("attempt", attempt))
-            .addArgument(kv("delayMs", delayMs))
-            .addArgument(kv("reason", sanitizer(reason)))
-            .log()
+    override suspend fun runSession(session: NotificationSessionHandle): NotificationSessionDisconnect? {
+        connector.connect(
+            onConnected = { session.markConnected() },
+            onFrame = { frame ->
+                session.markFrameReceived()
+                NavidromeSseParser.parse(frame, defaultSectionIdProvider()).forEach(session::emitEvent)
+            },
+        )
+        return null
     }
+
+    override fun sanitizeReason(raw: String?): String =
+        sanitizer(raw?.takeIf { it.isNotBlank() } ?: "SSE stream closed")
+
+    override fun isAuthFailure(error: Throwable): Boolean = error is NavidromeSseAuthRejectedException
+
+    override fun classifyFailure(error: Throwable): NotificationSessionDisconnect =
+        NotificationSessionDisconnect(
+            authFailure = isAuthFailure(error),
+            reason =
+                sanitizer(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: error::class.simpleName
+                        ?: "SSE stream closed",
+                ),
+        )
 }

@@ -990,10 +990,10 @@ class MediaServerHistoryImporterServiceTest :
             }
         }
 
-        test("createBuiltInMediaServerProviders registers plex, jellyfin, and silo providers") {
+        test("createBuiltInMediaServerProviders registers all cataloged built-in and feature-gated providers") {
             SharedMediaServerHttpEngine().use { engine ->
                 val providers = createBuiltInMediaServerProviders(engine)
-                providers.keys shouldBe setOf("plex", "jellyfin", "silo")
+                providers.keys shouldBe app.hononeko.miru.adapter.MediaServerProviderCatalog.ALL_SERVER_TYPES
             }
         }
 

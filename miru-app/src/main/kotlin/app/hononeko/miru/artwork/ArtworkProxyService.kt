@@ -3,6 +3,7 @@ package app.hononeko.miru.artwork
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MediaRatingKey
@@ -667,7 +668,9 @@ class ArtworkProxyService(
                 user.thumbUrl?.trim()?.takeIf { it.isNotEmpty() }
                     ?: raise(MiruError.NotFound(resource = "User avatar", id = requestId))
 
-            val target = validateAvatarTarget(rawThumbUrl).bind()
+            val userServerType =
+                adapterResolver.adapterForServer(user.serverId)?.serverType?.trim()?.takeIf { it.isNotEmpty() }
+            val target = validateAvatarTarget(rawThumbUrl, serverType = userServerType).bind()
 
             val sizeScope = maxDimension?.let { ":max=$it" }.orEmpty()
             val formatScope = preferredFormat?.let { ":f=${it.cacheKeyToken}" }.orEmpty()
@@ -767,7 +770,10 @@ class ArtworkProxyService(
             tieredCache.put(key = cacheKey, bytes = finalBytes, contentType = finalContentType)
         }
 
-    internal fun validateAvatarTarget(rawUrl: String): Either<MiruError.ValidationError, AvatarTarget> =
+    internal fun validateAvatarTarget(
+        rawUrl: String,
+        serverType: String? = null,
+    ): Either<MiruError.ValidationError, AvatarTarget> =
         either {
             val trimmed = rawUrl.trim()
             ensure(trimmed.isNotEmpty()) { invalidAvatarTargetError("Avatar URL must not be blank") }
@@ -776,7 +782,7 @@ class ArtworkProxyService(
             ensure(!trimmed.contains('#')) { invalidAvatarTargetError("Avatar URL must not contain fragments") }
 
             if (trimmed.startsWith("/")) {
-                ensure(isSafeRelativeServerPath(trimmed)) {
+                ensure(isSafeRelativeServerPath(trimmed, serverType)) {
                     invalidAvatarTargetError("Avatar path is not a safe relative path")
                 }
                 return@either AvatarTarget.ServerPath(trimmed)
@@ -808,7 +814,7 @@ class ArtworkProxyService(
             val origin = NormalizedOrigin(scheme = scheme, host = host, port = effectivePort(scheme, uri.port))
             if (origin in currentServerOrigins()) {
                 val serverPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-                ensure(isSafeRelativeServerPath(serverPath)) {
+                ensure(isSafeRelativeServerPath(serverPath, serverType)) {
                     invalidAvatarTargetError("Media server avatar path is not a safe relative path")
                 }
                 return@either AvatarTarget.ServerPath(serverPath)
@@ -1038,7 +1044,10 @@ class ArtworkProxyService(
             normalizedAllowedHosts.any { allowed -> host.endsWith(".$allowed") }
     }
 
-    private fun isSafeRelativeServerPath(path: String): Boolean {
+    private fun isSafeRelativeServerPath(
+        path: String,
+        serverType: String? = null,
+    ): Boolean {
         if (!path.startsWith("/") || path.startsWith("//")) {
             return false
         }
@@ -1052,14 +1061,21 @@ class ArtworkProxyService(
         if (hasDisallowedDelimiter) {
             return false
         }
-        return isAllowedRelativeServerImagePath(path)
+        return isAllowedRelativeServerImagePath(path, serverType)
     }
 
-    private fun isAllowedRelativeServerImagePath(path: String): Boolean =
-        path == PLEX_TRANSCODE_PATH ||
-            path.startsWith("$PLEX_TRANSCODE_PATH/") ||
-            ALLOWED_RELATIVE_SERVER_IMAGE_PREFIXES.any { prefix -> path.startsWith(prefix) } ||
-            JELLYFIN_IMAGE_PATH_REGEX.matches(path)
+    private fun isAllowedRelativeServerImagePath(
+        path: String,
+        serverType: String?,
+    ): Boolean {
+        val normalizedType = serverType?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedType != null) {
+            adapterResolver.providerForType(normalizedType)?.let { provider ->
+                return provider.isAllowedRelativeAvatarPath(path)
+            }
+        }
+        return MediaServerProviderCatalog.isAllowedRelativeAvatarPath(path = path, serverType = normalizedType)
+    }
 
     private fun containsUnsafeChars(value: String): Boolean =
         value.contains('\\') ||
@@ -1126,17 +1142,6 @@ class ArtworkProxyService(
 
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
         private const val HTTPS_PORT = 443
-        private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
-        private val ALLOWED_RELATIVE_SERVER_IMAGE_PREFIXES =
-            listOf(
-                "/library/metadata/",
-                "/library/sections/",
-                "/:/resources/",
-                "/users/",
-                "/avatars/",
-            )
-        private val JELLYFIN_IMAGE_PATH_REGEX =
-            Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
         private val NON_RESIZABLE_UPSTREAM_STATUS_REGEX = Regex("""\bHTTP (?:429|5\d\d)\b""")
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")

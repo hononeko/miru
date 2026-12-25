@@ -1,15 +1,19 @@
 package app.hononeko.miru.adapter.silo
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
-import app.hononeko.miru.adapter.HistoryExportMode
+import app.hononeko.miru.adapter.LocalOwnerPolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerCategory
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
-import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
+import app.hononeko.miru.adapter.MediaServerProviderDescriptor
 import app.hononeko.miru.adapter.OpenedServerConnection
+import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import io.ktor.client.HttpClient
@@ -29,10 +33,15 @@ class SiloMediaServerProvider(
     private val wsClientFactory: (() -> HttpClient)? = null,
     private val sharedHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : MediaServerProvider {
-    override val serverType: String = SiloMediaServerAdapter.PROVIDER_NAME
-    override val displayName: String = DISPLAY_NAME
-    override val capabilities: MediaServerCapabilities = CAPABILITIES
-    override val sortOrder: Int = SORT_ORDER
+    override val serverType: String = DESCRIPTOR.serverType
+    override val displayName: String = DESCRIPTOR.displayName
+    override val category: MediaServerCategory = DESCRIPTOR.category
+    override val requiredFeature: MiruFeature? = DESCRIPTOR.requiredFeature
+    override val supportedAuthMethods: Set<ServerAuthMethod> = DESCRIPTOR.supportedAuthMethods
+    override val capabilities: MediaServerCapabilities = DESCRIPTOR.capabilities
+    override val sortOrder: Int = DESCRIPTOR.sortOrder
+    override val supportsTautulliCompat: Boolean = DESCRIPTOR.supportsTautulliCompat
+    override val localOwnerPolicy: LocalOwnerPolicy? = DESCRIPTOR.localOwnerPolicy
 
     override fun buildMediaItemUrl(
         externalUrl: String,
@@ -65,9 +74,7 @@ class SiloMediaServerProvider(
                 wsClientFactory?.invoke()
                     ?: createSiloWebSocketClient(
                         engine = sharedHttpEngine?.engine,
-                        allowedOrigins =
-                            siloAllowedRestOrigins(runtimeConfig.baseUrl) +
-                                webSocketAllowedOrigins(runtimeConfig.baseUrl),
+                        allowedOrigins = webSocketAllowedOrigins(runtimeConfig.baseUrl),
                     )
             } else {
                 null
@@ -75,7 +82,12 @@ class SiloMediaServerProvider(
         val listener =
             wsClient?.let {
                 SiloNotificationListener(
-                    connector = KtorSiloNotificationConnector(httpClient = it, config = runtimeConfig),
+                    connector =
+                        KtorSiloNotificationConnector(
+                            httpClient = it,
+                            config = runtimeConfig,
+                            ticketHttpClient = restClient,
+                        ),
                     scope = pipelineScope,
                     secretToRedact = runtimeConfig.apiKey,
                 )
@@ -113,14 +125,10 @@ class SiloMediaServerProvider(
         )
 
     companion object {
-        const val DISPLAY_NAME = "Silo"
-        const val SORT_ORDER = 2
-        val CAPABILITIES: MediaServerCapabilities =
-            MediaServerCapabilities.FULL.copy(
-                supportsMediaChildren = false,
-                historyExportMode = HistoryExportMode.PER_PLAY_LOG,
-                supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
-            )
+        val DESCRIPTOR: MediaServerProviderDescriptor = MediaServerProviderCatalog.SILO_DESCRIPTOR
+        val DISPLAY_NAME: String = DESCRIPTOR.displayName
+        val SORT_ORDER: Int = DESCRIPTOR.sortOrder
+        val CAPABILITIES: MediaServerCapabilities = DESCRIPTOR.capabilities
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

@@ -1,6 +1,5 @@
 package app.hononeko.miru.adapter.plex
 
-import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
@@ -17,16 +16,18 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
 import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
-import app.hononeko.miru.adapter.http.ServerOriginGuard
-import app.hononeko.miru.adapter.http.ServerOriginViolationException
 import app.hononeko.miru.adapter.StreamDecision
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
-import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
@@ -36,14 +37,9 @@ import arrow.core.raise.ensureNotNull
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.plugins.ResponseException
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.prepareRequest
-import io.ktor.client.request.request
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -51,8 +47,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,21 +55,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
-private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
 private const val SOURCE_SPECS_CACHE_SIZE = 512
 private const val SOURCE_SPECS_TTL_MS = 60L * 60L * 1000L
 private const val SOURCE_SPECS_RETRY_MS = 5L * 60L * 1000L
 private const val DEVICES_CACHE_TTL_MS = 5L * 60L * 1000L
-private const val LRU_LOAD_FACTOR = 0.75f
-
-private data class CachedSourceSpecs(
-    val versions: List<Pair<String?, MediaTechnicalSpecs>>?,
-    val fetchedAtMs: Long,
-)
-private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 
@@ -92,34 +77,22 @@ internal fun plexAllowedRestOrigins(
 
 fun createPlexHttpClient(
     engine: HttpClientEngine? = null,
-    requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
-    connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    requestTimeoutMs: Long = DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS,
+    connectTimeoutMs: Long = DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS,
     allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    createHardenedMediaServerHttpClient(
+    createMediaServerRestHttpClient(
         engine = engine,
+        requestTimeoutMs = requestTimeoutMs,
         connectTimeoutMs = connectTimeoutMs,
-    ) {
-        expectSuccess = false
-        followRedirects = false
-        if (allowedOrigins != null) {
-            install(ServerOriginGuard) {
-                this.allowedOrigins = allowedOrigins
-            }
-        }
-        install(ContentNegotiation) {
-            json(MiruJson)
-        }
-        install(HttpTimeout) {
-            requestTimeoutMillis = requestTimeoutMs
-            connectTimeoutMillis = connectTimeoutMs
-        }
-    }
+        allowedOrigins = allowedOrigins,
+        installJsonNegotiation = true,
+    )
 
 @Suppress("TooManyFunctions")
 class PlexMediaServerAdapter(
     private val config: PlexConfig,
-    private val httpClient: HttpClient = createPlexHttpClient(),
+    httpClient: HttpClient = createPlexHttpClient(),
     plexTvBaseUrl: String? = null,
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     private val clock: () -> Long = { System.currentTimeMillis() },
@@ -135,13 +108,23 @@ class PlexMediaServerAdapter(
 
     private val ownerMutex = Mutex()
     private val machineIdMutex = Mutex()
-    private val sourceSpecsMutex = Mutex()
     private val devicesMutex = Mutex()
     private val sourceSpecsCache =
-        object : LinkedHashMap<String, CachedSourceSpecs>(SOURCE_SPECS_CACHE_SIZE, LRU_LOAD_FACTOR, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSourceSpecs>?): Boolean =
-                size > SOURCE_SPECS_CACHE_SIZE
-        }
+        BoundedTtlCache<String, List<Pair<String?, MediaTechnicalSpecs>>?>(
+            maxEntries = SOURCE_SPECS_CACHE_SIZE,
+            defaultTtlMs = SOURCE_SPECS_TTL_MS,
+            clock = clock,
+        )
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = PROVIDER_NAME,
+            displayName = PlexMediaServerProvider.DISPLAY_NAME,
+            httpClient = httpClient,
+            allowedOrigins = allowedOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = ::sanitizeMessage,
+            applyDefaultHeaders = { header(PLEX_TOKEN_HEADER, config.token) },
+        )
 
     @Volatile
     private var cachedOwner: MediaUser? = null
@@ -229,16 +212,10 @@ class PlexMediaServerAdapter(
     }
 
     private suspend fun sourceSpecs(ratingKey: String): List<Pair<String?, MediaTechnicalSpecs>>? {
-        val now = clock()
-        sourceSpecsMutex.withLock {
-            val cached = sourceSpecsCache[ratingKey]
-            val ttl = if (cached?.versions != null) SOURCE_SPECS_TTL_MS else SOURCE_SPECS_RETRY_MS
-            if (cached != null && now - cached.fetchedAtMs < ttl) {
-                return cached.versions
-            }
-        }
+        sourceSpecsCache.getEntry(ratingKey)?.let { return it.value }
         val versions = fetchSourceSpecs(ratingKey)
-        sourceSpecsMutex.withLock { sourceSpecsCache[ratingKey] = CachedSourceSpecs(versions, clock()) }
+        val ttl = if (versions != null) SOURCE_SPECS_TTL_MS else SOURCE_SPECS_RETRY_MS
+        sourceSpecsCache.put(ratingKey, versions, ttlMs = ttl)
         return versions
     }
 
@@ -883,186 +860,61 @@ class PlexMediaServerAdapter(
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
+        noinline block: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, T> =
-        either {
-            val response =
-                executeRequest(
-                    url = url,
-                    acceptHeader = ContentType.Application.Json.toString(),
-                    operation = operation,
-                    notFoundResource = notFoundResource,
-                    notFoundId = notFoundId,
-                    block = block,
-                ).bind()
-
-            val bodyText =
-                try {
-                    response.bodyAsText()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed reading Plex response during $operation: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
-                }
-
-            try {
-                MiruJson.decodeFromString<T>(bodyText)
-            } catch (e: SerializationException) {
-                raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Invalid JSON payload from Plex during $operation",
-                        cause = e,
-                    ),
-                )
-            } catch (e: IllegalArgumentException) {
-                raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Malformed payload from Plex during $operation",
-                        cause = e,
-                    ),
-                )
-            }
+        sharedHttp.executeJson(
+            url = url,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+        ) {
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            block()
         }
 
-    private suspend inline fun executeRequest(
+    private suspend fun executeRequest(
         url: String,
         acceptHeader: String,
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
         method: HttpMethod = HttpMethod.Get,
-        noinline mapStatus: (HttpStatusCode) -> MiruError? = { null },
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
-    ): Either<MiruError, HttpResponse> {
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Plex request blocked during $operation: ${sanitizeMessage(violation.message)}",
-                    cause = violation,
-                ).left()
+        mapStatus: (HttpStatusCode) -> MiruError? = { null },
+        block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, HttpResponse> =
+        sharedHttp.executeRequest(
+            url = url,
+            method = method,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+            mapStatus = mapStatus,
+        ) {
+            header(HttpHeaders.Accept, acceptHeader)
+            block()
         }
-        val response =
-            try {
-                httpClient.request(url) {
-                    this.method = method
-                    header(PLEX_TOKEN_HEADER, config.token)
-                    header(HttpHeaders.Accept, acceptHeader)
-                    block()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ServerOriginViolationException) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Plex request blocked during $operation: ${sanitizeMessage(e.message)}",
-                        cause = e,
-                    ).left()
-            } catch (e: ResponseException) {
-                val error =
-                    mapStatus(e.response.status)
-                        ?: mapErrorStatus(
-                            status = e.response.status,
-                            operation = operation,
-                            notFoundResource = notFoundResource,
-                            notFoundId = notFoundId,
-                        )
-                return error.left()
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PROVIDER_NAME,
-                        message = "Plex request failed during $operation: ${sanitizeMessage(e.message)}",
-                        cause = e,
-                    ).left()
-            }
 
-        return if (response.status.isSuccess()) {
-            response.right()
-        } else {
-            val error =
-                mapStatus(response.status)
-                    ?: mapErrorStatus(
-                        status = response.status,
-                        operation = operation,
-                        notFoundResource = notFoundResource,
-                        notFoundId = notFoundId,
-                    )
-            error.left()
-        }
-    }
-
-    private suspend inline fun <T> executeStreamingRequest(
+    private suspend fun <T> executeStreamingRequest(
         url: String,
         acceptHeader: String,
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
         method: HttpMethod = HttpMethod.Get,
-        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
-        crossinline block: HttpRequestBuilder.() -> Unit = {},
-    ): Either<MiruError, T> {
-        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
-            return MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Plex request blocked during $operation: ${sanitizeMessage(violation.message)}",
-                    cause = violation,
-                ).left()
+        onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+        block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, T> =
+        sharedHttp.executeStreaming(
+            url = url,
+            method = method,
+            operation = operation,
+            notFoundResource = notFoundResource,
+            notFoundId = notFoundId,
+            onResponse = onResponse,
+        ) {
+            header(HttpHeaders.Accept, acceptHeader)
+            block()
         }
-        return try {
-            httpClient
-                .prepareRequest(url) {
-                    this.method = method
-                    header(PLEX_TOKEN_HEADER, config.token)
-                    header(HttpHeaders.Accept, acceptHeader)
-                    block()
-                }.execute { response ->
-                    if (response.status.isSuccess()) {
-                        onResponse(response)
-                    } else {
-                        mapErrorStatus(
-                            status = response.status,
-                            operation = operation,
-                            notFoundResource = notFoundResource,
-                            notFoundId = notFoundId,
-                        ).left()
-                    }
-                }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ServerOriginViolationException) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Plex request blocked during $operation: ${sanitizeMessage(e.message)}",
-                    cause = e,
-                ).left()
-        } catch (e: ResponseException) {
-            mapErrorStatus(
-                status = e.response.status,
-                operation = operation,
-                notFoundResource = notFoundResource,
-                notFoundId = notFoundId,
-            ).left()
-        } catch (e: Exception) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Plex request failed during $operation: ${sanitizeMessage(e.message)}",
-                    cause = e,
-                ).left()
-        }
-    }
 
     /**
      * Statuses that Plex documents for `POST /status/sessions/terminate` with a meaning of their own:
@@ -1085,34 +937,6 @@ class PlexMediaServerAdapter(
                 )
 
             else -> null
-        }
-
-    private fun mapErrorStatus(
-        status: HttpStatusCode,
-        operation: String,
-        notFoundResource: String,
-        notFoundId: String?,
-    ): MiruError =
-        when (status) {
-            HttpStatusCode.Unauthorized,
-            HttpStatusCode.Forbidden,
-            ->
-                MiruError.UpstreamAuthError(
-                    provider = PROVIDER_NAME,
-                    message = "Plex rejected authentication during $operation (HTTP ${status.value})",
-                )
-
-            HttpStatusCode.NotFound ->
-                MiruError.NotFound(
-                    resource = notFoundResource,
-                    id = notFoundId,
-                )
-
-            else ->
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Plex returned HTTP ${status.value} during $operation",
-                )
         }
 
     private fun validateSectionKey(sectionKey: String): Either<MiruError.ValidationError, Unit> =

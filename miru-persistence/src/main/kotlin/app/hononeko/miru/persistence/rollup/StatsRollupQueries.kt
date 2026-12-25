@@ -14,6 +14,7 @@ data class StatsQueryScope(
     val userIds: Set<String>?,
     val fromMs: Long?,
     val toMs: Long?,
+    val toPlayIdExclusive: String? = null,
 )
 
 internal data class SqlFilterClause(
@@ -192,9 +193,14 @@ internal fun appendHistoryScopeClauses(
         clauses += "${colPrefix}stopped_at_ms >= ?"
         params += it
     }
-    scope.toMs?.let {
+    scope.toMs?.let { toMs ->
         clauses += "${colPrefix}stopped_at_ms <= ?"
-        params += it
+        params += toMs
+        scope.toPlayIdExclusive?.let { toPlayIdExclusive ->
+            clauses += "(${colPrefix}stopped_at_ms < ? OR ${colPrefix}id < ?)"
+            params += toMs
+            params += toPlayIdExclusive
+        }
     }
 }
 
@@ -327,6 +333,15 @@ internal fun SqlWhereBuilder.andHistoryScope(
         and {
             append("${colPrefix}stopped_at_ms <= ")
             param(toMs)
+        }
+        scope.toPlayIdExclusive?.let { toPlayIdExclusive ->
+            and {
+                append("(${colPrefix}stopped_at_ms < ")
+                param(toMs)
+                append(" OR ${colPrefix}id < ")
+                param(toPlayIdExclusive)
+                append(")")
+            }
         }
     }
 }

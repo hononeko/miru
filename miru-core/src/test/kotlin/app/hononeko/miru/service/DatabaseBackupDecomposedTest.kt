@@ -18,6 +18,7 @@ import app.hononeko.miru.backup.SnapshotVerification
 import app.hononeko.miru.config.BackupConfig
 import app.hononeko.miru.config.BackupS3Config
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.port.DatabaseDialect
@@ -45,6 +46,7 @@ private class DirectHeadTrackingS3Client(
     val objects = linkedMapOf<String, Pair<ByteArray, Long>>()
     var listBackupsCalls = 0
     val headRequestedKeys = mutableListOf<String>()
+    var missingHeadError: MiruError? = null
 
     override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
         S3ConnectionTestResult(ok = true, latencyMs = 5L, message = "ok").right()
@@ -98,7 +100,7 @@ private class DirectHeadTrackingS3Client(
         key: String,
     ): Either<MiruError, S3BackupObject?> {
         headRequestedKeys += key
-        val entry = objects[key] ?: return null.right()
+        val entry = objects[key] ?: return missingHeadError?.left() ?: null.right()
         val rel = if (target.prefix.isNotEmpty()) key.removePrefix(target.prefix) else key.substringAfterLast('/')
         return S3BackupObject(
             key = key,
@@ -389,6 +391,187 @@ class DatabaseBackupDecomposedTest :
                     s3Client.listBackupsCalls shouldBe 0
                     s3Client.headRequestedKeys shouldBe listOf("prod/$remoteOnlyId.db.gz", encKeyPath)
                 }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DatabaseBackupService.deleteBackup(ALL) deletes old-prefix S3 object after prefix is cleared to empty") {
+            val dir = Files.createTempDirectory("miru-s3-old-prefix-delete-")
+            try {
+                val encKey = TestCredentials.encryptionKey()
+                val accessKey = TestCredentials.token("s3-ak")
+                val secretKey = TestCredentials.token("s3-sk")
+                val s3Client = DirectHeadTrackingS3Client()
+                val s3Repo = MemoryS3ConfigRepo()
+                val service =
+                    DatabaseBackupService(
+                        snapshotPort = StubSnapshotPort(),
+                        backupDir = dir,
+                        s3ConfigRepository = s3Repo,
+                        s3Client = s3Client,
+                        encryptionKey = encKey,
+                        usableSpaceProvider = { 512L * 1024L * 1024L },
+                        idGenerator = { "prefix01" },
+                    )
+
+                // Upload backup under old-prefix/
+                service
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.example.test",
+                            region = "us-east-1",
+                            bucket = "miru-bkt",
+                            prefix = "old-prefix/",
+                            accessKeyId = accessKey,
+                            secretAccessKey = secretKey,
+                            forcePathStyle = true,
+                            storageMode = BackupS3StorageMode.MIRROR,
+                            clientEncryption = false,
+                        ),
+                    ).shouldBeRight()
+                val created = service.createBackup(BackupTrigger.MANUAL).shouldBeRight()
+                val oldPrefixKey = "old-prefix/${created.id}.db.gz"
+                created.s3Key shouldBe oldPrefixKey
+                s3Client.objects.containsKey(oldPrefixKey) shouldBe true
+
+                // Clear S3 prefix to empty string ""
+                service
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.example.test",
+                            region = "us-east-1",
+                            bucket = "miru-bkt",
+                            prefix = "",
+                            accessKeyId = accessKey,
+                            secretAccessKey = secretKey,
+                            forcePathStyle = true,
+                            storageMode = BackupS3StorageMode.MIRROR,
+                            clientEncryption = false,
+                        ),
+                    ).shouldBeRight()
+
+                // deleteBackup(ALL) must capture sidecar.s3Key BEFORE deleting local .meta.json and remove old-prefix object on S3
+                s3Client.headRequestedKeys.clear()
+                service.deleteBackup(created.id, BackupDeleteScope.ALL).shouldBeRight()
+
+                assertSoftly {
+                    Files.exists(dir.resolve("${created.id}.db.gz")) shouldBe false
+                    Files.exists(dir.resolve("${created.id}.meta.json")) shouldBe false
+                    s3Client.objects.containsKey(oldPrefixKey) shouldBe false
+                    s3Client.headRequestedKeys.first() shouldBe oldPrefixKey
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("S3BackupSyncCoordinator enforces strict Miru filename scope and handles HTTP 403 missing-object HEAD semantics") {
+            val dir = Files.createTempDirectory("miru-s3-403-scope-test-")
+            try {
+                val encKey = TestCredentials.encryptionKey()
+                val accessKey = TestCredentials.token("s3-ak")
+                val secretKey = TestCredentials.token("s3-sk")
+                val s3Client = DirectHeadTrackingS3Client()
+                val s3Repo = MemoryS3ConfigRepo()
+                val service =
+                    DatabaseBackupService(
+                        snapshotPort = StubSnapshotPort(),
+                        backupDir = dir,
+                        s3ConfigRepository = s3Repo,
+                        s3Client = s3Client,
+                        encryptionKey = encKey,
+                        usableSpaceProvider = { 512L * 1024L * 1024L },
+                        idGenerator = { "local001" },
+                    )
+                // Create a local-only backup before enabling S3 (sidecar has s3Key = null)
+                val localOnly = service.createBackup(BackupTrigger.MANUAL).shouldBeRight()
+                localOnly.s3Key.shouldBeNull()
+
+                service
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.example.test",
+                            region = "us-east-1",
+                            bucket = "miru-bkt",
+                            prefix = "prod/",
+                            accessKeyId = accessKey,
+                            secretAccessKey = secretKey,
+                            forcePathStyle = true,
+                            storageMode = BackupS3StorageMode.MIRROR,
+                            clientEncryption = false,
+                        ),
+                    ).shouldBeRight()
+
+                // 1. Strict Miru filename scope: arbitrary non-Miru .db.gz objects in the same prefix cannot be downloaded or deleted
+                s3Client.objects["prod/other-app-dump.db.gz"] = "secret-other-app".toByteArray() to 1_700_000_000_000L
+                s3Client.headRequestedKeys.clear()
+                service.prepareDownload("other-app-dump", location = "s3").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                service.deleteBackup("other-app-dump", BackupDeleteScope.S3).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                assertSoftly {
+                    s3Client.headRequestedKeys shouldHaveSize 0
+                    s3Client.objects.containsKey("prod/other-app-dump.db.gz") shouldBe true
+                }
+
+                // 2. HTTP 403 on missing .db.gz continues probing .db.gz.enc and succeeds when encrypted object exists
+                val forbiddenErr =
+                    MiruError.UpstreamUnavailable(
+                        provider = "s3",
+                        message = "S3 HeadObject failed (HTTP 403 - AccessDenied)",
+                        reason = UpstreamFailureReason.CLIENT_ERROR,
+                        httpStatusCode = 403,
+                    )
+                s3Client.missingHeadError = forbiddenErr
+                val remoteEncId = "miru-backup-20261225T010000Z-manual-enc40301"
+                val remoteEncKey = "prod/$remoteEncId.db.gz.enc"
+                s3Client.objects[remoteEncKey] = "enc-payload".toByteArray() to 1_700_000_000_000L
+                s3Client.headRequestedKeys.clear()
+
+                val dl = service.prepareDownload(remoteEncId, location = "s3").shouldBeRight()
+                (dl as app.hononeko.miru.backup.BackupDownloadHandle.RemoteStream).downloadStream.close()
+                assertSoftly {
+                    dl.encrypted shouldBe true
+                    s3Client.headRequestedKeys shouldBe listOf("prod/$remoteEncId.db.gz", remoteEncKey)
+                }
+
+                // 3. Real HTTP 500 error fails fast without probing remaining candidates
+                val serverErr =
+                    MiruError.UpstreamUnavailable(
+                        provider = "s3",
+                        message = "S3 HeadObject failed (HTTP 500 - InternalError)",
+                        reason = UpstreamFailureReason.SERVER_ERROR,
+                        httpStatusCode = 500,
+                    )
+                s3Client.missingHeadError = serverErr
+                s3Client.headRequestedKeys.clear()
+                service
+                    .prepareDownload(remoteEncId, location = "s3")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    .httpStatusCode shouldBe 500
+                s3Client.headRequestedKeys shouldBe listOf("prod/$remoteEncId.db.gz")
+
+                // 4. Restore 403 missing semantics: missing S3-only download & explicit S3 delete still surface 403
+                s3Client.missingHeadError = forbiddenErr
+                val missingId = "miru-backup-20261225T020000Z-manual-miss0001"
+                service
+                    .prepareDownload(missingId, location = "s3")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    .httpStatusCode shouldBe 403
+                service
+                    .deleteBackup(missingId, BackupDeleteScope.S3)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    .httpStatusCode shouldBe 403
+
+                // 5. Deleting an unrecorded local-only backup with scope=ALL succeeds despite 403 HEAD on missing S3 keys
+                s3Client.headRequestedKeys.clear()
+                service.deleteBackup(localOnly.id, BackupDeleteScope.ALL).shouldBeRight()
+                Files.exists(dir.resolve("${localOnly.id}.db.gz")) shouldBe false
             } finally {
                 dir.toFile().deleteRecursively()
             }

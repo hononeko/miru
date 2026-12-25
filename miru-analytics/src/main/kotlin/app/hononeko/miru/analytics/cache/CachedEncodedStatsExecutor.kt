@@ -57,7 +57,7 @@ class CachedEncodedStatsExecutor(
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, T> {
         val cache =
-            statsCache?.takeIf { it.enabled }
+            statsCache
                 ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) } }
         val generation = cache.currentGeneration()
         val resolved =
@@ -76,7 +76,7 @@ class CachedEncodedStatsExecutor(
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
         val cache =
-            statsCache?.takeIf { it.enabled }
+            statsCache
                 ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) }.map { StatsHttpResponse.Direct(it) } }
         val generation = cache.currentGeneration()
         val resolved =
@@ -126,7 +126,7 @@ class CachedEncodedStatsExecutor(
         buildKey: (generation: Long) -> StatsCacheKey<T>,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled }
+        val cache = statsCache
         val generation = cache?.currentGeneration()
         return measure(endpoint, rangeLabel) {
             if (cache == null || generation == null) {
@@ -145,7 +145,7 @@ class CachedEncodedStatsExecutor(
         buildKey: (generation: Long) -> StatsCacheKey<T>,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache = statsCache?.takeIf { it.enabled }
+        val cache = statsCache
         val generation = cache?.currentGeneration()
         return measure(endpoint, rangeLabel) {
             if (cache == null || generation == null) {

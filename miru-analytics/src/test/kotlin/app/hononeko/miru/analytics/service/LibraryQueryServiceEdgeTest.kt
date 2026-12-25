@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
@@ -31,6 +32,14 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 
 class LibraryQueryServiceEdgeTest :
     FunSpec({
@@ -280,5 +289,55 @@ class LibraryQueryServiceEdgeTest :
             listedEnabled.sections.map { it.sectionKey } shouldBe listOf("1", "3", "4")
             listedEnabled.bundles.map { it.id } shouldBe listOf("b-music")
             enabledSvc.getLibrarySection(admin, "3", serverId = "srv-1").shouldBeRight().sectionType shouldBe "artist"
+        }
+
+        test("coalesces concurrent Storage ROI calls on standby follower cache without persisting entries") {
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+            val s1 = section("srv-1", "1")
+            val computes = AtomicInteger(0)
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+
+            coEvery { libRepo.findSection("srv-1", "1") } returns s1.right()
+            coEvery { serverRepo.findAll() } returns listOf(server("srv-1")).right()
+            coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
+            coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
+            coEvery { libRepo.summarizeStorageRoi(any(), any(), any()) } coAnswers {
+                computes.incrementAndGet()
+                started.complete(Unit)
+                gate.await()
+                listOf(StorageRoiBucketRecord("srv-1", "1", "1080", 1, 500, 250, 250, 0, 0, 1, 50, 0, 0)).right()
+            }
+
+            val followerCache = StatsResultCache(isCacheActive = { false })
+            try {
+                val service =
+                    LibraryQueryService(
+                        libraryRepository = libRepo,
+                        mediaServerRepository = serverRepo,
+                        statsCache = followerCache,
+                    )
+                val results =
+                    coroutineScope {
+                        val deferreds =
+                            (1..6).map {
+                                async(Dispatchers.Default) {
+                                    service.getSectionStorageRoiEncoded(admin, "1", serverId = "srv-1", rangeRaw = "90d")
+                                }
+                            }
+                        withTimeout(5_000L) { started.await() }
+                        delay(50L)
+                        gate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                computes.get() shouldBe 1
+                followerCache.entryCount() shouldBe 0
+                results.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<*>>()
+                }
+            } finally {
+                followerCache.close()
+            }
         }
     })

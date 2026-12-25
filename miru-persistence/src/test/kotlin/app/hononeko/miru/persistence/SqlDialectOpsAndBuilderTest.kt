@@ -186,4 +186,41 @@ class SqlDialectOpsAndBuilderTest :
                 handle.close()
             }
         }
+
+        test("SqlBuilder rejects unbound placeholders with empty namedParams, rejects unused bindings, and skips SQL comments") {
+            // 1. Accidental unbound :foo fails fast even when no bind() calls were made
+            shouldThrow<IllegalArgumentException> {
+                buildSql {
+                    append("SELECT * FROM t WHERE a = :accidental")
+                }
+            }.message shouldContain ":accidental"
+
+            // 2. Unused dead bind() entries fail fast
+            shouldThrow<IllegalArgumentException> {
+                buildSql {
+                    append("SELECT * FROM t WHERE a = :used")
+                    bind("used", "ok")
+                    bind("dead_param", 42)
+                }
+            }.message shouldContain ":dead_param"
+
+            // 3. Placeholders and '?' inside line comments (-- ...) and block comments (/* ... */, including nested) are ignored
+            val commented =
+                buildSql(SqlDialectOps.POSTGRES) {
+                    appendLine("SELECT '-- :not_comment', '/* ? */', (x)::bigint -- :ignored_line ? 'unclosed")
+                    appendLine("/* outer :ignored_block ? /* nested :deep ? */ still comment :tail */")
+                    append("FROM items WHERE a = :real AND b = ")
+                    param(99)
+                    append(" -- trailing eof comment :eof_ignored ?")
+                    bind("real", "bound")
+                }
+            assertSoftly(commented) {
+                sql shouldContain "'-- :not_comment'"
+                sql shouldContain "'/* ? */'"
+                sql shouldContain "-- :ignored_line ? 'unclosed"
+                sql shouldContain "/* outer :ignored_block ? /* nested :deep ? */ still comment :tail */"
+                sql shouldContain "WHERE a = ? AND b = ? -- trailing eof comment :eof_ignored ?"
+                params shouldContainExactly listOf(SqlParam.Str("bound"), SqlParam.IntVal(99))
+            }
+        }
     })

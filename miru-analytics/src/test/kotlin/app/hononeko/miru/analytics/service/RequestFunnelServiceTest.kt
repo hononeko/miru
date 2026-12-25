@@ -44,6 +44,14 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 
 private val ADMIN =
     MiruPrincipal(
@@ -713,5 +721,124 @@ class RequestFunnelServiceTest :
             fullService.getRequestFunnelEncoded(ADMIN, rangeRaw = "all", mediaTypeRaw = "tv").shouldBeRight()
 
             cache.close()
+        }
+
+        test("coalesces concurrent admin and personal funnel calls on standby follower and disabled caches") {
+            val nowMs = 1_750_000_000_000L
+            val followerCache = StatsResultCache(isCacheActive = { false })
+            val disabledCache = StatsResultCache(maxBytes = 0L)
+            try {
+                val adminComputes = AtomicInteger(0)
+                val adminStarted = CompletableDeferred<Unit>()
+                val adminGate = CompletableDeferred<Unit>()
+                val personalComputes = AtomicInteger(0)
+                val personalStarted = CompletableDeferred<Unit>()
+                val personalGate = CompletableDeferred<Unit>()
+                val gatedSeerrRepo =
+                    object : SeerrRequestRepository by FunnelFakeSeerrRepo(
+                        cachedCount = 10L,
+                        report = sampleReport(),
+                        personalReport =
+                            PersonalRequestFunnelReportRecord(
+                                hasAnyRequests = true,
+                                requestedCount = 2,
+                                availableCount = 2,
+                                watchedByYouCount = 1,
+                                completedByYouCount = 1,
+                                unwatchedAvailableCount = 1,
+                            ),
+                    ) {
+                        override suspend fun analyzeRequestFunnel(
+                            filter: RequestFunnelFilter,
+                        ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> {
+                            adminComputes.incrementAndGet()
+                            adminStarted.complete(Unit)
+                            adminGate.await()
+                            return sampleReport().right()
+                        }
+
+                        override suspend fun analyzePersonalRequestFunnel(
+                            filter: PersonalRequestFunnelFilter,
+                        ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> {
+                            personalComputes.incrementAndGet()
+                            personalStarted.complete(Unit)
+                            personalGate.await()
+                            return PersonalRequestFunnelReportRecord(
+                                hasAnyRequests = true,
+                                requestedCount = 2,
+                                availableCount = 2,
+                                watchedByYouCount = 1,
+                                completedByYouCount = 1,
+                                unwatchedAvailableCount = 1,
+                            ).right()
+                        }
+                    }
+
+                val followerService =
+                    RequestFunnelService(
+                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                        seerrRequestRepository = gatedSeerrRepo,
+                        mediaServerRepository = serverRepo(),
+                        userRepository = userRepo(),
+                        authAccountRepository = accountRepo(),
+                        statsCache = followerCache,
+                        clock = { nowMs },
+                    )
+                val adminResults =
+                    coroutineScope {
+                        val deferreds =
+                            (1..6).map { idx ->
+                                async(Dispatchers.Default) {
+                                    if (idx % 2 == 0) {
+                                        followerService.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d")
+                                    } else {
+                                        followerService.getRequestFunnel(ADMIN, rangeRaw = "90d").map { StatsHttpResponse.Direct(it) }
+                                    }
+                                }
+                            }
+                        withTimeout(5_000L) { adminStarted.await() }
+                        delay(50L)
+                        adminGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                adminComputes.get() shouldBe 1
+                followerCache.entryCount() shouldBe 0
+                adminResults.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<RequestFunnelResult>>()
+                }
+
+                val disabledService =
+                    RequestFunnelService(
+                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                        seerrRequestRepository = gatedSeerrRepo,
+                        mediaServerRepository = serverRepo(),
+                        userRepository = userRepo(),
+                        authAccountRepository = accountRepo(),
+                        statsCache = disabledCache,
+                        clock = { nowMs },
+                    )
+                val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
+                val personalResults =
+                    coroutineScope {
+                        val deferreds =
+                            (1..6).map {
+                                async(Dispatchers.Default) {
+                                    disabledService.getPersonalRequestFunnelEncoded(linkedViewer, rangeRaw = "all")
+                                }
+                            }
+                        withTimeout(5_000L) { personalStarted.await() }
+                        delay(50L)
+                        personalGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                personalComputes.get() shouldBe 1
+                disabledCache.entryCount() shouldBe 0
+                personalResults.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<PersonalRequestFunnelResult>>()
+                }
+            } finally {
+                followerCache.close()
+                disabledCache.close()
+            }
         }
     })

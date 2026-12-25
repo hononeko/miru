@@ -7,10 +7,21 @@ import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.persistence.InMemoryAnalyticsQueryRepository
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.HeatmapStats
+import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -21,11 +32,23 @@ import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.util.concurrent.atomic.AtomicInteger
 
 class PatternCalendarSupportAndHighlightsSplitTest :
     FunSpec({
@@ -201,5 +224,241 @@ class PatternCalendarSupportAndHighlightsSplitTest :
             } finally {
                 cache.close()
             }
+        }
+
+        test("CachedEncodedStatsExecutor and StatsOverviewService coalesce concurrent calls when cache is disabled or standby follower") {
+            val followerCache = StatsResultCache(isCacheActive = { false })
+            val zeroByteCache = StatsResultCache(maxBytes = 0L)
+            try {
+                val sampleHeatmap =
+                    HeatmapStats(
+                        range = "30d",
+                        totalPlays = 10L,
+                        totalWatchDurationSec = 18_000L,
+                        maxCellPlays = 3L,
+                        maxCellWatchDurationSec = 5_400L,
+                        cells = emptyList(),
+                    )
+                val executor = CachedEncodedStatsExecutor(statsCache = followerCache, clock = { 1_000L })
+
+                // 1. executePlanEncoded coalesces on standby follower without caching
+                val planComputes = AtomicInteger(0)
+                val planStarted = CompletableDeferred<Unit>()
+                val planGate = CompletableDeferred<Unit>()
+                val plan =
+                    CachedStatsPlan<String, HeatmapStats>(
+                        endpoint = StatsCacheEndpoint.Heatmap.label,
+                        range = "30d",
+                        resolveKeyAndContext = { generation ->
+                            StatsCacheKey(
+                                generation = generation,
+                                endpoint = StatsCacheEndpoint.Heatmap,
+                                serverId = null,
+                                scopedUserIds = null,
+                                viewerId = null,
+                                period = "30d",
+                                metric = AnalyticsMetric.DURATION,
+                                utcDay = 20_000L,
+                            ) to "ctx"
+                        },
+                        compute = {
+                            planComputes.incrementAndGet()
+                            planStarted.complete(Unit)
+                            planGate.await()
+                            sampleHeatmap.right()
+                        },
+                    )
+                val planResults =
+                    coroutineScope {
+                        val deferreds = (1..6).map { async(Dispatchers.Default) { executor.executePlanEncoded(plan) } }
+                        withTimeout(5_000L) { planStarted.await() }
+                        delay(50L)
+                        planGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                planComputes.get() shouldBe 1
+                followerCache.entryCount() shouldBe 0
+                planResults.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<HeatmapStats>>().value shouldBe sampleHeatmap
+                }
+
+                // 2. executeDirect coalesces on maxBytes = 0 disabled cache without caching
+                val directExecutor = CachedEncodedStatsExecutor(statsCache = zeroByteCache, clock = { 1_000L })
+                val directComputes = AtomicInteger(0)
+                val directStarted = CompletableDeferred<Unit>()
+                val directGate = CompletableDeferred<Unit>()
+                val directResults =
+                    coroutineScope {
+                        val deferreds =
+                            (1..6).map {
+                                async(Dispatchers.Default) {
+                                    directExecutor.executeDirect(
+                                        endpoint = StatsCacheEndpoint.Heatmap.label,
+                                        rangeLabel = "7d",
+                                        buildKey = { gen ->
+                                            StatsCacheKey(
+                                                generation = gen,
+                                                endpoint = StatsCacheEndpoint.Heatmap,
+                                                serverId = null,
+                                                scopedUserIds = null,
+                                                viewerId = null,
+                                                period = "7d",
+                                                metric = AnalyticsMetric.PLAYS,
+                                                utcDay = 20_000L,
+                                            )
+                                        },
+                                        compute = {
+                                            directComputes.incrementAndGet()
+                                            directStarted.complete(Unit)
+                                            directGate.await()
+                                            sampleHeatmap.right()
+                                        },
+                                    )
+                                }
+                            }
+                        withTimeout(5_000L) { directStarted.await() }
+                        delay(50L)
+                        directGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                directComputes.get() shouldBe 1
+                zeroByteCache.entryCount() shouldBe 0
+                directResults.forEach { it.shouldBeRight() shouldBe sampleHeatmap }
+
+                // 3. StatsOverviewService end-to-end coalesces concurrent calls on standby follower
+                val dbComputes = AtomicInteger(0)
+                val dbStarted = CompletableDeferred<Unit>()
+                val dbGate = CompletableDeferred<Unit>()
+                val baseQueryRepo =
+                    InMemoryAnalyticsQueryRepository(
+                        rowsProvider = { _, _, _, _ -> emptyList<PlaybackHistoryStatsRow>().right() },
+                    )
+                val gatedQueryRepo =
+                    object : app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository by baseQueryRepo {
+                        override suspend fun aggregateDailyPlaybackStats(
+                            serverId: String?,
+                            userIds: Set<String>?,
+                            fromMs: Long?,
+                            toMs: Long?,
+                            includePerDayUsers: Boolean,
+                            includeDailyBuckets: Boolean,
+                        ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
+                            dbComputes.incrementAndGet()
+                            dbStarted.complete(Unit)
+                            dbGate.await()
+                            return baseQueryRepo.aggregateDailyPlaybackStats(
+                                serverId = serverId,
+                                userIds = userIds,
+                                fromMs = fromMs,
+                                toMs = toMs,
+                                includePerDayUsers = includePerDayUsers,
+                                includeDailyBuckets = includeDailyBuckets,
+                            )
+                        }
+                    }
+                val emptyUsers = mockk<UserRepository>(relaxed = true)
+                coEvery { emptyUsers.findAll() } returns emptyList<UserRecord>().right()
+                coEvery { emptyUsers.findByIds(any()) } returns emptyList<UserRecord>().right()
+                val overviewSvc =
+                    StatsOverviewService(
+                        analyticsQueryRepository = gatedQueryRepo,
+                        userRepository = emptyUsers,
+                        statsCache = followerCache,
+                        clock = { 1_750_000_000_000L },
+                    )
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+                val overviewResults =
+                    coroutineScope {
+                        val deferreds =
+                            (1..5).map {
+                                async(Dispatchers.Default) {
+                                    overviewSvc.getOverviewStatsEncoded(admin, rangeRaw = "30d")
+                                }
+                            }
+                        withTimeout(5_000L) { dbStarted.await() }
+                        delay(50L)
+                        dbGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                dbComputes.get() shouldBe 1
+                followerCache.entryCount() shouldBe 0
+                overviewResults.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStats>>()
+                }
+            } finally {
+                followerCache.close()
+                zeroByteCache.close()
+            }
+        }
+
+        test("Evergreen Personal Highlights never leaks Wrapped genre_shift cards when priorSummary has genre history") {
+            val today = LocalDate.of(2026, 5, 15)
+            val tz = ZoneOffset.UTC
+            val recentPlays =
+                (1..6).map { idx ->
+                    val stopped =
+                        today
+                            .minusDays(idx.toLong())
+                            .atTime(21, 0)
+                            .atZone(tz)
+                            .toInstant()
+                            .toEpochMilli()
+                    PersonalPatternPlayRow(
+                        serverId = "srv-1",
+                        ratingKey = "rk-scifi-$idx",
+                        mediaType = "movie",
+                        title = "Sci-Fi Movie $idx",
+                        parentTitle = null,
+                        grandparentTitle = null,
+                        parentIndex = null,
+                        mediaIndex = null,
+                        year = 2020 + idx,
+                        thumbPath = null,
+                        durationMs = 7_200_000L,
+                        watchedDurationSec = 7_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 97.0,
+                        isWatched = true,
+                        bandwidthKbps = null,
+                        startedAtMs = stopped - 7_000_000L,
+                        stoppedAtMs = stopped,
+                    )
+                }
+            val enrichedMetadata =
+                (1..6).associate { idx ->
+                    MediaItemKey("srv-1", "rk-scifi-$idx") to EnrichedMediaMetadata(genres = listOf("Sci-Fi"))
+                }
+            val priorSummary =
+                PriorHistoryPatternSummary(
+                    hasAnyPriorPlays = true,
+                    completedMovieCount = 6,
+                    completedEpisodeCount = 0,
+                    totalWatchedDurationSec = 42_000L,
+                    watchedDurationSecByYear = mapOf(2024 to 42_000L),
+                    titlesByKey = emptyMap(),
+                    priorGenresByTitle = (1..6).associate { idx -> "movie:comedy movie $idx|201$idx" to listOf("Comedy") },
+                )
+
+            val pools =
+                TimelyHighlightsEngine().evaluatePools(
+                    TimelyHighlightsContext(
+                        today = today,
+                        timeZone = tz,
+                        allPlays = recentPlays,
+                        priorSummary = priorSummary,
+                        enrichedMetadata = enrichedMetadata,
+                    ),
+                )
+
+            pools.window shouldBe CalendarHighlightWindow.EVERGREEN
+            pools.evergreenCandidates.none { it.kind == "genre_shift" } shouldBe true
+            val signatureGenre = pools.evergreenCandidates.firstOrNull { it.kind == "signature_genre" }.shouldNotBeNull()
+            signatureGenre.headline shouldContain "Sci-Fi"
         }
     })

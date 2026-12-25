@@ -448,13 +448,18 @@ class PersonalHighlightsService(
     ): Either<MiruError, PriorHistoryPatternSummary?> =
         either {
             if (plays.isEmpty()) return@either null
-            val effectiveBeforeMs =
-                if (plays.size >= maxPlaysLoaded) {
-                    plays.first().stoppedAtMs
+            val truncated = plays.size >= maxPlaysLoaded
+            val oldestPlay =
+                if (truncated) {
+                    plays.minWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.playId })
                 } else {
-                    lookbackFromMs
+                    null
                 }
-            if (effectiveBeforeMs <= 0L) return@either null
+            val effectiveBeforeMs = oldestPlay?.stoppedAtMs ?: lookbackFromMs
+            val effectiveBeforePlayId = oldestPlay?.playId?.takeIf { it.isNotEmpty() }
+            if (effectiveBeforeMs < 0L || (effectiveBeforeMs == 0L && effectiveBeforePlayId == null)) {
+                return@either null
+            }
 
             val last90dStartMs =
                 today
@@ -487,6 +492,7 @@ class PersonalHighlightsService(
                     candidateMovieKeys = candidateMovieKeys,
                     candidateShowKeys = candidateShowKeys,
                     includePriorGenresFromCache = false,
+                    beforePlayId = effectiveBeforePlayId,
                 ).bind()
         }
 

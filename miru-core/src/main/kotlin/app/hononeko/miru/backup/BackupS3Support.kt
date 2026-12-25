@@ -11,6 +11,8 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private val MIRU_S3_BACKUP_ID_REGEX = Regex("""^miru-backup-[a-zA-Z0-9._-]+$""")
+private val MIRU_S3_ARCHIVE_FILENAME_REGEX = Regex("""^miru-backup-[a-zA-Z0-9._-]+\.db\.gz(?:\.enc)?$""")
 
 /**
  * Pure domain helpers for S3 backup target resolution, validation, unified inventory merging,
@@ -428,6 +430,12 @@ internal object BackupS3Support {
         }
         return candidates
     }
+
+    fun isValidMiruS3BackupId(id: String): Boolean =
+        !id.contains("..") && MIRU_S3_BACKUP_ID_REGEX.matches(id)
+
+    fun isMiruS3ArchiveFilename(filename: String): Boolean =
+        !filename.contains("..") && MIRU_S3_ARCHIVE_FILENAME_REGEX.matches(filename)
 
     fun backupIdFromS3Filename(filename: String): String? =
         when {

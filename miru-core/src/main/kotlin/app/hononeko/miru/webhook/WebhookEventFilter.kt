@@ -108,7 +108,36 @@ fun WebhookTargetRecord.eventFilters(): Map<WebhookEventType, WebhookEventFilter
             ),
     )
 
+/** Resolves the typed [WebhookEventFilter] configured on this target for [eventType], or `null` if none applies. */
+fun WebhookTargetRecord.eventFilterOrNull(eventType: WebhookEventType): WebhookEventFilter? =
+    when (eventType) {
+        WebhookEventType.TRANSCODE_STARTED ->
+            WebhookEventFilter.Transcode(
+                only4k = transcode4kOnly,
+                softwareOnly = transcodeSwOnly,
+            )
+        WebhookEventType.STREAM_CONCURRENT_LIMIT ->
+            WebhookEventFilter.ConcurrentStream(
+                threshold = concurrentStreamThreshold,
+            )
+        WebhookEventType.STREAM_BUFFERING_SPIKE ->
+            WebhookEventFilter.BufferingSpike(
+                spikeThreshold = bufferingSpikeThreshold,
+                windowSeconds = bufferingWindowSeconds,
+            )
+        WebhookEventType.BANDWIDTH_THRESHOLD ->
+            WebhookEventFilter.Bandwidth(
+                thresholdMbps = bandwidthThresholdMbps,
+                wanOnly = bandwidthWanOnly,
+            )
+        WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED ->
+            WebhookEventFilter.StaleMedia(
+                unwatchedDays = staleMediaUnwatchedDays,
+            )
+        else -> null
+    }
+
 /** Looks up the typed [WebhookEventFilter] configured on this target for [eventType]. */
 inline fun <reified T : WebhookEventFilter> WebhookTargetRecord.eventFilterFor(
     eventType: WebhookEventType,
-): T? = eventFilters()[eventType] as? T
+): T? = eventFilterOrNull(eventType) as? T

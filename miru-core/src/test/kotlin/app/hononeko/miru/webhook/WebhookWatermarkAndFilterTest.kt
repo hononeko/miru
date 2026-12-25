@@ -65,6 +65,10 @@ class WebhookWatermarkAndFilterTest :
                     target.eventFilterFor<WebhookEventFilter.StaleMedia>(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED).shouldNotBeNull()
                 stale.matches(90) shouldBe true
                 stale.matches(180) shouldBe false
+
+                target.eventFilterOrNull(WebhookEventType.STREAM_DECISION_CHANGED).shouldBeNull()
+                target.eventFilterFor<WebhookEventFilter.Transcode>(WebhookEventType.STREAM_DECISION_CHANGED).shouldBeNull()
+                target.eventFilterFor<WebhookEventFilter.Bandwidth>(WebhookEventType.TRANSCODE_STARTED).shouldBeNull()
             }
         }
 

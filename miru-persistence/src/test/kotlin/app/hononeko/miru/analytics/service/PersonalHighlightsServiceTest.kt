@@ -1066,4 +1066,79 @@ class PersonalHighlightsServiceTest :
                 hl.patterns.any { it.kind == "long_time_no_see" } shouldBe true
             }
         }
+
+        test("preserves exact play count across stopped_at_ms ties when maxPlaysLoaded truncates mid-tie") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+
+            // Seed 100 completed movies total so crossing #100 in the last 30d triggers the 100th-movie all-time milestone:
+            // - 95 movies earlier in 2026-03
+            // - 4 movies sharing the EXACT same tied stopped_at_ms (2026-04-01T12:00:00Z) with ids p-tie-1..p-tie-4
+            // - 1 movie today (2026-05-15T14:00:00Z)
+            // With maxPlaysLoaded = 3, boundedPlays loads [p-tie-3, p-tie-4, p-today], splitting right through the tie!
+            // Composite (stopped_at_ms, id) cursor must include p-tie-1 and p-tie-2 in priorSummary (97 total prior movies),
+            // leaving ZERO dropped and ZERO double-counted plays so 97 + 3 = 100 fires the exact milestone!
+            for (i in 1..95) {
+                val day = (1 + (i % 25)).toString().padStart(2, '0')
+                val hour = (i % 24).toString().padStart(2, '0')
+                val idx = i.toString().padStart(3, '0')
+                val iso = "2026-03-${day}T$hour:00:00Z"
+                val play = seedHighlightPlay("p-early-$idx", "srv-1", "u-1", "rk-e-$i", "Early Movie $i", iso)
+                history.insert(play).shouldBeRight()
+            }
+            val tiedIso = "2026-04-01T12:00:00Z"
+            for (i in 1..4) {
+                history.insert(seedHighlightPlay("p-tie-$i", "srv-1", "u-1", "rk-t-$i", "Tied Movie $i", tiedIso)).shouldBeRight()
+            }
+            history
+                .insert(seedHighlightPlay("p-today", "srv-1", "u-1", "rk-today", "Milestone Movie", "2026-05-15T14:00:00Z"))
+                .shouldBeRight()
+
+            val fixedNow = Instant.parse("2026-05-15T22:00:00Z").toEpochMilli()
+            val bounded =
+                history
+                    .listPersonalPlaysForPatterns(
+                        userIds = setOf("u-1"),
+                        fromMs = Instant.parse("2025-05-01T00:00:00Z").toEpochMilli(),
+                        toMs = fixedNow,
+                        maxRows = 3,
+                    ).shouldBeRight()
+            bounded.map { it.playId } shouldBe listOf("p-tie-3", "p-tie-4", "p-today")
+
+            val priorSummary =
+                history
+                    .summarizePersonalPriorHistoryForPatterns(
+                        userIds = setOf("u-1"),
+                        beforeMs = bounded.first().stoppedAtMs,
+                        timeZone = java.time.ZoneOffset.UTC,
+                        includePriorGenresFromCache = false,
+                        beforePlayId = bounded.first().playId,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            priorSummary.completedMovieCount shouldBe 97
+            (priorSummary.completedMovieCount + bounded.size) shouldBe 100
+
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = ExposedPersonalHighlightsSnapshotRepository(h),
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = ExposedLibraryRepository(h),
+                    clock = { fixedNow },
+                    maxPlaysLoaded = 3,
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+            val highlights = service.getCurrentHighlights(alice, tzRaw = "UTC").shouldBeRight()
+            highlights.window shouldBe "evergreen"
+            val milestone = highlights.patterns.firstOrNull { it.kind == "all_time_milestone" }.shouldNotBeNull()
+            milestone.headline shouldContain "100"
+        }
     })

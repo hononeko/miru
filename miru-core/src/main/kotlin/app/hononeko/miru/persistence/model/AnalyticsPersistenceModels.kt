@@ -293,6 +293,7 @@ data class PersonalPatternPlayRow(
     val playerName: String? = null,
     val location: String? = null,
     val playerProduct: String? = null,
+    val playId: String = "",
 )
 
 /** Lightweight prior-year play projection for multi-year pattern detectors (rituals, rewatches, slow burn, discovery). */

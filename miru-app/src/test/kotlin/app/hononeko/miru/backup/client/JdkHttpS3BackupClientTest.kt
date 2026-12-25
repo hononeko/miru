@@ -3,6 +3,7 @@ package app.hononeko.miru.backup.client
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -551,6 +552,88 @@ class JdkHttpS3BackupClientTest :
                 found.lastModifiedMs shouldBe 1_798_156_800_000L
 
                 client.headBackup(target, "miru/miru-backup-missing.db.gz").shouldBeRight() shouldBe null
+            } finally {
+                server.stop(0)
+            }
+        }
+
+        test("headBackup enforces strict Miru filename scope, supports old-prefix when prefix is empty, and preserves HTTP status codes") {
+            val headRequests = AtomicInteger(0)
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/") { ex ->
+                if (ex.requestMethod == "HEAD") {
+                    headRequests.incrementAndGet()
+                    when {
+                        ex.requestURI.path.endsWith("/old-prefix/miru-backup-20261225T000000Z-manual-abcd1234.db.gz") -> {
+                            ex.responseHeaders.add("Content-Length", "1024")
+                            ex.sendResponseHeaders(200, -1)
+                            ex.close()
+                        }
+                        ex.requestURI.path.endsWith("/miru/miru-backup-403.db.gz") -> {
+                            ex.sendResponseHeaders(403, -1)
+                            ex.close()
+                        }
+                        ex.requestURI.path.endsWith("/miru/miru-backup-500.db.gz") -> {
+                            ex.sendResponseHeaders(500, -1)
+                            ex.close()
+                        }
+                        else -> {
+                            ex.sendResponseHeaders(404, -1)
+                            ex.close()
+                        }
+                    }
+                    return@createContext
+                }
+                sendResponse(ex, 405, "unexpected method")
+            }
+            server.start()
+            try {
+                val baseTarget =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:${server.address.port}",
+                        region = "us-east-1",
+                        bucket = "head-scope-bkt",
+                        prefix = "miru/",
+                        accessKeyId = TestCredentials.s3AccessKeyId("head-scope"),
+                        secretAccessKey = TestCredentials.s3SecretKey("head-scope"),
+                        forcePathStyle = true,
+                    )
+                val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+
+                // Non-Miru filenames, out-of-prefix keys, and traversal paths are rejected locally with ZERO HTTP requests
+                client.headBackup(baseTarget, "miru/other-app-dump.db.gz").shouldBeRight() shouldBe null
+                client.headBackup(baseTarget, "other/miru-backup-20261225T000000Z-manual-abcd1234.db.gz").shouldBeRight() shouldBe null
+                client.headBackup(baseTarget, "miru/../miru-backup-20261225T000000Z-manual-abcd1234.db.gz").shouldBeRight() shouldBe null
+                headRequests.get() shouldBe 0
+
+                // Empty prefix still allows valid Miru backup keys under a historical prefix
+                val emptyPrefixTarget = baseTarget.copy(prefix = "")
+                val oldPrefixObj =
+                    client
+                        .headBackup(emptyPrefixTarget, "old-prefix/miru-backup-20261225T000000Z-manual-abcd1234.db.gz")
+                        .shouldBeRight()
+                        .shouldNotBeNull()
+                oldPrefixObj.filename shouldBe "miru-backup-20261225T000000Z-manual-abcd1234.db.gz"
+                oldPrefixObj.sizeBytes shouldBe 1024L
+
+                // HTTP 403 and 500 carry typed httpStatusCode and UpstreamFailureReason
+                val err403 =
+                    client
+                        .headBackup(baseTarget, "miru/miru-backup-403.db.gz")
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                err403.httpStatusCode shouldBe 403
+                err403.reason shouldBe UpstreamFailureReason.CLIENT_ERROR
+
+                val err500 =
+                    client
+                        .headBackup(baseTarget, "miru/miru-backup-500.db.gz")
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                err500.httpStatusCode shouldBe 500
+                err500.reason shouldBe UpstreamFailureReason.SERVER_ERROR
             } finally {
                 server.stop(0)
             }

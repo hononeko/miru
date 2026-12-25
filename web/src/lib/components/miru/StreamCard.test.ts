@@ -300,6 +300,13 @@ describe('StreamCard layout with a long server name', () => {
 		// Simulate +5 seconds elapsed -> (1_200_000 + 5_000) / 2_600_000 = 0.46346
 		rafCallbacks[rafCallbacks.length - 1](6_000);
 		expect(smoothBar?.style.transform).toBe('scaleX(0.46346)');
+		const smoothTrack = rendered.getByRole('progressbar');
+		expect(smoothTrack.className).toContain('miru-progress-video');
+		expect(smoothTrack.getAttribute('data-progress-media')).toBe('video');
+		expect(smoothTrack.getAttribute('data-progress-state')).toBe('playing');
+		expect(smoothTrack.style.getPropertyValue('--miru-progress')).toBe('0.46346');
+		expect(smoothTrack.querySelector('[data-progress-fx]')?.getAttribute('aria-hidden')).toBe('true');
+		expect(smoothTrack.querySelector('[data-progress-head]')?.getAttribute('aria-hidden')).toBe('true');
 
 		rendered.unmount();
 		expect(cancelSpy).toHaveBeenCalled();
@@ -1070,5 +1077,60 @@ describe('StreamCard layout with a long server name', () => {
 		expect(screen.getByText('Evening News')).toBeTruthy();
 		const bar = screen.getByRole('progressbar');
 		expect(bar.getAttribute('aria-valuenow')).toBe('50');
+	});
+
+	it('omits COPY from codec chains, warns on borderline 1.0x SW transcodes, places Details in Live TV footers without Live prefix, and uses hollow ring for audio transcode', () => {
+		const remuxStream = makeStream('playing');
+		remuxStream.technical = {
+			...remuxStream.technical,
+			streamDecision: 'direct_stream',
+			videoDecision: 'direct_stream',
+			videoResolution: '4k',
+			videoCodec: 'hevc',
+			transcodeVideoCodec: 'copy',
+			audioCodec: 'eac3',
+			transcodeAudioCodec: 'copy'
+		};
+		const remuxView = render(StreamCard, { props: { stream: remuxStream } });
+		expect(remuxView.container.textContent).toContain('4K HEVC');
+		expect(remuxView.container.textContent).not.toContain('COPY');
+		remuxView.unmount();
+
+		const borderlineSw = makeStream('playing');
+		borderlineSw.technical = {
+			...borderlineSw.technical,
+			streamDecision: 'transcode',
+			videoDecision: 'transcode',
+			hwTranscode: false,
+			throttled: false,
+			transcodeSpeed: 1.0
+		};
+		const swView = render(StreamCard, { props: { stream: borderlineSw } });
+		expect(swView.container.querySelector('article')?.className).toContain('border-sw-transcode/50');
+		expect(screen.getByTestId('stream-transcode-speed').className).toContain('text-warning');
+		swView.unmount();
+
+		const liveStream: ActiveStreamDto = {
+			...makeStream('playing'),
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			serverName: 'Mock Dispatcharr',
+			media: {
+				ratingKey: 'channel:cnn',
+				mediaType: 'live_tv',
+				title: 'Breaking News',
+				grandparentTitle: 'CNN HD',
+				durationMs: 0
+			},
+			startedAtMs: Date.now() - 25 * 60_000
+		};
+		const liveView = render(StreamCard, { props: { stream: liveStream } });
+		const techStrip = screen.getByTestId('stream-card-tech');
+		const detailsBtn = screen.getByRole('button', { name: 'Details for CNN HD' });
+		expect(techStrip.contains(detailsBtn)).toBe(false);
+		expect(screen.getByTestId('stream-elapsed-watching').parentElement?.textContent?.trim()).toMatch(
+			/^Watching \d+m$/
+		);
+		liveView.unmount();
 	});
 });

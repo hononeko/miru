@@ -377,8 +377,8 @@ describe('Live Activity page', () => {
 
 		const badge = screen.getByTestId('live-page-connection');
 		expect(badge.textContent?.trim()).toBe('Offline');
-		// Suppresses duplicate < sm pill because AppShell's mobile top bar already displays global Offline
-		expect(badge.className).toContain('hidden sm:inline-flex');
+		// Suppresses duplicate < md pill because AppShell's mobile top bar already displays global Offline
+		expect(badge.className).toContain('hidden md:inline-flex');
 		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
 		expect(screen.getByRole('heading', { level: 2, name: 'Active Streams' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { level: 2, name: 'Active Streams (0)' })).toBeNull();
@@ -426,7 +426,6 @@ describe('Live Activity page', () => {
 
 		render(LiveActivityPage);
 
-		expect(screen.getByText('Real-time playback across 2 servers')).toBeTruthy();
 		const filterGroup = await screen.findByRole('group', { name: 'Filter by media server' }, { timeout: 5_000 });
 		expect(within(filterGroup).getByRole('button', { name: /Home Plex/ })).toBeTruthy();
 		expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ })).toBeTruthy();
@@ -461,8 +460,8 @@ describe('Live Activity page', () => {
 
 		const badge = screen.getByTestId('live-page-connection');
 		expect(badge.textContent?.trim()).toBe('Degraded');
-		// Global Degraded matches AppShell's mobile top bar, so PageHeader suppresses the duplicate < sm pill
-		expect(badge.className).toContain('hidden sm:inline-flex');
+		// Global Degraded matches AppShell's mobile top bar, so PageHeader suppresses the duplicate < md pill
+		expect(badge.className).toContain('hidden md:inline-flex');
 		const partialNotice = screen.getByTestId('live-partial-outage-notice');
 		expect(partialNotice.textContent).toContain('Studio Jellyfin is offline');
 		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
@@ -757,7 +756,7 @@ describe('Live Activity page', () => {
 		expect(liveMetrics.textContent).not.toContain('SW Transcode');
 
 		// Video and music streams split into dedicated sections when both are active
-		expect(screen.getByRole('heading', { name: 'Active Streams (1)' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Video Streams (1)' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'Music Streams (1)' })).toBeTruthy();
 		const musicSection = screen.getByTestId('music-streams-section');
 		const musicCard = await within(musicSection).findByTestId('music-stream-card');
@@ -905,7 +904,9 @@ describe('Live Activity page', () => {
 		const connectedView = render(LiveActivityPage);
 		await fireEvent.keyDown(window, { key: 'r' });
 		expect(refreshSpy).toHaveBeenCalledOnce();
-		expect(screen.getByTestId('live-refreshed-indicator').textContent?.trim()).toBe('Refreshed');
+		await waitFor(() => {
+			expect(screen.getByTestId('live-refreshed-indicator').textContent?.trim()).toBe('Refreshed');
+		});
 		connectedView.unmount();
 
 		// 3) Idle non-admin viewer gets compact 1-line strip instead of full ops telemetry
@@ -1388,5 +1389,315 @@ describe('Live Activity page', () => {
 			expect(titles[1]).toContain('First Video');
 		});
 		capabilitiesStore.reset();
+	});
+
+	it('gates live header state on unpaused healthy streams, suppresses dishonest Refreshed on failure/offline, and hides single-target jump rails', async () => {
+		const paused = { ...makeStream('s-p', 'rk-p', 'Paused Movie'), state: 'paused' };
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [paused];
+
+		const { unmount } = render(LiveActivityPage);
+		// Paused-only streams must not trigger data-live on the page header
+		expect(screen.getByTestId('page-header').getAttribute('data-live')).toBeNull();
+		// Single active category with no history must not render a 1-pill jump rail
+		expect(screen.queryByRole('navigation', { name: 'Jump to dashboard section' })).toBeNull();
+
+		// Failed manual refresh surfaces an error instead of falsely flashing Refreshed
+		const failRefresh = vi.spyOn(streamsStore, 'refresh').mockRejectedValue(new Error('network down'));
+		await fireEvent.click(screen.getByTestId('live-refresh-button'));
+		await waitFor(() => {
+			expect(screen.getByTestId('live-refresh-error').textContent?.trim()).toBe('Refresh failed');
+		});
+		expect(screen.queryByTestId('live-refreshed-indicator')).toBeNull();
+		failRefresh.mockRestore();
+		unmount();
+
+		// When reconnecting/offline, header button labels as Reconnect and never flashes Refreshed
+		const reconnectSpy = vi.spyOn(streamsStore, 'reconnectNow').mockImplementation(() => {});
+		streamsStore.status = 'reconnecting';
+		render(LiveActivityPage);
+		const reconnectBtn = screen.getByTestId('live-refresh-button');
+		expect(reconnectBtn.textContent).toContain('Reconnect');
+		await fireEvent.click(reconnectBtn);
+		expect(reconnectSpy).toHaveBeenCalledOnce();
+		expect(screen.queryByTestId('live-refreshed-indicator')).toBeNull();
+		reconnectSpy.mockRestore();
+	});
+
+	it('supports keyboard server switching (S and 0-9) and surfaces an order-paused notice when priority diverges while inspecting', async () => {
+		serversStore.applyServers([
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				slug: 'home-plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-2',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				slug: 'studio-jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		]);
+		const first = {
+			...makeStream('s-1', 'rk-1', 'Alpha Stream'),
+			serverId: 'srv-1',
+			serverName: 'Home Plex',
+			startedAtMs: 1_000,
+			state: 'playing'
+		};
+		const second = {
+			...makeStream('s-2', 'rk-2', 'Beta Stream'),
+			serverId: 'srv-2',
+			serverName: 'Studio Jellyfin',
+			startedAtMs: 2_000,
+			state: 'playing'
+		};
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [first, second];
+
+		render(LiveActivityPage);
+
+		// Hovering freezes order; no banner until priority actually diverges
+		const grid = screen.getByTestId('active-streams-grid');
+		await fireEvent.pointerEnter(grid);
+		expect(screen.queryByTestId('live-order-paused-notice')).toBeNull();
+
+		// Second stream starts buffering -> banner appears with explicit Update order action
+		streamsStore.streams = [first, { ...second, state: 'buffering' }];
+		const pausedNotice = await waitFor(() => screen.getByTestId('live-order-paused-notice'));
+		expect(pausedNotice.textContent).toContain('Stream order paused');
+
+		// Pressing Escape unlocks order immediately and clears the notice
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => {
+			expect(screen.queryByTestId('live-order-paused-notice')).toBeNull();
+		});
+
+		// Pressing S cycles through servers; pressing 2 jumps to server 2; pressing 0 resets to All Servers
+		const filterGroup = await screen.findByRole('group', { name: 'Filter by media server' }, { timeout: 5_000 });
+		await fireEvent.keyDown(window, { key: 's' });
+		await waitFor(() => {
+			expect(within(filterGroup).getByRole('button', { name: /Home Plex/ }).getAttribute('aria-pressed')).toBe('true');
+			expect(screen.getByText(/Alpha Stream/)).toBeTruthy();
+			expect(screen.queryByText(/Beta Stream/)).toBeNull();
+		});
+		await fireEvent.keyDown(window, { key: '2' });
+		await waitFor(() => {
+			expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ }).getAttribute('aria-pressed')).toBe('true');
+			expect(screen.getByText(/Beta Stream/)).toBeTruthy();
+			expect(screen.queryByText(/Alpha Stream/)).toBeNull();
+		});
+		await fireEvent.keyDown(window, { key: '0' });
+		await waitFor(() => {
+			expect(within(filterGroup).getByRole('button', { name: 'All Servers' }).getAttribute('aria-pressed')).toBe('true');
+			expect(screen.getByText(/Alpha Stream/)).toBeTruthy();
+			expect(screen.getByText(/Beta Stream/)).toBeTruthy();
+		});
+	});
+
+	it('filters active stream sections via the below-summary media-type filter bar and adapts video/music grids', async () => {
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: true,
+			liveTv: true
+		};
+		capabilitiesStore.loaded = true;
+
+		const historyMediaTypeCalls: Array<string[] | undefined> = [];
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: { mediaType?: string[] } } }) => {
+			if (url === '/api/v1/history') {
+				const types = init?.params?.query?.mediaType;
+				historyMediaTypeCalls.push(types);
+				const items =
+					types?.length === 1 && types[0] === 'live_tv'
+						? [makeHistoryItem('h-tv-1', 'SportsCenter Live', { mediaType: 'live_tv' })]
+						: [makeHistoryItem('h-vid-1', 'Blade Runner 2049', { mediaType: 'movie' })];
+				return {
+					data: { items, page: 1, pageSize: 6, totalCount: items.length, totalPages: 1 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const video1 = makeStream('s-vid-1', 'rk-vid-1', 'Video One');
+		const video2 = makeStream('s-vid-2', 'rk-vid-2', 'Video Two');
+		const liveTv: ActiveStreamDto = {
+			...makeStream('s-tv-1', 'channel:espn', 'NBA Today'),
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			state: 'buffering',
+			media: {
+				ratingKey: 'channel:espn',
+				mediaType: 'live_tv',
+				title: 'NBA Today',
+				grandparentTitle: 'ESPN HD',
+				durationMs: 0
+			}
+		};
+		const music: ActiveStreamDto = {
+			...makeStream('s-mus-1', 'trk-1', 'Feather'),
+			serverId: 'srv-navi',
+			serverType: 'navidrome',
+			media: {
+				ratingKey: 'trk-1',
+				mediaType: 'track',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: 'Nujabes',
+				durationMs: 175_000
+			}
+		};
+
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [video1, liveTv, music];
+
+		render(LiveActivityPage);
+
+		// Solo video expands full-width (switches to xl:grid-cols-2 at 2+ video streams);
+		// music uses a 3-column desktop grid (with @container card reflow to keep titles untruncated)
+		const videoGrid = screen.getByTestId('active-streams-grid');
+		const musicSection = screen.getByTestId('music-streams-section');
+		const liveTvSection = screen.getByTestId('live-tv-streams-section');
+		expect(videoGrid.className).not.toContain('xl:grid-cols-2');
+		expect(videoGrid.className).not.toContain('max-w-3xl');
+		expect(screen.getByTestId('music-streams-grid').className).toContain('md:grid-cols-2');
+		expect(screen.getByTestId('music-streams-grid').className).toContain('xl:grid-cols-3');
+		// Sections render in Video -> Music -> Live TV order
+		expect(Boolean(videoGrid.compareDocumentPosition(musicSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+		expect(Boolean(musicSection.compareDocumentPosition(liveTvSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+		// Filter bar sits below Live metrics in All -> Video -> Music -> Live TV order with alert cue on Live TV
+		const filterBar = screen.getByTestId('live-media-type-filter');
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		expect(
+			Boolean(liveMetrics.compareDocumentPosition(filterBar) & Node.DOCUMENT_POSITION_FOLLOWING)
+		).toBe(true);
+		const radios = within(filterBar).getAllByRole('radio');
+		expect(radios.map((r) => r.textContent?.trim())).toEqual([
+			expect.stringMatching(/^All/),
+			expect.stringMatching(/^Video/),
+			expect.stringMatching(/^Music/),
+			expect.stringMatching(/^Live TV/)
+		]);
+		const videoRadio = within(filterBar).getByRole('radio', { name: /Video/ });
+		const liveTvRadio = within(filterBar).getByRole('radio', { name: /Live TV/ });
+		expect(liveTvRadio.textContent).toContain('1 needing attention');
+
+		// Initial "All" queries both VOD + live_tv and shows no category filter tag on Recently Watched
+		await waitFor(() => {
+			expect(historyMediaTypeCalls[0]).toEqual(['movie', 'episode', 'clip', 'live_tv']);
+		});
+		expect(screen.queryByTestId('recently-watched-filter-tag')).toBeNull();
+
+		// Filtering to Video scopes Recently Watched to VOD, tags its heading, and updates Analytics & History link
+		await fireEvent.click(videoRadio);
+		await waitFor(() => {
+			expect(historyMediaTypeCalls.at(-1)).toEqual(['movie', 'episode', 'clip']);
+			expect(screen.getByText('Blade Runner 2049')).toBeTruthy();
+			expect(screen.getByTestId('recently-watched-filter-tag').textContent?.trim()).toBe('Video');
+			expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
+				'/history?mediaType=movie&mediaType=episode&mediaType=clip'
+			);
+		});
+
+		// Filtering to Live TV synchronously unmounts Video & Music sections (no lingering outro under target)
+		// and scopes Recently Watched to live_tv
+		await fireEvent.click(liveTvRadio);
+		expect(liveTvRadio.getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByTestId('live-tv-streams-section')).toBeTruthy();
+		expect(screen.queryByTestId('active-streams-grid')).toBeNull();
+		expect(screen.queryByTestId('music-streams-section')).toBeNull();
+		await waitFor(() => {
+			expect(historyMediaTypeCalls.at(-1)).toEqual(['live_tv']);
+			expect(screen.getByText('SportsCenter Live')).toBeTruthy();
+			expect(screen.getByTestId('recently-watched-filter-tag').textContent?.trim()).toBe('Live TV');
+			expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
+				'/history?mediaType=live_tv'
+			);
+		});
+
+		// ArrowLeft from Live TV synchronously unmounts Live TV (never briefly rendered under Music),
+		// moves selection to Music, and hides Recently Watched without fetching history
+		const callsBeforeMusic = historyMediaTypeCalls.length;
+		await fireEvent.keyDown(liveTvRadio, { key: 'ArrowLeft' });
+		expect(within(filterBar).getByRole('radio', { name: /Music/ }).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByTestId('music-streams-section')).toBeTruthy();
+		expect(screen.queryByTestId('live-tv-streams-section')).toBeNull();
+		await waitFor(() => {
+			expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
+		});
+		expect(historyMediaTypeCalls.length).toBe(callsBeforeMusic);
+
+		// Switching Music -> Video synchronously unmounts Music so it never lingers underneath Video
+		await fireEvent.click(videoRadio);
+		expect(screen.getByTestId('active-streams-grid')).toBeTruthy();
+		expect(screen.queryByTestId('music-streams-section')).toBeNull();
+		await fireEvent.click(within(filterBar).getByRole('radio', { name: /Music/ }));
+		expect(screen.getByTestId('music-streams-section')).toBeTruthy();
+		expect(screen.queryByTestId('active-streams-grid')).toBeNull();
+
+		// When Music stops while filtered to Music, active filter falls back and reveals remaining streams + Recently Watched
+		streamsStore.streams = [video1, video2, liveTv];
+		await waitFor(() => {
+			expect(screen.queryByTestId('music-streams-section')).toBeNull();
+			expect(screen.getByTestId('active-streams-grid').className).toContain('xl:grid-cols-2');
+			expect(screen.getByTestId('live-tv-streams-section')).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
+		});
+
+		capabilitiesStore.reset();
+	});
+
+	it('isolates matching streams when clicking delivery buckets in LiveSummaryCard and clears cleanly', async () => {
+		const directPlay = makeStream('s-dp', 'rk-dp', 'Direct Film');
+		const swTranscode: ActiveStreamDto = {
+			...makeStream('s-sw', 'rk-sw', 'Heavy Transcode'),
+			technical: {
+				...makeStream('s-sw', 'rk-sw', 'Heavy Transcode').technical,
+				streamDecision: 'transcode',
+				videoDecision: 'transcode',
+				hwTranscode: false,
+				transcodeSpeed: 1.0
+			}
+		};
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		streamsStore.streams = [directPlay, swTranscode];
+
+		render(LiveActivityPage);
+
+		const breakdown = screen.getByTestId('live-delivery-breakdown');
+		const swButton = within(breakdown).getByRole('button', { name: /SW Transcode/ });
+		await fireEvent.click(swButton);
+
+		expect(swButton.getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByText(/Heavy Transcode/)).toBeTruthy();
+		await waitFor(() => {
+			expect(screen.queryByText(/Direct Film/)).toBeNull();
+		});
+
+		const chip = screen.getByTestId('live-triage-filter-chip');
+		expect(chip.textContent).toContain('Delivery: SW Transcode');
+		await fireEvent.click(chip);
+
+		await waitFor(() => {
+			expect(screen.queryByTestId('live-triage-filter-chip')).toBeNull();
+			expect(screen.getByText(/Direct Film/)).toBeTruthy();
+			expect(screen.getByText(/Heavy Transcode/)).toBeTruthy();
+		});
 	});
 });

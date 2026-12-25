@@ -5,14 +5,17 @@
 	import Moon from '@lucide/svelte/icons/moon';
 	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
+	import Radio from '@lucide/svelte/icons/radio';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Popover from '$components/ui/Popover.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
+	import { formatPrimaryShortcut } from '$lib/actions/searchShortcut';
 	import { runThemeTransition } from '$lib/motion';
-	import type { ServerStatusKind } from '$lib/serverStatus';
+	import { getServerStatus, type ServerStatusKind } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -83,6 +86,30 @@
 		onSignedOut,
 		onOpenShortcuts
 	}: Props = $props();
+
+	const sidebarToggleShortcut = formatPrimaryShortcut('B');
+
+	const singleServerType = $derived(
+		singleServerId ? (serversStore.byId(singleServerId)?.serverType ?? null) : null
+	);
+
+	const multiServerSummary = $derived.by(() => {
+		const configured = serversStore.configuredServers;
+		if (configured.length === 0) return null;
+		const statuses = configured.map((s) => getServerStatus(s, { stale: serversStore.stale }));
+		const allUnknown = serversStore.stale || statuses.every((s) => s.kind === 'unknown');
+		const upCount = statuses.filter((s) => s.kind !== 'offline' && s.kind !== 'unknown').length;
+		const degraded = !allUnknown && upCount < statuses.length;
+		const reconnecting = !degraded && !allUnknown && statuses.some((s) => s.kind === 'reconnecting');
+		return {
+			label: allUnknown ? `?/${statuses.length}` : `${upCount}/${statuses.length} up`,
+			toneClass: degraded
+				? 'font-semibold text-danger'
+				: reconnecting
+					? 'font-semibold text-warning'
+					: 'text-fg-muted'
+		};
+	});
 </script>
 
 <!-- TABLET OVERLAY BACKDROP & LAYOUT SPACER (md: 768px..1023px when expanded) -->
@@ -155,7 +182,9 @@
 				onclick={onSidebarToggleClick}
 				aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
 				aria-expanded={isCollapsed ? 'false' : 'true'}
-				title={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
+				title={isCollapsed
+					? `Expand sidebar (${sidebarToggleShortcut})`
+					: `Collapse sidebar (${sidebarToggleShortcut})`}
 				data-testid="sidebar-toggle"
 				class={cn(
 					'absolute top-0.5 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[translate,right,background-color,color,scale] duration-[220ms] ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100',
@@ -334,23 +363,44 @@
 						</button>
 					{/snippet}
 					{#if serversStore.hasMultipleServers}
-						<div class="flex flex-col gap-2">
-							<p class="font-heading text-xs font-semibold text-fg-muted">
-								Media servers
-							</p>
-							<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
+						<div class="flex flex-col gap-1.5">
+							<div class="flex items-center justify-between gap-2">
+								<p class="font-heading text-xs font-semibold text-fg-muted">
+									Media servers
+								</p>
+								{#if multiServerSummary}
+									<span class={cn('font-mono text-xs tabular-nums', multiServerSummary.toneClass)}>
+										{multiServerSummary.label}
+									</span>
+								{/if}
+							</div>
+							<ServerStatusList
+								servers={serversStore.configuredServers}
+								stale={serversStore.stale}
+								class="-mx-1.5"
+							/>
 							<div
-								class="mt-0.5 flex items-center justify-between gap-2 border-t border-border pt-2"
+								class="mt-0.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2"
 								title={liveUpdatesDisplay.title}
 								data-testid="collapsed-live-connection-status"
 								data-status={streamsStore.status}
 							>
-								<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-									<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+								<span class="flex min-w-0 items-center gap-1.5 font-heading text-xs font-medium text-fg-secondary">
+									<Radio aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
 									<span class="truncate">Live updates</span>
 								</span>
-								<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
-									{liveUpdatesDisplay.label}
+								<span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+									<span aria-hidden="true" class={cn('h-1.5 w-1.5 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+									<span
+										class={cn(
+											'font-heading text-xs',
+											liveUpdatesDisplay.textClass === 'text-success'
+												? 'font-medium text-fg-secondary'
+												: cn('font-semibold', liveUpdatesDisplay.textClass)
+										)}
+									>
+										{liveUpdatesDisplay.label}
+									</span>
 								</span>
 							</div>
 						</div>
@@ -363,12 +413,34 @@
 							data-server-status={singleServerStatusKind}
 						>
 							<div class="flex items-center justify-between gap-2">
-								<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-									<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+								<span class="flex min-w-0 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
+									{#if singleServerType}
+										<ServerProviderGlyph
+											serverType={singleServerType}
+											class={cn(
+												'h-3.5 w-3.5 shrink-0',
+												singleServerStatusKind === 'offline' ? 'text-danger' : 'text-fg-muted'
+											)}
+										/>
+									{:else}
+										<Radio aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+									{/if}
 									<span class="truncate">{singleServerDisplay.name}</span>
 								</span>
-								<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
-									{singleServerDisplay.label}
+								<span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+									<span aria-hidden="true" class={cn('h-1.5 w-1.5 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+									<span
+										class={cn(
+											'font-heading text-xs',
+											singleServerDisplay.textClass === 'text-success'
+												? 'font-medium text-fg-secondary'
+												: singleServerDisplay.textClass === 'text-accent-hi'
+													? 'font-medium text-fg-muted'
+													: cn('font-medium', singleServerDisplay.textClass)
+										)}
+									>
+										{singleServerDisplay.label}
+									</span>
 								</span>
 							</div>
 							{#if singleServerDisplay.srDescription}
@@ -484,47 +556,89 @@
 			<div class="animate-fade-in flex min-w-[239px] flex-col gap-2.5 px-3.5 motion-reduce:animate-none">
 				{#if serversStore.hasMultipleServers}
 					<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
-						<div class="flex flex-col gap-2.5 px-3 py-2.5">
+						<div class="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
 							<p class="whitespace-nowrap font-heading text-xs font-semibold text-fg-muted">
 								Media servers
 							</p>
+							{#if multiServerSummary}
+								<span
+									data-testid="sidebar-server-summary"
+									class={cn('shrink-0 font-mono text-xs tabular-nums', multiServerSummary.toneClass)}
+								>
+									{multiServerSummary.label}
+								</span>
+							{/if}
+						</div>
+						<div class="px-1 pb-1.5">
 							<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
 						</div>
 						<div
-							class="flex items-center justify-between gap-2 whitespace-nowrap border-t border-border px-3 py-2"
+							class="flex items-center justify-between gap-2 whitespace-nowrap rounded-b-[7px] border-t border-border/60 bg-surface/40 px-2.5 py-1.5"
 							title={liveUpdatesDisplay.title}
 							data-testid="live-connection-status"
 							data-status={streamsStore.status}
 						>
-							<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-								<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+							<span class="flex min-w-0 items-center gap-1.5 font-heading text-xs font-medium text-fg-muted">
+								<Radio aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
 								<span class="truncate">Live updates</span>
 							</span>
-							<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
-								{liveUpdatesDisplay.label}
+							<span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+								<span aria-hidden="true" class={cn('h-1.5 w-1.5 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+								<span
+									class={cn(
+										'font-heading text-xs',
+										liveUpdatesDisplay.textClass === 'text-success'
+											? 'font-medium text-fg-secondary'
+											: cn('font-semibold', liveUpdatesDisplay.textClass)
+									)}
+								>
+									{liveUpdatesDisplay.label}
+								</span>
 							</span>
 						</div>
 					</div>
 				{:else}
 					<div
-						class="flex items-center justify-between gap-2 whitespace-nowrap rounded-lg border border-border bg-canvas px-3 py-2"
+						class="flex items-center justify-between gap-2 whitespace-nowrap rounded-lg border border-border bg-canvas px-2.5 py-2"
 						title={singleServerDisplay.title}
 						data-testid="live-connection-status"
 						data-status={streamsStore.status}
 						data-server-id={singleServerId}
 						data-server-status={singleServerStatusKind}
 					>
-						<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-							<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+						<span class="flex min-w-0 items-center gap-1.5 font-heading text-xs font-medium text-fg-primary">
+							{#if singleServerType}
+								<ServerProviderGlyph
+									serverType={singleServerType}
+									class={cn(
+										'h-3.5 w-3.5 shrink-0',
+										singleServerStatusKind === 'offline' ? 'text-danger' : 'text-fg-muted'
+									)}
+								/>
+							{:else}
+								<Radio aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+							{/if}
 							<span class="truncate">
 								{singleServerDisplay.name}
 							</span>
 						</span>
-						<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
-							{singleServerDisplay.label}
-							{#if singleServerDisplay.srDescription}
-								<span class="sr-only">: {singleServerDisplay.srDescription}</span>
-							{/if}
+						<span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+							<span aria-hidden="true" class={cn('h-1.5 w-1.5 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+							<span
+								class={cn(
+									'font-heading text-xs',
+									singleServerDisplay.textClass === 'text-success'
+										? 'font-medium text-fg-secondary'
+										: singleServerDisplay.textClass === 'text-accent-hi'
+											? 'font-medium text-fg-muted'
+											: cn('font-medium', singleServerDisplay.textClass)
+								)}
+							>
+								{singleServerDisplay.label}
+								{#if singleServerDisplay.srDescription}
+									<span class="sr-only">: {singleServerDisplay.srDescription}</span>
+								{/if}
+							</span>
 						</span>
 					</div>
 				{/if}

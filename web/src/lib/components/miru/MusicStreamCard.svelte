@@ -130,10 +130,10 @@
 			</div>
 		{/if}
 
-		<div class="flex min-w-0 flex-1 flex-col gap-1">
+		<div class="@container flex min-w-0 flex-1 flex-col gap-1.5">
 			<!-- Line 1: Track title + Server & Playing state -->
-			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0 flex-1">
+			<div class="flex flex-col gap-1.5 @sm:flex-row @sm:items-start @sm:justify-between @sm:gap-2">
+				<div class="min-w-0 @sm:flex-1">
 					{#if card.canOpenMediaDetails}
 						<button
 							type="button"
@@ -174,14 +174,16 @@
 					{/if}
 				</div>
 
-				<div class="flex shrink-0 items-center gap-1.5">
+				<div
+					data-testid="music-stream-status"
+					class="flex min-w-0 flex-wrap items-center gap-1.5 @sm:shrink-0 @sm:justify-end"
+				>
 					{#if serversStore.hasMultipleServers}
 						<ServerBadge
 							serverId={stream.serverId}
 							serverType={stream.serverType}
 							serverName={stream.serverName}
 							omitRedundantType
-							class="hidden sm:inline-flex"
 						/>
 					{/if}
 					<span
@@ -238,12 +240,23 @@
 							eager
 							class="h-6 w-6 shrink-0 text-xs"
 						/>
-						<span class="max-w-[9rem] shrink-0 truncate font-heading text-xs font-semibold text-fg-primary sm:max-w-none">
-							{card.displayUser}
+						<span class="min-w-0">
+							<span class="flex min-w-0 items-center gap-1.5">
+								<span class="truncate font-heading text-xs font-semibold text-fg-primary">
+									{card.displayUser}
+								</span>
+								{#if card.playerLabel}
+									<span class="hidden truncate text-xs text-fg-muted @sm:inline" title={card.playerLabel}>
+										· {card.playerLabel}
+									</span>
+								{/if}
+							</span>
+							{#if card.playerLabel}
+								<span class="block truncate text-xs text-fg-muted @sm:hidden" title={card.playerLabel}>
+									{card.playerLabel}
+								</span>
+							{/if}
 						</span>
-						{#if card.playerLabel}
-							<span class="min-w-0 truncate text-xs text-fg-muted" title={card.playerLabel}>· {card.playerLabel}</span>
-						{/if}
 					{/snippet}
 					{#if card.hasUserIdentity && authStore.isAdmin}
 						<a
@@ -296,42 +309,68 @@
 			aria-valuemax={100}
 			aria-valuenow={Math.round(card.displayedProgressPct)}
 			aria-valuetext={progressValueText}
-			class="relative my-2 h-[3px] w-full overflow-hidden rounded-full bg-elevated dark:bg-subtle"
+			data-progress-media="music"
+			data-progress-state={card.isPaused || stale
+				? 'paused'
+				: card.isBuffering
+					? 'buffering'
+					: 'playing'}
+			style:--miru-progress={card.smoothProgressActive
+				? undefined
+				: (card.displayedProgressPct / 100).toFixed(5)}
+			class="miru-progress-music relative w-full"
 		>
-			<div
-				bind:this={card.progressFillEl}
-				data-progress-bar
-				class={cn(
-					'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
-					card.smoothProgressActive
-						? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-						: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
-					card.isPaused || stale
-						? 'bg-fg-muted'
-						: card.isBuffering
-							? 'bg-warning'
-							: 'bg-chart-1 dark:bg-primary'
-				)}
-				style:transform={card.smoothProgressActive
-					? undefined
-					: `scaleX(${(card.displayedProgressPct / 100).toFixed(5)})`}
-			></div>
+			<div data-progress-clip class="absolute inset-0 overflow-hidden rounded-full">
+				<div
+					bind:this={card.progressFillEl}
+					data-progress-bar
+					class={cn(
+						'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
+						card.smoothProgressActive
+							? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+							: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
+						card.isPaused || stale
+							? 'bg-fg-muted'
+							: card.isBuffering
+								? 'bg-warning'
+								: 'bg-chart-1 dark:bg-primary'
+					)}
+					style:transform={card.smoothProgressActive
+						? undefined
+						: `scaleX(${(card.displayedProgressPct / 100).toFixed(5)})`}
+				></div>
+				<div data-progress-fx aria-hidden="true" class="pointer-events-none absolute inset-0"></div>
+			</div>
+			<div data-progress-head aria-hidden="true" class="pointer-events-none"></div>
 		</div>
 	{:else}
 		<div aria-hidden="true" class="my-[9px] h-px w-full bg-border/70"></div>
 	{/if}
 
-	<!-- Compact single-line footer: Delivery badge + audio codec + clock/duration (left) and Details / Stop (right) -->
+	<!-- Compact footer: Delivery badge + audio codec + clock/duration (left) and Details / Stop (right) -->
 	<div
 		data-testid="music-stream-tech"
-		class="flex min-h-8 items-center justify-between gap-2 text-xs text-fg-secondary"
+		class="@container flex min-h-7 items-start justify-between gap-2 text-xs text-fg-secondary"
 	>
-		<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-			<StatusBadge tone={card.decision.tone} class="shrink-0 font-sans">{card.decision.label}</StatusBadge>
+		<div class="flex min-h-7 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+			{#if card.decision.kind === 'audio_transcode'}
+				<StatusBadge tone={card.decision.tone} class="shrink-0 px-2 font-sans">
+					{#snippet indicator()}
+						<span
+							aria-hidden="true"
+							data-indicator="audio-transcode-ring"
+							class="h-2 w-2 shrink-0 rounded-full bg-direct-stream-soft ring-[1.5px] ring-inset ring-direct-stream"
+						></span>
+					{/snippet}
+					{card.decision.label}
+				</StatusBadge>
+			{:else}
+				<StatusBadge tone={card.decision.tone} class="shrink-0 px-2 font-sans">{card.decision.label}</StatusBadge>
+			{/if}
 			{#if card.audioChain}
 				<span class="truncate font-mono text-xs text-fg-secondary">{card.audioChain}</span>
+				<span aria-hidden="true" class="hidden text-fg-muted/60 @[26rem]:inline">·</span>
 			{/if}
-			<span aria-hidden="true" class="text-fg-muted/60">·</span>
 			<span class="inline-flex shrink-0 items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
 				{#if card.showProgressBar}
 					<span class="text-fg-secondary">
@@ -349,15 +388,6 @@
 					<span class="font-sans text-fg-muted">Listening now</span>
 				{/if}
 			</span>
-			{#if serversStore.hasMultipleServers}
-				<ServerBadge
-					serverId={stream.serverId}
-					serverType={stream.serverType}
-					serverName={stream.serverName}
-					omitRedundantType
-					class="py-0.5 sm:hidden"
-				/>
-			{/if}
 		</div>
 
 		<div class="flex shrink-0 items-center gap-1">
@@ -366,7 +396,7 @@
 					type="button"
 					aria-expanded={card.detailsOpen}
 					onclick={card.toggleDetails}
-					class="-my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1.5"
+					class="-my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:-mr-1 sm:min-h-7 sm:px-1"
 				>
 					<span>Details</span><span class="sr-only"> for {card.titles.primary}</span>
 					<ChevronDown

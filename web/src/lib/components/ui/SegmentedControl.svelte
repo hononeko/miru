@@ -5,10 +5,14 @@
 		value: V;
 		label: string;
 		icon?: Component<{ class?: string }>;
+		/** Optional trailing tabular count shown beside the label */
+		count?: number;
 		/** Longer description, shown as a tooltip */
 		title?: string;
-		/** Optional subtle indicator dot (e.g. unsaved changes inside a tab panel) */
+		/** Optional subtle indicator dot (e.g. unsaved changes or attention state) */
 		dot?: boolean;
+		/** Semantic color for the optional indicator dot (defaults to 'primary') */
+		dotTone?: 'primary' | 'warning';
 		/** Screen-reader label appended when `dot` is true */
 		dotLabel?: string;
 		disabled?: boolean;
@@ -45,12 +49,18 @@
 		mobileTouchTarget?: boolean;
 		/** Track background/border treatment ('canvas' matches sunken form controls) */
 		surface?: 'surface' | 'canvas';
+		/** Visual prominence ('subtle' uses a quiet recessed track for subordinate sub-filters) */
+		variant?: 'default' | 'subtle';
+		/** Override active pill tone independently of track variant (defaults to neutral on subtle, accent on default) */
+		activeTone?: 'default' | 'neutral' | 'accent';
 		/** Use "tablist" when the control switches distinct tab panels */
 		role?: 'radiogroup' | 'tablist';
 		/** When role="tablist", sets id="{idPrefix}-tab-{value}" and aria-controls="{idPrefix}-panel-{value}" */
 		idPrefix?: string;
 		/** Animate the active indicator when the selected value changes (set false during async preference hydration). */
 		animate?: boolean;
+		/** Optional `data-testid` on the outer control wrapper */
+		testId?: string;
 		class?: string;
 	};
 
@@ -64,9 +74,12 @@
 		size = 'sm',
 		mobileTouchTarget = false,
 		surface = 'surface',
+		variant = 'default',
+		activeTone = 'default',
 		role = 'radiogroup',
 		idPrefix,
 		animate = true,
+		testId,
 		class: className = ''
 	}: Props = $props();
 
@@ -78,12 +91,19 @@
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 	let hasMeasured = false;
+	let prevSelectedIndex: number | null = null;
 	let lastRect: { x: number; right: number; y: number; height: number } | null = null;
 	const selectedIndex = $derived(options.findIndex((option) => option.value === value));
 	const selectedIsDisabled = $derived(selectedIndex >= 0 && Boolean(options[selectedIndex]?.disabled));
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
 	const focusableIndex = $derived(selectedIndex >= 0 && !selectedIsDisabled ? selectedIndex : firstEnabledIndex);
 	const isTabs = $derived(role === 'tablist');
+	const useNeutralActive = $derived(
+		activeTone === 'neutral' || (activeTone === 'default' && variant === 'subtle')
+	);
+	const optionsSignature = $derived(
+		options.map((o) => `${o.value}:${o.label}:${o.count ?? ''}:${o.dot ? '1' : '0'}`).join('|')
+	);
 
 	function updateOverflow() {
 		const el = containerEl;
@@ -201,8 +221,11 @@
 	$effect(() => {
 		void selectedIndex;
 		void options.length;
+		void optionsSignature;
 		void fullWidth;
-		const allowAnimate = animate;
+		const selectionChanged = prevSelectedIndex !== null && prevSelectedIndex !== selectedIndex;
+		prevSelectedIndex = selectedIndex;
+		const allowAnimate = animate && selectionChanged;
 		const wasMeasured = hasMeasured;
 		measureIndicator(allowAnimate);
 		scrollSelectedIntoView(wasMeasured && allowAnimate);
@@ -293,7 +316,12 @@
 			data-testid="segmented-indicator"
 			data-animate={animateIndicator ? 'true' : 'false'}
 			data-direction={indicatorDirection}
-			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/60 bg-accent-soft"
+			class={cn(
+				'miru-segmented-indicator pointer-events-none absolute rounded-md border',
+				useNeutralActive
+					? 'border-input-border bg-surface'
+					: 'border-accent/70 bg-accent-soft'
+			)}
 			style:left={`${indicator.x}px`}
 			style:right={`${indicator.right}px`}
 			style:top={`${indicator.y}px`}
@@ -333,9 +361,13 @@
 				active
 					? option.disabled
 						? 'border-accent/35 bg-accent-soft/75 font-semibold text-accent-hi disabled:opacity-75'
-						: indicator
-							? 'border-transparent font-semibold text-accent-hi'
-							: 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
+						: useNeutralActive
+							? indicator
+								? 'border-transparent font-semibold text-fg-primary'
+								: 'border-input-border bg-surface font-semibold text-fg-primary'
+							: indicator
+								? 'border-transparent font-semibold text-accent-hi'
+								: 'border-accent/70 bg-accent-soft font-semibold text-accent-hi'
 					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-45'
 			)}
 		>
@@ -349,10 +381,27 @@
 			{:else}
 				<span class="miru-reserve-bold" data-text={option.label}><span>{option.label}</span></span>
 			{/if}
+			{#if option.count !== undefined}
+				<span
+					class={cn(
+						'font-mono text-xs tabular-nums',
+						active
+							? useNeutralActive
+								? 'text-fg-secondary'
+								: 'text-accent-hi'
+							: 'text-fg-muted'
+					)}
+				>
+					{option.count}
+				</span>
+			{/if}
 			{#if option.dot}
 				<span
 					aria-hidden="true"
-					class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+					class={cn(
+						'h-1.5 w-1.5 shrink-0 rounded-full',
+						option.dotTone === 'warning' ? 'bg-warning' : 'bg-primary'
+					)}
 				></span>
 				<span class="sr-only">{option.dotLabel ?? '(unsaved changes)'}</span>
 			{/if}
@@ -365,9 +414,12 @@
 		bind:this={containerEl}
 		{role}
 		aria-label={label}
+		data-testid={testId}
 		class={cn(
 			'relative grid w-full items-center gap-0.5 rounded-lg border p-0.5',
-			surface === 'canvas' ? 'border-input-border bg-canvas' : 'border-border bg-surface',
+			variant === 'subtle' || surface === 'canvas'
+				? 'border-input-border bg-canvas'
+				: 'border-border bg-surface',
 			className
 		)}
 		style:grid-template-columns={`repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`}
@@ -376,9 +428,12 @@
 	</div>
 {:else}
 	<div
+		data-testid={testId}
 		class={cn(
 			'relative inline-flex max-w-full overflow-hidden rounded-lg border',
-			surface === 'canvas' ? 'border-input-border bg-canvas' : 'border-border bg-surface',
+			variant === 'subtle' || surface === 'canvas'
+				? 'border-input-border bg-canvas'
+				: 'border-border bg-surface',
 			className
 		)}
 	>

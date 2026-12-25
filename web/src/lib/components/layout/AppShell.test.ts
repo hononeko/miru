@@ -254,15 +254,18 @@ describe('AppShell media server status', () => {
 		expect(rows.map((row) => row.getAttribute('data-server-id'))).toEqual(['srv-plex', 'srv-jf']);
 		expect(rows.map((row) => row.getAttribute('data-status'))).toEqual(['live', 'offline']);
 		expect(rows[0].textContent).toContain('Home Plex');
-		expect(rows[0].textContent).toContain('PLEX');
+		expect(rows[0].textContent).toContain('(Plex)');
 		expect(rows[0].textContent).toContain('Live');
+		expect(rows[0].querySelector('[data-server-glyph="plex"]')).toBeTruthy();
 		expect(rows[1].textContent).toContain('Studio Jellyfin');
-		expect(rows[1].textContent).toContain('JELLYFIN');
+		expect(rows[1].textContent).toContain('(Jellyfin)');
 		expect(rows[1].textContent).toContain('Offline');
-		// Server name occupies row 1 alone while status + server type badge share row 2 so long names aren't clipped
-		expect(rows[1].children[0].textContent?.trim()).toBe('Studio Jellyfin');
+		expect(rows[1].querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
+		// Single-line layout: identity (glyph + name) on left, status (dot + label) right-aligned on same row
+		expect(rows[1].children[0].textContent).toContain('Studio Jellyfin');
 		expect(rows[1].children[1].textContent).toContain('Offline');
-		expect(rows[1].children[1].textContent).toContain('JELLYFIN');
+		expect(rows[1].getAttribute('title')).toContain('Studio Jellyfin (Jellyfin)');
+		expect(within(sidebar!).getByTestId('sidebar-server-summary').textContent?.trim()).toBe('1/2 up');
 		expect(sidebar!.textContent).not.toContain('Old Plex');
 		expect(sidebar!.textContent).toContain('Live updates');
 		expect(screen.queryByText(/\d+\/\d+ Servers/)).toBeNull();
@@ -1763,6 +1766,27 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		// Clicking the sidebar Keyboard shortcuts button opens it as well
 		const sidebar = screen.getByTestId('app-sidebar');
 		await fireEvent.click(within(sidebar).getByRole('button', { name: 'Keyboard shortcuts' }));
-		expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeTruthy();
+		const reopened = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+		expect(reopened).toBeTruthy();
+		expect(within(reopened).getByTestId('keyboard-shortcuts-list').textContent).toContain('Ctrl');
+		expect(within(reopened).getByTestId('keyboard-shortcuts-list').textContent).not.toContain('on macOS');
+	});
+
+	it('displays Command (⌘) hotkey hints instead of Ctrl on macOS platforms', async () => {
+		const platformSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+		try {
+			render(AppShell);
+
+			const toggle = screen.getByTestId('sidebar-toggle');
+			expect(toggle.getAttribute('title')).toBe('Collapse sidebar (⌘B)');
+
+			await fireEvent.keyDown(window, { key: '?' });
+			const dialog = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+			const listText = within(dialog).getByTestId('keyboard-shortcuts-list').textContent ?? '';
+			expect(listText).toContain('⌘');
+			expect(listText).not.toContain('Ctrl');
+		} finally {
+			platformSpy.mockRestore();
+		}
 	});
 });

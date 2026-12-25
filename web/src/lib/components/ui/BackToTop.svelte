@@ -126,7 +126,7 @@
 	tabindex={visible ? 0 : -1}
 	onclick={scrollToTop}
 	class={cn(
-		'group fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-30 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-border-strong bg-surface/95 text-fg-primary shadow-lg backdrop-blur-md transition-[opacity,transform,translate,scale,filter,background-color,border-color,color] duration-200 ease-[var(--ease-in-out)] hover:border-accent/60 hover:bg-surface hover:text-accent-hi active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:right-6 md:bottom-6 md:h-10 md:w-10 [-webkit-tap-highlight-color:transparent]',
+		'group fixed left-1/2 -ml-[22px] bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-30 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-border-strong bg-surface/95 text-fg-primary shadow-lg backdrop-blur-md transition-[opacity,transform,translate,scale,filter,background-color,border-color,color] duration-200 ease-[var(--ease-in-out)] hover:border-accent/60 hover:bg-surface hover:text-accent-hi active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:right-6 md:bottom-6 md:left-auto md:ml-0 md:h-10 md:w-10 [-webkit-tap-highlight-color:transparent]',
 		visible
 			? 'pointer-events-auto translate-y-0 scale-100 opacity-100 blur-none'
 			: 'pointer-events-none translate-y-2.5 scale-90 opacity-0 blur-[2px] motion-reduce:translate-y-0 motion-reduce:scale-100 motion-reduce:blur-none'

@@ -99,7 +99,37 @@ describe('ServerFilterBar', () => {
 		expect(plexBtn.querySelector('.sr-only')?.textContent).toContain('Live');
 		expect(plexBtn.textContent).not.toContain('(Live)');
 
-		await fireEvent.click(jfBtn);
+		// Healthy polling server omits redundant "(Polling)" parenthetical on inline bar while keeping status dot + sr-only label
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Mock Dispatcharr', 'jellyfin', {
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			})
+		];
+		const pollingBtn = await screen.findByRole('button', { name: /Mock Dispatcharr/ });
+		expect(pollingBtn.querySelector('[data-status]')?.getAttribute('data-status')).toBe('polling');
+		expect(pollingBtn.querySelector('.sr-only')?.textContent).toContain('Polling');
+		expect(pollingBtn.textContent).not.toContain('(Polling)');
+
+		// Restore original 3 servers for keyboard navigation assertions
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin', 'jellyfin', {
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			}),
+			makeServer('srv-3', 'Archive Plex', 'plex', {
+				configured: false,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED'
+			})
+		];
+		const restoredJfBtn = await screen.findByRole('button', { name: /Studio Jellyfin/ });
+		await fireEvent.click(restoredJfBtn);
 		expect(onchange).toHaveBeenCalledWith('srv-2');
 		onchange.mockClear();
 
@@ -178,6 +208,32 @@ describe('ServerFilterBar', () => {
 		await waitFor(() => {
 			expect(screen.queryByRole('listbox', { name: 'Media servers' })).toBeNull();
 		});
+	});
+
+	it('keeps the compact Popover picker on desktop when total servers exceed 3 even if a page passes a 2–3 server subset', async () => {
+		mockViewport(false);
+		const plex = makeServer('srv-1', 'Kerrlab Plex', 'plex');
+		const silo = makeServer('srv-2', 'Silo', 'jellyfin');
+		const navidrome = makeServer('srv-3', 'Mock Navidrome', 'plex');
+		const dispatcharr = makeServer('srv-4', 'Mock Dispatcharr', 'jellyfin');
+		serversStore.servers = [plex, silo, navidrome, dispatcharr];
+		serversStore.loaded = true;
+
+		const onchange = vi.fn();
+		render(ServerFilterBar, {
+			props: { selectedServerId: null, servers: [plex, silo, navidrome], align: 'end', onchange }
+		});
+
+		const trigger = screen.getByTestId('server-filter-trigger');
+		expect(trigger.textContent).toContain('All Servers');
+		expect(trigger.textContent).toContain('3 servers');
+
+		await fireEvent.click(trigger);
+		const listbox = await screen.findByRole('listbox', { name: 'Media servers' });
+		expect(within(listbox).getByRole('option', { name: /Kerrlab Plex/ })).toBeTruthy();
+		expect(within(listbox).getByRole('option', { name: /Silo/ })).toBeTruthy();
+		expect(within(listbox).getByRole('option', { name: /Mock Navidrome/ })).toBeTruthy();
+		expect(within(listbox).queryByRole('option', { name: /Mock Dispatcharr/ })).toBeNull();
 	});
 
 	it('shows plain server count when all servers are configured and historical count when none are configured', () => {

@@ -28,9 +28,11 @@
 		/** Below the header identity block (full-width on mobile when `leading` is set) */
 		details?: Snippet;
 		actions?: Snippet;
+		/** Extra classes merged onto the `actions` container */
+		actionsClass?: string;
 	};
 
-	let { title, subtitle, back, leading, heading, badges, meta, details, actions }: Props = $props();
+	let { title, subtitle, back, leading, heading, badges, meta, details, actions, actionsClass }: Props = $props();
 </script>
 
 <div class="flex flex-col gap-2" data-testid="page-header">
@@ -93,7 +95,7 @@
 			</div>
 		{/if}
 		{#if actions}
-			<div class={cn('flex flex-wrap items-center gap-2.5', leading && 'w-full sm:w-auto')}>
+			<div class={cn('flex flex-wrap items-center gap-2.5', leading && 'w-full sm:w-auto', actionsClass)}>
 				{@render actions()}
 			</div>
 		{/if}

@@ -213,7 +213,7 @@ describe('LiveSummaryCard', () => {
 		expect(screen.getByTestId('wan-share-badge').className).not.toContain('bg-primary-soft');
 		const delivery = screen.getByTestId('live-delivery-breakdown');
 		expect(delivery.dataset.stale).toBe('true');
-		expect(delivery.className).toContain('opacity-75');
+		expect(delivery.className).not.toContain('opacity-75');
 		expect(screen.getByTestId('delivery-breakdown-bar').className).toContain('opacity-60');
 	});
 
@@ -295,12 +295,13 @@ describe('LiveSummaryCard', () => {
 		expect(screen.getByRole('heading', { level: 3, name: 'Bandwidth' })).toBeTruthy();
 		expect(screen.getByRole('heading', { level: 3, name: 'Stream Delivery' })).toBeTruthy();
 
-		// Playing status dot uses green bg-success (not orange bg-chart-1)
+		// Playing status uses a green Play icon (distinct from circular delivery dots) and omits 0 paused noise
 		const playingSpan = Array.from(container.querySelectorAll('span')).find(
 			(el) => el.textContent?.replace(/\s+/g, ' ').trim() === '1 playing'
 		);
-		expect(playingSpan?.querySelector('.bg-success')).toBeTruthy();
+		expect(playingSpan?.querySelector('.text-success')).toBeTruthy();
 		expect(playingSpan?.querySelector('.bg-chart-1')).toBeNull();
+		expect(container.textContent).not.toContain('0 paused');
 
 		// Buffering count is emphasized in warning color
 		const bufferingEl = Array.from(container.querySelectorAll('span')).find(
@@ -313,5 +314,46 @@ describe('LiveSummaryCard', () => {
 		const segments = Array.from(delivery.querySelectorAll<HTMLElement>('[style*="width"]'));
 		expect(segments.map((el) => el.style.width)).toEqual(['50%', '50%']);
 		expect(container).toBeTruthy();
+	});
+
+	it('supports clickable Stream Delivery and buffering triage filters when onSelectTriage is provided', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		const onSelectTriage = (await import('vitest')).vi.fn();
+		const streams = [
+			makeStream({
+				sessionKey: 's-1',
+				state: 'buffering',
+				technical: {
+					streamDecision: 'transcode',
+					hwTranscode: false,
+					bandwidthKbps: 6_000,
+					throttled: false
+				}
+			})
+		];
+
+		render(LiveSummaryCard, {
+			props: {
+				streams,
+				totalCount: 1,
+				totalBandwidthKbps: 6_000,
+				lanBandwidthKbps: 0,
+				wanBandwidthKbps: 6_000,
+				selectedTriage: null,
+				onSelectTriage
+			}
+		});
+
+		// High WAN share (>=50%) keeps warm primary emphasis
+		expect(screen.getByTestId('wan-share-badge').className).toContain('bg-primary-soft');
+
+		const swBtn = screen.getByRole('button', { name: /SW Transcode/ });
+		expect(swBtn.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(swBtn);
+		expect(onSelectTriage).toHaveBeenLastCalledWith('sw_transcode');
+
+		const bufBtn = screen.getByRole('button', { name: /1 buffering/ });
+		await fireEvent.click(bufBtn);
+		expect(onSelectTriage).toHaveBeenLastCalledWith('buffering');
 	});
 });

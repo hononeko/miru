@@ -897,4 +897,19 @@ describe('Settings page (/settings)', () => {
 		expect(readRouteCache('user:detail:acc-elena:all')).toBeNull();
 		expect(readRouteCache('history:users:all')).toBeNull();
 	});
+
+	it('hides the Keyboard shortcuts button row on mobile viewports (< md) and opens shortcuts on desktop click', async () => {
+		const openSpy = vi.fn();
+		window.addEventListener('miru:open-shortcuts', openSpy);
+		try {
+			render(SettingsPage);
+			const row = screen.getByTestId('settings-keyboard-shortcuts-row');
+			expect(row.className).toContain('hidden');
+			expect(row.className).toContain('md:flex');
+			await fireEvent.click(within(row).getByRole('button', { name: 'View shortcuts' }));
+			expect(openSpy).toHaveBeenCalledOnce();
+		} finally {
+			window.removeEventListener('miru:open-shortcuts', openSpy);
+		}
+	});
 });

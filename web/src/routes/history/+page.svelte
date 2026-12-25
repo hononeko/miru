@@ -757,13 +757,20 @@
 		subtitle={authStore.isAdmin
 			? 'Activity analytics and playback log across all users'
 			: 'Your playback analytics and watch history'}
+		actionsClass="w-full md:ml-auto md:w-auto md:justify-end"
 	>
 		{#snippet actions()}
 			{#if !authStore.isUnlinkedUser}
+				<ServerFilterBar
+					selectedServerId={filters.selectedServerId}
+					onchange={(serverId) => filters.setServerId(serverId)}
+					align="end"
+					class="order-2 w-full md:order-1 md:w-auto md:self-center"
+				/>
 				<a
 					href="#playback-log"
 					onclick={handlePlaybackLogJump}
-					class={buttonVariants({ variant: 'outline', size: 'sm' })}
+					class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'order-1 min-h-11 sm:min-h-8 md:order-2')}
 				>
 					<span>Playback Log</span>
 					<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
@@ -775,11 +782,6 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="playback history" />
 	{:else}
-		<ServerFilterBar
-			selectedServerId={filters.selectedServerId}
-			onchange={(serverId) => filters.setServerId(serverId)}
-		/>
-
 		<HistoryAnalyticsSection
 			selectedServerId={filters.selectedServerId}
 			overviewRange={filters.overviewRange}

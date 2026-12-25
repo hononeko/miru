@@ -505,6 +505,17 @@
 	const selectedServerName = $derived(
 		selectedServerId ? (serversStore.byId(selectedServerId)?.name ?? null) : null
 	);
+	const headerSubtitle = $derived(
+		hasLoaded
+			? visibleCatalogUnitCount === 0 && hiddenZeroSizeCount > 0
+				? `0 sections shown · ${formatCount(hiddenZeroSizeCount, '0 B section', '0 B sections')} hidden`
+				: isUnifiedBundled
+					? `${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` · ${formatCount(visibleLibraries.length, 'standalone section', 'standalone sections')}` : ''}${totalBytes > 0 ? ` · ${formatBytes(totalBytes)} deduplicated` : ''}`
+					: distinctServerCount > 1
+						? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
+						: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
+			: 'Synced library sections & storage overview'
+	);
 </script>
 
 <svelte:head>
@@ -513,40 +524,44 @@
 
 <div class="flex flex-col gap-5">
 	<span class="sr-only" aria-live="polite">{viewAnnouncement}</span>
-	<PageHeader
-		title="Libraries"
-		subtitle={hasLoaded
-			? visibleCatalogUnitCount === 0 && hiddenZeroSizeCount > 0
-				? `0 sections shown · ${formatCount(hiddenZeroSizeCount, '0 B section', '0 B sections')} hidden`
-				: isUnifiedBundled
-					? `${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` · ${formatCount(visibleLibraries.length, 'standalone section', 'standalone sections')}` : ''}${totalBytes > 0 ? ` · ${formatBytes(totalBytes)} deduplicated` : ''}`
-					: distinctServerCount > 1
-						? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
-						: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
-			: 'Synced library sections & storage overview'}
-	>
+	<PageHeader title="Libraries" actionsClass="w-full md:ml-auto md:w-auto md:justify-end">
+		{#snippet meta()}
+			<p class="text-xs text-fg-secondary text-pretty sm:text-sm">
+				{headerSubtitle}{#if latestSync}<span class="hidden text-fg-muted sm:inline"><span class="mx-1" aria-hidden="true">·</span>Last synced <Timestamp at={latestSync} /></span>{/if}
+			</p>
+		{/snippet}
 		{#snippet actions()}
-			{#if latestSync}
-				<span class="hidden text-xs text-fg-muted sm:inline">
-					Last synced <Timestamp at={latestSync} />
-				</span>
+			{#if !isMobile.current && !authStore.isUnlinkedUser}
+				<ServerFilterBar
+					{selectedServerId}
+					servers={libraryCapableServers}
+					align="end"
+					class="md:self-center"
+					onchange={(serverId) => {
+						if (serverId === selectedServerId) return;
+						selectedServerId = serverId;
+						showAllRecent = false;
+						syncError = null;
+					}}
+				/>
 			{/if}
 			{#if authStore.isAdmin}
 				<a
 					href="/admin#servers"
-					class={buttonVariants({ variant: 'outline', size: 'md' })}
+					class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 sm:min-h-8')}
 				>
 					<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
 					Manage Libraries
 				</a>
 				<Button
 					variant="primary"
-					size="md"
+					size="sm"
 					disabled={syncing || !canSyncLibraries}
 					title={!canSyncLibraries
 						? 'Connected media servers do not support library syncing'
 						: undefined}
 					onclick={triggerSync}
+					class="min-h-11 sm:min-h-8"
 				>
 					<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', syncing && 'animate-spin motion-reduce:animate-none')} />
 					{syncing ? 'Syncing…' : 'Sync Libraries'}
@@ -663,58 +678,39 @@
 				{/if}
 			</div>
 		</Sheet>
-	{:else if showZombieRequestsTab && !authStore.isUnlinkedUser && libraryCapableServers.length <= 1}
-		<div class="flex flex-wrap items-center justify-between gap-3">
-			<SegmentedControl
-				options={LIBRARIES_TAB_OPTIONS}
-				value={effectiveTab}
-				onchange={selectLibrariesTab}
-				label="Libraries section view"
-				role="tablist"
-				idPrefix="libraries-view"
-			/>
-			{#if effectiveTab === 'overview' && hasLoaded && libraries.length > 0}
-				{@render hideZeroSizeToggle()}
-			{/if}
-		</div>
-	{:else}
-		{#if showZombieRequestsTab && !authStore.isUnlinkedUser}
+	{:else if !authStore.isUnlinkedUser}
+		{@const hasDesktopLeftControls =
+			showZombieRequestsTab || (effectiveTab === 'overview' && hasActiveBundles)}
+		{@const showHideZeroToggle =
+			effectiveTab === 'overview' && hasLoaded && libraries.length > 0}
+		{#if hasDesktopLeftControls || showHideZeroToggle}
 			<div class="flex flex-wrap items-center justify-between gap-3">
-				<SegmentedControl
-					options={LIBRARIES_TAB_OPTIONS}
-					value={effectiveTab}
-					onchange={selectLibrariesTab}
-					label="Libraries section view"
-					role="tablist"
-					idPrefix="libraries-view"
-				/>
-			</div>
-		{/if}
-
-		{#if libraryCapableServers.length > 1 || (effectiveTab === 'overview' && !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<div class="flex flex-wrap items-center gap-2.5">
-					<ServerFilterBar
-						{selectedServerId}
-						servers={libraryCapableServers}
-						onchange={(serverId) => {
-							if (serverId === selectedServerId) return;
-							selectedServerId = serverId;
-							showAllRecent = false;
-							syncError = null;
-						}}
-					/>
-					{#if effectiveTab === 'overview' && hasActiveBundles}
-						<SegmentedControl
-							options={VIEW_MODE_OPTIONS}
-							value={viewMode}
-							onchange={handleViewModeChange}
-							label="Library totals view mode"
-						/>
-					{/if}
-				</div>
-				{#if effectiveTab === 'overview' && !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
-					{@render hideZeroSizeToggle()}
+				{#if hasDesktopLeftControls}
+					<div class="flex flex-wrap items-center gap-2.5">
+						{#if showZombieRequestsTab}
+							<SegmentedControl
+								options={LIBRARIES_TAB_OPTIONS}
+								value={effectiveTab}
+								onchange={selectLibrariesTab}
+								label="Libraries section view"
+								role="tablist"
+								idPrefix="libraries-view"
+							/>
+						{/if}
+						{#if effectiveTab === 'overview' && hasActiveBundles}
+							<SegmentedControl
+								options={VIEW_MODE_OPTIONS}
+								value={viewMode}
+								onchange={handleViewModeChange}
+								label="Library totals view mode"
+							/>
+						{/if}
+					</div>
+				{/if}
+				{#if showHideZeroToggle}
+					<div class="ml-auto">
+						{@render hideZeroSizeToggle()}
+					</div>
 				{/if}
 			</div>
 		{/if}

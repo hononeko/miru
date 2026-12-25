@@ -112,7 +112,7 @@ export function useStreamCardState(options: UseStreamCardStateOptions) {
 	const audioChain = $derived.by(() => {
 		const src = stream.technical.audioCodec?.toUpperCase() ?? '';
 		const dst = stream.technical.transcodeAudioCodec?.toUpperCase() ?? '';
-		if (dst && dst !== src) return `${src || 'Audio'} → ${dst}`;
+		if (dst && dst !== 'COPY' && dst !== src) return `${src || 'Audio'} → ${dst}`;
 		return src || null;
 	});
 

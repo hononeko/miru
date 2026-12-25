@@ -1,5 +1,34 @@
 const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
 
+type NavigatorWithUAData = Partial<Navigator> & {
+	userAgentData?: { platform?: string };
+};
+
+/**
+ * Returns true on Apple platforms (macOS, iOS, iPadOS) where Command (`⌘`) is the primary
+ * shortcut modifier instead of `Ctrl`. Checks `navigator.userAgentData.platform` first,
+ * then falls back to `navigator.platform` and `navigator.userAgent`.
+ */
+export function isApplePlatform(
+	nav: NavigatorWithUAData | undefined = typeof navigator !== 'undefined'
+		? (navigator as NavigatorWithUAData)
+		: undefined
+): boolean {
+	if (!nav) return false;
+	const source = nav.userAgentData?.platform || nav.platform || nav.userAgent || '';
+	return /(Mac|iPhone|iPad|iPod)/i.test(source);
+}
+
+/** Returns `'⌘'` on Apple platforms and `'Ctrl'` on Windows, Linux, and other platforms. */
+export function primaryModifierKey(nav?: NavigatorWithUAData): '⌘' | 'Ctrl' {
+	return isApplePlatform(nav) ? '⌘' : 'Ctrl';
+}
+
+/** Formats a primary-modifier shortcut for tooltips and compact hints (e.g. `⌘B` or `Ctrl+B`). */
+export function formatPrimaryShortcut(key: string, nav?: NavigatorWithUAData): string {
+	return isApplePlatform(nav) ? `⌘${key}` : `Ctrl+${key}`;
+}
+
 /** Returns true when keyboard input should stay in the current control rather than triggering page shortcuts. */
 export function isEditableElement(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;

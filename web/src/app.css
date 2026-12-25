@@ -598,6 +598,71 @@
 	}
 }
 
+@keyframes miru-video-sweep {
+	0% {
+		transform: translateX(-130%) skewX(-18deg);
+		opacity: 0;
+	}
+	10% {
+		opacity: 0.95;
+	}
+	56% {
+		transform: translateX(350%) skewX(-18deg);
+		opacity: 0.9;
+	}
+	64%,
+	100% {
+		transform: translateX(350%) skewX(-18deg);
+		opacity: 0;
+	}
+}
+
+@keyframes miru-music-wave-crest {
+	0% {
+		transform: translateX(-110%);
+		opacity: 0;
+	}
+	18% {
+		opacity: 0.95;
+	}
+	72% {
+		transform: translateX(340%);
+		opacity: 0.8;
+	}
+	82%,
+	100% {
+		transform: translateX(340%);
+		opacity: 0;
+	}
+}
+
+@keyframes miru-music-wave-breathe {
+	0%,
+	100% {
+		transform: scaleY(0.9);
+	}
+	50% {
+		transform: scaleY(1.06);
+	}
+}
+
+@keyframes miru-progress-buffer-scan {
+	0% {
+		transform: translateX(-120%);
+		opacity: 0;
+	}
+	25% {
+		opacity: 0.85;
+	}
+	75% {
+		opacity: 0.85;
+	}
+	100% {
+		transform: translateX(340%);
+		opacity: 0;
+	}
+}
+
 @keyframes miru-indeterminate {
 	0% {
 		transform: translateX(-100%);
@@ -767,6 +832,174 @@
 		animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
 	}
 
+	/* Live stream card progress bars:
+	   - Video (.miru-progress-video): poised projector-beam sweep clipped cleanly to --miru-progress + luminous frontier cap.
+	   - Music (.miru-progress-music): sculpted 11px acoustic waveform track with living harmonic crest & gentle amplitude breathe. */
+	.miru-progress-video [data-progress-head],
+	.miru-progress-music [data-progress-head] {
+		position: absolute;
+		top: 50%;
+		left: calc(var(--miru-progress, 0) * 100%);
+		z-index: 2;
+		transform: translate(-50%, -50%);
+		transition: opacity 260ms var(--ease-out-quart);
+	}
+
+	.miru-progress-video[aria-valuenow='0'] [data-progress-head],
+	.miru-progress-music[aria-valuenow='0'] [data-progress-head] {
+		opacity: 0;
+	}
+
+	.miru-progress-video[data-progress-state='playing'] [data-progress-fx] {
+		clip-path: inset(0 calc((1 - var(--miru-progress, 0)) * 100%) 0 0 round 9999px);
+		overflow: hidden;
+	}
+
+	.miru-progress-video[data-progress-state='playing'] [data-progress-fx]::after {
+		content: '';
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 34%;
+		background: linear-gradient(
+			95deg,
+			transparent 0%,
+			color-mix(in srgb, #ffffff 52%, var(--primary)) 50%,
+			transparent 100%
+		);
+		animation: miru-video-sweep 3.2s var(--ease-out-quart) infinite;
+	}
+
+	.miru-progress-video[data-progress-state='playing'] [data-progress-head] {
+		width: 2.5px;
+		height: 6px;
+		border-radius: 9999px;
+		background: color-mix(in srgb, #ffffff 84%, var(--primary));
+		box-shadow: 0 0 6px color-mix(in srgb, var(--primary) 75%, transparent);
+	}
+
+	.miru-progress-video[data-progress-state='buffering'] [data-progress-fx]::after,
+	.miru-progress-video[data-progress-state='critical'] [data-progress-fx]::after {
+		content: '';
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 30%;
+		background: linear-gradient(
+			90deg,
+			transparent,
+			color-mix(in srgb, #ffffff 55%, var(--warning)),
+			transparent
+		);
+		animation: miru-progress-buffer-scan 1.4s ease-in-out infinite;
+	}
+
+	.miru-progress-video[data-progress-state='critical'] [data-progress-fx]::after {
+		background: linear-gradient(
+			90deg,
+			transparent,
+			color-mix(in srgb, #ffffff 55%, var(--destructive)),
+			transparent
+		);
+	}
+
+	.miru-progress-video[data-progress-state='buffering'] [data-progress-head] {
+		width: 2.5px;
+		height: 6px;
+		border-radius: 9999px;
+		background: var(--warning);
+		box-shadow: 0 0 6px color-mix(in srgb, var(--warning) 75%, transparent);
+	}
+
+	.miru-progress-video[data-progress-state='critical'] [data-progress-head] {
+		width: 2.5px;
+		height: 6px;
+		border-radius: 9999px;
+		background: var(--destructive);
+		box-shadow: 0 0 6px color-mix(in srgb, var(--destructive) 75%, transparent);
+	}
+
+	.miru-progress-video[data-progress-state='paused'] [data-progress-head] {
+		opacity: 0;
+	}
+
+	.miru-progress-music {
+		height: 11px;
+		margin-block: 4px;
+		border-radius: 0;
+		background-color: transparent;
+	}
+
+	.miru-progress-music [data-progress-clip] {
+		border-radius: 0;
+		background-color: color-mix(in srgb, var(--muted-fg) 26%, transparent);
+		-webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='16' viewBox='0 0 48 16' preserveAspectRatio='none'%3E%3Crect x='1' y='5.4' width='2.2' height='5.2' rx='1.1'/%3E%3Crect x='5' y='2.6' width='2.2' height='10.8' rx='1.1'/%3E%3Crect x='9' y='4.2' width='2.2' height='7.6' rx='1.1'/%3E%3Crect x='13' y='0.6' width='2.2' height='14.8' rx='1.1'/%3E%3Crect x='17' y='3.2' width='2.2' height='9.6' rx='1.1'/%3E%3Crect x='21' y='1.5' width='2.2' height='13' rx='1.1'/%3E%3Crect x='25' y='4.8' width='2.2' height='6.4' rx='1.1'/%3E%3Crect x='29' y='1' width='2.2' height='14' rx='1.1'/%3E%3Crect x='33' y='3.8' width='2.2' height='8.4' rx='1.1'/%3E%3Crect x='37' y='0' width='2.2' height='16' rx='1.1'/%3E%3Crect x='41' y='4.5' width='2.2' height='7' rx='1.1'/%3E%3Crect x='45' y='2.2' width='2.2' height='11.6' rx='1.1'/%3E%3C/svg%3E");
+		mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='16' viewBox='0 0 48 16' preserveAspectRatio='none'%3E%3Crect x='1' y='5.4' width='2.2' height='5.2' rx='1.1'/%3E%3Crect x='5' y='2.6' width='2.2' height='10.8' rx='1.1'/%3E%3Crect x='9' y='4.2' width='2.2' height='7.6' rx='1.1'/%3E%3Crect x='13' y='0.6' width='2.2' height='14.8' rx='1.1'/%3E%3Crect x='17' y='3.2' width='2.2' height='9.6' rx='1.1'/%3E%3Crect x='21' y='1.5' width='2.2' height='13' rx='1.1'/%3E%3Crect x='25' y='4.8' width='2.2' height='6.4' rx='1.1'/%3E%3Crect x='29' y='1' width='2.2' height='14' rx='1.1'/%3E%3Crect x='33' y='3.8' width='2.2' height='8.4' rx='1.1'/%3E%3Crect x='37' y='0' width='2.2' height='16' rx='1.1'/%3E%3Crect x='41' y='4.5' width='2.2' height='7' rx='1.1'/%3E%3Crect x='45' y='2.2' width='2.2' height='11.6' rx='1.1'/%3E%3C/svg%3E");
+		-webkit-mask-repeat: repeat-x;
+		mask-repeat: repeat-x;
+		-webkit-mask-size: 48px 100%;
+		mask-size: 48px 100%;
+	}
+
+	.miru-progress-music [data-progress-bar] {
+		border-radius: 0;
+	}
+
+	.miru-progress-music[data-progress-state='playing'] [data-progress-clip] {
+		animation: miru-music-wave-breathe 1.9s ease-in-out infinite;
+	}
+
+	.miru-progress-music[data-progress-state='playing'] [data-progress-fx] {
+		clip-path: inset(0 calc((1 - var(--miru-progress, 0)) * 100%) 0 0);
+		overflow: hidden;
+	}
+
+	.miru-progress-music[data-progress-state='playing'] [data-progress-fx]::after {
+		content: '';
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 28%;
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			color-mix(in srgb, #ffffff 62%, var(--primary)) 50%,
+			transparent 100%
+		);
+		animation: miru-music-wave-crest 2.4s var(--ease-out-quart) infinite;
+	}
+
+	.miru-progress-music[data-progress-state='playing'] [data-progress-head] {
+		width: 2px;
+		height: 100%;
+		border-radius: 9999px;
+		background: color-mix(in srgb, #ffffff 82%, var(--primary));
+		box-shadow: 0 0 7px color-mix(in srgb, var(--primary) 80%, transparent);
+	}
+
+	.miru-progress-music[data-progress-state='buffering'] [data-progress-fx]::after {
+		content: '';
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 28%;
+		background: linear-gradient(
+			90deg,
+			transparent,
+			color-mix(in srgb, #ffffff 55%, var(--warning)),
+			transparent
+		);
+		animation: miru-progress-buffer-scan 1.4s ease-in-out infinite;
+	}
+
+	.miru-progress-music[data-progress-state='buffering'] [data-progress-head] {
+		width: 2px;
+		height: 100%;
+		border-radius: 9999px;
+		background: var(--warning);
+		box-shadow: 0 0 6px color-mix(in srgb, var(--warning) 75%, transparent);
+	}
+
+	.miru-progress-music[data-progress-state='paused'] [data-progress-head] {
+		opacity: 0;
+	}
+
 	/* Trailing-edge squeeze for SegmentedControl pill & Switch thumb */
 	.miru-segmented-indicator {
 		transition: none;
@@ -777,7 +1010,9 @@
 			right 230ms var(--ease-in-out) 0ms,
 			left 230ms var(--ease-in-out) 45ms,
 			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms;
+			height 230ms var(--ease-in-out) 0ms,
+			background-color 180ms var(--ease-in-out) 0ms,
+			border-color 180ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
@@ -785,7 +1020,9 @@
 			left 230ms var(--ease-in-out) 0ms,
 			right 230ms var(--ease-in-out) 45ms,
 			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms;
+			height 230ms var(--ease-in-out) 0ms,
+			background-color 180ms var(--ease-in-out) 0ms,
+			border-color 180ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
@@ -793,7 +1030,9 @@
 			left 230ms var(--ease-in-out) 0ms,
 			right 230ms var(--ease-in-out) 0ms,
 			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms;
+			height 230ms var(--ease-in-out) 0ms,
+			background-color 180ms var(--ease-in-out) 0ms,
+			border-color 180ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-switch-thumb {
@@ -1305,6 +1544,22 @@
 			.stream-card-live::before {
 				animation: none !important;
 				opacity: 0.45;
+			}
+
+			.miru-progress-video [data-progress-head],
+			.miru-progress-music [data-progress-head] {
+				transition: none !important;
+			}
+
+			.miru-progress-music [data-progress-clip],
+			.miru-progress-video [data-progress-fx]::after,
+			.miru-progress-music [data-progress-fx]::after {
+				animation: none !important;
+			}
+
+			.miru-progress-video [data-progress-fx]::after,
+			.miru-progress-music [data-progress-fx]::after {
+				display: none !important;
 			}
 		}
 	}

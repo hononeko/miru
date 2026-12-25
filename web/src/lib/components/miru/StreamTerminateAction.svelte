@@ -12,7 +12,7 @@
 		terminationNotice?: { overdue: boolean; reason: string } | null;
 		onTerminate: (stream: ActiveStreamDto) => void;
 		onResendTerminate?: (stream: ActiveStreamDto, reason: string) => void;
-		/** Compact variant used by `MusicStreamCard` ("Stop" / "Stopping…", icon-only on narrow screens). */
+		/** Compact variant used by `MusicStreamCard` ("Stop" / "Stopping…"). */
 		compact?: boolean;
 	};
 
@@ -54,7 +54,7 @@
 >
 	<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 	{#if compact}
-		<span class="sr-only sm:not-sr-only">
+		<span>
 			{terminating ? 'Stopping…' : terminationNotice?.overdue ? 'Send again' : 'Stop'}
 		</span>
 	{:else}

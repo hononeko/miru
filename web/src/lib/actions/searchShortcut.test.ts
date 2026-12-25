@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasOpenDialog, isEditableElement, searchShortcut } from './searchShortcut';
+import {
+	formatPrimaryShortcut,
+	hasOpenDialog,
+	isApplePlatform,
+	isEditableElement,
+	primaryModifierKey,
+	searchShortcut
+} from './searchShortcut';
 
 describe('searchShortcut action', () => {
 	afterEach(() => {
@@ -123,5 +130,23 @@ describe('searchShortcut action', () => {
 		window.dispatchEvent(afterDestroy);
 		expect(afterDestroy.defaultPrevented).toBe(false);
 		expect(document.activeElement).not.toBe(input);
+	});
+
+	it('detects Apple vs non-Apple platforms for Ctrl / Command shortcut formatting', () => {
+		expect(isApplePlatform({ userAgentData: { platform: 'macOS' }, platform: 'Linux x86_64' })).toBe(true);
+		expect(primaryModifierKey({ userAgentData: { platform: 'macOS' } })).toBe('⌘');
+		expect(formatPrimaryShortcut('B', { userAgentData: { platform: 'macOS' } })).toBe('⌘B');
+
+		expect(isApplePlatform({ platform: 'MacIntel' })).toBe(true);
+		expect(formatPrimaryShortcut('Enter', { platform: 'MacIntel' })).toBe('⌘Enter');
+		expect(isApplePlatform({ userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)' })).toBe(true);
+
+		expect(isApplePlatform({ userAgentData: { platform: 'Windows' } })).toBe(false);
+		expect(primaryModifierKey({ userAgentData: { platform: 'Windows' } })).toBe('Ctrl');
+		expect(formatPrimaryShortcut('B', { userAgentData: { platform: 'Windows' } })).toBe('Ctrl+B');
+
+		expect(isApplePlatform({ platform: 'Linux x86_64' })).toBe(false);
+		expect(formatPrimaryShortcut('Enter', { platform: 'Linux x86_64' })).toBe('Ctrl+Enter');
+		expect(isApplePlatform(undefined)).toBe(false);
 	});
 });

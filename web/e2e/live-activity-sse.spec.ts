@@ -90,7 +90,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(streamCard).toContainText('Direct Play');
 		await expect(streamCard).toContainText('Alice Admin');
 		await expect(liveMetrics).toContainText('1 playing');
-		await expect(liveMetrics).toContainText('0 paused');
+		await expect(liveMetrics).not.toContainText('paused');
 		await expect(liveMetrics).toContainText('8.5 Mbps');
 
 		// 2. Stream pause -> updates live over SSE
@@ -109,7 +109,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 
 		await expect(streamCard).toContainText('Playing');
 		await expect(liveMetrics).toContainText('1 playing');
-		await expect(liveMetrics).toContainText('0 paused');
+		await expect(liveMetrics).not.toContainText('paused');
 
 		// 4. Stream stop -> removes card and returns KPIs to 0
 		mockPlex.setActiveSessions([]);

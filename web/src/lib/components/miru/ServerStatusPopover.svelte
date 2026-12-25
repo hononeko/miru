@@ -3,7 +3,7 @@
 	import type { MediaServerSummaryDto } from '$api/types';
 	import Popover from '$components/ui/Popover.svelte';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import { getServerStatus } from '$lib/serverStatus';
+	import { getServerStatus, POLLING_DOT_CLASS } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
 	import ServerStatusList from './ServerStatusList.svelte';
 
@@ -36,7 +36,7 @@
 					? 'bg-fg-muted'
 					: statuses.some(({ status }) => status.kind === 'live')
 						? 'bg-success'
-						: 'bg-accent'
+						: POLLING_DOT_CLASS
 	);
 	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
@@ -96,8 +96,18 @@
 			/>
 		</button>
 	{/snippet}
-	<p class="mb-2 font-heading text-xs font-semibold text-fg-muted">
-		Media servers
-	</p>
-	<ServerStatusList {servers} {stale} />
+	<div class="mb-1.5 flex items-center justify-between gap-2">
+		<p class="font-heading text-xs font-semibold text-fg-muted">
+			Media servers
+		</p>
+		<span
+			class={cn(
+				'font-mono text-xs tabular-nums',
+				degraded ? 'font-semibold text-danger' : anyReconnecting ? 'font-semibold text-warning' : 'text-fg-muted'
+			)}
+		>
+			{visibleSummary}
+		</span>
+	</div>
+	<ServerStatusList {servers} {stale} class="-mx-1.5" />
 </Popover>

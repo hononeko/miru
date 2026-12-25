@@ -325,6 +325,33 @@ describe('PersonalHighlightsPeek', () => {
 		);
 	});
 
+	it('suppresses card eyebrows that duplicate the section title', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok(
+				makeHighlights({
+					window: 'festive',
+					windowKey: '2026:festive',
+					title: 'Festive Season',
+					theme: 'festive',
+					patterns: [
+						{
+							...samplePatterns[0],
+							eyebrow: 'Festive Season',
+							headline: 'Holiday Classic'
+						},
+						samplePatterns[1]
+					]
+				})
+			)
+		);
+
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+
+		const region = await screen.findByRole('region', { name: 'Festive Season' });
+		expect(within(region).getAllByText('Festive Season')).toHaveLength(1);
+		expect(within(region).getByText('Milestone')).toBeTruthy();
+	});
+
 	it('stays hidden when showDashboardHighlights preference is false even if not per-window dismissed, and reappears when re-enabled', async () => {
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlights()));
 		preferencesStore.prefs = {

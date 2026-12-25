@@ -175,19 +175,24 @@
 {/snippet}
 
 {#snippet rowMetaAndFooter()}
-	<div class="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pt-0.5">
+	<div class="mt-auto flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 pt-0.5">
 		<div class="flex flex-col items-start gap-0.5">
-			<div class="flex flex-wrap items-center gap-1.5">
-				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+			<div class="flex flex-wrap items-center gap-1">
+				<StatusBadge tone={decision.tone} class="px-2">{decision.label}</StatusBadge>
 				{#if showServer}
-					<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
+					<ServerBadge
+						serverId={play.serverId}
+						serverType={play.serverType}
+						serverName={play.serverName}
+						omitRedundantType
+					/>
 				{/if}
 			</div>
 			{#if causeHint}
 				<span class="text-xs text-fg-muted">{causeHint}</span>
 			{/if}
 		</div>
-		<div class="flex items-center gap-2.5">
+		<div class="flex items-center gap-1.5">
 			<span class="font-mono text-xs text-fg-muted tabular-nums">
 				{formatDurationSec(play.watchedDurationSec)} · <Timestamp at={play.stoppedAtMs} />
 			</span>
@@ -196,7 +201,7 @@
 					type="button"
 					onclick={onopen}
 					title={`View play details for ${titles.primary}`}
-					class="-my-1.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-md border border-border bg-elevated/70 px-2.5 py-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-elevated hover:text-accent-hi active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:my-0 sm:min-h-7 sm:px-2"
+					class="-my-1.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 font-sans text-xs font-medium text-fg-muted transition-[background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:my-0 sm:-mr-1.5 sm:min-h-7 sm:px-1.5"
 				>
 					<span>Details</span>
 					<ChevronRight aria-hidden="true" class="h-3 w-3 text-fg-muted" />
@@ -251,7 +256,7 @@
 					<button
 						type="button"
 						onclick={openMedia}
-						class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="-my-2 inline-flex min-h-11 max-w-full cursor-pointer items-center rounded-sm py-2 text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6 sm:py-0"
 					>
 						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 					</button>
@@ -277,7 +282,7 @@
 					title="Live TV"
 					class="shrink-0 font-mono text-xs font-semibold text-fg-muted"
 				>
-					Live
+					Live TV
 				</span>
 			{/if}
 		</div>

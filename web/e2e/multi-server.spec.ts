@@ -478,8 +478,10 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		const jfRow = sidebar.locator('li').filter({ hasText: 'Studio Jellyfin' });
 		await expect(plexRow).toHaveAttribute('data-status', 'live');
 		await expect(jfRow).toHaveAttribute('data-status', 'live');
-		await expect(plexRow).toContainText('PLEX');
-		await expect(jfRow).toContainText('JELLYFIN');
+		await expect(plexRow.locator('[data-server-glyph="plex"]')).toBeVisible();
+		await expect(jfRow.locator('[data-server-glyph="jellyfin"]')).toBeVisible();
+		await expect(plexRow).toContainText('(Plex)');
+		await expect(jfRow).toContainText('(Jellyfin)');
 		await expect(sidebar).toContainText('Live updates');
 		await expect(page.getByText(/\d+\/\d+ Servers/)).toHaveCount(0);
 

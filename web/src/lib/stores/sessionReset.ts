@@ -7,6 +7,7 @@ import { mediaDetailsModal } from './mediaDetails.svelte';
 import { preferencesStore } from './preferences.svelte';
 import { serversStore } from './servers.svelte';
 import { streamsStore } from './streams.svelte';
+import { terminationsStore } from './terminations.svelte';
 
 export interface ResetSessionStoresOptions {
 	/**
@@ -29,6 +30,7 @@ export function resetSessionStores(options: ResetSessionStoresOptions = {}): voi
 	clearDismissedHighlightsWindowKey();
 	serversStore.reset();
 	streamsStore.disconnect();
+	terminationsStore.dispose();
 	settingsDirty.clear();
 	if (options.includeAuth) {
 		authStore.reset();

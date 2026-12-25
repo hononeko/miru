@@ -1,75 +1,57 @@
+<script lang="ts" module>
+	export type {
+		AddServerMode,
+		ServerOnboardingMethod,
+		ServerProviderCategory,
+		ServerProviderType
+	} from './add-server/types';
+</script>
+
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import { untrack } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Check from '@lucide/svelte/icons/check';
-	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
-	import Copy from '@lucide/svelte/icons/copy';
-	import ExternalLink from '@lucide/svelte/icons/external-link';
-	import Eye from '@lucide/svelte/icons/eye';
-	import EyeOff from '@lucide/svelte/icons/eye-off';
-	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
-	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import QrCode from '@lucide/svelte/icons/qr-code';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-	import UserRound from '@lucide/svelte/icons/user-round';
-	import { api, MiruApiError, unwrap } from '$api/client';
-	import type {
-		AdminServerStatusDto,
-		ConnectMediaServerResponse,
-		DiscoveredServerLibraryDto,
-		JellyfinQuickConnectPollResponse,
-		MediaServerProviderDescriptorDto,
-		PlexConnectionOptionDto,
-		PlexDiscoveredServerDto,
-		PlexSelectServerResponse
-	} from '$api/types';
-	import LibrarySelectionList from '$components/miru/LibrarySelectionList.svelte';
+	import type { AdminServerStatusDto, MediaServerProviderDescriptorDto } from '$api/types';
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Modal from '$components/ui/Modal.svelte';
-	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import Skeleton from '$components/ui/Skeleton.svelte';
-	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { copyTextWhenReady } from '$lib/clipboard';
-	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { modalBanner } from '$lib/motion';
 	import {
-		AUTH_METHOD_LABELS,
 		DEFAULT_AVAILABLE_PROVIDERS,
 		PROVIDER_CATEGORY_ORDER,
-		getProviderAuthTip,
 		getProviderDescription,
 		getProviderDisplayName,
 		getProviderManualDescription,
 		getProviderOnboardingMethods,
-		getProviderPlaceholders,
-		getProviderTokenFieldCopy,
 		isKnownProviderType,
 		normalizeProviderType,
 		resolveAvailableProviders
 	} from '$lib/providers/registry';
-	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
-	import { pluralize } from '$lib/format/numbers';
-	import { cn, safeHttpUrl } from '$lib/utils';
-
-	export type ServerProviderType = MediaServerProviderDescriptorDto['serverType'];
-	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual' | 'credentials';
-	export type ServerProviderCategory = MediaServerProviderDescriptorDto['category'];
-
-	export type AddServerMode =
-		| {
-				kind: 'add';
-				initialProvider?: ServerProviderType;
-				initialMethod?: ServerOnboardingMethod;
-		  }
-		| {
-				kind: 'reconnect';
-				server: AdminServerStatusDto;
-		  };
+	import { cn } from '$lib/utils';
+	import JellyfinQuickConnectFlow from './add-server/JellyfinQuickConnectFlow.svelte';
+	import ManualServerConnectFlow from './add-server/ManualServerConnectFlow.svelte';
+	import PlexOAuthFlow from './add-server/PlexOAuthFlow.svelte';
+	import {
+		EMPTY_LIBRARY_SUMMARY,
+		JELLYFIN_WIZARD_STEPS,
+		MANUAL_WIZARD_STEPS,
+		MANUAL_WIZARD_STEPS_DIRECT,
+		PLEX_WIZARD_STEPS,
+		type ActiveFlow,
+		type AddServerMode,
+		type JellyfinWizardStep,
+		type LibraryStepSummary,
+		type ManualStep,
+		type PlexWizardStep,
+		type ServerOnboardingMethod,
+		type ServerProviderType,
+		type WizardStepDescriptor
+	} from './add-server/types';
 
 	type Props = {
 		open: boolean;
@@ -95,120 +77,47 @@
 		onOpenHistoryImport
 	}: Props = $props();
 
-	type ActiveFlow = 'choose' | 'plex-oauth' | 'jellyfin-qc' | 'manual';
-	type PlexWizardStep =
-		| 'starting'
-		| 'waiting'
-		| 'expired'
-		| 'discovering'
-		| 'select'
-		| 'scanning-libraries'
-		| 'libraries'
-		| 'saving'
-		| 'done';
-	type JellyfinWizardStep =
-		| 'url'
-		| 'starting'
-		| 'waiting'
-		| 'expired'
-		| 'error'
-		| 'libraries'
-		| 'saving'
-		| 'done';
-	type ManualStep = 'form' | 'probing' | 'libraries' | 'submitting' | 'done';
-
-	const PLEX_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Authorize', shortLabel: 'Sign In' },
-		{ step: 2, label: 'Select Server', shortLabel: 'Server' },
-		{ step: 3, label: 'Choose Libraries', shortLabel: 'Libraries' },
-		{ step: 4, label: 'Connected', shortLabel: 'Done' }
-	];
-
-	const JELLYFIN_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Server URL', shortLabel: 'URL' },
-		{ step: 2, label: 'Approve Code', shortLabel: 'Approve' },
-		{ step: 3, label: 'Choose Libraries', shortLabel: 'Libraries' },
-		{ step: 4, label: 'Connected', shortLabel: 'Done' }
-	];
-
-	const MANUAL_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Credentials', shortLabel: 'Connect' },
-		{ step: 2, label: 'Choose Libraries', shortLabel: 'Libraries' },
-		{ step: 3, label: 'Connected', shortLabel: 'Done' }
-	];
-
-	const MANUAL_WIZARD_STEPS_DIRECT: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Credentials', shortLabel: 'Connect' },
-		{ step: 2, label: 'Connected', shortLabel: 'Done' }
-	];
-
 	let activeFlow = $state<ActiveFlow>('choose');
+	let flowSessionId = $state(0);
 	let selectedProvider = $state<ServerProviderType>('plex');
 	let selectedMethod = $state<ServerOnboardingMethod>('oauth');
+	let manualInitialBaseUrl = $state('');
+	let manualInitialExternalUrl = $state('');
 
-	// Plex OAuth state
+	// Flow coordination state bound from the active flow component
 	let plexStep = $state<PlexWizardStep>('starting');
 	let plexError = $state<string | null>(null);
-	let oauthPinId = $state<number | null>(null);
-	let oauthAuthUrl = $state('');
-	let oauthExpiresAtMs = $state(0);
-	let authUrlCopied = $state(false);
-	let nowTickMs = $state(Date.now());
-	let discoveredServers = $state<PlexDiscoveredServerDto[]>([]);
-	let selectedMachineId = $state('');
-	let selectedConnectionUri = $state('');
-	let plexExternalUrlInput = $state('');
-	let plexSlugInput = $state('');
-	let plexSelectResult = $state<PlexSelectServerResponse | null>(null);
-	let plexPollTimerId: ReturnType<typeof setInterval> | null = null;
-	let plexCountdownTimerId: ReturnType<typeof setInterval> | null = null;
+	let plexBusy = $state(false);
+	let plexDiscoveredCount = $state(0);
+	let plexAvailableCount = $state(0);
+	let plexSelectedServerName = $state<string | null>(null);
+	let plexCanContinueSelect = $state(false);
+	let plexLibrarySummary = $state<LibraryStepSummary>({ ...EMPTY_LIBRARY_SUMMARY });
+	let plexDoneServerRef = $state<string | null>(null);
 
-	// Jellyfin Quick Connect state
 	let jellyfinStep = $state<JellyfinWizardStep>('url');
-	let jellyfinUrlInput = $state('');
-	let jellyfinExternalUrlInput = $state('');
-	let jellyfinSlugInput = $state('');
 	let jellyfinError = $state<string | null>(null);
-	let jellyfinAttemptId = $state<string | null>(null);
-	let jellyfinCode = $state('');
-	let jellyfinCodeCopied = $state(false);
-	let jellyfinServerName = $state('');
-	let jellyfinServerVersion = $state<string | null>(null);
-	let jellyfinExpiresAtMs = $state(0);
-	let jellyfinNowTickMs = $state(Date.now());
-	let jellyfinConnectResult = $state<JellyfinQuickConnectPollResponse | null>(null);
-	let jellyfinQuickConnectHref = $state<string | null>(null);
-	let jellyfinQuickConnectTargetUrl = $state('');
-	let jellyfinAttemptedSubmit = $state(false);
-	let jellyfinPollTimerId: ReturnType<typeof setInterval> | null = null;
-	let jellyfinCountdownTimerId: ReturnType<typeof setInterval> | null = null;
+	let jellyfinBusy = $state(false);
+	let jellyfinSlugInvalid = $state(false);
+	let jellyfinLibrarySummary = $state<LibraryStepSummary>({ ...EMPTY_LIBRARY_SUMMARY });
+	let jellyfinDoneServerRef = $state<string | null>(null);
 
-	// Manual connect state (API Key / Token or Username & Password)
 	let manualStep = $state<ManualStep>('form');
 	let manualAuthMethod = $state<'TOKEN' | 'USERNAME_PASSWORD'>('TOKEN');
-	let manualUrlInput = $state('');
-	let manualTokenInput = $state('');
-	let manualUsernameInput = $state('');
-	let manualPasswordInput = $state('');
-	let manualShowToken = $state(false);
-	let manualNameInput = $state('');
-	let manualSlugInput = $state('');
-	let manualExternalUrlInput = $state('');
 	let manualError = $state<string | null>(null);
-	let manualAttemptedSubmit = $state(false);
-	let manualResult = $state<ConnectMediaServerResponse | null>(null);
+	let manualBusy = $state(false);
+	let manualCanSubmitForm = $state(false);
+	let manualLibrarySummary = $state<LibraryStepSummary>({ ...EMPTY_LIBRARY_SUMMARY });
+	let manualDoneServerRef = $state<string | null>(null);
 
-	// Shared pre-save library discovery state
-	let probedLibraries = $state.raw<DiscoveredServerLibraryDto[]>([]);
-	let probedLibrariesUnavailable = $state(false);
-	let probedServerName = $state('');
-	let probedServerBaseUrl = $state('');
-	let excludedLibraryKeys = $state<Set<string>>(new Set());
-	let libraryRescanning = $state(false);
-	let lastSavedMonitoredCount = $state<number | null>(null);
-	let lastSavedTotalLibraries = $state<number | null>(null);
+	let plexFlowRef = $state<PlexOAuthFlow | undefined>(undefined);
+	let jellyfinFlowRef = $state<JellyfinQuickConnectFlow | undefined>(undefined);
+	let manualFlowRef = $state<ManualServerConnectFlow | undefined>(undefined);
+
 	let hadExistingServersOnOpen = $state(false);
 	let bannerTransitionCount = $state(0);
+	let detachedFromReconnect = $state(false);
+	let wasOpen = false;
 
 	function onBannerTransitionStart() {
 		bannerTransitionCount += 1;
@@ -217,9 +126,6 @@
 	function onBannerTransitionEnd() {
 		bannerTransitionCount = Math.max(0, bannerTransitionCount - 1);
 	}
-
-	let wasOpen = false;
-	let detachedFromReconnect = $state(false);
 
 	const reconnectServer = $derived(
 		mode.kind === 'reconnect' && !detachedFromReconnect ? mode.server : null
@@ -248,28 +154,35 @@
 		return slugs;
 	});
 
-	const plexSlugError = $derived(
-		validateServerSlug(plexSlugInput, { existingSlugs: existingSlugsExcludingReconnect })
-	);
-	const jellyfinSlugError = $derived(
-		validateServerSlug(jellyfinSlugInput, { existingSlugs: existingSlugsExcludingReconnect })
-	);
-	const manualSlugError = $derived(
-		validateServerSlug(manualSlugInput, { existingSlugs: existingSlugsExcludingReconnect })
+	const effectiveProviders = $derived(resolveAvailableProviders(availableProviders));
+
+	const groupedProviders = $derived.by(() =>
+		PROVIDER_CATEGORY_ORDER.map((cat) => ({
+			category: cat.category,
+			label: cat.label,
+			providers: effectiveProviders
+				.filter((p) => p.category === cat.category)
+				.sort((a, b) => a.sortOrder - b.sortOrder || a.serverType.localeCompare(b.serverType))
+		})).filter((group) => group.providers.length > 0)
 	);
 
-	const selectedPlexServer = $derived(
-		discoveredServers.find((s) => s.machineId === selectedMachineId) ?? null
-	);
-	const availableDiscoveredServers = $derived(
-		discoveredServers.filter((srv) => !isAlreadyConnectedPlex(srv.machineId))
+	const orderedProviderTypes = $derived<ReadonlyArray<ServerProviderType>>(
+		groupedProviders.flatMap((group) => group.providers.map((p) => p.serverType))
 	);
 
-	const monitoredLibraryCount = $derived(
-		probedLibraries.filter((lib) => !excludedLibraryKeys.has(lib.sectionKey)).length
+	const selectedProviderDescriptor = $derived(
+		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0]
 	);
-	const excludedLibraryCount = $derived(
-		probedLibraries.filter((lib) => excludedLibraryKeys.has(lib.sectionKey)).length
+
+	const supportsHistoryExport = $derived(
+		selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'
+	);
+
+	const manualSupportsLibraries = $derived(
+		selectedProviderDescriptor.capabilities.supportsLibraries
+	);
+	const manualWizardSteps = $derived(
+		manualSupportsLibraries ? MANUAL_WIZARD_STEPS : MANUAL_WIZARD_STEPS_DIRECT
 	);
 
 	const plexWizardStepIndex = $derived<number>(
@@ -292,31 +205,52 @@
 					: 1
 	);
 
-	const remainingPlexCountdown = $derived.by(() => {
-		const remainingSec = Math.max(0, Math.floor((oauthExpiresAtMs - nowTickMs) / 1000));
-		const mins = Math.floor(remainingSec / 60);
-		const secs = remainingSec % 60;
-		return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-	});
-
-	const remainingJellyfinCountdown = $derived.by(() => {
-		const remainingSec = Math.max(0, Math.floor((jellyfinExpiresAtMs - jellyfinNowTickMs) / 1000));
-		const mins = Math.floor(remainingSec / 60);
-		const secs = remainingSec % 60;
-		return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-	});
-
-	const manualCredentialsMissing = $derived(
-		manualAuthMethod === 'USERNAME_PASSWORD'
-			? !manualUsernameInput.trim() || manualPasswordInput.length === 0
-			: !manualTokenInput.trim()
+	const manualWizardStepIndex = $derived<number>(
+		manualStep === 'done'
+			? manualSupportsLibraries
+				? 3
+				: 2
+			: manualSupportsLibraries && (manualStep === 'libraries' || manualStep === 'submitting')
+				? 2
+				: 1
 	);
 
 	const modalBusy = $derived(
-		(activeFlow === 'plex-oauth' && (plexStep === 'scanning-libraries' || plexStep === 'saving')) ||
-			(activeFlow === 'jellyfin-qc' && (jellyfinStep === 'starting' || jellyfinStep === 'saving')) ||
-			(activeFlow === 'manual' && (manualStep === 'probing' || manualStep === 'submitting')) ||
-			libraryRescanning
+		(activeFlow === 'plex-oauth' && plexBusy) ||
+			(activeFlow === 'jellyfin-qc' && jellyfinBusy) ||
+			(activeFlow === 'manual' && manualBusy)
+	);
+
+	const isInLibrariesStep = $derived(
+		(activeFlow === 'plex-oauth' && plexStep === 'libraries') ||
+			(activeFlow === 'jellyfin-qc' && jellyfinStep === 'libraries') ||
+			(activeFlow === 'manual' && manualStep === 'libraries')
+	);
+
+	const isScanningLibraries = $derived(
+		(activeFlow === 'plex-oauth' && plexStep === 'scanning-libraries') ||
+			(activeFlow === 'manual' && manualStep === 'probing')
+	);
+
+	function providerLabel(provider: string): string {
+		return getProviderDisplayName(provider, effectiveProviders);
+	}
+
+	function providerDescription(provider: MediaServerProviderDescriptorDto): string {
+		return getProviderDescription(provider.serverType, provider.displayName);
+	}
+
+	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
+		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
+		return getProviderOnboardingMethods(provider, descriptor);
+	}
+
+	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
+		return methodsForProvider(provider)[0] ?? 'manual';
+	}
+
+	const availableMethods = $derived<ReadonlyArray<ServerOnboardingMethod>>(
+		methodsForProvider(selectedProvider)
 	);
 
 	const modalTitle = $derived.by(() => {
@@ -337,66 +271,6 @@
 		return isReconnecting ? `Reconnect ${label}` : `Connect ${label}`;
 	});
 
-	const isInLibrariesStep = $derived(
-		(activeFlow === 'plex-oauth' && plexStep === 'libraries') ||
-			(activeFlow === 'jellyfin-qc' && jellyfinStep === 'libraries') ||
-			(activeFlow === 'manual' && manualStep === 'libraries')
-	);
-
-	const isScanningLibraries = $derived(
-		(activeFlow === 'plex-oauth' && plexStep === 'scanning-libraries') ||
-			(activeFlow === 'manual' && manualStep === 'probing')
-	);
-
-	const effectiveProviders = $derived(resolveAvailableProviders(availableProviders));
-
-	const groupedProviders = $derived.by(() =>
-		PROVIDER_CATEGORY_ORDER.map((cat) => ({
-			category: cat.category,
-			label: cat.label,
-			providers: effectiveProviders
-				.filter((p) => p.category === cat.category)
-				.sort((a, b) => a.sortOrder - b.sortOrder || a.serverType.localeCompare(b.serverType))
-		})).filter((group) => group.providers.length > 0)
-	);
-
-	const orderedProviderTypes = $derived<ReadonlyArray<ServerProviderType>>(
-		groupedProviders.flatMap((group) => group.providers.map((p) => p.serverType))
-	);
-
-	const selectedProviderDescriptor = $derived(
-		effectiveProviders.find((p) => p.serverType === selectedProvider) ?? effectiveProviders[0]
-	);
-
-	const manualSupportsLibraries = $derived(selectedProviderDescriptor.capabilities.supportsLibraries);
-	const manualWizardSteps = $derived(
-		manualSupportsLibraries ? MANUAL_WIZARD_STEPS : MANUAL_WIZARD_STEPS_DIRECT
-	);
-	const manualWizardStepIndex = $derived<number>(
-		manualStep === 'done'
-			? manualSupportsLibraries
-				? 3
-				: 2
-			: manualSupportsLibraries && (manualStep === 'libraries' || manualStep === 'submitting')
-				? 2
-				: 1
-	);
-
-	const manualAuthOptions = $derived<ReadonlyArray<SegmentOption<'TOKEN' | 'USERNAME_PASSWORD'>>>(
-		selectedProviderDescriptor.authMethods.map((method) => ({
-			value: method,
-			label: AUTH_METHOD_LABELS[method],
-			icon: method === 'USERNAME_PASSWORD' ? UserRound : KeyRound
-		}))
-	);
-
-	const manualAuthTip = $derived(
-		getProviderAuthTip(selectedProvider, manualAuthMethod, selectedProviderDescriptor.authMethods.length)
-	);
-
-	const manualPlaceholders = $derived(getProviderPlaceholders(selectedProvider));
-	const manualTokenFieldCopy = $derived(getProviderTokenFieldCopy(selectedProvider, effectiveProviders));
-
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
 			return `Choose a media server to connect (${activeCount} of ${maxServers} active)`;
@@ -413,7 +287,11 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
 		}
-		return getProviderManualDescription(selectedProvider, manualAuthMethod, selectedProviderDescriptor);
+		return getProviderManualDescription(
+			selectedProvider,
+			manualAuthMethod,
+			selectedProviderDescriptor
+		);
 	});
 
 	const activeBannerError = $derived.by(() => {
@@ -425,36 +303,18 @@
 		return null;
 	});
 
-	const modalSubmitHandler = $derived.by<((e: SubmitEvent) => void | Promise<void>) | undefined>(() => {
-		if (activeFlow === 'plex-oauth' && plexStep === 'select' && availableDiscoveredServers.length > 0) {
-			return (e: SubmitEvent) => {
-				e.preventDefault();
-				void handleProbePlexLibraries();
-			};
+	const modalSubmitHandler = $derived.by<((e: SubmitEvent) => void) | undefined>(() => {
+		if (
+			activeFlow === 'plex-oauth' &&
+			((plexStep === 'select' && plexAvailableCount > 0) || plexStep === 'libraries')
+		) {
+			return (e: SubmitEvent) => plexFlowRef?.handleSubmit(e);
 		}
-		if (activeFlow === 'plex-oauth' && plexStep === 'libraries') {
-			return (e: SubmitEvent) => {
-				e.preventDefault();
-				void handleConfirmPlexSelection(true);
-			};
+		if (activeFlow === 'jellyfin-qc' && (jellyfinStep === 'url' || jellyfinStep === 'libraries')) {
+			return (e: SubmitEvent) => jellyfinFlowRef?.handleSubmit(e);
 		}
-		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'url') {
-			return startJellyfinQuickConnect;
-		}
-		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'libraries') {
-			return (e: SubmitEvent) => {
-				e.preventDefault();
-				void handleConfirmJellyfinConnect();
-			};
-		}
-		if (activeFlow === 'manual' && manualStep === 'form') {
-			return handleManualProbeSubmit;
-		}
-		if (activeFlow === 'manual' && manualStep === 'libraries') {
-			return (e: SubmitEvent) => {
-				e.preventDefault();
-				void handleManualConfirmConnect(true);
-			};
+		if (activeFlow === 'manual' && (manualStep === 'form' || manualStep === 'libraries')) {
+			return (e: SubmitEvent) => manualFlowRef?.handleSubmit(e);
 		}
 		return undefined;
 	});
@@ -465,172 +325,40 @@
 		return undefined;
 	});
 
-	function providerLabel(provider: string): string {
-		return getProviderDisplayName(provider, effectiveProviders);
-	}
-
-	function providerDescription(provider: MediaServerProviderDescriptorDto): string {
-		return getProviderDescription(provider.serverType, provider.displayName);
-	}
-
-	function methodsForProvider(provider: ServerProviderType): ReadonlyArray<ServerOnboardingMethod> {
-		const descriptor = effectiveProviders.find((p) => p.serverType === provider);
-		return getProviderOnboardingMethods(provider, descriptor);
-	}
-
-	function defaultMethodForProvider(provider: ServerProviderType): ServerOnboardingMethod {
-		return methodsForProvider(provider)[0] ?? 'manual';
-	}
-
-	function isAlreadyConnectedPlex(machineId: string): boolean {
-		return !isReconnecting && connectedMachineIds.has(machineId);
-	}
-
-	let plexFlowToken = 0;
-	let jellyfinFlowToken = 0;
-	let copyResetTimerId: ReturnType<typeof setTimeout> | null = null;
-
-	function clearCopyResetTimer() {
-		if (copyResetTimerId !== null) {
-			clearTimeout(copyResetTimerId);
-			copyResetTimerId = null;
-		}
-	}
-
-	function scheduleCopyReset(reset: () => void) {
-		clearCopyResetTimer();
-		copyResetTimerId = setTimeout(() => {
-			copyResetTimerId = null;
-			reset();
-		}, 2500);
-	}
-
-	function stopOAuthTimers() {
-		if (plexPollTimerId !== null) {
-			clearInterval(plexPollTimerId);
-			plexPollTimerId = null;
-		}
-		if (plexCountdownTimerId !== null) {
-			clearInterval(plexCountdownTimerId);
-			plexCountdownTimerId = null;
-		}
-	}
-
-	function invalidatePlexFlow() {
-		plexFlowToken += 1;
-		stopOAuthTimers();
-	}
-
-	function stopJellyfinTimers() {
-		if (jellyfinPollTimerId !== null) {
-			clearInterval(jellyfinPollTimerId);
-			jellyfinPollTimerId = null;
-		}
-		if (jellyfinCountdownTimerId !== null) {
-			clearInterval(jellyfinCountdownTimerId);
-			jellyfinCountdownTimerId = null;
-		}
-	}
-
-	function invalidateJellyfinFlow() {
-		jellyfinFlowToken += 1;
-		stopJellyfinTimers();
-	}
-
-	function stopAllTimers() {
-		invalidatePlexFlow();
-		invalidateJellyfinFlow();
-		clearCopyResetTimer();
-	}
-
-	function resetProbedLibraryState() {
-		probedLibraries = [];
-		probedLibrariesUnavailable = false;
-		probedServerName = '';
-		probedServerBaseUrl = '';
-		excludedLibraryKeys = new Set();
-		libraryRescanning = false;
-		lastSavedMonitoredCount = null;
-		lastSavedTotalLibraries = null;
-	}
-
-	function cancelPendingJellyfinAttempt() {
-		const attemptId = jellyfinAttemptId;
-		if (!attemptId) return;
-		if (jellyfinStep !== 'libraries') return;
-		jellyfinAttemptId = null;
-		void api
-			.DELETE('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
-				params: { path: { attemptId } }
-			})
-			.catch(() => {
-				// best-effort cleanup of pending Quick Connect attempt
-			});
-	}
-
-	function resetManualState(server?: AdminServerStatusDto | null, authMethod?: 'TOKEN' | 'USERNAME_PASSWORD') {
-		manualStep = 'form';
-		manualAuthMethod =
-			authMethod ??
-			(server?.authMethod === 'USERNAME_PASSWORD' ? 'USERNAME_PASSWORD' : 'TOKEN');
-		manualUrlInput = server?.baseUrl ?? '';
-		manualTokenInput = '';
-		manualUsernameInput = server?.authUsername ?? '';
-		manualPasswordInput = '';
-		manualShowToken = false;
-		manualNameInput = '';
-		manualSlugInput = '';
-		manualExternalUrlInput = server?.externalUrl ?? '';
-		manualError = null;
-		manualAttemptedSubmit = false;
-		manualResult = null;
-		resetProbedLibraryState();
-	}
-
-	function resetJellyfinState(server?: AdminServerStatusDto | null) {
-		cancelPendingJellyfinAttempt();
-		invalidateJellyfinFlow();
-		jellyfinStep = 'url';
-		jellyfinUrlInput = server?.baseUrl ?? '';
-		jellyfinExternalUrlInput = server?.externalUrl ?? '';
-		jellyfinSlugInput = '';
-		jellyfinError = null;
-		jellyfinAttemptedSubmit = false;
-		jellyfinAttemptId = null;
-		jellyfinCode = '';
-		jellyfinCodeCopied = false;
-		jellyfinServerName = '';
-		jellyfinServerVersion = null;
-		jellyfinConnectResult = null;
-		jellyfinQuickConnectHref = null;
-		jellyfinQuickConnectTargetUrl = '';
-		resetProbedLibraryState();
-	}
-
-	function resetPlexState() {
-		invalidatePlexFlow();
+	function resetFlowShellState(nextManualAuth: 'TOKEN' | 'USERNAME_PASSWORD' = 'TOKEN') {
 		plexStep = 'starting';
 		plexError = null;
-		oauthPinId = null;
-		oauthAuthUrl = '';
-		authUrlCopied = false;
-		discoveredServers = [];
-		selectedMachineId = '';
-		selectedConnectionUri = '';
-		plexExternalUrlInput = '';
-		plexSlugInput = '';
-		plexSelectResult = null;
-		resetProbedLibraryState();
+		plexBusy = false;
+		plexDiscoveredCount = 0;
+		plexAvailableCount = 0;
+		plexSelectedServerName = null;
+		plexCanContinueSelect = false;
+		plexLibrarySummary = { ...EMPTY_LIBRARY_SUMMARY };
+		plexDoneServerRef = null;
+
+		jellyfinStep = 'url';
+		jellyfinError = null;
+		jellyfinBusy = false;
+		jellyfinSlugInvalid = false;
+		jellyfinLibrarySummary = { ...EMPTY_LIBRARY_SUMMARY };
+		jellyfinDoneServerRef = null;
+
+		manualStep = 'form';
+		manualAuthMethod = nextManualAuth;
+		manualError = null;
+		manualBusy = false;
+		manualCanSubmitForm = false;
+		manualLibrarySummary = { ...EMPTY_LIBRARY_SUMMARY };
+		manualDoneServerRef = null;
+		manualInitialBaseUrl = '';
+		manualInitialExternalUrl = '';
 	}
 
 	function initializeForMode(nextMode: AddServerMode) {
 		bannerTransitionCount = 0;
 		detachedFromReconnect = false;
 		hadExistingServersOnOpen = existingServers.length > 0;
-		stopAllTimers();
-		resetPlexState();
-		resetJellyfinState(nextMode.kind === 'reconnect' ? nextMode.server : null);
-		resetManualState(nextMode.kind === 'reconnect' ? nextMode.server : null);
+		flowSessionId += 1;
 
 		if (nextMode.kind === 'reconnect') {
 			const rawType = normalizeProviderType(nextMode.server.serverType);
@@ -643,20 +371,22 @@
 			selectedProvider = provider;
 			if (provider === 'plex') {
 				selectedMethod = 'oauth';
+				resetFlowShellState('TOKEN');
 				activeFlow = 'plex-oauth';
-				void startPlexOAuth();
 			} else if (provider === 'jellyfin') {
 				selectedMethod = 'quick-connect';
+				resetFlowShellState('TOKEN');
 				activeFlow = 'jellyfin-qc';
 			} else {
 				const reconnectAuth: 'TOKEN' | 'USERNAME_PASSWORD' =
 					nextMode.server.authMethod === 'USERNAME_PASSWORD'
 						? 'USERNAME_PASSWORD'
-						: defaultMethodForProvider(provider) === 'credentials' && nextMode.server.authMethod !== 'TOKEN'
+						: defaultMethodForProvider(provider) === 'credentials' &&
+							  nextMode.server.authMethod !== 'TOKEN'
 							? 'USERNAME_PASSWORD'
 							: 'TOKEN';
 				selectedMethod = reconnectAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual';
-				resetManualState(nextMode.server, reconnectAuth);
+				resetFlowShellState(reconnectAuth);
 				activeFlow = 'manual';
 			}
 			return;
@@ -671,42 +401,31 @@
 		selectedMethod = nextMode.initialMethod ?? defaultMethodForProvider(initialProvider);
 
 		if (nextMode.initialMethod === 'oauth') {
+			resetFlowShellState('TOKEN');
 			activeFlow = 'plex-oauth';
-			void startPlexOAuth();
 		} else if (nextMode.initialMethod === 'quick-connect') {
+			resetFlowShellState('TOKEN');
 			activeFlow = 'jellyfin-qc';
 		} else if (nextMode.initialMethod === 'manual' || nextMode.initialMethod === 'credentials') {
-			resetManualState(null, nextMode.initialMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN');
+			resetFlowShellState(
+				nextMode.initialMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN'
+			);
 			activeFlow = 'manual';
 		} else {
+			resetFlowShellState('TOKEN');
 			activeFlow = 'choose';
 		}
 	}
 
-	$effect(() => {
+	$effect.pre(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
-			initializeForMode(mode);
+			untrack(() => initializeForMode(mode));
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 			bannerTransitionCount = 0;
-			cancelPendingJellyfinAttempt();
-			stopAllTimers();
-			manualTokenInput = '';
-			manualPasswordInput = '';
 		}
 	});
-
-	onDestroy(() => {
-		cancelPendingJellyfinAttempt();
-		stopAllTimers();
-		manualTokenInput = '';
-		manualPasswordInput = '';
-	});
-
-	const availableMethods = $derived<ReadonlyArray<ServerOnboardingMethod>>(
-		methodsForProvider(selectedProvider)
-	);
 
 	function selectProvider(provider: ServerProviderType) {
 		selectedProvider = provider;
@@ -740,48 +459,38 @@
 	}
 
 	function proceedFromChoice() {
+		flowSessionId += 1;
 		if (selectedMethod === 'manual' || selectedMethod === 'credentials') {
-			resetManualState(null, selectedMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN');
+			resetFlowShellState(selectedMethod === 'credentials' ? 'USERNAME_PASSWORD' : 'TOKEN');
 			activeFlow = 'manual';
 			return;
 		}
 		if (selectedMethod === 'oauth' && selectedProvider === 'plex') {
+			resetFlowShellState('TOKEN');
 			activeFlow = 'plex-oauth';
-			void startPlexOAuth();
 		} else if (selectedMethod === 'quick-connect' && selectedProvider === 'jellyfin') {
-			resetJellyfinState(null);
+			resetFlowShellState('TOKEN');
 			activeFlow = 'jellyfin-qc';
 		} else {
-			resetManualState(null, 'TOKEN');
+			resetFlowShellState('TOKEN');
 			activeFlow = 'manual';
 		}
 	}
 
 	function returnToChoice() {
-		cancelPendingJellyfinAttempt();
-		stopAllTimers();
 		detachedFromReconnect = true;
-		manualTokenInput = '';
-		manualPasswordInput = '';
-		plexError = null;
-		jellyfinError = null;
-		manualError = null;
-		resetProbedLibraryState();
+		flowSessionId += 1;
+		resetFlowShellState('TOKEN');
 		activeFlow = 'choose';
 	}
 
 	function switchToManualConnect() {
-		const carriedBaseUrl =
-			activeFlow === 'jellyfin-qc' ? jellyfinUrlInput.trim() : '';
-		const carriedExternalUrl =
-			activeFlow === 'jellyfin-qc' ? jellyfinExternalUrlInput.trim() : '';
-		cancelPendingJellyfinAttempt();
-		stopAllTimers();
-		plexError = null;
-		jellyfinError = null;
-		resetManualState(reconnectServer, 'TOKEN');
-		if (carriedBaseUrl) manualUrlInput = carriedBaseUrl;
-		if (carriedExternalUrl) manualExternalUrlInput = carriedExternalUrl;
+		const carried =
+			activeFlow === 'jellyfin-qc' ? jellyfinFlowRef?.getCarriedUrls() : undefined;
+		flowSessionId += 1;
+		resetFlowShellState('TOKEN');
+		manualInitialBaseUrl = carried?.baseUrl ?? '';
+		manualInitialExternalUrl = carried?.externalUrl ?? '';
 		selectedMethod = 'manual';
 		activeFlow = 'manual';
 	}
@@ -789,623 +498,7 @@
 	function handleClose(nextOpen: boolean) {
 		if (!nextOpen && modalBusy) return;
 		open = nextOpen;
-		if (!nextOpen) {
-			cancelPendingJellyfinAttempt();
-			stopAllTimers();
-			manualTokenInput = '';
-			manualPasswordInput = '';
-		}
 		onOpenChange(nextOpen);
-	}
-
-	function formatApiError(err: unknown, fallback: string): string {
-		if (err instanceof MiruApiError) {
-			if (err.fieldErrors && Object.keys(err.fieldErrors).length > 0) {
-				const firstField = Object.entries(err.fieldErrors)[0];
-				if (firstField && !err.detail.toLowerCase().includes(firstField[1].toLowerCase())) {
-					return `${err.detail} (${firstField[0]}: ${firstField[1]})`;
-				}
-			}
-			return err.detail;
-		}
-		return fallback;
-	}
-
-	// --- Plex PIN OAuth flow ---
-
-	function isActivePlexFlow(token: number): boolean {
-		return token === plexFlowToken && open && activeFlow === 'plex-oauth';
-	}
-
-	async function startPlexOAuth() {
-		resetPlexState();
-		const token = plexFlowToken;
-		try {
-			const started = unwrap(await api.POST('/api/v1/admin/plex/oauth/start'));
-			if (!isActivePlexFlow(token)) return;
-			const validatedAuthUrl = safeHttpUrl(started.authUrl);
-			if (!validatedAuthUrl) {
-				plexError = 'Plex returned an invalid authorization URL';
-				plexStep = 'expired';
-				return;
-			}
-			oauthPinId = started.pinId;
-			oauthAuthUrl = validatedAuthUrl;
-			oauthExpiresAtMs = started.expiresAtMs;
-			nowTickMs = Date.now();
-			plexStep = 'waiting';
-
-			plexCountdownTimerId = setInterval(() => {
-				if (!isActivePlexFlow(token)) {
-					stopOAuthTimers();
-					return;
-				}
-				nowTickMs = Date.now();
-				if (nowTickMs >= oauthExpiresAtMs && plexStep === 'waiting') {
-					stopOAuthTimers();
-					plexStep = 'expired';
-				}
-			}, 1000);
-
-			plexPollTimerId = setInterval(() => {
-				void pollPlexPinOnce(token);
-			}, 2000);
-		} catch (err) {
-			if (!isActivePlexFlow(token)) return;
-			plexError = formatApiError(err, 'Failed to start Plex sign-in');
-			plexStep = 'expired';
-		}
-	}
-
-	async function pollPlexPinOnce(token: number) {
-		if (!isActivePlexFlow(token) || oauthPinId === null || plexStep !== 'waiting') return;
-		const pinId = oauthPinId;
-		try {
-			const poll = unwrap(
-				await api.GET('/api/v1/admin/plex/oauth/poll/{pinId}', {
-					params: { path: { pinId } }
-				})
-			);
-			if (!isActivePlexFlow(token) || plexStep !== 'waiting') return;
-			oauthExpiresAtMs = poll.expiresAtMs;
-			if (poll.status === 'AUTHORIZED') {
-				stopOAuthTimers();
-				await loadDiscoveredPlexServers(pinId, token);
-			} else if (poll.status === 'EXPIRED') {
-				stopOAuthTimers();
-				plexStep = 'expired';
-			}
-		} catch (err) {
-			if (!isActivePlexFlow(token)) return;
-			stopOAuthTimers();
-			plexError = formatApiError(err, 'Failed to poll Plex authorization');
-			plexStep = 'expired';
-		}
-	}
-
-	async function loadDiscoveredPlexServers(pinId: number, token: number) {
-		if (!isActivePlexFlow(token)) return;
-		plexStep = 'discovering';
-		plexError = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/admin/plex/oauth/servers', {
-					params: { query: { pinId } }
-				})
-			);
-			if (!isActivePlexFlow(token)) return;
-			discoveredServers = res.servers;
-			const preferred =
-				(reconnectServer?.machineId
-					? res.servers.find((s) => s.machineId === reconnectServer.machineId)
-					: null) ??
-				res.servers.find((s) => !isAlreadyConnectedPlex(s.machineId)) ??
-				null;
-			if (preferred) {
-				selectedMachineId = preferred.machineId;
-				selectedConnectionUri = preferred.connections[0]?.uri ?? '';
-				if (reconnectServer && preferred.machineId === reconnectServer.machineId) {
-					plexExternalUrlInput = reconnectServer.externalUrl ?? '';
-				}
-			} else {
-				selectedMachineId = '';
-				selectedConnectionUri = '';
-			}
-			plexStep = 'select';
-		} catch (err) {
-			if (!isActivePlexFlow(token)) return;
-			plexError = formatApiError(err, 'Failed to discover Plex servers');
-			plexStep = 'expired';
-		}
-	}
-
-	function choosePlexServer(server: PlexDiscoveredServerDto) {
-		if (isAlreadyConnectedPlex(server.machineId)) return;
-		if (server.machineId !== selectedMachineId) {
-			plexExternalUrlInput =
-				reconnectServer && server.machineId === reconnectServer.machineId
-					? (reconnectServer.externalUrl ?? '')
-					: '';
-		}
-		selectedMachineId = server.machineId;
-		selectedConnectionUri = server.connections[0]?.uri ?? '';
-	}
-
-	function selectedExclusionPayload(includeExclusions: boolean): { excludedSectionKeys?: string[] } {
-		if (!includeExclusions) return {};
-		if (probedLibrariesUnavailable && probedLibraries.length === 0) return {};
-		return { excludedSectionKeys: [...excludedLibraryKeys] };
-	}
-
-	async function handleProbePlexLibraries(isRetry = false) {
-		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
-		if (plexSlugError) {
-			plexError = plexSlugError;
-			return;
-		}
-		const token = plexFlowToken;
-		if (isRetry) {
-			libraryRescanning = true;
-		} else {
-			plexStep = 'scanning-libraries';
-		}
-		plexError = null;
-		const trimmedExternalUrl = plexExternalUrlInput.trim();
-		const trimmedSlug = normalizeServerSlug(plexSlugInput);
-		try {
-			const probed = unwrap(
-				await api.POST('/api/v1/admin/plex/oauth/libraries', {
-					body: {
-						pinId: oauthPinId,
-						machineId: selectedMachineId,
-						connectionUri: selectedConnectionUri.trim(),
-						...(trimmedExternalUrl ? { externalUrl: trimmedExternalUrl } : {}),
-						...(trimmedSlug ? { slug: trimmedSlug } : {})
-					}
-				})
-			);
-			if (!isActivePlexFlow(token)) return;
-			if (!probed.supportsLibraries) {
-				resetProbedLibraryState();
-				await handleConfirmPlexSelection(false);
-				return;
-			}
-			probedLibraries = probed.libraries;
-			probedLibrariesUnavailable = probed.librariesFetchUnavailable;
-			probedServerName = probed.serverName;
-			probedServerBaseUrl = probed.baseUrl;
-			excludedLibraryKeys = new Set(probed.existingExcludedSectionKeys);
-			plexStep = 'libraries';
-		} catch (err) {
-			if (!isActivePlexFlow(token)) return;
-			plexError = formatApiError(err, 'Failed to scan Plex server libraries');
-			if (!isRetry) {
-				plexStep = 'select';
-			}
-		} finally {
-			libraryRescanning = false;
-		}
-	}
-
-	async function handleConfirmPlexSelection(includeExclusions = true) {
-		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
-		if (plexSlugError) {
-			plexError = plexSlugError;
-			return;
-		}
-		const token = plexFlowToken;
-		const totalLibraries = includeExclusions && !probedLibrariesUnavailable ? probedLibraries.length : null;
-		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
-		plexStep = 'saving';
-		plexError = null;
-		const trimmedExternalUrl = plexExternalUrlInput.trim();
-		const trimmedSlug = normalizeServerSlug(plexSlugInput);
-		try {
-			const result = unwrap(
-				await api.POST('/api/v1/admin/plex/oauth/select', {
-					body: {
-						pinId: oauthPinId,
-						machineId: selectedMachineId,
-						connectionUri: selectedConnectionUri.trim(),
-						...(trimmedExternalUrl ? { externalUrl: trimmedExternalUrl } : {}),
-						...(trimmedSlug ? { slug: trimmedSlug } : {}),
-						...selectedExclusionPayload(includeExclusions)
-					}
-				})
-			);
-			if (!isActivePlexFlow(token)) return;
-			plexSelectResult = result;
-			lastSavedTotalLibraries = totalLibraries;
-			lastSavedMonitoredCount = monitoredCount;
-			await onConnected(
-				`Connected Plex server '${result.serverName}' (${result.slug}).`
-			);
-			if (!isActivePlexFlow(token)) return;
-			plexStep = 'done';
-		} catch (err) {
-			if (!isActivePlexFlow(token)) return;
-			plexError = formatApiError(err, 'Failed to save Plex server selection');
-			plexStep = includeExclusions ? 'libraries' : 'select';
-		}
-	}
-
-	async function copyAuthUrl() {
-		if (!oauthAuthUrl) return;
-		try {
-			await navigator.clipboard.writeText(oauthAuthUrl);
-			authUrlCopied = true;
-			scheduleCopyReset(() => {
-				authUrlCopied = false;
-			});
-		} catch {
-			// ignore clipboard permission issues
-		}
-	}
-
-	function connectionLabel(conn: PlexConnectionOptionDto): string {
-		if (conn.relay) return 'Relay';
-		if (conn.local) return 'Local LAN';
-		return 'Remote';
-	}
-
-	// --- Jellyfin Quick Connect flow ---
-
-	function isActiveJellyfinFlow(token: number): boolean {
-		return token === jellyfinFlowToken && open && activeFlow === 'jellyfin-qc';
-	}
-
-	async function startJellyfinQuickConnect(e?: SubmitEvent) {
-		e?.preventDefault();
-		jellyfinAttemptedSubmit = true;
-		const url = jellyfinUrlInput.trim();
-		const externalUrl = jellyfinExternalUrlInput.trim();
-		const slug = normalizeServerSlug(jellyfinSlugInput);
-		if (!url) {
-			jellyfinError = 'Enter your Jellyfin server URL.';
-			return;
-		}
-		if (jellyfinSlugError) {
-			jellyfinError = jellyfinSlugError;
-			return;
-		}
-		jellyfinAttemptedSubmit = false;
-		invalidateJellyfinFlow();
-		const token = jellyfinFlowToken;
-		jellyfinStep = 'starting';
-		jellyfinError = null;
-		jellyfinCodeCopied = false;
-		jellyfinConnectResult = null;
-		jellyfinQuickConnectHref = null;
-		jellyfinQuickConnectTargetUrl = '';
-
-		let codeReady!: (code: string) => void;
-		let codeFailed!: (reason: unknown) => void;
-		const pendingCode = new Promise<string>((resolve, reject) => {
-			codeReady = resolve;
-			codeFailed = reject;
-		});
-		const copied = copyTextWhenReady(pendingCode);
-
-		try {
-			const started = unwrap(
-				await api.POST('/api/v1/admin/jellyfin/quick-connect', {
-					body: {
-						baseUrl: url,
-						deferSave: true,
-						...(externalUrl ? { externalUrl } : {}),
-						...(slug ? { slug } : {})
-					}
-				})
-			);
-			if (!isActiveJellyfinFlow(token)) {
-				codeFailed(new Error('Flow cancelled'));
-				return;
-			}
-			codeReady(started.code);
-			jellyfinAttemptId = started.attemptId;
-			jellyfinCode = started.code;
-			jellyfinServerName = started.serverName;
-			jellyfinServerVersion = started.serverVersion ?? null;
-			jellyfinExpiresAtMs = started.expiresAtMs;
-			jellyfinNowTickMs = Date.now();
-			const targetUrl = jellyfinQuickConnectTarget(url, externalUrl);
-			jellyfinQuickConnectTargetUrl = targetUrl;
-			jellyfinQuickConnectHref = jellyfinQuickConnectUrl(targetUrl, started.code);
-			jellyfinStep = 'waiting';
-
-			void copied.then((ok) => {
-				if (ok && isActiveJellyfinFlow(token) && jellyfinCode === started.code) {
-					jellyfinCodeCopied = true;
-				}
-			});
-
-			jellyfinCountdownTimerId = setInterval(() => {
-				if (!isActiveJellyfinFlow(token)) {
-					stopJellyfinTimers();
-					return;
-				}
-				jellyfinNowTickMs = Date.now();
-				if (jellyfinNowTickMs >= jellyfinExpiresAtMs && jellyfinStep === 'waiting') {
-					stopJellyfinTimers();
-					jellyfinError = 'Quick Connect code expired. Start again to generate a new code.';
-					jellyfinStep = 'expired';
-				}
-			}, 1000);
-
-			jellyfinPollTimerId = setInterval(() => {
-				void pollJellyfinOnce(token);
-			}, 1500);
-		} catch (err) {
-			codeFailed(err);
-			if (!isActiveJellyfinFlow(token)) return;
-			if (err instanceof MiruApiError) {
-				jellyfinError =
-					err.status === 502 && err.detail === "Upstream provider 'jellyfin' is currently unavailable"
-						? 'Could not reach the Jellyfin server at that URL. Check the host, port, and network connectivity.'
-						: formatApiError(err, 'Failed to start Jellyfin Quick Connect');
-			} else {
-				jellyfinError = 'Failed to start Jellyfin Quick Connect';
-			}
-			jellyfinStep = 'url';
-		}
-	}
-
-	async function pollJellyfinOnce(token: number) {
-		if (!isActiveJellyfinFlow(token) || !jellyfinAttemptId || jellyfinStep !== 'waiting') return;
-		try {
-			const poll = unwrap(
-				await api.GET('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
-					params: { path: { attemptId: jellyfinAttemptId } }
-				})
-			);
-			if (!isActiveJellyfinFlow(token) || jellyfinStep !== 'waiting') return;
-			jellyfinExpiresAtMs = poll.expiresAtMs;
-			if (poll.status === 'LIBRARIES_READY') {
-				stopJellyfinTimers();
-				probedLibraries = poll.libraries ?? [];
-				probedLibrariesUnavailable = poll.librariesFetchUnavailable ?? false;
-				probedServerName = poll.serverName ?? jellyfinServerName;
-				probedServerBaseUrl = poll.baseUrl ?? jellyfinUrlInput.trim();
-				excludedLibraryKeys = new Set(poll.existingExcludedSectionKeys ?? []);
-				jellyfinError = null;
-				jellyfinStep = 'libraries';
-			} else if (poll.status === 'AUTHORIZED') {
-				stopJellyfinTimers();
-				jellyfinAttemptId = null;
-				jellyfinConnectResult = poll;
-				const name = poll.serverName ?? jellyfinServerName;
-				const slugSuffix = poll.slug ? ` (${poll.slug})` : '';
-				await onConnected(`Connected Jellyfin server '${name}'${slugSuffix}.`);
-				if (!isActiveJellyfinFlow(token)) return;
-				jellyfinStep = 'done';
-			} else if (poll.status === 'EXPIRED') {
-				stopJellyfinTimers();
-				jellyfinAttemptId = null;
-				jellyfinError =
-					poll.message ?? 'Quick Connect code expired. Start again to generate a new code.';
-				jellyfinStep = 'expired';
-			} else if (poll.status === 'NOT_ADMIN' || poll.status === 'FAILED') {
-				stopJellyfinTimers();
-				jellyfinAttemptId = null;
-				jellyfinError = poll.message ?? 'Failed to authorize Jellyfin Quick Connect.';
-				jellyfinStep = 'error';
-			}
-		} catch (err) {
-			if (!isActiveJellyfinFlow(token)) return;
-			stopJellyfinTimers();
-			jellyfinError = formatApiError(err, 'Failed to poll Jellyfin Quick Connect');
-			jellyfinStep = 'error';
-		}
-	}
-
-	async function handleRetryJellyfinLibraryScan() {
-		const attemptId = jellyfinAttemptId;
-		if (!attemptId) return;
-		const token = jellyfinFlowToken;
-		libraryRescanning = true;
-		jellyfinError = null;
-		try {
-			const res = unwrap(
-				await api.POST('/api/v1/admin/jellyfin/quick-connect/{attemptId}/libraries', {
-					params: { path: { attemptId } }
-				})
-			);
-			if (!isActiveJellyfinFlow(token)) return;
-			probedLibraries = res.libraries ?? [];
-			probedLibrariesUnavailable = res.librariesFetchUnavailable ?? false;
-			probedServerName = res.serverName ?? jellyfinServerName;
-			probedServerBaseUrl = res.baseUrl ?? jellyfinUrlInput.trim();
-			excludedLibraryKeys = new Set(res.existingExcludedSectionKeys ?? []);
-		} catch (err) {
-			if (!isActiveJellyfinFlow(token)) return;
-			if (err instanceof MiruApiError && err.status === 409 && /expired/i.test(err.detail)) {
-				jellyfinAttemptId = null;
-				jellyfinError = err.detail;
-				jellyfinStep = 'expired';
-			} else {
-				jellyfinError = formatApiError(err, 'Failed to scan Jellyfin libraries');
-			}
-		} finally {
-			libraryRescanning = false;
-		}
-	}
-
-	async function handleConfirmJellyfinConnect() {
-		const attemptId = jellyfinAttemptId;
-		if (!attemptId) return;
-		const token = jellyfinFlowToken;
-		const totalLibraries = !probedLibrariesUnavailable ? probedLibraries.length : null;
-		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
-		jellyfinStep = 'saving';
-		jellyfinError = null;
-		try {
-			const completed = unwrap(
-				await api.POST('/api/v1/admin/jellyfin/quick-connect/{attemptId}/complete', {
-					params: { path: { attemptId } },
-					body: selectedExclusionPayload(true)
-				})
-			);
-			if (!isActiveJellyfinFlow(token)) return;
-			jellyfinAttemptId = null;
-			jellyfinConnectResult = completed;
-			lastSavedTotalLibraries = totalLibraries;
-			lastSavedMonitoredCount = monitoredCount;
-			const name = completed.serverName ?? jellyfinServerName;
-			const slugSuffix = completed.slug ? ` (${completed.slug})` : '';
-			await onConnected(`Connected Jellyfin server '${name}'${slugSuffix}.`);
-			if (!isActiveJellyfinFlow(token)) return;
-			jellyfinStep = 'done';
-		} catch (err) {
-			if (!isActiveJellyfinFlow(token)) return;
-			const message = formatApiError(err, 'Failed to save Jellyfin server');
-			jellyfinError = message;
-			if (err instanceof MiruApiError && err.status === 409 && /expired/i.test(err.detail)) {
-				jellyfinAttemptId = null;
-				jellyfinStep = 'expired';
-			} else {
-				jellyfinStep = 'libraries';
-			}
-		}
-	}
-
-	async function copyJellyfinCode() {
-		if (!jellyfinCode) return;
-		try {
-			await navigator.clipboard.writeText(jellyfinCode);
-			jellyfinCodeCopied = true;
-			scheduleCopyReset(() => {
-				jellyfinCodeCopied = false;
-			});
-		} catch {
-			// ignore clipboard permission issues
-		}
-	}
-
-	// --- Manual Token / API Key & Username/Password Connect flow ---
-
-	function buildManualCredentialPayload():
-		| { authMethod: 'USERNAME_PASSWORD'; username: string; password: string }
-		| { token: string } {
-		if (manualAuthMethod === 'USERNAME_PASSWORD') {
-			return {
-				authMethod: 'USERNAME_PASSWORD',
-				username: manualUsernameInput.trim(),
-				password: manualPasswordInput
-			};
-		}
-		return { token: manualTokenInput.trim() };
-	}
-
-	async function handleManualProbeSubmit(e?: SubmitEvent, isRetry = false) {
-		e?.preventDefault();
-		manualAttemptedSubmit = true;
-		const baseUrl = manualUrlInput.trim();
-		const externalUrl = manualExternalUrlInput.trim();
-		const slug = normalizeServerSlug(manualSlugInput);
-		const name = manualNameInput.trim();
-
-		if (!baseUrl) {
-			manualError = `Enter your ${providerLabel(selectedProvider)} server URL.`;
-			return;
-		}
-		if (manualAuthMethod === 'USERNAME_PASSWORD') {
-			if (!manualUsernameInput.trim()) {
-				manualError = `Enter your ${providerLabel(selectedProvider)} username.`;
-				return;
-			}
-			if (manualPasswordInput.length === 0) {
-				manualError = `Enter your ${providerLabel(selectedProvider)} password.`;
-				return;
-			}
-		} else if (!manualTokenInput.trim()) {
-			manualError =
-				selectedProvider === 'plex'
-					? 'Enter your X-Plex-Token.'
-					: `Enter your ${providerLabel(selectedProvider)} API key.`;
-			return;
-		}
-		if (manualSlugError) {
-			manualError = manualSlugError;
-			return;
-		}
-		manualAttemptedSubmit = false;
-
-		if (isRetry) {
-			libraryRescanning = true;
-		} else {
-			manualStep = 'probing';
-		}
-		manualError = null;
-		try {
-			const probed = unwrap(
-				await api.POST('/api/v1/admin/servers/probe', {
-					body: {
-						serverType: selectedProvider,
-						baseUrl,
-						...buildManualCredentialPayload(),
-						...(externalUrl ? { externalUrl } : {}),
-						...(slug ? { slug } : {}),
-						...(name ? { name } : {})
-					}
-				})
-			);
-			if (!probed.supportsLibraries) {
-				resetProbedLibraryState();
-				await handleManualConfirmConnect(false);
-				return;
-			}
-			probedLibraries = probed.libraries;
-			probedLibrariesUnavailable = probed.librariesFetchUnavailable;
-			probedServerName = probed.serverName;
-			probedServerBaseUrl = probed.baseUrl;
-			excludedLibraryKeys = new Set(probed.existingExcludedSectionKeys);
-			manualStep = 'libraries';
-		} catch (err) {
-			manualError = formatApiError(err, 'Failed to verify media server connection');
-			if (!isRetry) {
-				manualStep = 'form';
-			}
-		} finally {
-			libraryRescanning = false;
-		}
-	}
-
-	async function handleManualConfirmConnect(includeExclusions = true) {
-		const baseUrl = manualUrlInput.trim();
-		const externalUrl = manualExternalUrlInput.trim();
-		const slug = normalizeServerSlug(manualSlugInput);
-		const name = manualNameInput.trim();
-
-		const totalLibraries = includeExclusions && !probedLibrariesUnavailable ? probedLibraries.length : null;
-		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
-
-		manualStep = 'submitting';
-		manualError = null;
-		try {
-			const res = unwrap(
-				await api.POST('/api/v1/admin/servers/connect', {
-					body: {
-						serverType: selectedProvider,
-						baseUrl,
-						...buildManualCredentialPayload(),
-						...(externalUrl ? { externalUrl } : {}),
-						...(slug ? { slug } : {}),
-						...(name ? { name } : {}),
-						...selectedExclusionPayload(includeExclusions)
-					}
-				})
-			);
-			manualResult = res;
-			manualTokenInput = '';
-			manualPasswordInput = '';
-			lastSavedTotalLibraries = totalLibraries;
-			lastSavedMonitoredCount = monitoredCount;
-			await onConnected(`Connected ${providerLabel(res.serverType)} server '${res.serverName}' (${res.slug}).`);
-			manualStep = 'done';
-		} catch (err) {
-			manualError = formatApiError(err, 'Failed to connect media server');
-			manualStep = includeExclusions ? 'libraries' : 'form';
-		}
 	}
 </script>
 
@@ -1424,7 +517,7 @@
 {/snippet}
 
 {#snippet wizardStepBar(
-	steps: ReadonlyArray<{ step: number; label: string; shortLabel: string }>,
+	steps: ReadonlyArray<WizardStepDescriptor>,
 	currentStep: number,
 	label: string
 )}
@@ -1465,42 +558,32 @@
 			{#if idx < steps.length - 1}
 				<li
 					aria-hidden="true"
-					class={cn('h-px flex-1 transition-colors duration-200', completed ? 'bg-success/45' : 'bg-border')}
+					class={cn(
+						'h-px flex-1 transition-colors duration-200',
+						completed ? 'bg-success/45' : 'bg-border'
+					)}
 				></li>
 			{/if}
 		{/each}
 	</ol>
 {/snippet}
 
-{#snippet historyImportHandoffNote(serverName: string)}
-	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
-	{#if !reconnectServer && supportsHistoryExport}
-		<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
-			{#if hadExistingServersOnOpen}
-				Migrating from an older server? Import that server first and link users in
-				<a
-					href="/users"
-					onclick={() => handleClose(false)}
-					class="rounded-xs font-medium text-fg-primary underline decoration-border-strong underline-offset-2 transition-colors hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>People</a>
-				before importing {serverName}.
-			{:else}
-				You can backfill past plays from {serverName} now or anytime under Admin → Import.
-			{/if}
-		</p>
-	{/if}
-{/snippet}
-
 {#snippet doneFooterActions(serverRef: string | null | undefined)}
 	{@const resolvedRef = serverRef?.trim() || ''}
-	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
 	<span class="text-xs text-fg-muted">Live telemetry ready</span>
 	<div class="ml-auto flex flex-wrap items-center gap-2">
 		{#if !reconnectServer && supportsHistoryExport && resolvedRef}
 			<a
 				href={`/admin?section=import&source=server&server=${encodeURIComponent(resolvedRef)}`}
 				onclick={(e) => {
-					if (onOpenHistoryImport && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+					if (
+						onOpenHistoryImport &&
+						!e.metaKey &&
+						!e.ctrlKey &&
+						!e.shiftKey &&
+						!e.altKey &&
+						e.button === 0
+					) {
 						e.preventDefault();
 						handleClose(false);
 						onOpenHistoryImport(resolvedRef);
@@ -1519,126 +602,15 @@
 	</div>
 {/snippet}
 
-{#snippet libraryScanningSkeleton(heading: string, subtitle: string)}
-	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
-		<div class="flex items-center gap-2.5">
-			<Loader2 class="h-4 w-4 shrink-0 animate-spin text-accent-hi motion-reduce:animate-none" aria-hidden="true" />
-			<div class="min-w-0">
-				<p class="font-heading text-sm font-semibold text-fg-primary">{heading}</p>
-				<p class="text-xs text-fg-muted">{subtitle}</p>
-			</div>
-		</div>
-		<div class="overflow-hidden rounded-xl bg-elevated/45 divide-y divide-border/70">
-			{#each [0, 1, 2, 3] as idx (idx)}
-				<div class="flex items-center justify-between gap-3 px-3.5 py-3">
-					<div class="flex items-center gap-3">
-						<Skeleton rounded="lg" class="h-8 w-8" />
-						<div class="flex flex-col gap-1.5">
-							<Skeleton class="h-3.5 w-36" />
-							<Skeleton tone="muted" class="h-3 w-24" />
-						</div>
-					</div>
-					<Skeleton rounded="full" class="h-5 w-9" />
-				</div>
-			{/each}
-		</div>
-	</div>
-{/snippet}
-
-{#snippet librarySelectionStep(onRetryScan: () => void)}
-	<div class="flex flex-col gap-4">
-		<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated/70 px-3.5 py-2.5">
-			<div class="min-w-0 flex-1">
-				<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-					{probedServerName || 'Media Server'}
-				</p>
-				{#if probedServerBaseUrl}
-					<p class="truncate font-mono text-xs text-fg-muted">{probedServerBaseUrl}</p>
-				{/if}
-			</div>
-			{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-				<Tag tone="accent">
-					<span class="font-mono tabular-nums">{probedLibraries.length}</span>
-					{pluralize(probedLibraries.length, 'library', 'libraries')}
-				</Tag>
-			{/if}
-		</div>
-
-		{#if probedLibrariesUnavailable}
-			<div
-				transition:modalBanner={{ duration: 220 }}
-				onintrostart={onBannerTransitionStart}
-				onintroend={onBannerTransitionEnd}
-				onoutrostart={onBannerTransitionStart}
-				onoutroend={onBannerTransitionEnd}
-				role="status"
-				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
-			>
-				<div class="flex min-w-0 flex-1 items-start gap-2">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<span class="text-pretty">
-						Could not fetch libraries from {probedServerName || 'this server'}. You can retry the scan or connect now and configure library exclusions later in Admin → Servers → Libraries.
-					</span>
-				</div>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					disabled={libraryRescanning}
-					onclick={onRetryScan}
-				>
-					<RefreshCw class={cn('h-3.5 w-3.5', libraryRescanning && 'animate-spin motion-reduce:animate-none')} />
-					{libraryRescanning ? 'Scanning…' : 'Retry scan'}
-				</Button>
-			</div>
-		{/if}
-
-		{#if libraryRescanning}
-			{@render libraryScanningSkeleton(
-				`Scanning libraries on ${probedServerName || 'server'}…`,
-				'Fetching library sections and item counts.'
-			)}
-		{:else if !probedLibrariesUnavailable || probedLibraries.length > 0}
-			<LibrarySelectionList
-				libraries={probedLibraries}
-				excludedKeys={excludedLibraryKeys}
-				serverName={probedServerName || null}
-				mode="onboarding"
-				disabled={modalBusy}
-				liveFetchUnavailable={probedLibrariesUnavailable}
-				idPrefix="onboard-library"
-				emptyTitle="No libraries found on this server"
-				emptyDescription="You can still save the connection now; Miru will monitor libraries once they are added."
-				onRetry={onRetryScan}
-				onChangeExcludedKeys={(next) => {
-					excludedLibraryKeys = next;
-				}}
-			/>
-		{/if}
-	</div>
-{/snippet}
-
-{#snippet connectedLibrarySummary(excludedFromServer: number | undefined)}
-	{#if lastSavedTotalLibraries !== null && lastSavedTotalLibraries > 0 && lastSavedMonitoredCount !== null}
-		{@const excluded = lastSavedTotalLibraries - lastSavedMonitoredCount}
-		<p class="mt-1.5 font-mono text-xs text-fg-secondary tabular-nums">
-			{`Monitoring ${lastSavedMonitoredCount} of ${lastSavedTotalLibraries} ${pluralize(lastSavedTotalLibraries, 'library', 'libraries')}${excluded > 0 ? ` · ${excluded} excluded` : ''}`}
-		</p>
-		<p class="mt-1 text-xs text-fg-muted">
-			You can adjust library exclusions anytime in Admin → Servers → Libraries.
-		</p>
-	{:else if excludedFromServer != null && excludedFromServer > 0}
-		<p class="mt-1.5 font-mono text-xs text-fg-secondary tabular-nums">
-			{`${excludedFromServer} ${pluralize(excludedFromServer, 'library', 'libraries')} excluded`}
-		</p>
-	{/if}
-{/snippet}
-
 {#snippet wizardHeader()}
 	{#if activeFlow === 'plex-oauth'}
 		{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
 	{:else if activeFlow === 'jellyfin-qc'}
-		{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
+		{@render wizardStepBar(
+			JELLYFIN_WIZARD_STEPS,
+			jellyfinWizardStepIndex,
+			'Jellyfin connection steps'
+		)}
 	{:else if activeFlow === 'manual'}
 		{@render wizardStepBar(
 			manualWizardSteps,
@@ -1660,7 +632,6 @@
 	description={modalDescription}
 	headerExtra={activeFlow !== 'choose' ? wizardHeader : undefined}
 >
-
 	{#snippet banner()}
 		{#if activeBannerError}
 			<div
@@ -1704,7 +675,12 @@
 										tabindex={checked ? 0 : -1}
 										onclick={() => selectProvider(provider.serverType)}
 										onkeydown={(e) =>
-											moveRadioSelection(e, orderedProviderTypes, selectedProvider, selectProvider)}
+											moveRadioSelection(
+												e,
+												orderedProviderTypes,
+												selectedProvider,
+												selectProvider
+											)}
 										class={cn(
 											'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 											checked
@@ -1716,7 +692,10 @@
 											<span class="flex min-w-0 items-center gap-2">
 												<ServerProviderGlyph
 													serverType={provider.serverType}
-													class={cn('h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')}
+													class={cn(
+														'h-4 w-4 shrink-0',
+														checked ? 'text-accent-hi' : 'text-fg-secondary'
+													)}
 												/>
 												<span class="font-heading text-sm font-semibold text-fg-primary">
 													{provider.displayName}
@@ -1749,7 +728,12 @@
 								tabindex={checked ? 0 : -1}
 								onclick={() => (selectedMethod = method)}
 								onkeydown={(e) =>
-									moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
+									moveRadioSelection(
+										e,
+										availableMethods,
+										selectedMethod,
+										(next) => (selectedMethod = next)
+									)}
 								class={cn(
 									'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 									checked
@@ -1759,11 +743,26 @@
 							>
 								<span class="flex min-w-0 items-start gap-2.5">
 									{#if method === 'oauth'}
-										<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+										<Link2
+											class={cn(
+												'mt-0.5 h-4 w-4 shrink-0',
+												checked ? 'text-accent-hi' : 'text-fg-secondary'
+											)}
+										/>
 									{:else if method === 'quick-connect'}
-										<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+										<QrCode
+											class={cn(
+												'mt-0.5 h-4 w-4 shrink-0',
+												checked ? 'text-accent-hi' : 'text-fg-secondary'
+											)}
+										/>
 									{:else}
-										<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', checked ? 'text-accent-hi' : 'text-fg-secondary')} />
+										<KeyRound
+											class={cn(
+												'mt-0.5 h-4 w-4 shrink-0',
+												checked ? 'text-accent-hi' : 'text-fg-secondary'
+											)}
+										/>
 									{/if}
 									<span class="min-w-0">
 										<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
@@ -1800,821 +799,77 @@
 				</div>
 			{/if}
 		</div>
-	{:else if activeFlow === 'plex-oauth'}
-		{#if plexStep === 'scanning-libraries'}
-			{@render libraryScanningSkeleton(
-				`Scanning libraries on ${selectedPlexServer?.name ?? 'Plex server'}…`,
-				'Checking connection reachability and fetching library sections with item counts.'
-			)}
-		{:else if plexStep === 'starting' || plexStep === 'discovering' || plexStep === 'saving'}
-			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-				<div class="space-y-1">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{#if plexStep === 'starting'}
-							Creating Plex OAuth PIN…
-						{:else if plexStep === 'discovering'}
-							Discovering Plex servers…
-						{:else}
-							Saving encrypted credentials &amp; reloading…
-						{/if}
-					</p>
-					<p class="text-xs text-fg-muted">
-						{#if plexStep === 'starting'}
-							Preparing a temporary authorization link with plex.tv.
-						{:else if plexStep === 'discovering'}
-							Checking accessible Plex Media Servers and connection endpoints.
-						{:else}
-							Applying server configuration and starting live telemetry.
-						{/if}
-					</p>
-				</div>
-			</div>
-		{:else if plexStep === 'waiting'}
-			<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-						<Loader2 class="h-3.5 w-3.5 animate-spin text-accent-hi motion-reduce:animate-none" />
-						Waiting for Plex authorization…
-					</span>
-					<Tag tone="accent" mono>{remainingPlexCountdown}</Tag>
-				</div>
-				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
-					Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device.
-				</p>
-				<div class="flex flex-col gap-2 sm:flex-row">
-					<a
-						href={oauthAuthUrl}
-						target="_blank"
-						rel="noopener noreferrer"
-						class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full sm:w-auto sm:flex-1' })}
-					>
-						<ExternalLink class="h-3.5 w-3.5" />
-						Open app.plex.tv Sign-In
-					</a>
-					<Button variant="outline" size="md" onclick={copyAuthUrl} class="w-full shrink-0 sm:w-auto">
-						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
-							<span class="miru-icon-swap-layer" data-active={authUrlCopied ? 'true' : 'false'}>
-								<Check class="h-3.5 w-3.5 text-success" />
-							</span>
-							<span class="miru-icon-swap-layer" data-active={!authUrlCopied ? 'true' : 'false'}>
-								<Copy class="h-3.5 w-3.5" />
-							</span>
-						</span>
-						<span>{authUrlCopied ? 'Link Copied' : 'Copy Sign-In URL'}</span>
-					</Button>
-				</div>
-				<p class="break-all rounded-lg border border-border/70 bg-canvas px-3 py-2 font-mono text-xs text-fg-muted">
-					{oauthAuthUrl}
-				</p>
-			</div>
-		{:else if plexStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-				<AlertTriangle class="h-6 w-6 text-warning" />
-				<div class="max-w-sm">
-					<p class="font-heading text-sm font-semibold text-fg-primary">Plex Sign-In Expired or Interrupted</p>
-					<p class="mt-1 text-xs text-fg-secondary text-pretty">
-						Start a fresh PIN session to authorize Miru with your Plex account.
-					</p>
-				</div>
-			</div>
-		{:else if plexStep === 'select'}
-			{#if discoveredServers.length === 0}
-				<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-					<p class="font-heading text-sm font-semibold text-fg-primary">No Plex Servers Found</p>
-					<p class="max-w-sm text-xs text-fg-secondary text-pretty">
-						This Plex account does not have any accessible Plex Media Server resources.
-					</p>
-				</div>
-			{:else}
-				<div class="flex flex-col gap-4">
-					<div class="flex flex-col gap-2">
-						<span class="font-heading text-xs font-semibold text-fg-primary">1. Select Plex Server</span>
-						{#if availableDiscoveredServers.length === 0}
-							<div
-								role="note"
-								class="rounded-xl border border-accent/35 bg-accent-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary"
-							>
-								Every Plex server on this account is already connected to Miru. Use Reconnect on an existing server row to rotate credentials, or try another Plex account.
-							</div>
-						{/if}
-						<div role="group" aria-label="Discovered Plex servers" class="flex flex-col gap-2">
-							{#each discoveredServers as srv (srv.machineId)}
-								{@const alreadyConnected = isAlreadyConnectedPlex(srv.machineId)}
-								{@const active = !alreadyConnected && srv.machineId === selectedMachineId}
-								<button
-									type="button"
-									aria-pressed={active}
-									disabled={alreadyConnected}
-									aria-disabled={alreadyConnected}
-									data-already-connected={alreadyConnected ? 'true' : undefined}
-									onclick={() => choosePlexServer(srv)}
-									class={cn(
-										'flex items-start justify-between gap-3 rounded-xl border p-3 text-left transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-										alreadyConnected
-											? 'cursor-not-allowed border-border/60 bg-elevated/45 opacity-60'
-											: active
-												? 'cursor-pointer border-accent bg-accent-soft/75 ring-1 ring-accent'
-												: 'cursor-pointer border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
-									)}
-								>
-									<span class="flex min-w-0 flex-1 flex-col gap-1">
-										<span class="flex flex-wrap items-center justify-between gap-2">
-											<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
-											<span class="flex flex-wrap items-center gap-1">
-												{#if alreadyConnected}
-													<Tag tone="accent">Already connected</Tag>
-												{/if}
-												{#if srv.owned}
-													<Tag tone="neutral">Owned</Tag>
-												{/if}
-												<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
-													{srv.presence ? 'Online' : 'Offline'}
-												</StatusBadge>
-											</span>
-										</span>
-										<span class="font-mono text-xs text-fg-muted">
-											{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
-												.filter(Boolean)
-												.join(' · ')}
-										</span>
-									</span>
-									{#if !alreadyConnected}
-										{@render radioIndicator(active)}
-									{/if}
-								</button>
-							{/each}
-						</div>
-					</div>
-
-					{#if selectedPlexServer}
-						<div class="flex flex-col gap-2.5 border-t border-border pt-4">
-							<span class="font-heading text-xs font-semibold text-fg-primary">2. Choose Connection URI</span>
-							<div class="flex flex-col gap-1.5">
-								{#each selectedPlexServer.connections as conn (conn.uri)}
-									{@const checked = selectedConnectionUri === conn.uri}
-									<label
-										class={cn(
-											'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs transition-colors',
-											checked ? 'border-accent bg-accent-soft/50' : 'border-transparent bg-elevated hover:border-border-strong'
-										)}
-									>
-										<div class="flex min-w-0 items-center gap-2.5">
-											<input
-												type="radio"
-												name="plex-connection-uri"
-												value={conn.uri}
-												{checked}
-												onchange={() => (selectedConnectionUri = conn.uri)}
-												class="shrink-0 accent-accent"
-											/>
-											<span class="truncate font-mono text-xs text-fg-primary" title={conn.uri}>{conn.uri}</span>
-										</div>
-										<div class="flex shrink-0 items-center gap-1">
-											<Tag tone={conn.local ? 'accent' : conn.relay ? 'warning' : 'neutral'}>
-												{connectionLabel(conn)}
-											</Tag>
-											<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
-										</div>
-									</label>
-								{/each}
-							</div>
-
-							<label class="mt-1 flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-secondary">
-									Or enter custom connection URI
-								</span>
-								<input
-									type="url"
-									bind:value={selectedConnectionUri}
-									placeholder="http://192.168.1.50:32400"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-							</label>
-
-							<div class="mt-1 flex flex-col gap-3 border-t border-border pt-4">
-								<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-								{#if !reconnectServer}
-									<label class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">
-											Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
-										</span>
-										<input
-											id="plex-oauth-slug-input"
-											type="text"
-											bind:value={plexSlugInput}
-											placeholder="e.g. plex-main"
-											aria-invalid={plexSlugError ? 'true' : undefined}
-											aria-describedby="plex-oauth-slug-hint"
-											class={cn(
-												'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-												plexSlugError
-													? 'border-danger focus:border-danger focus:ring-danger/40'
-													: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-											)}
-										/>
-										{#if plexSlugError}
-											<span id="plex-oauth-slug-hint" role="alert" class="text-xs text-danger">{plexSlugError}</span>
-										{:else}
-											<span id="plex-oauth-slug-hint" class="text-xs text-fg-muted text-pretty">
-												URL-safe identifier used in <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">/tautulli/&lt;slug&gt;</code> and duplicate-name labels. Auto-generated if left blank.
-											</span>
-										{/if}
-									</label>
-								{/if}
-
-								<label class="flex flex-col gap-1">
-									<span class="font-heading text-xs font-semibold text-fg-primary">
-										External URL <span class="font-normal text-fg-muted">(optional)</span>
-									</span>
-									<input
-										id="plex-oauth-external-url-input"
-										type="url"
-										autocomplete="url"
-										spellcheck="false"
-										bind:value={plexExternalUrlInput}
-										placeholder="https://plex.example.com"
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-									/>
-									<span class="text-xs text-fg-muted text-pretty">
-										Browser-reachable URL (e.g. <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://plex.example.com</code> or <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks.
-									</span>
-								</label>
-							</div>
-						</div>
-					{/if}
-				</div>
+	{:else}
+		{#key flowSessionId}
+			{#if activeFlow === 'plex-oauth'}
+				<PlexOAuthFlow
+					bind:this={plexFlowRef}
+					{open}
+					{reconnectServer}
+					{isReconnecting}
+					{connectedMachineIds}
+					existingSlugs={existingSlugsExcludingReconnect}
+					{supportsHistoryExport}
+					{hadExistingServersOnOpen}
+					{onConnected}
+					onClose={() => handleClose(false)}
+					{onBannerTransitionStart}
+					{onBannerTransitionEnd}
+					bind:step={plexStep}
+					bind:error={plexError}
+					bind:busy={plexBusy}
+					bind:discoveredCount={plexDiscoveredCount}
+					bind:availableCount={plexAvailableCount}
+					bind:selectedServerName={plexSelectedServerName}
+					bind:canContinueSelect={plexCanContinueSelect}
+					bind:librarySummary={plexLibrarySummary}
+					bind:doneServerRef={plexDoneServerRef}
+				/>
+			{:else if activeFlow === 'jellyfin-qc'}
+				<JellyfinQuickConnectFlow
+					bind:this={jellyfinFlowRef}
+					{open}
+					{reconnectServer}
+					existingSlugs={existingSlugsExcludingReconnect}
+					{supportsHistoryExport}
+					{hadExistingServersOnOpen}
+					{onConnected}
+					onClose={() => handleClose(false)}
+					{onBannerTransitionStart}
+					{onBannerTransitionEnd}
+					bind:step={jellyfinStep}
+					bind:error={jellyfinError}
+					bind:busy={jellyfinBusy}
+					bind:slugInvalid={jellyfinSlugInvalid}
+					bind:librarySummary={jellyfinLibrarySummary}
+					bind:doneServerRef={jellyfinDoneServerRef}
+				/>
+			{:else if activeFlow === 'manual'}
+				<ManualServerConnectFlow
+					bind:this={manualFlowRef}
+					{open}
+					provider={selectedProvider}
+					providerDescriptor={selectedProviderDescriptor}
+					{effectiveProviders}
+					{reconnectServer}
+					existingSlugs={existingSlugsExcludingReconnect}
+					initialBaseUrl={manualInitialBaseUrl}
+					initialExternalUrl={manualInitialExternalUrl}
+					{hadExistingServersOnOpen}
+					{onConnected}
+					onClose={() => handleClose(false)}
+					{onBannerTransitionStart}
+					{onBannerTransitionEnd}
+					bind:step={manualStep}
+					bind:authMethod={manualAuthMethod}
+					bind:error={manualError}
+					bind:busy={manualBusy}
+					bind:canSubmitForm={manualCanSubmitForm}
+					bind:librarySummary={manualLibrarySummary}
+					bind:doneServerRef={manualDoneServerRef}
+				/>
 			{/if}
-		{:else if plexStep === 'libraries'}
-			{@render librarySelectionStep(() => void handleProbePlexLibraries(true))}
-		{:else if plexStep === 'done' && plexSelectResult}
-			<div
-				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
-			>
-				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
-				<div class="max-w-md">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{plexSelectResult.serverName} Connected
-					</p>
-					<p class="mt-1 font-mono text-xs text-fg-secondary">
-						{plexSelectResult.baseUrl} · {plexSelectResult.slug}
-					</p>
-					<p class="mt-2 text-xs text-fg-secondary text-pretty">
-						{#if plexSelectResult.hotReloaded}
-							Live monitoring is active — no restart needed.
-						{:else}
-							Credentials saved.
-						{/if}
-					</p>
-					{@render connectedLibrarySummary(plexSelectResult.excludedLibraryCount)}
-					{@render historyImportHandoffNote(plexSelectResult.serverName)}
-				</div>
-			</div>
-		{/if}
-	{:else if activeFlow === 'jellyfin-qc'}
-		{#if jellyfinStep === 'url'}
-			<div class="flex flex-col gap-4">
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Jellyfin Server URL</span>
-					<input
-						id="jellyfin-server-url-input"
-						type="url"
-						name="jellyfin-server-url"
-						autocomplete="url"
-						spellcheck="false"
-						required
-						placeholder="http://192.168.1.50:8096"
-						bind:value={jellyfinUrlInput}
-						aria-invalid={jellyfinAttemptedSubmit && !jellyfinUrlInput.trim() ? 'true' : undefined}
-						class={cn(
-							'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-							jellyfinAttemptedSubmit && !jellyfinUrlInput.trim()
-								? 'border-danger focus:border-danger focus:ring-danger/40'
-								: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-						)}
-					/>
-					<span class="text-xs text-fg-muted text-pretty">
-						Enter the base URL Miru should use to reach your Jellyfin server (<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">http://</code> or <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://</code>).
-					</span>
-				</label>
-
-				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-					{#if !reconnectServer}
-						<label class="flex flex-col gap-1">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
-							</span>
-							<input
-								id="jellyfin-qc-slug-input"
-								type="text"
-								placeholder="e.g. jellyfin-studio"
-								bind:value={jellyfinSlugInput}
-								aria-invalid={jellyfinSlugError ? 'true' : undefined}
-								aria-describedby="jellyfin-qc-slug-hint"
-								class={cn(
-									'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-									jellyfinSlugError
-										? 'border-danger focus:border-danger focus:ring-danger/40'
-										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-								)}
-							/>
-							{#if jellyfinSlugError}
-								<span id="jellyfin-qc-slug-hint" role="alert" class="text-xs text-danger">{jellyfinSlugError}</span>
-							{:else}
-								<span id="jellyfin-qc-slug-hint" class="text-xs text-fg-muted text-pretty">
-									Persistent URL-safe identifier (auto-generated from server name if left blank).
-								</span>
-							{/if}
-						</label>
-					{/if}
-					<label class="flex flex-col gap-1">
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							External URL <span class="font-normal text-fg-muted">(optional)</span>
-						</span>
-						<input
-							id="jellyfin-qc-external-url-input"
-							type="url"
-							name="jellyfin-external-url"
-							autocomplete="url"
-							spellcheck="false"
-							placeholder="https://jellyfin.example.com"
-							bind:value={jellyfinExternalUrlInput}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						<span class="text-xs text-fg-muted text-pretty">
-							Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
-						</span>
-					</label>
-				</div>
-			</div>
-		{:else if jellyfinStep === 'starting'}
-			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-				<p class="font-heading text-sm font-semibold text-fg-primary">
-					Connecting to Jellyfin &amp; generating Quick Connect code…
-				</p>
-			</div>
-		{:else if jellyfinStep === 'waiting'}
-			<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-							{jellyfinServerName}
-							{#if jellyfinServerVersion}
-								<span class="ml-1 font-mono text-xs font-normal text-fg-muted">v{jellyfinServerVersion}</span>
-							{/if}
-						</p>
-						<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
-							<Loader2 class="h-3 w-3 animate-spin text-accent-hi motion-reduce:animate-none" />
-							Waiting for administrator approval…
-						</span>
-					</div>
-					<Tag tone="accent" mono>{remainingJellyfinCountdown}</Tag>
-				</div>
-
-				<div class="flex flex-col items-center gap-2.5 rounded-xl border border-border bg-canvas px-4 py-5 text-center">
-					<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
-					<p
-						data-testid="jellyfin-qc-code"
-						class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-accent-hi sm:text-4xl"
-					>
-						{jellyfinCode}
-					</p>
-					<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
-						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
-							<span class="miru-icon-swap-layer" data-active={jellyfinCodeCopied ? 'true' : 'false'}>
-								<Check class="h-3.5 w-3.5 text-success" />
-							</span>
-							<span class="miru-icon-swap-layer" data-active={!jellyfinCodeCopied ? 'true' : 'false'}>
-								<Copy class="h-3.5 w-3.5" />
-							</span>
-						</span>
-						<span>{jellyfinCodeCopied ? 'Code Copied' : 'Copy Code'}</span>
-					</Button>
-				</div>
-
-				{#if jellyfinQuickConnectHref}
-					<div class="flex flex-col gap-1">
-						<a
-							href={jellyfinQuickConnectHref}
-							target="_blank"
-							rel="noopener noreferrer"
-							class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
-						>
-							<ExternalLink class="h-3.5 w-3.5" />
-							Open Jellyfin Quick Connect
-						</a>
-						<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinQuickConnectTargetUrl}>
-							{jellyfinQuickConnectTargetUrl}
-						</p>
-					</div>
-				{/if}
-
-				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
-					Approve the code in Jellyfin while signed in as an administrator. The Quick Connect page usually has the
-					code filled in; if not, paste it{jellyfinCodeCopied ? ' from your clipboard' : ''}. You can also open your
-					profile → Quick Connect in Jellyfin yourself.
-				</p>
-			</div>
-		{:else if jellyfinStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-				<AlertTriangle class="h-6 w-6 text-warning" />
-				<div class="max-w-sm">
-					<p class="font-heading text-sm font-semibold text-fg-primary">Quick Connect Code Expired</p>
-					<p role="alert" class="mt-1 text-xs text-fg-secondary text-pretty">
-						{jellyfinError ?? 'Quick Connect code expired. Start again to generate a new code.'}
-					</p>
-				</div>
-			</div>
-		{:else if jellyfinStep === 'error'}
-			<div
-				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
-			>
-				<AlertTriangle class="h-6 w-6 text-danger" />
-				<div class="max-w-sm">
-					<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
-					<p role="alert" class="mt-1 text-xs text-danger text-pretty">
-						{jellyfinError ?? 'Failed to connect Jellyfin server.'}
-					</p>
-				</div>
-			</div>
-		{:else if jellyfinStep === 'libraries'}
-			{@render librarySelectionStep(() => void handleRetryJellyfinLibraryScan())}
-		{:else if jellyfinStep === 'saving'}
-			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-				<div class="space-y-1">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						Saving encrypted credentials &amp; reloading…
-					</p>
-					<p class="text-xs text-fg-muted">
-						Applying server configuration, library exclusions, and live telemetry.
-					</p>
-				</div>
-			</div>
-		{:else if jellyfinStep === 'done' && jellyfinConnectResult}
-			<div
-				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
-			>
-				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
-				<div class="max-w-md">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
-					</p>
-					<p class="mt-1 font-mono text-xs text-fg-secondary">
-						{jellyfinConnectResult.baseUrl ?? jellyfinUrlInput}
-						{#if jellyfinConnectResult.slug}
-							· {jellyfinConnectResult.slug}
-						{/if}
-						{#if jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-							· v{jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-						{/if}
-					</p>
-					<p class="mt-2 text-xs text-fg-secondary text-pretty">
-						{#if jellyfinConnectResult.hotReloaded}
-							Live monitoring is active — no restart needed.
-						{:else}
-							Credentials saved.
-						{/if}
-					</p>
-					{@render connectedLibrarySummary(jellyfinConnectResult.excludedLibraryCount ?? undefined)}
-					{@render historyImportHandoffNote(jellyfinConnectResult.serverName ?? jellyfinServerName)}
-				</div>
-			</div>
-		{/if}
-	{:else if activeFlow === 'manual'}
-		{#if manualStep === 'probing'}
-			{@render libraryScanningSkeleton(
-				manualSupportsLibraries
-					? `Verifying ${providerLabel(selectedProvider)} credentials & scanning libraries…`
-					: `Verifying ${providerLabel(selectedProvider)} credentials…`,
-				manualSupportsLibraries
-					? 'Checking server health and discovering available library sections.'
-					: 'Checking server reachability and authenticating credentials.'
-			)}
-		{:else if manualStep === 'libraries'}
-			{@render librarySelectionStep(() => void handleManualProbeSubmit(undefined, true))}
-		{:else if manualStep === 'submitting'}
-			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-				<div class="space-y-1">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						Saving {providerLabel(selectedProvider)} server connection…
-					</p>
-					<p class="text-xs text-fg-muted">
-						{manualSupportsLibraries
-							? 'Encrypting credentials, saving library exclusions, and activating live monitoring.'
-							: 'Encrypting credentials and activating live monitoring.'}
-					</p>
-				</div>
-			</div>
-		{:else if manualStep === 'done' && manualResult}
-			<div
-				class="animate-panel-in flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
-			>
-				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
-				<div class="max-w-md">
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{manualResult.serverName} Connected
-					</p>
-					<p class="mt-1 font-mono text-xs text-fg-secondary">
-						{manualResult.baseUrl} · {manualResult.slug}
-					</p>
-					<p class="mt-2 text-xs text-fg-secondary text-pretty">
-						{#if manualResult.hotReloaded}
-							Live monitoring is active — no restart needed.
-						{:else}
-							Credentials saved encrypted at rest.
-						{/if}
-					</p>
-					{@render connectedLibrarySummary(manualResult.excludedLibraryCount)}
-					{@render historyImportHandoffNote(manualResult.serverName)}
-				</div>
-			</div>
-		{:else}
-			<div class="flex flex-col gap-4">
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						{providerLabel(selectedProvider)} Server URL
-					</span>
-					<input
-						id="manual-server-url-input"
-						type="url"
-						name="server-base-url"
-						autocomplete="url"
-						spellcheck="false"
-						data-1p-ignore
-						data-lpignore="true"
-						data-bwignore="true"
-						required
-						placeholder={manualPlaceholders.url}
-						bind:value={manualUrlInput}
-						aria-invalid={manualAttemptedSubmit && !manualUrlInput.trim() ? 'true' : undefined}
-						class={cn(
-							'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-							manualAttemptedSubmit && !manualUrlInput.trim()
-								? 'border-danger focus:border-danger focus:ring-danger/40'
-								: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-						)}
-					/>
-					<span class="text-xs text-fg-muted text-pretty">
-						Direct HTTP/HTTPS address Miru uses to reach the server.
-					</span>
-				</label>
-
-				{#if selectedProviderDescriptor.authMethods.length > 1}
-					<div class="flex flex-col gap-1.5">
-						<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Method</span>
-						<SegmentedControl
-							options={manualAuthOptions}
-							value={manualAuthMethod}
-							onchange={(next) => {
-								manualAuthMethod = next;
-								manualShowToken = false;
-								manualError = null;
-								manualAttemptedSubmit = false;
-							}}
-							label="Authentication method"
-							fullWidth
-							size="md"
-							surface="canvas"
-							mobileTouchTarget
-						/>
-						{#if manualAuthTip}
-							<div
-								data-testid="auth-method-tip"
-								class={cn(
-									'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed text-fg-secondary transition-colors duration-150',
-									manualAuthTip.recommended
-										? 'border-accent/30 bg-accent-soft/35'
-										: 'border-border/70 bg-elevated/60'
-								)}
-							>
-								<Info
-									aria-hidden="true"
-									class={cn(
-										'mt-0.5 h-3.5 w-3.5 shrink-0',
-										manualAuthTip.recommended ? 'text-accent-hi' : 'text-fg-muted'
-									)}
-								/>
-								<p class="min-w-0 text-pretty">
-									{#if manualAuthTip.recommended}
-										<span class="font-semibold text-fg-primary">Recommended.</span>{' '}
-									{/if}
-									{manualAuthTip.text}
-								</p>
-							</div>
-						{/if}
-					</div>
-				{/if}
-
-				{#if manualAuthMethod === 'USERNAME_PASSWORD'}
-					<div class="flex flex-col gap-1">
-						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-							<label class="flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Username
-								</span>
-								<input
-									id="manual-server-username-input"
-									type="text"
-									name="server-username"
-									required
-									autocomplete="username"
-									placeholder="Enter username"
-									bind:value={manualUsernameInput}
-									aria-invalid={manualAttemptedSubmit && !manualUsernameInput.trim() ? 'true' : undefined}
-									class={cn(
-										'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-										manualAttemptedSubmit && !manualUsernameInput.trim()
-											? 'border-danger focus:border-danger focus:ring-danger/40'
-											: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-									)}
-								/>
-							</label>
-
-							<div class="flex flex-col gap-1">
-								<label for="manual-server-password-input" class="font-heading text-xs font-semibold text-fg-primary">
-									Password
-								</label>
-								<div class="relative">
-									<input
-										id="manual-server-password-input"
-										type={manualShowToken ? 'text' : 'password'}
-										name="server-password"
-										required
-										autocomplete="current-password"
-										placeholder="Enter password"
-										bind:value={manualPasswordInput}
-										aria-invalid={manualAttemptedSubmit && manualPasswordInput.length === 0 ? 'true' : undefined}
-										class={cn(
-											'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-											manualAttemptedSubmit && manualPasswordInput.length === 0
-												? 'border-danger focus:border-danger focus:ring-danger/40'
-												: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-										)}
-									/>
-									<button
-										type="button"
-										aria-label={manualShowToken ? 'Hide password' : 'Show password'}
-										aria-pressed={manualShowToken}
-										onclick={() => (manualShowToken = !manualShowToken)}
-										class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-									>
-										<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
-											<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
-												<EyeOff class="h-4 w-4" />
-											</span>
-											<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
-												<Eye class="h-4 w-4" />
-											</span>
-										</span>
-									</button>
-								</div>
-							</div>
-						</div>
-						<span class="text-xs text-fg-muted text-pretty">
-							Encrypted with AES-256-GCM at rest and never logged.
-						</span>
-					</div>
-				{:else}
-					<div class="flex flex-col gap-1">
-						<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
-							{manualTokenFieldCopy.label}
-						</label>
-						<div class="relative">
-							<input
-								id="manual-server-token-input"
-								type={manualShowToken ? 'text' : 'password'}
-								name="server-api-token"
-								required
-								autocomplete="off"
-								spellcheck="false"
-								data-1p-ignore
-								data-lpignore="true"
-								data-bwignore="true"
-								placeholder={manualTokenFieldCopy.placeholder}
-								bind:value={manualTokenInput}
-								aria-invalid={manualAttemptedSubmit && !manualTokenInput.trim() ? 'true' : undefined}
-								class={cn(
-									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-									manualAttemptedSubmit && !manualTokenInput.trim()
-										? 'border-danger focus:border-danger focus:ring-danger/40'
-										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-								)}
-							/>
-							<button
-								type="button"
-								aria-label={manualShowToken ? 'Hide credential' : 'Show credential'}
-								aria-pressed={manualShowToken}
-								onclick={() => (manualShowToken = !manualShowToken)}
-								class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
-									<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
-										<EyeOff class="h-4 w-4" />
-									</span>
-									<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
-										<Eye class="h-4 w-4" />
-									</span>
-								</span>
-							</button>
-						</div>
-						<span class="text-xs text-fg-muted text-pretty">
-							{#if selectedProvider === 'silo'}
-								Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user with
-								<strong>Selected scopes</strong>:
-								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
-								(and optionally
-								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
-								for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
-								Encrypted with AES-256-GCM at rest.
-							{:else}
-								Encrypted with AES-256-GCM at rest and never logged.
-							{/if}
-						</span>
-					</div>
-				{/if}
-
-				<div class="flex flex-col gap-4 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-					{#if !reconnectServer}
-						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-							<label class="flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
-								</span>
-								<input
-									id="manual-server-slug-input"
-									type="text"
-									name="server-slug"
-									autocomplete="off"
-									spellcheck="false"
-									placeholder={manualPlaceholders.slug}
-									bind:value={manualSlugInput}
-									aria-invalid={manualSlugError ? 'true' : undefined}
-									aria-describedby="manual-server-slug-hint"
-									class={cn(
-										'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
-										manualSlugError
-											? 'border-danger focus:border-danger focus:ring-danger/40'
-											: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-									)}
-								/>
-								{#if manualSlugError}
-									<span id="manual-server-slug-hint" role="alert" class="text-xs text-danger">{manualSlugError}</span>
-								{:else}
-									<span id="manual-server-slug-hint" class="text-xs text-fg-muted">Auto-generated if left blank.</span>
-								{/if}
-							</label>
-
-							<label class="flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Display Name <span class="font-normal text-fg-muted">(optional)</span>
-								</span>
-								<input
-									id="manual-server-name-input"
-									type="text"
-									name="server-display-name"
-									autocomplete="off"
-									placeholder="Defaults to server name"
-									bind:value={manualNameInput}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-								<span class="text-xs text-fg-muted">Overrides upstream server name.</span>
-							</label>
-						</div>
-					{/if}
-
-					<label class="flex flex-col gap-1">
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							External URL <span class="font-normal text-fg-muted">(optional)</span>
-						</span>
-						<input
-							id="manual-server-external-url-input"
-							type="url"
-							name="server-external-url"
-							autocomplete="url"
-							spellcheck="false"
-							data-1p-ignore
-							data-lpignore="true"
-							data-bwignore="true"
-							placeholder={manualPlaceholders.externalUrl}
-							bind:value={manualExternalUrlInput}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						<span class="text-xs text-fg-muted text-pretty">
-							{#if selectedProviderDescriptor.capabilities.supportsDeepLinks}
-								Browser-reachable URL used for &ldquo;Open in {providerLabel(selectedProvider)}&rdquo; links and webhooks.
-							{:else}
-								Optional browser-reachable URL used for server links and outbound webhooks.
-							{/if}
-						</span>
-					</label>
-				</div>
-			</div>
-		{/if}
+		{/key}
 	{/if}
 
 	{#snippet footer()}
@@ -2662,13 +917,13 @@
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Close
 					</Button>
-					<Button type="button" variant="primary" size="sm" onclick={() => void startPlexOAuth()}>
+					<Button type="button" variant="primary" size="sm" onclick={() => void plexFlowRef?.startOAuth()}>
 						<RefreshCw class="h-3.5 w-3.5" />
 						Retry
 					</Button>
 				</div>
 			{:else if plexStep === 'select'}
-				{#if discoveredServers.length === 0 || availableDiscoveredServers.length === 0}
+				{#if plexDiscoveredCount === 0 || plexAvailableCount === 0}
 					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
 						<KeyRound class="h-3.5 w-3.5" />
 						Use manual token instead
@@ -2677,24 +932,19 @@
 						<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 							Close
 						</Button>
-						<Button type="button" variant="primary" size="sm" onclick={() => void startPlexOAuth()}>
+						<Button type="button" variant="primary" size="sm" onclick={() => void plexFlowRef?.startOAuth()}>
 							Try Another Account
 						</Button>
 					</div>
 				{:else}
 					<span class="truncate text-xs text-fg-muted">
-						{selectedPlexServer ? `Selected: ${selectedPlexServer.name}` : 'Select a Plex server'}
+						{plexSelectedServerName ? `Selected: ${plexSelectedServerName}` : 'Select a Plex server'}
 					</span>
 					<div class="ml-auto flex items-center gap-2">
 						<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 							Cancel
 						</Button>
-						<Button
-							type="submit"
-							variant="primary"
-							size="sm"
-							disabled={!selectedMachineId || !selectedConnectionUri.trim() || Boolean(plexSlugError)}
-						>
+						<Button type="submit" variant="primary" size="sm" disabled={!plexCanContinueSelect}>
 							Continue to Libraries
 						</Button>
 					</div>
@@ -2704,18 +954,15 @@
 					type="button"
 					variant="outline"
 					size="sm"
-					disabled={libraryRescanning}
-					onclick={() => {
-						plexError = null;
-						plexStep = 'select';
-					}}
+					disabled={plexLibrarySummary.rescanning}
+					onclick={() => plexFlowRef?.goBackToSelect()}
 				>
 					<ArrowLeft class="h-3.5 w-3.5" />
 					Back
 				</Button>
-				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+				{#if !plexLibrarySummary.unavailable && plexLibrarySummary.total > 0}
 					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
-						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+						{plexLibrarySummary.monitored} monitored · {plexLibrarySummary.excluded} excluded
 					</span>
 				{/if}
 				<div class="ml-auto flex items-center gap-2">
@@ -2723,17 +970,17 @@
 						type="button"
 						variant="ghost"
 						size="sm"
-						disabled={libraryRescanning}
+						disabled={plexLibrarySummary.rescanning}
 						onclick={() => handleClose(false)}
 					>
 						Cancel
 					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+					<Button type="submit" variant="primary" size="sm" disabled={plexLibrarySummary.rescanning}>
 						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
 					</Button>
 				</div>
 			{:else if plexStep === 'done'}
-				{@render doneFooterActions(plexSelectResult?.slug ?? plexSelectResult?.serverId)}
+				{@render doneFooterActions(plexDoneServerRef)}
 			{:else}
 				{#if plexStep === 'starting'}
 					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
@@ -2774,7 +1021,7 @@
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Cancel
 					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={Boolean(jellyfinSlugError)}>
+					<Button type="submit" variant="primary" size="sm" disabled={jellyfinSlugInvalid}>
 						<Link2 class="h-3.5 w-3.5" />
 						Connect
 					</Button>
@@ -2785,12 +1032,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						onclick={() => {
-							cancelPendingJellyfinAttempt();
-							invalidateJellyfinFlow();
-							jellyfinError = null;
-							jellyfinStep = 'url';
-						}}
+						onclick={() => jellyfinFlowRef?.changeUrl()}
 					>
 						<ArrowLeft class="h-3.5 w-3.5" />
 						Change URL
@@ -2808,21 +1050,15 @@
 					type="button"
 					variant="outline"
 					size="sm"
-					disabled={libraryRescanning}
-					onclick={() => {
-						cancelPendingJellyfinAttempt();
-						invalidateJellyfinFlow();
-						resetProbedLibraryState();
-						jellyfinError = null;
-						jellyfinStep = 'url';
-					}}
+					disabled={jellyfinLibrarySummary.rescanning}
+					onclick={() => jellyfinFlowRef?.changeUrl()}
 				>
 					<ArrowLeft class="h-3.5 w-3.5" />
 					Change URL
 				</Button>
-				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+				{#if !jellyfinLibrarySummary.unavailable && jellyfinLibrarySummary.total > 0}
 					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
-						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+						{jellyfinLibrarySummary.monitored} monitored · {jellyfinLibrarySummary.excluded} excluded
 					</span>
 				{/if}
 				<div class="ml-auto flex items-center gap-2">
@@ -2830,12 +1066,12 @@
 						type="button"
 						variant="ghost"
 						size="sm"
-						disabled={libraryRescanning}
+						disabled={jellyfinLibrarySummary.rescanning}
 						onclick={() => handleClose(false)}
 					>
 						Cancel
 					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+					<Button type="submit" variant="primary" size="sm" disabled={jellyfinLibrarySummary.rescanning}>
 						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
 					</Button>
 				</div>
@@ -2848,7 +1084,7 @@
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Close
 					</Button>
-					<Button type="button" variant="primary" size="sm" onclick={() => void startJellyfinQuickConnect()}>
+					<Button type="button" variant="primary" size="sm" onclick={() => void jellyfinFlowRef?.startQuickConnect()}>
 						<RefreshCw class="h-3.5 w-3.5" />
 						Try Again
 					</Button>
@@ -2866,17 +1102,14 @@
 						type="button"
 						variant="primary"
 						size="sm"
-						onclick={() => {
-							jellyfinError = null;
-							jellyfinStep = 'url';
-						}}
+						onclick={() => jellyfinFlowRef?.resetToUrl()}
 					>
 						<RefreshCw class="h-3.5 w-3.5" />
 						Try Again
 					</Button>
 				</div>
 			{:else if jellyfinStep === 'done'}
-				{@render doneFooterActions(jellyfinConnectResult?.slug ?? jellyfinConnectResult?.serverId)}
+				{@render doneFooterActions(jellyfinDoneServerRef)}
 			{:else}
 				<span class="text-xs text-fg-muted">Please wait…</span>
 				<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
@@ -2895,12 +1128,7 @@
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Cancel
 					</Button>
-					<Button
-						type="submit"
-						variant="primary"
-						size="sm"
-						disabled={!manualUrlInput.trim() || manualCredentialsMissing || Boolean(manualSlugError)}
-					>
+					<Button type="submit" variant="primary" size="sm" disabled={!manualCanSubmitForm}>
 						<Link2 class="h-3.5 w-3.5" />
 						{manualSupportsLibraries
 							? 'Continue to Libraries'
@@ -2914,18 +1142,15 @@
 					type="button"
 					variant="outline"
 					size="sm"
-					disabled={libraryRescanning}
-					onclick={() => {
-						manualError = null;
-						manualStep = 'form';
-					}}
+					disabled={manualLibrarySummary.rescanning}
+					onclick={() => manualFlowRef?.goBackToForm()}
 				>
 					<ArrowLeft class="h-3.5 w-3.5" />
 					Back
 				</Button>
-				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+				{#if !manualLibrarySummary.unavailable && manualLibrarySummary.total > 0}
 					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
-						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+						{manualLibrarySummary.monitored} monitored · {manualLibrarySummary.excluded} excluded
 					</span>
 				{/if}
 				<div class="ml-auto flex items-center gap-2">
@@ -2933,17 +1158,17 @@
 						type="button"
 						variant="ghost"
 						size="sm"
-						disabled={libraryRescanning}
+						disabled={manualLibrarySummary.rescanning}
 						onclick={() => handleClose(false)}
 					>
 						Cancel
 					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+					<Button type="submit" variant="primary" size="sm" disabled={manualLibrarySummary.rescanning}>
 						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
 					</Button>
 				</div>
 			{:else if manualStep === 'done'}
-				{@render doneFooterActions(manualResult?.slug ?? manualResult?.serverId)}
+				{@render doneFooterActions(manualDoneServerRef)}
 			{:else}
 				<span class="text-xs text-fg-muted">
 					{manualStep === 'probing'

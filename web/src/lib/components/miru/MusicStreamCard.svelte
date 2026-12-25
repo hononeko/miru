@@ -1,12 +1,13 @@
 <script lang="ts">
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import OctagonX from '@lucide/svelte/icons/octagon-x';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Button from '$components/ui/Button.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
+	import StreamDiagnosticsList from './StreamDiagnosticsList.svelte';
+	import StreamTerminateAction from './StreamTerminateAction.svelte';
+	import StreamTerminationBanner from './StreamTerminationBanner.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -15,9 +16,9 @@
 		blurCrossfade,
 		easeInOutCubic,
 		easeOutCubic,
-		prefersReducedMotion,
-		staggeredDisclosure
+		prefersReducedMotion
 	} from '$lib/motion';
+	import { createSmoothProgress } from '$lib/smoothProgress.svelte';
 	import { formatClockMs } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
 	import {
@@ -114,7 +115,6 @@
 	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
 
 	let progressFillEl: HTMLDivElement | undefined = $state();
-	let smoothOffsetMs = $state<number | null>(null);
 
 	const smoothProgressActive = $derived.by(() => {
 		void preferencesStore.prefs.motionPreference;
@@ -129,108 +129,16 @@
 		);
 	});
 
-	let anchorBaseOffsetMs = 0;
-	let anchorNowMs = 0;
-	let anchorLastWholeSec = -1;
-	let anchorDurationMs = 0;
-	let restartRaf: (() => void) | null = null;
-
-	$effect(() => {
-		const nextOffset = serverOffsetMs;
-		const totalDuration = durationMs;
-		anchorBaseOffsetMs = nextOffset;
-		anchorDurationMs = totalDuration;
-		anchorNowMs = typeof performance !== 'undefined' ? performance.now() : 0;
-		anchorLastWholeSec = Math.floor(nextOffset / 1000);
-		if (smoothProgressActive && progressFillEl && totalDuration > 0) {
-			const scale = Math.min(1, Math.max(0, nextOffset / totalDuration));
-			progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
-		}
-		if (smoothProgressActive) {
-			smoothOffsetMs = nextOffset;
-			restartRaf?.();
-		}
+	const smoothProgress = createSmoothProgress({
+		getActive: () => smoothProgressActive,
+		getServerOffsetMs: () => serverOffsetMs,
+		getDurationMs: () => durationMs,
+		getProgressPct: () => progressPct,
+		getElement: () => progressFillEl
 	});
 
-	$effect(() => {
-		if (!smoothProgressActive) {
-			smoothOffsetMs = null;
-			return;
-		}
-		if (typeof requestAnimationFrame !== 'function' || typeof performance === 'undefined') {
-			smoothOffsetMs = null;
-			return;
-		}
-
-		anchorDurationMs = durationMs;
-		let rafId: number | null = null;
-		const MAX_EXTRAPOLATE_MS = 15_000;
-
-		const applyFrame = (now: number) => {
-			const elapsed = Math.min(Math.max(0, now - anchorNowMs), MAX_EXTRAPOLATE_MS);
-			const nextOffset = Math.min(anchorDurationMs, anchorBaseOffsetMs + elapsed);
-			const scale = anchorDurationMs > 0 ? Math.min(1, Math.max(0, nextOffset / anchorDurationMs)) : 0;
-			if (progressFillEl) {
-				progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
-			}
-			const wholeSec = Math.floor(nextOffset / 1000);
-			if (wholeSec !== anchorLastWholeSec) {
-				anchorLastWholeSec = wholeSec;
-				smoothOffsetMs = nextOffset;
-			}
-		};
-
-		const tick = (now: number) => {
-			rafId = null;
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			applyFrame(now);
-			if (now - anchorNowMs < MAX_EXTRAPOLATE_MS) {
-				rafId = requestAnimationFrame(tick);
-			}
-		};
-
-		const schedule = () => {
-			if (rafId !== null) return;
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			rafId = requestAnimationFrame(tick);
-		};
-
-		const onVisibility = () => {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-				if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-					cancelAnimationFrame(rafId);
-					rafId = null;
-				}
-			} else {
-				applyFrame(performance.now());
-				schedule();
-			}
-		};
-
-		applyFrame(anchorNowMs);
-		restartRaf = schedule;
-		schedule();
-		if (typeof document !== 'undefined') {
-			document.addEventListener('visibilitychange', onVisibility);
-		}
-
-		return () => {
-			restartRaf = null;
-			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-				cancelAnimationFrame(rafId);
-			}
-			if (typeof document !== 'undefined') {
-				document.removeEventListener('visibilitychange', onVisibility);
-			}
-		};
-	});
-
-	const displayedOffsetMs = $derived(smoothOffsetMs ?? serverOffsetMs);
-	const displayedProgressPct = $derived(
-		smoothOffsetMs !== null && durationMs > 0
-			? Math.min(100, Math.max(0, (smoothOffsetMs / durationMs) * 100))
-			: progressPct
-	);
+	const displayedOffsetMs = $derived(smoothProgress.offsetMs);
+	const displayedProgressPct = $derived(smoothProgress.progressPct);
 
 	const audioChain = $derived.by(() => {
 		const src = stream.technical.audioCodec?.toUpperCase() ?? '';
@@ -606,110 +514,118 @@
 			{/if}
 
 			{#if authStore.isAdmin && onTerminate && canTerminate}
-				<Button
-					variant={terminationNotice?.overdue ? 'outline' : 'ghost'}
-					size="sm"
-					disabled={terminating || offline}
-					onclick={() => {
-						if (terminationNotice?.overdue && onResendTerminate) {
-							onResendTerminate(stream, terminationNotice.reason);
-						} else {
-							onTerminate(stream);
-						}
-					}}
-					title={offline
-						? 'Unavailable while offline'
-						: terminationNotice?.overdue
-							? `Send termination again for ${displayUser}`
-							: `Terminate stream for ${displayUser}`}
-					class={cn(
-						'min-h-11 shrink-0 sm:min-h-7 sm:px-2',
-						terminationNotice?.overdue
-							? 'border-warning/60 text-warning hover:bg-warning-soft'
-							: 'text-fg-muted hover:bg-danger-soft hover:text-danger'
-					)}
-				>
-					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					<span class="sr-only sm:not-sr-only">
-						{terminating ? 'Stopping…' : terminationNotice?.overdue ? 'Send again' : 'Stop'}
-					</span>
-				</Button>
+				<StreamTerminateAction
+					{stream}
+					{displayUser}
+					{terminating}
+					{offline}
+					{terminationNotice}
+					{onTerminate}
+					{onResendTerminate}
+					compact
+				/>
 			{/if}
 		</div>
 	</div>
 
 	<!-- Expandable audio diagnostics -->
 	{#if detailsOpen && hasDiagnostics}
-		<dl
-			data-testid="stream-diagnostics"
-			in:staggeredDisclosure={{ direction: 'in', duration: 240, heightDelayMs: 45 }}
-			out:staggeredDisclosure={{ direction: 'out', duration: 180 }}
-			onintrostart={() => setDetailsTransition(true)}
-			onintroend={() => setDetailsTransition(false)}
-			onoutrostart={() => setDetailsTransition(true)}
-			onoutroend={() => setDetailsTransition(false)}
-			class="mt-2.5 flex flex-wrap gap-x-5 gap-y-2 border-t border-border/60 pt-2.5 text-xs"
-		>
-			{#if showDiagnosticsClient}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Client</dt>
-					<dd class="truncate font-sans text-fg-primary" title={clientSummary}>
-						{clientSummary}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.player.ipAddress}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Address</dt>
-					<dd data-testid="stream-diagnostics-address" class="min-w-0 font-mono wrap-anywhere text-fg-primary">
-						{stream.player.ipAddress}
-					</dd>
-				</div>
-			{/if}
-			{#if showDiagnosticsAudio}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Audio</dt>
-					<dd data-testid="stream-diagnostics-audio" class="truncate font-sans text-fg-primary">
-						{audioDecisionLabel}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.technical.container || containerChain}
-				{@const containerLabel = containerChain ?? stream.technical.container?.toUpperCase()}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Container</dt>
-					<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
-						{containerLabel}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.startedAtMs}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Started</dt>
-					<dd data-testid="stream-diagnostics-started" class="truncate font-mono text-fg-primary tabular-nums">
-						<Timestamp at={stream.startedAtMs} />
-					</dd>
-				</div>
-			{/if}
-		</dl>
+		<StreamDiagnosticsList
+			{clientSummary}
+			showClient={showDiagnosticsClient}
+			ipAddress={stream.player.ipAddress}
+			{audioDecisionLabel}
+			showAudio={showDiagnosticsAudio}
+			containerLabel={containerChain ?? stream.technical.container?.toUpperCase() ?? null}
+			startedAtMs={stream.startedAtMs}
+			inDuration={240}
+			inDelay={45}
+			outDuration={180}
+			onTransition={setDetailsTransition}
+			class="mt-2.5 border-border/60 pt-2.5"
+		/>
 	{/if}
 
 	{#if terminationNotice}
-		<div
-			role={terminationNotice.overdue ? 'alert' : 'status'}
-			data-testid="stream-card-termination-status"
-			class={cn(
-				'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
-				terminationNotice.overdue
-					? 'border-warning/50 bg-warning-soft text-fg-primary'
-					: 'border-success/40 bg-success-soft text-fg-primary'
-			)}
-		>
-			<span>
-				{terminationNotice.overdue
-					? 'Still active — server accepted stop request. You can send it again.'
-					: 'Termination sent — waiting for client check-in.'}
-			</span>
-		</div>
+		<StreamTerminationBanner notice={terminationNotice} compact class="mt-2" />
 	{/if}
 </article>
+
+<style>
+	@keyframes miru-eq-bar {
+		0%,
+		100% {
+			transform: scaleY(0.32);
+		}
+		50% {
+			transform: scaleY(1);
+		}
+	}
+
+	.miru-eq-bars {
+		display: inline-flex;
+		align-items: flex-end;
+		gap: 1.5px;
+		height: 10px;
+		width: 9px;
+	}
+
+	.miru-eq-bars > span {
+		display: block;
+		width: 2px;
+		height: 100%;
+		border-radius: 9999px;
+		background-color: currentColor;
+		transform-origin: bottom;
+		animation: miru-eq-bar 0.85s ease-in-out infinite;
+	}
+
+	.miru-eq-bars > span:nth-child(1) {
+		animation-duration: 0.9s;
+		animation-delay: -0.25s;
+	}
+
+	.miru-eq-bars > span:nth-child(2) {
+		animation-duration: 0.72s;
+		animation-delay: -0.55s;
+	}
+
+	.miru-eq-bars > span:nth-child(3) {
+		animation-duration: 1.02s;
+		animation-delay: -0.1s;
+	}
+
+	:global(:root[data-motion='reduced']) .miru-eq-bars > span {
+		animation: none !important;
+	}
+
+	:global(:root[data-motion='reduced']) .miru-eq-bars > span:nth-child(1) {
+		transform: scaleY(0.48);
+	}
+
+	:global(:root[data-motion='reduced']) .miru-eq-bars > span:nth-child(2) {
+		transform: scaleY(0.92);
+	}
+
+	:global(:root[data-motion='reduced']) .miru-eq-bars > span:nth-child(3) {
+		transform: scaleY(0.64);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(:root:not([data-motion='full'])) .miru-eq-bars > span {
+			animation: none !important;
+		}
+
+		:global(:root:not([data-motion='full'])) .miru-eq-bars > span:nth-child(1) {
+			transform: scaleY(0.48);
+		}
+
+		:global(:root:not([data-motion='full'])) .miru-eq-bars > span:nth-child(2) {
+			transform: scaleY(0.92);
+		}
+
+		:global(:root:not([data-motion='full'])) .miru-eq-bars > span:nth-child(3) {
+			transform: scaleY(0.64);
+		}
+	}
+</style>

@@ -27,6 +27,7 @@
 					var isDark =
 						mode === 'dark' || (mode === 'system' && (prefersDark || !prefersLight));
 					document.documentElement.classList.toggle('dark', isDark);
+					/* @palettes:start */
 					var palettes = {
 						hononeko: ['#F5F7F5', '#030705'],
 						monochrome: ['#F6F7F8', '#090A0C'],
@@ -37,6 +38,7 @@
 						gruvbox: ['#F6F2E7', '#0C0B0A'],
 						'rose-pine': ['#FAF4ED', '#0C0A14']
 					};
+					/* @palettes:end */
 					var storedPalette = localStorage.getItem('miru-palette');
 					var palette =
 						storedPalette && Object.prototype.hasOwnProperty.call(palettes, storedPalette)

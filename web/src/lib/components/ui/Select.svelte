@@ -8,7 +8,8 @@
 
 <script lang="ts" generics="T extends string">
 	import { tick, type Component } from 'svelte';
-	import { Popover, Select as BitsSelect } from 'bits-ui';
+	import { Select as BitsSelect } from 'bits-ui';
+	import Popover from './Popover.svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
@@ -221,75 +222,72 @@
 </script>
 
 {#if searchable}
-	<Popover.Root bind:open={() => open, (next) => void handleSearchableOpenChange(next)}>
-		<Popover.Trigger {disabled}>
-			{#snippet child({ props })}
-				<button
-					{...props}
-					bind:this={triggerEl}
-					type="button"
-					{id}
-					{disabled}
-					aria-label={searchableAriaLabel}
-					aria-haspopup="dialog"
-					aria-expanded={open}
-					class={cn(
-						'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-						fullWidth ? 'flex w-full' : 'inline-flex w-auto',
-						SIZE_CLASSES[size],
-						mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
-						SURFACE_CLASSES[surface],
-						mono && 'font-mono',
-						className
-					)}
-				>
-					<span class={cn('inline-flex min-w-0 items-center gap-1.5', !selectedOption && 'text-fg-muted')}>
-						{#if Icon}
-							<span aria-hidden="true" class="inline-flex shrink-0 text-fg-muted">
-								<Icon class="h-3.5 w-3.5" />
-							</span>
-						{/if}
-						<span class="truncate">{displayLabel ?? selectedOption?.label ?? placeholder}</span>
-					</span>
-					{#if !hideChevron}
-						<ChevronDown
-							aria-hidden="true"
-							class={cn(
-								'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								size === 'sm' && 'h-3.5 w-3.5',
-								open && 'rotate-180 text-fg-primary'
-							)}
-						/>
-					{/if}
-				</button>
-			{/snippet}
-		</Popover.Trigger>
-
-		<Popover.Portal>
-			<Popover.Content
-				bind:ref={popoverContentEl}
-				side={resolvedSide}
-				align="start"
-				sideOffset={6}
-				collisionPadding={12}
-				avoidCollisions
-				onOpenAutoFocus={(e) => {
-					e.preventDefault();
-					if (shouldAutoFocusInput()) {
-						searchInputEl?.focus();
-					} else {
-						popoverContentEl?.focus();
-					}
-				}}
-				onkeydown={handleSearchKeydown}
+	<Popover
+		{open}
+		onOpenChange={(next) => void handleSearchableOpenChange(next)}
+		triggerDisabled={disabled}
+		bind:contentRef={popoverContentEl}
+		side={resolvedSide}
+		align="start"
+		sideOffset={6}
+		showArrow={false}
+		onOpenAutoFocus={(e) => {
+			e.preventDefault();
+			if (shouldAutoFocusInput()) {
+				searchInputEl?.focus();
+			} else {
+				popoverContentEl?.focus();
+			}
+		}}
+		onkeydown={handleSearchKeydown}
+		class={cn(
+			'z-[60] overflow-hidden p-1',
+			fullWidth
+				? 'w-[var(--bits-popover-anchor-width)]'
+				: 'min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(26rem,calc(100vw-1.5rem))]',
+			contentClass
+		)}
+	>
+		{#snippet trigger({ props })}
+			<button
+				{...props}
+				bind:this={triggerEl}
+				type="button"
+				{id}
+				{disabled}
+				aria-label={searchableAriaLabel}
+				aria-haspopup="dialog"
+				aria-expanded={open}
 				class={cn(
-					'miru-popover z-[60] overflow-hidden rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none',
-					fullWidth
-						? 'w-[var(--bits-popover-anchor-width)]'
-						: 'min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(26rem,calc(100vw-1.5rem))]',
-					contentClass
+					'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+					fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+					SIZE_CLASSES[size],
+					mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
+					SURFACE_CLASSES[surface],
+					mono && 'font-mono',
+					className
 				)}
 			>
+				<span class={cn('inline-flex min-w-0 items-center gap-1.5', !selectedOption && 'text-fg-muted')}>
+					{#if Icon}
+						<span aria-hidden="true" class="inline-flex shrink-0 text-fg-muted">
+							<Icon class="h-3.5 w-3.5" />
+						</span>
+					{/if}
+					<span class="truncate">{displayLabel ?? selectedOption?.label ?? placeholder}</span>
+				</span>
+				{#if !hideChevron}
+					<ChevronDown
+						aria-hidden="true"
+						class={cn(
+							'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							size === 'sm' && 'h-3.5 w-3.5',
+							open && 'rotate-180 text-fg-primary'
+						)}
+					/>
+				{/if}
+			</button>
+		{/snippet}
 				<div class="relative mb-1 border-b border-border px-1 pb-1.5 pt-0.5">
 					<Search
 						aria-hidden="true"
@@ -361,9 +359,7 @@
 						{/each}
 					{/if}
 				</div>
-			</Popover.Content>
-		</Popover.Portal>
-	</Popover.Root>
+	</Popover>
 {:else}
 <BitsSelect.Root
 	type="single"

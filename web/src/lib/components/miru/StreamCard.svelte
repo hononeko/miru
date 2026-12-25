@@ -1,12 +1,12 @@
 <script lang="ts">
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import OctagonX from '@lucide/svelte/icons/octagon-x';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Button from '$components/ui/Button.svelte';
-	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
+	import StreamDiagnosticsList from './StreamDiagnosticsList.svelte';
+	import StreamTerminateAction from './StreamTerminateAction.svelte';
+	import StreamTerminationBanner from './StreamTerminationBanner.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { clock } from '$stores/clock.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -16,9 +16,9 @@
 		blurCrossfade,
 		easeInOutCubic,
 		easeOutCubic,
-		prefersReducedMotion,
-		staggeredDisclosure
+		prefersReducedMotion
 	} from '$lib/motion';
+	import { createSmoothProgress } from '$lib/smoothProgress.svelte';
 	import { formatClockMs, formatElapsedWatching } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
 	import {
@@ -109,7 +109,6 @@
 	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
 
 	let progressFillEl: HTMLDivElement | undefined = $state();
-	let smoothOffsetMs = $state<number | null>(null);
 	let stateBadgeWidth = $state<number | null>(null);
 	let activeStateBadgeEl: HTMLElement | null = null;
 
@@ -169,111 +168,16 @@
 		);
 	});
 
-	// Mutable non-reactive anchor updated when serverOffsetMs advances, so the rAF + visibilitychange
-	// lifecycle effect below does not tear down and re-register listeners on every SSE progress tick.
-	let anchorBaseOffsetMs = 0;
-	let anchorNowMs = 0;
-	let anchorLastWholeSec = -1;
-	let anchorDurationMs = 0;
-	let restartRaf: (() => void) | null = null;
-
-	$effect(() => {
-		const nextOffset = serverOffsetMs;
-		const totalDuration = durationMs;
-		anchorBaseOffsetMs = nextOffset;
-		anchorDurationMs = totalDuration;
-		anchorNowMs = typeof performance !== 'undefined' ? performance.now() : 0;
-		anchorLastWholeSec = Math.floor(nextOffset / 1000);
-		if (smoothProgressActive && progressFillEl && totalDuration > 0) {
-			const scale = Math.min(1, Math.max(0, nextOffset / totalDuration));
-			progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
-		}
-		if (smoothProgressActive) {
-			smoothOffsetMs = nextOffset;
-			restartRaf?.();
-		}
+	const smoothProgress = createSmoothProgress({
+		getActive: () => smoothProgressActive,
+		getServerOffsetMs: () => serverOffsetMs,
+		getDurationMs: () => durationMs,
+		getProgressPct: () => progressPct,
+		getElement: () => progressFillEl
 	});
 
-	$effect(() => {
-		if (!smoothProgressActive) {
-			smoothOffsetMs = null;
-			return;
-		}
-		if (typeof requestAnimationFrame !== 'function' || typeof performance === 'undefined') {
-			smoothOffsetMs = null;
-			return;
-		}
-
-		const totalDurationMs = durationMs;
-		anchorDurationMs = totalDurationMs;
-		let rafId: number | null = null;
-		const MAX_EXTRAPOLATE_MS = 15_000;
-
-		const applyFrame = (now: number) => {
-			const elapsed = Math.min(Math.max(0, now - anchorNowMs), MAX_EXTRAPOLATE_MS);
-			const nextOffset = Math.min(anchorDurationMs, anchorBaseOffsetMs + elapsed);
-			const scale = anchorDurationMs > 0 ? Math.min(1, Math.max(0, nextOffset / anchorDurationMs)) : 0;
-			if (progressFillEl) {
-				progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
-			}
-			const wholeSec = Math.floor(nextOffset / 1000);
-			if (wholeSec !== anchorLastWholeSec) {
-				anchorLastWholeSec = wholeSec;
-				smoothOffsetMs = nextOffset;
-			}
-		};
-
-		const tick = (now: number) => {
-			rafId = null;
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			applyFrame(now);
-			if (now - anchorNowMs < MAX_EXTRAPOLATE_MS) {
-				rafId = requestAnimationFrame(tick);
-			}
-		};
-
-		const schedule = () => {
-			if (rafId !== null) return;
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			rafId = requestAnimationFrame(tick);
-		};
-
-		const onVisibility = () => {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-				if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-					cancelAnimationFrame(rafId);
-					rafId = null;
-				}
-			} else {
-				applyFrame(performance.now());
-				schedule();
-			}
-		};
-
-		applyFrame(anchorNowMs);
-		restartRaf = schedule;
-		schedule();
-		if (typeof document !== 'undefined') {
-			document.addEventListener('visibilitychange', onVisibility);
-		}
-
-		return () => {
-			restartRaf = null;
-			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-				cancelAnimationFrame(rafId);
-			}
-			if (typeof document !== 'undefined') {
-				document.removeEventListener('visibilitychange', onVisibility);
-			}
-		};
-	});
-
-	const displayedOffsetMs = $derived(smoothOffsetMs ?? serverOffsetMs);
-	const displayedProgressPct = $derived(
-		smoothOffsetMs !== null && durationMs > 0
-			? Math.min(100, Math.max(0, (smoothOffsetMs / durationMs) * 100))
-			: progressPct
-	);
+	const displayedOffsetMs = $derived(smoothProgress.offsetMs);
+	const displayedProgressPct = $derived(smoothProgress.progressPct);
 	const bufferPct = $derived.by(() => {
 		const tp = stream.technical.transcodeProgress;
 		if (tp == null || tp <= displayedProgressPct) return null;
@@ -704,96 +608,24 @@
 	</div>
 
 	{#if detailsOpen && hasDiagnostics}
-		<dl
-			data-testid="stream-diagnostics"
-			in:staggeredDisclosure={{ direction: 'in', duration: 280, heightDelayMs: 60 }}
-			out:staggeredDisclosure={{ direction: 'out', duration: 200 }}
-			onintrostart={() => setDetailsTransition(true)}
-			onintroend={() => setDetailsTransition(false)}
-			onoutrostart={() => setDetailsTransition(true)}
-			onoutroend={() => setDetailsTransition(false)}
-			class="mt-2 flex flex-wrap gap-x-5 gap-y-2 border-t border-border/70 pt-2 text-xs"
-		>
-			{#if showDiagnosticsClient}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Client</dt>
-					<dd class="truncate font-sans text-fg-primary" title={clientSummary}>
-						{clientSummary}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.player.ipAddress}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Address</dt>
-					<dd
-						data-testid="stream-diagnostics-address"
-						class="min-w-0 font-mono wrap-anywhere text-fg-primary"
-					>
-						{stream.player.ipAddress}
-					</dd>
-				</div>
-			{/if}
-			{#if showDiagnosticsVideo}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Video</dt>
-					<dd data-testid="stream-diagnostics-video" class="truncate font-sans text-fg-primary">
-						{videoDecisionLabel}
-					</dd>
-				</div>
-			{/if}
-			{#if showDiagnosticsAudio}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Audio</dt>
-					<dd data-testid="stream-diagnostics-audio" class="truncate font-sans text-fg-primary">
-						{audioDecisionLabel}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.technical.container || containerChain}
-				{@const containerLabel = containerChain ?? stream.technical.container?.toUpperCase()}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Container</dt>
-					<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
-						{containerLabel}
-					</dd>
-				</div>
-			{/if}
-			{#if stream.startedAtMs}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Started</dt>
-					<dd data-testid="stream-diagnostics-started" class="truncate font-mono text-fg-primary tabular-nums">
-						<Timestamp at={stream.startedAtMs} />
-					</dd>
-				</div>
-			{/if}
-			{#if bufferPct !== null}
-				<div class="min-w-0 max-w-full">
-					<dt class="text-fg-muted">Transcode buffer</dt>
-					<dd class="text-fg-primary">
-						<span class="font-mono tabular-nums">{Math.round(bufferPct)}%</span>
-						<span class="font-sans text-fg-muted">(pre-transcoded ahead)</span>
-					</dd>
-				</div>
-			{/if}
-			{#if stream.technical.throttled}
-				<div class="basis-full text-fg-secondary">
-					Throttled means the transcoder has buffered ahead of playback and is resting.
-				</div>
-			{:else if transcodeSpeed !== null}
-				<div class="basis-full text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
-					{#if isStalledTranscode}
-						Transcode speed is <span class="font-mono tabular-nums">0.0x</span> — transcoder has stalled and
-						playback will buffer.
-					{:else if isSlowTranscode}
-						Transcode speed is <span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span> —
-						below real time (<span class="font-mono tabular-nums">&gt;1.0x</span> keeps ahead of playback).
-					{:else}
-						Transcode speed is <span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span> —
-						<span class="font-mono tabular-nums">&gt;1.0x</span> keeps ahead of playback.
-					{/if}
-				</div>
-			{/if}
-		</dl>
+		<StreamDiagnosticsList
+			{clientSummary}
+			showClient={showDiagnosticsClient}
+			ipAddress={stream.player.ipAddress}
+			{videoDecisionLabel}
+			showVideo={showDiagnosticsVideo}
+			{audioDecisionLabel}
+			showAudio={showDiagnosticsAudio}
+			containerLabel={containerChain ?? stream.technical.container?.toUpperCase() ?? null}
+			startedAtMs={stream.startedAtMs}
+			{bufferPct}
+			throttled={Boolean(stream.technical.throttled)}
+			{transcodeSpeed}
+			{isStalledTranscode}
+			{isSlowTranscode}
+			onTransition={setDetailsTransition}
+			class="mt-2 border-border/70 pt-2"
+		/>
 	{/if}
 
 	<!-- Progress + Transcode Buffer Bar -->
@@ -864,51 +696,19 @@
 				{/if}
 			</div>
 			{#if authStore.isAdmin && onTerminate && canTerminate}
-				<Button
-					variant={terminationNotice?.overdue ? 'outline' : 'ghost'}
-					size="sm"
-					disabled={terminating || offline}
-					onclick={() => {
-						if (terminationNotice?.overdue && onResendTerminate) {
-							onResendTerminate(stream, terminationNotice.reason);
-						} else {
-							onTerminate(stream);
-						}
-					}}
-					title={offline
-						? 'Unavailable while offline'
-						: terminationNotice?.overdue
-							? `Send termination again for ${displayUser}`
-							: `Terminate stream for ${displayUser}`}
-					class={cn(
-						'min-h-11 shrink-0 sm:min-h-8',
-						terminationNotice?.overdue
-							? 'border-warning/60 text-warning hover:bg-warning-soft'
-							: 'text-fg-muted hover:bg-danger-soft hover:text-danger'
-					)}
-				>
-					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					{terminating ? 'Terminating…' : terminationNotice?.overdue ? 'Send again' : 'Terminate'}
-				</Button>
+				<StreamTerminateAction
+					{stream}
+					{displayUser}
+					{terminating}
+					{offline}
+					{terminationNotice}
+					{onTerminate}
+					{onResendTerminate}
+				/>
 			{/if}
 		</div>
 		{#if terminationNotice}
-			<div
-				role={terminationNotice.overdue ? 'alert' : 'status'}
-				data-testid="stream-card-termination-status"
-				class={cn(
-					'flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
-					terminationNotice.overdue
-						? 'border-warning/50 bg-warning-soft text-fg-primary'
-						: 'border-success/40 bg-success-soft text-fg-primary'
-				)}
-			>
-				<span>
-					{terminationNotice.overdue
-						? 'Still active — server accepted stop request, client may be buffered. You can send it again.'
-						: 'Termination sent — waiting for client check-in.'}
-				</span>
-			</div>
+			<StreamTerminationBanner notice={terminationNotice} />
 		{/if}
 	</div>
 </article>

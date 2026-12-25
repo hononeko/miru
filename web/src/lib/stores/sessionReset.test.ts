@@ -9,6 +9,7 @@ import { DEFAULT_USER_PREFERENCES, preferencesStore } from './preferences.svelte
 import { serversStore } from './servers.svelte';
 import { resetSessionStores } from './sessionReset';
 import { streamsStore } from './streams.svelte';
+import { terminationsStore } from './terminations.svelte';
 
 describe('resetSessionStores', () => {
 	function seedAuthenticatedSession() {
@@ -51,6 +52,7 @@ describe('resetSessionStores', () => {
 		]);
 		streamsStore.status = 'connected';
 		streamsStore.serverName = 'Home Plex';
+		terminationsStore.start('srv-1:sess-1:rk-1', 'Alice — Akira', '4K transcode');
 		settingsDirty.set(['Preferences']);
 	}
 
@@ -72,6 +74,8 @@ describe('resetSessionStores', () => {
 		expect(serversStore.loaded).toBe(false);
 		expect(streamsStore.status).toBe('offline');
 		expect(streamsStore.serverName).toBeNull();
+		expect(terminationsStore.items).toEqual([]);
+		expect(terminationsStore.completedNotices).toEqual([]);
 		expect(settingsDirty.sections).toEqual([]);
 		// Runtime session teardown preserves authStore flags/principal as directed by caller
 		expect(authStore.principal?.accountId).toBe('acc-1');

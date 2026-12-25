@@ -92,16 +92,6 @@ function makeDetails(overrides: Partial<MediaDetailsResponse> = {}): MediaDetail
 
 describe('MediaDetailsModal', () => {
 	beforeEach(() => {
-		if (!HTMLDialogElement.prototype.showModal) {
-			HTMLDialogElement.prototype.showModal = function showModal() {
-				this.setAttribute('open', '');
-			};
-		}
-		if (!HTMLDialogElement.prototype.close) {
-			HTMLDialogElement.prototype.close = function close() {
-				this.removeAttribute('open');
-			};
-		}
 		mediaDetailsModal.close();
 		mediaDetailsModal.data = null;
 	});
@@ -120,10 +110,11 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.data = null;
 
 		const closeSpy = vi.spyOn(mediaDetailsModal, 'close');
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
 
-		const dialog = container.querySelector('dialog.media-details-dialog');
-		expect(dialog?.className).toContain('h-[90dvh]');
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.className).toContain('media-details-dialog');
+		expect(dialog.className).toContain('h-[90dvh]');
 		const closeBtn = screen.getByRole('button', { name: 'Close' });
 		expect(closeBtn).toBeTruthy();
 		await fireEvent.click(closeBtn);
@@ -137,11 +128,12 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = makeDetails();
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
 
 		expect(screen.getByText('<1%').parentElement?.textContent).toContain('<1% avg completion');
 
-		const backdrop = () => container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
+		const dialog = screen.getByRole('dialog');
+		const backdrop = () => dialog.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54000/art?w=960');
 
 		await fireEvent.error(backdrop()!);
@@ -170,12 +162,13 @@ describe('MediaDetailsModal', () => {
 			}
 		});
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 		expect(screen.getByText('3 Direct Play')).toBeTruthy();
 		expect(screen.getByText('2 Direct Stream')).toBeTruthy();
 		expect(screen.getByText('1 Transcode')).toBeTruthy();
-		expect(container.textContent).not.toContain('Remux');
-		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+		expect(dialog.textContent).not.toContain('Remux');
+		expect(dialog.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
 	});
 
 	it('renders an Open in Plex / Jellyfin / fallback external link only for valid http(s) URLs', () => {
@@ -281,7 +274,8 @@ describe('MediaDetailsModal', () => {
 			}
 		});
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 
 		expect(screen.getByTestId('media-details-archived-banner')).toBeTruthy();
 		expect(screen.getByText(/no longer in Main Plex's library/i)).toBeTruthy();
@@ -291,7 +285,7 @@ describe('MediaDetailsModal', () => {
 		expect(screen.queryByText('Technical Specs')).toBeNull();
 		expect(screen.queryByRole('link', { name: /Open in|Open on server/ })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-		expect(container.querySelector('img')).toBeNull();
+		expect(dialog.querySelector('img')).toBeNull();
 
 		const historyLink = screen.getByRole('link', { name: /Filter series in History/i });
 		expect(historyLink.getAttribute('href')).toContain('q=Archived+Show');
@@ -333,7 +327,8 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = makeDetails({ artUrl: '/api/v1/media/fresh-art/art' });
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 
 		const poster = screen.getByRole('img', { name: 'Ozymandias' });
 		expect(poster.getAttribute('loading')).toBe('eager');
@@ -345,7 +340,7 @@ describe('MediaDetailsModal', () => {
 		expect(poster.getAttribute('srcset')).toContain('w=160 160w');
 		expect(poster.getAttribute('srcset')).toContain('w=320 320w');
 
-		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
+		const backdrop = dialog.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
 		expect(backdrop.getAttribute('loading')).toBe('eager');
 		expect(backdrop.getAttribute('fetchpriority')).toBe('high');
 		expect(backdrop.getAttribute('width')).toBe('960');
@@ -369,15 +364,16 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = makeDetails();
 
-		const { container } = render(MediaDetailsModal);
-		const backdrop = () => container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
+		const backdrop = () => dialog.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54000/art?w=960');
 
 		// Primary art fails -> falls back to episode thumb
 		await fireEvent.error(backdrop()!);
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54321/thumb?w=960');
 
-		const body = container.querySelector<HTMLDivElement>('[data-modal-body]')!;
+		const body = dialog.querySelector<HTMLDivElement>('[data-modal-body]')!;
 		body.scrollTop = 180;
 
 		// Same-item SWR update (e.g. play count changed) must not reset fallback art or scrollTop
@@ -404,14 +400,19 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = makeDetails();
 
-		const { container } = render(MediaDetailsModal);
-		const dialog = container.querySelector<HTMLDialogElement>('dialog.media-details-dialog')!;
-		expect(dialog.getAttribute('tabindex')).toBe('-1');
+		render(MediaDetailsModal);
+		expect(screen.queryByRole('dialog')).toBeNull();
 
 		mediaDetailsModal.isOpen = true;
 		await tick();
 
-		expect(document.activeElement).toBe(dialog);
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.className).toContain('media-details-dialog');
+		expect(dialog.getAttribute('tabindex')).toBe('-1');
+
+		await waitFor(() => {
+			expect(document.activeElement).toBe(dialog);
+		});
 		expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close' }));
 	});
 
@@ -537,7 +538,8 @@ describe('MediaDetailsModal', () => {
 			summary: null
 		});
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 		expect(screen.getByText('Nujabes · Modal Soul · 2005 · 3:00')).toBeTruthy();
 		expect(screen.getByText('Artist')).toBeTruthy();
 		expect(screen.queryByText('Director')).toBeNull();
@@ -548,7 +550,7 @@ describe('MediaDetailsModal', () => {
 		expect(screen.queryByText('Synopsis')).toBeNull();
 		expect(screen.getByRole('link', { name: /Filter in History/i }).getAttribute('href')).toBe('/history?q=Feather');
 		expect(screen.queryByText('Watch Time')).toBeNull();
-		expect(container.textContent).not.toContain('Last watched');
+		expect(dialog.textContent).not.toContain('Last watched');
 	});
 
 	it('omits the Recent Plays section when recentPlays is empty', () => {
@@ -974,12 +976,12 @@ describe('MediaDetailsModal', () => {
 		});
 
 		const backSpy = vi.spyOn(mediaDetailsModal, 'back').mockResolvedValue();
-		const { container } = render(MediaDetailsModal);
-		const dialog = container.querySelector<HTMLDialogElement>('dialog.media-details-dialog')!;
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 
 		// Persistent top bar sits outside [data-modal-body] and renders Back button
 		const topBar = screen.getByTestId('media-details-top-bar');
-		const modalBody = container.querySelector('[data-modal-body]')!;
+		const modalBody = dialog.querySelector('[data-modal-body]')!;
 		expect(modalBody.contains(topBar)).toBe(false);
 
 		const backBtn = screen.getByTestId('media-details-back');
@@ -1042,7 +1044,8 @@ describe('MediaDetailsModal', () => {
 			}
 		});
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 		expect(screen.getByText('1 Direct Play')).toBeTruthy();
 		expect(screen.getByText('1 Direct Stream')).toBeTruthy();
 		expect(screen.getByText('1 Audio Transcode')).toBeTruthy();
@@ -1050,7 +1053,7 @@ describe('MediaDetailsModal', () => {
 		expect(screen.getByText('1 SW Transcode')).toBeTruthy();
 		// Non-admin USER omits Users column and lastWatchedUsername
 		expect(screen.queryByText('Users')).toBeNull();
-		expect(container.textContent).not.toContain('Alice');
+		expect(dialog.textContent).not.toContain('Alice');
 
 		// 0 plays across item & series hides History link
 		cleanup();
@@ -1080,9 +1083,10 @@ describe('MediaDetailsModal', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = makeDetails();
 
-		const { container } = render(MediaDetailsModal);
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
 		expect(screen.getByTestId('media-details-refreshing-badge')).toBeTruthy();
-		const body = container.querySelector<HTMLElement>('[data-modal-body]')!;
+		const body = dialog.querySelector<HTMLElement>('[data-modal-body]')!;
 		expect(body.className).not.toContain('opacity-65');
 		expect(body.hasAttribute('inert')).toBe(true);
 	});
@@ -1106,10 +1110,11 @@ describe('MediaDetailsModal', () => {
 			}
 		});
 
-		const { container } = render(MediaDetailsModal);
-		expect(container.textContent).toContain('Aired');
-		expect(container.textContent).toContain('Rian Johnson');
-		expect(container.textContent).toContain('4K HEVC');
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.textContent).toContain('Aired');
+		expect(dialog.textContent).toContain('Rian Johnson');
+		expect(dialog.textContent).toContain('4K HEVC');
 
 		cleanup();
 		mediaDetailsModal.data = makeDetails({
@@ -1179,5 +1184,24 @@ describe('MediaDetailsModal', () => {
 		const detailPanel = screen.getByTestId('media-recent-play-detail-play-live-1');
 		expect(detailPanel.querySelector('a[href*="/users/"]')).toBeNull();
 		expect(detailPanel.textContent).not.toContain('Progress');
+	});
+
+	it('renders as a Bits UI Dialog with focusable container and closes on Escape key', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails();
+
+		const closeSpy = vi.spyOn(mediaDetailsModal, 'close');
+		render(MediaDetailsModal);
+
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.tagName).not.toBe('DIALOG');
+		expect(dialog.className).toContain('media-details-dialog');
+		expect(dialog.getAttribute('tabindex')).toBe('-1');
+
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		expect(closeSpy).toHaveBeenCalledTimes(1);
+		closeSpy.mockRestore();
 	});
 });

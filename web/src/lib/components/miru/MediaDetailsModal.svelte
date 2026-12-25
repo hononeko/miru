@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { Dialog } from 'bits-ui';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
@@ -26,10 +27,9 @@
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import type { MediaRecentPlayDto, MediaSeerrRequestDto } from '$api/types';
-	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { modalBanner } from '$lib/motion';
 	import {
 		BACKDROP_SRCSET_BUCKETS,
 		DEFAULT_BACKDROP_WIDTH,
@@ -76,7 +76,8 @@
 	const SUBTITLE_PREVIEW_LIMIT = 6;
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 
-	let dialogEl: HTMLDialogElement | undefined = $state();
+	let dialogEl: HTMLDivElement | null = $state(null);
+	let overlayEl: HTMLDivElement | null = $state(null);
 	let modalBodyEl: HTMLDivElement | undefined = $state();
 	let backdropImgEl: HTMLImageElement | undefined = $state();
 	// Backdrop candidates that failed to load, so the hero falls back to the next one.
@@ -88,7 +89,6 @@
 	let recentPlayTransitionCount = $state(0);
 	let bodyScrolled = $state(false);
 	let statusAnnouncement = $state('');
-	let dismissAnimating = false;
 	let lastResetItemKey: string | null = null;
 	let stopRecentPlayScrollFollow: (() => void) | null = null;
 
@@ -182,14 +182,12 @@
 	const isColdLoading = $derived(Boolean(mediaDetailsModal.loading && !data));
 
 	$effect(() => {
-		const el = dialogEl;
-		if (!el) return;
-		if (mediaDetailsModal.isOpen && !el.open) {
-			el.showModal();
-			el.focus({ preventScroll: true });
-		} else if (!mediaDetailsModal.isOpen && el.open) {
-			el.close();
-		}
+		if (!dialogEl) return;
+		const drag = sheetDrag(dialogEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => mediaDetailsModal.close()
+		});
+		return () => drag.destroy();
 	});
 
 	$effect(() => {
@@ -240,39 +238,10 @@
 		}
 	});
 
-	function handleNativeClose() {
-		if (mediaDetailsModal.isOpen) {
+	function handleDialogOpenChange(next: boolean) {
+		if (!next && mediaDetailsModal.isOpen) {
 			mediaDetailsModal.close();
 		}
-	}
-
-	function handleSwipeDismiss() {
-		const el = dialogEl;
-		if (!el || dismissAnimating || prefersReducedMotion() || typeof el.animate !== 'function') {
-			mediaDetailsModal.close();
-			return;
-		}
-		const rawY = el.style.getPropertyValue('--sheet-drag-y').trim();
-		const rawDur = el.style.getPropertyValue('--sheet-exit-duration').trim();
-		const startY = Number.parseFloat(rawY) || 0;
-		const duration = Math.min(260, Math.max(120, Number.parseFloat(rawDur) || 180));
-		dismissAnimating = true;
-		const anim = el.animate(
-			[
-				{ transform: `translate3d(0, ${startY}px, 0)`, opacity: 1 },
-				{ transform: 'translate3d(0, 100%, 0)', opacity: 0.7 }
-			],
-			{ duration, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
-		);
-		const finish = () => {
-			dismissAnimating = false;
-			anim.cancel();
-			mediaDetailsModal.close();
-		};
-		anim.onfinish = finish;
-		anim.oncancel = () => {
-			dismissAnimating = false;
-		};
 	}
 
 	// First backdrop that has not failed: the item's art, then its poster, then the season/series poster.
@@ -632,24 +601,33 @@
 	}
 </script>
 
-<dialog
-	bind:this={dialogEl}
-	tabindex="-1"
-	aria-labelledby={titleId}
-	onclose={handleNativeClose}
-	use:modalDialog
-	use:sheetDrag={{ onDismiss: handleSwipeDismiss }}
-	class={cn(
-		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:rounded-2xl md:border',
-		isErrorOnly ? 'md:max-w-lg' : 'md:max-w-3xl',
-		isColdLoading && 'h-[90dvh] md:h-fit md:min-h-[28rem]'
-	)}
->
-	{#if mediaDetailsModal.isOpen}
-	<div
-		use:smoothResize={{ duration: 240, enabled: !isMobile.current && recentPlayTransitionCount === 0 }}
-		class="relative flex min-h-0 flex-auto flex-col overflow-hidden"
-	>
+<Dialog.Root open={mediaDetailsModal.isOpen} onOpenChange={handleDialogOpenChange}>
+	<Dialog.Portal>
+		<Dialog.Overlay
+			bind:ref={overlayEl}
+			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
+		/>
+		<Dialog.Content
+			bind:ref={dialogEl}
+			tabindex={-1}
+			aria-labelledby={titleId}
+			onOpenAutoFocus={(e) => {
+				e.preventDefault();
+				dialogEl?.focus({ preventScroll: true });
+			}}
+			onCloseAutoFocus={(e) => {
+				e.preventDefault();
+			}}
+			class={cn(
+				'media-details-dialog pointer-events-auto fixed inset-x-0 bottom-0 top-auto z-50 m-0 flex max-h-[90dvh] w-full max-w-none flex-col overflow-hidden overscroll-contain rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-dialog-in md:data-[state=closed]:animate-fade-out',
+				isErrorOnly ? 'md:max-w-lg' : 'md:max-w-3xl',
+				isColdLoading && 'h-[90dvh] md:h-fit md:min-h-[28rem]'
+			)}
+		>
+			<div
+				use:smoothResize={{ duration: 240, enabled: !isMobile.current && recentPlayTransitionCount === 0 }}
+				class="relative flex min-h-0 flex-auto flex-col overflow-hidden"
+			>
 	<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
 		{statusAnnouncement}
 	</div>
@@ -1795,52 +1773,14 @@
 			</Button>
 		</footer>
 	{/if}
-	</div>
-	{/if}
-</dialog>
+			</div>
+		</Dialog.Content>
+	</Dialog.Portal>
+</Dialog.Root>
 
 <style>
-	.media-details-dialog:modal {
-		overscroll-behavior: contain;
-	}
-
-	.media-details-dialog::backdrop {
-		background: var(--modal-backdrop-bg);
-		backdrop-filter: var(--modal-backdrop-filter);
-		overflow: hidden;
-		overscroll-behavior: contain;
-	}
-
-	.media-details-dialog[open] {
-		display: flex;
-		flex-direction: column;
-		animation: miru-sheet-up 230ms var(--ease-out-quart) backwards;
-	}
-
-	.media-details-dialog[open]::backdrop {
-		animation: miru-fade-in 180ms var(--ease-out-quart) backwards;
-	}
-
 	.media-details-body {
 		scrollbar-width: thin;
 		scrollbar-color: var(--ring-muted) transparent;
-	}
-
-	@media (min-width: 768px) {
-		.media-details-dialog[open] {
-			animation: miru-dialog-in 210ms var(--ease-out-quart) backwards;
-		}
-	}
-
-	:global(:root[data-motion='reduced']) .media-details-dialog[open],
-	:global(:root[data-motion='reduced']) .media-details-dialog[open]::backdrop {
-		animation: none;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		:global(:root:not([data-motion='full'])) .media-details-dialog[open],
-		:global(:root:not([data-motion='full'])) .media-details-dialog[open]::backdrop {
-			animation: none;
-		}
 	}
 </style>

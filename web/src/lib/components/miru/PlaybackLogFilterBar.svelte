@@ -55,7 +55,8 @@
 
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
-	import { DropdownMenu, Popover } from 'bits-ui';
+	import { DropdownMenu } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -489,37 +490,36 @@
 					</kbd>
 				{/if}
 
-				<Popover.Root bind:open={helpOpen}>
-					<Popover.Trigger
-						bind:ref={helpTriggerEl}
-						type="button"
-						aria-label="Search shorthand syntax help"
-						title="Search shorthand syntax"
-						data-testid="history-search-help-trigger"
-						class={cn(
-							'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
-							helpOpen
-								? 'bg-accent-soft text-accent-hi'
-								: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
-						)}
-					>
-						<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
-					</Popover.Trigger>
-					<Popover.Portal>
-						<Popover.Content
-							align="end"
-							side="bottom"
-							sideOffset={8}
-							collisionPadding={12}
-							aria-label="Search shorthand syntax"
-							data-testid="history-search-help-popover"
-							onCloseAutoFocus={(e) => {
-								e.preventDefault();
-								helpTriggerEl?.focus();
-							}}
-							class="miru-popover z-[60] w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-xs text-fg-primary shadow-xl outline-none"
+				<Popover
+					bind:open={helpOpen}
+					align="end"
+					side="bottom"
+					ariaLabel="Search shorthand syntax"
+					testId="history-search-help-popover"
+					onCloseAutoFocus={(e) => {
+						e.preventDefault();
+						helpTriggerEl?.focus();
+					}}
+					class="z-[60] w-80 rounded-2xl text-xs"
+				>
+					{#snippet trigger({ props })}
+						<button
+							{...props}
+							bind:this={helpTriggerEl}
+							type="button"
+							aria-label="Search shorthand syntax help"
+							title="Search shorthand syntax"
+							data-testid="history-search-help-trigger"
+							class={cn(
+								'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
+								helpOpen
+									? 'bg-accent-soft text-accent-hi'
+									: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+							)}
 						>
-							<Popover.Arrow class="text-border-strong" width={10} height={5} />
+							<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					{/snippet}
 							<div class="flex flex-col gap-2.5">
 								<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
 									<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -569,9 +569,7 @@
 									Combine values with commas (<span class="font-mono text-fg-secondary">is:hw,sw</span>) and quote spaces (<span class="font-mono text-fg-secondary">player:"Apple TV"</span>). Press Space or Enter to turn tokens into pills.
 								</p>
 							</div>
-						</Popover.Content>
-					</Popover.Portal>
-				</Popover.Root>
+				</Popover>
 			</div>
 		</div>
 

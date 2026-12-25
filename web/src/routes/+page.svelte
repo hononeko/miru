@@ -43,12 +43,11 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { streamsStore } from '$stores/streams.svelte';
-	import { TerminationTracker } from '$stores/terminations.svelte';
+	import { computeStreamBandwidthTotals, streamsStore } from '$stores/streams.svelte';
+	import { terminationsStore as terminations } from '$stores/terminations.svelte';
 	import { formatRelativeTime } from '$lib/format/datetime';
 	import { formatCount } from '$lib/format/numbers';
 	import {
-		filterStreamsByCapabilities,
 		isLiveTvMedia,
 		isTrackMedia,
 		sortActiveStreams,
@@ -100,7 +99,6 @@
 	let terminateSheetOpen = $state(false);
 	const terminateSheetLoader = createLazyComponent(loadTerminateSheet);
 	const serverFilterBarLoader = createLazyComponent(loadServerFilterBar);
-	const terminations = new TerminationTracker();
 
 	$effect(() => {
 		if (terminateSheetOpen) {
@@ -161,7 +159,6 @@
 		clearRecentArrivals();
 		clearRecentRetryTimer();
 		clearRefreshNoticeTimer();
-		terminations.dispose();
 	});
 
 	function selectServer(id: string | null) {
@@ -454,13 +451,7 @@
 	});
 
 	const sortedVisibleStreams = $derived.by(() => {
-		const capabilityFiltered = filterStreamsByCapabilities(streamsStore.streams, {
-			musicEnabled: capabilitiesStore.musicEnabled,
-			liveTvEnabled: capabilitiesStore.liveTvEnabled
-		});
-		const scoped = selectedServerId
-			? capabilityFiltered.filter((s) => s.serverId === selectedServerId)
-			: capabilityFiltered;
+		const scoped = streamsStore.visibleStreamsForServer(selectedServerId);
 		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
 	});
 	const visibleStreams = $derived.by(() => {
@@ -551,18 +542,7 @@
 			}
 		};
 	});
-	const visibleBandwidth = $derived.by(() => {
-		let total = 0;
-		let lan = 0;
-		let wan = 0;
-		for (const s of visibleStreams) {
-			const kbps = s.technical.bandwidthKbps ?? 0;
-			total += kbps;
-			if ((s.player.location ?? 'lan').toLowerCase() === 'wan') wan += kbps;
-			else lan += kbps;
-		}
-		return { total, lan, wan };
-	});
+	const visibleBandwidth = $derived.by(() => computeStreamBandwidthTotals(visibleStreams));
 	const visibleTotalBandwidthKbps = $derived(visibleBandwidth.total);
 	const visibleLanBandwidthKbps = $derived(visibleBandwidth.lan);
 	const visibleWanBandwidthKbps = $derived(visibleBandwidth.wan);

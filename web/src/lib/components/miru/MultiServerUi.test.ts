@@ -258,16 +258,6 @@ describe('Multi-server UI components', () => {
 
 	it('propagates serverId in MediaDetailsModal backdrop, Series link, and History link', () => {
 		makeTwoServers();
-		if (!HTMLDialogElement.prototype.showModal) {
-			HTMLDialogElement.prototype.showModal = function showModal() {
-				this.setAttribute('open', '');
-			};
-		}
-		if (!HTMLDialogElement.prototype.close) {
-			HTMLDialogElement.prototype.close = function close() {
-				this.removeAttribute('open');
-			};
-		}
 		const details: MediaDetailsResponse = {
 			ratingKey: 'jf-ep-1',
 			serverId: 'srv-jf',
@@ -301,8 +291,9 @@ describe('Multi-server UI components', () => {
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = details;
 
-		const { container } = render(MediaDetailsModal);
-		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
+		render(MediaDetailsModal);
+		const dialog = screen.getByRole('dialog');
+		const backdrop = dialog.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
 		expect(backdrop?.getAttribute('src')).toBe('/api/v1/media/jf-show-1/art?serverId=srv-jf&w=960');
 		expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Filter series in History' }).getAttribute('href')).toBe(

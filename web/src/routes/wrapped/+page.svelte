@@ -100,15 +100,32 @@
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
-	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
+	const queryYear = $derived(parseQueryYear(page.url.searchParams.get('year')));
+	const queryScope = $derived(parseQueryScope(page.url.searchParams.get('scope')));
 
-	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
-	const initialQueryScope = parseQueryScope(page.url.searchParams.get('scope'));
-	let selectedYear = $state<number>(initialQueryYear ?? lastDefaultWrappedYear);
-	let pinnedDeepLinkYears = $state<number[]>(initialQueryYear !== null ? [initialQueryYear] : []);
-	let lastAppliedQueryYear = initialQueryYear;
-	let adminScope = $state<AdminWrappedScope>(initialQueryScope ?? 'personal');
-	let lastAppliedQueryScope = initialQueryScope;
+	let userSelectedYear = $state<{ forQueryYear: number | null; value: number } | null>(null);
+	const selectedYear = $derived<number>(
+		userSelectedYear !== null && userSelectedYear.forQueryYear === queryYear
+			? userSelectedYear.value
+			: (queryYear ?? defaultWrappedYear)
+	);
+	let seenDeepLinkYears = $state<number[]>(
+		untrack(() => (queryYear !== null ? [queryYear] : []))
+	);
+	const pinnedDeepLinkYears = $derived.by(() =>
+		queryYear !== null && !seenDeepLinkYears.includes(queryYear)
+			? [...seenDeepLinkYears, queryYear]
+			: seenDeepLinkYears
+	);
+	let userSelectedScope = $state<{
+		forQueryScope: AdminWrappedScope | null;
+		value: AdminWrappedScope;
+	} | null>(null);
+	const adminScope = $derived<AdminWrappedScope>(
+		userSelectedScope !== null && userSelectedScope.forQueryScope === queryScope
+			? userSelectedScope.value
+			: (queryScope ?? 'personal')
+	);
 
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays'
@@ -120,43 +137,6 @@
 		if (!authStore.isAdmin) return null;
 		const raw = page.url.searchParams.get('userId')?.trim();
 		return raw ? raw : null;
-	});
-
-	const queryYear = $derived(parseQueryYear(page.url.searchParams.get('year')));
-	const queryScope = $derived(parseQueryScope(page.url.searchParams.get('scope')));
-
-	$effect(() => {
-		const nextQueryYear = queryYear;
-		if (nextQueryYear !== lastAppliedQueryYear) {
-			lastAppliedQueryYear = nextQueryYear;
-			if (nextQueryYear !== null) {
-				selectedYear = nextQueryYear;
-				if (!pinnedDeepLinkYears.includes(nextQueryYear)) {
-					pinnedDeepLinkYears = [...pinnedDeepLinkYears, nextQueryYear];
-				}
-			}
-		}
-	});
-
-	$effect(() => {
-		const nextQueryScope = queryScope;
-		if (nextQueryScope !== lastAppliedQueryScope) {
-			lastAppliedQueryScope = nextQueryScope;
-			if (nextQueryScope !== null) {
-				adminScope = nextQueryScope;
-			}
-		}
-	});
-
-	$effect(() => {
-		const nextDefaultYear = defaultWrappedYear;
-		if (nextDefaultYear !== lastDefaultWrappedYear) {
-			const prevDefault = lastDefaultWrappedYear;
-			lastDefaultWrappedYear = nextDefaultYear;
-			if (queryYear === null && selectedYear === prevDefault) {
-				selectedYear = nextDefaultYear;
-			}
-		}
 	});
 
 	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() =>
@@ -223,13 +203,16 @@
 
 	function selectYear(nextYear: number) {
 		resetCopyFeedback();
-		selectedYear = nextYear;
+		if (queryYear !== null && !seenDeepLinkYears.includes(queryYear)) {
+			seenDeepLinkYears = [...seenDeepLinkYears, queryYear];
+		}
+		userSelectedYear = { forQueryYear: queryYear, value: nextYear };
 		syncWrappedUrl(nextYear, adminScope);
 	}
 
 	function selectScope(nextScope: AdminWrappedScope) {
 		resetCopyFeedback();
-		adminScope = nextScope;
+		userSelectedScope = { forQueryScope: queryScope, value: nextScope };
 		syncWrappedUrl(selectedYear, nextScope);
 	}
 

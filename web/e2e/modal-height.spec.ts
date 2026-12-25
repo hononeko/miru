@@ -98,7 +98,7 @@ test.describe('Modal height across phone, tablet and desktop viewports', () => {
 				await page.goto(`${miru.baseUrl}/libraries/2`);
 				await page.getByRole('button', { name: /Severance.*2 new episodes/i }).click();
 
-				const dialog = page.locator('dialog.media-details-dialog');
+				const dialog = page.locator('[role="dialog"].media-details-dialog');
 				await expect(dialog.getByTestId('media-details-series-context')).toBeVisible();
 				await expectAutoFlexBasis(dialog);
 				await expectModalUsesAvailableHeight(dialog);

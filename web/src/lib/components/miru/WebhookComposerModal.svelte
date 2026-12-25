@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { Dialog } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -22,6 +21,7 @@
 	import Checkbox from '$components/ui/Checkbox.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -328,11 +328,22 @@
 		onOpenChange(false);
 	}
 
+	function handleBeforeClose(): boolean {
+		if (formSubmitting) return false;
+		if (isEdit && isEditDirty && !confirmDiscardOpen) {
+			confirmDiscardOpen = true;
+			return false;
+		}
+		confirmDiscardOpen = false;
+		return true;
+	}
+
 	function handleDialogOpenChange(next: boolean) {
 		if (next) {
 			onOpenChange(true);
 		} else {
-			requestClose();
+			confirmDiscardOpen = false;
+			onOpenChange(false);
 		}
 	}
 
@@ -794,9 +805,11 @@
 
 	function handleFormKeydown(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-			e.preventDefault();
-			const form = e.currentTarget as HTMLFormElement;
-			form.requestSubmit();
+			const form = dialogContentEl?.querySelector('form');
+			if (form) {
+				e.preventDefault();
+				form.requestSubmit();
+			}
 		}
 	}
 </script>
@@ -1183,160 +1196,149 @@
 	</div>
 {/snippet}
 
-<Dialog.Root {open} onOpenChange={handleDialogOpenChange}>
-	<Dialog.Portal>
-		<Dialog.Overlay
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
-		/>
-		<Dialog.Content
-			bind:ref={dialogContentEl}
-			onkeydown={handleFormKeydown}
-			onOpenAutoFocus={(e) => {
-				if (!shouldAutoFocusInput()) {
-					e.preventDefault();
-					dialogContentEl?.focus({ preventScroll: true });
-					return;
-				}
-				if (!isEdit && nameInputEl) {
-					e.preventDefault();
-					nameInputEl.focus();
-				}
-			}}
-			class="fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-[min(780px,88dvh)] md:w-[min(940px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
-		>
-			<form
-				onsubmit={handleFormSubmit}
-				novalidate
-				class="flex min-h-0 flex-1 flex-col"
-			>
-				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0 flex-1">
-							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
-								{isEdit ? `Edit Webhook · ${editingTarget?.name ?? ''}` : 'Add Outbound Webhook'}
-							</Dialog.Title>
-							<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
-								{isEdit
-									? 'Update subscriptions, inline thresholds, destination, or authentication'
-									: 'Set your endpoint, pick events with inline rules, and test before saving'}
-							</Dialog.Description>
-						</div>
-					</div>
-
-					{#if isEdit}
-						<!-- Edit Mode: Compact 3-Tab Workspace (Zero Nested Scrollbars) -->
-						<div class="mt-3">
-							<SegmentedControl
-								options={editTabOptions}
-								value={editTab}
-								onchange={(next) => {
-									editTab = next;
-									clearError();
-								}}
-								label="Edit webhook sections"
-							/>
-						</div>
-					{:else}
-						<!-- Create Mode: Guided 3-Step Indicator -->
-						<nav aria-label="Webhook setup steps" class="mt-3 flex items-center gap-1.5 sm:gap-2">
-							{#each CREATE_STEPS as item, idx (item.step)}
-								{@const active = createStep === item.step}
-								{@const completed = createStep > item.step}
-								<button
-									type="button"
-									aria-current={active ? 'step' : undefined}
-									onclick={() => void goToStep(item.step)}
-									class={cn(
-										'inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9',
-										active
-											? 'bg-elevated text-fg-primary ring-1 ring-border-strong'
-											: completed
-												? 'text-fg-primary hover:bg-elevated/70'
-												: 'text-fg-muted hover:bg-elevated/50 hover:text-fg-secondary'
-									)}
-								>
-									<span
-										class={cn(
-											'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums',
-											active
-												? 'bg-primary text-primary-fg'
-												: completed
-													? 'bg-success-soft text-success'
-													: 'bg-elevated text-fg-muted'
-										)}
-									>
-										{#if completed}
-											<Check class="h-3 w-3" />
-										{:else}
-											{item.step}
-										{/if}
-									</span>
-									<span class="sm:hidden">{item.shortLabel}</span>
-									<span class="hidden sm:inline">{item.label}</span>
-									{#if item.step === 2}
-										<span class="font-mono text-xs tabular-nums text-fg-muted">
-											({formEvents.length})
-										</span>
-									{/if}
-								</button>
-								{#if idx < CREATE_STEPS.length - 1}
-									<span aria-hidden="true" class="h-px flex-1 bg-border"></span>
-								{/if}
-							{/each}
-						</nav>
-					{/if}
-				</div>
-
-				<!-- Unsaved Changes Discard Guard (Edit Mode) -->
-				{#if confirmDiscardOpen}
-					<div
-						transition:modalBanner={{ duration: 200 }}
-						role="alert"
-						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
+<Sheet
+	{open}
+	onOpenChange={handleDialogOpenChange}
+	onBeforeClose={handleBeforeClose}
+	busy={formSubmitting}
+	desktopLayout="center"
+	scrollableBody={false}
+	title={isEdit ? `Edit Webhook · ${editingTarget?.name ?? ''}` : 'Add Outbound Webhook'}
+	titleClass="truncate"
+	description={isEdit
+		? 'Update subscriptions, inline thresholds, destination, or authentication'
+		: 'Set your endpoint, pick events with inline rules, and test before saving'}
+	contentClass="h-[92dvh] md:h-[min(780px,88dvh)] md:w-[min(940px,calc(100vw-2rem))]"
+	footerClass="flex-wrap justify-between"
+	onsubmit={handleFormSubmit}
+	novalidate
+	onkeydown={handleFormKeydown}
+	onOpenAutoFocus={(e) => {
+		if (!shouldAutoFocusInput()) {
+			e.preventDefault();
+			dialogContentEl?.focus({ preventScroll: true });
+			return;
+		}
+		if (!isEdit && nameInputEl) {
+			e.preventDefault();
+			nameInputEl.focus();
+		}
+	}}
+	bind:contentRef={dialogContentEl}
+>
+	{#snippet headerExtra()}
+		{#if isEdit}
+			<!-- Edit Mode: Compact 3-Tab Workspace (Zero Nested Scrollbars) -->
+			<SegmentedControl
+				options={editTabOptions}
+				value={editTab}
+				onchange={(next) => {
+					editTab = next;
+					clearError();
+				}}
+				label="Edit webhook sections"
+			/>
+		{:else}
+			<!-- Create Mode: Guided 3-Step Indicator -->
+			<nav aria-label="Webhook setup steps" class="flex items-center gap-1.5 sm:gap-2">
+				{#each CREATE_STEPS as item, idx (item.step)}
+					{@const active = createStep === item.step}
+					{@const completed = createStep > item.step}
+					<button
+						type="button"
+						aria-current={active ? 'step' : undefined}
+						onclick={() => void goToStep(item.step)}
+						class={cn(
+							'inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9',
+							active
+								? 'bg-elevated text-fg-primary ring-1 ring-border-strong'
+								: completed
+									? 'text-fg-primary hover:bg-elevated/70'
+									: 'text-fg-muted hover:bg-elevated/50 hover:text-fg-secondary'
+						)}
 					>
-						<span class="font-heading font-semibold text-warning">
-							Discard unsaved changes to this webhook?
+						<span
+							class={cn(
+								'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums',
+								active
+									? 'bg-primary text-primary-fg'
+									: completed
+										? 'bg-success-soft text-success'
+										: 'bg-elevated text-fg-muted'
+							)}
+						>
+							{#if completed}
+								<Check class="h-3 w-3" />
+							{:else}
+								{item.step}
+							{/if}
 						</span>
-						<div class="flex items-center gap-2">
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => (confirmDiscardOpen = false)}
-							>
-								Keep editing
-							</Button>
-							<Button
-								type="button"
-								variant="destructive"
-								size="sm"
-								onclick={() => {
-									confirmDiscardOpen = false;
-									onOpenChange(false);
-								}}
-							>
-								Discard
-							</Button>
-						</div>
-					</div>
-				{/if}
+						<span class="sm:hidden">{item.shortLabel}</span>
+						<span class="hidden sm:inline">{item.label}</span>
+						{#if item.step === 2}
+							<span class="font-mono text-xs tabular-nums text-fg-muted">
+								({formEvents.length})
+							</span>
+						{/if}
+					</button>
+					{#if idx < CREATE_STEPS.length - 1}
+						<span aria-hidden="true" class="h-px flex-1 bg-border"></span>
+					{/if}
+				{/each}
+			</nav>
+		{/if}
+	{/snippet}
 
-				<!-- Error Alert -->
-				{#if formError}
-					<div
-						id="webhook-form-error"
-						transition:modalBanner={{ duration: 220 }}
-						role="alert"
-						class="shrink-0 border-b border-danger/30 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+	{#snippet banner()}
+		<!-- Unsaved Changes Discard Guard (Edit Mode) -->
+		{#if confirmDiscardOpen}
+			<div
+				transition:modalBanner={{ duration: 200 }}
+				role="alert"
+				class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
+			>
+				<span class="font-heading font-semibold text-warning">
+					Discard unsaved changes to this webhook?
+				</span>
+				<div class="flex items-center gap-2">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						onclick={() => (confirmDiscardOpen = false)}
 					>
-						{formError}
-					</div>
-				{/if}
+						Keep editing
+					</Button>
+					<Button
+						type="button"
+						variant="destructive"
+						size="sm"
+						onclick={() => {
+							confirmDiscardOpen = false;
+							onOpenChange(false);
+						}}
+					>
+						Discard
+					</Button>
+				</div>
+			</div>
+		{/if}
 
-				<!-- Body (Single Scroll Surface per View — Zero Nested Scrollbars) -->
-				<div class="relative flex min-h-0 flex-1 flex-col">
-					{#if isEdit}
+		<!-- Error Alert -->
+		{#if formError}
+			<div
+				id="webhook-form-error"
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/30 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{formError}
+			</div>
+		{/if}
+	{/snippet}
+
+	<!-- Body (Single Scroll Surface per View — Zero Nested Scrollbars) -->
+	{#if isEdit}
 						{#if editTab === 'events'}
 							<div class="flex min-h-0 flex-1 flex-col px-5 py-4">
 								<WebhookEventPicker
@@ -1502,131 +1504,126 @@
 							{/if}
 						{/key}
 					{/if}
-				</div>
 
-				<!-- Inline Test Outcome Strip -->
-				{#if testOutcome}
-					<div
-						transition:modalBanner={{ duration: 220 }}
-						role="status"
-						aria-live="polite"
-						class={cn(
-							'flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs',
-							testOutcome.status === 'DELIVERED'
-								? 'bg-success-soft text-success'
-								: 'bg-danger-soft text-danger'
-						)}
-					>
-						<div class="flex flex-wrap items-center gap-2">
-							{#if testOutcome.status === 'DELIVERED'}
-								<CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
-							{:else}
-								<AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-							{/if}
-							<span class="font-heading font-semibold">
-								Test {testOutcome.status === 'DELIVERED' ? 'Delivered' : 'Failed'}
-							</span>
-							{#if testOutcome.httpStatus !== null && testOutcome.httpStatus !== undefined}
-								<span class="font-mono text-xs tabular-nums">HTTP {testOutcome.httpStatus}</span>
-							{/if}
-							{#if testOutcome.durationMs !== null && testOutcome.durationMs !== undefined}
-								<span class="font-mono text-xs tabular-nums">{testOutcome.durationMs}ms</span>
-							{/if}
-							{#if testWasDraft && isEdit}
-								<span class="text-xs opacity-80">· Draft test (not logged until saved)</span>
-							{/if}
-						</div>
-						{#if testOutcome.errorMessage}
-							<span class="font-mono text-xs">{testOutcome.errorMessage}</span>
-						{/if}
-					</div>
-				{/if}
-
-				<!-- Fixed Footer -->
-				<div
-					class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-5 py-3.5"
-				>
-					{#if isEdit}
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={testSending || formSubmitting}
-							onclick={() => void handleSendTest()}
-						>
-							<Send class="h-3.5 w-3.5" />
-							{testSending
-								? 'Sending…'
-								: editEndpointOrAuthDirty
-									? 'Test Unsaved Draft'
-									: 'Send Test'}
-						</Button>
-
-						<div class="flex items-center gap-2">
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								disabled={formSubmitting}
-								onclick={requestClose}
-							>
-								Cancel
-							</Button>
-							<Button type="submit" variant="primary" size="sm" disabled={formSubmitting}>
-								{formSubmitting ? 'Saving…' : 'Save Changes'}
-							</Button>
-						</div>
-					{:else if createStep === 1}
-						<span class="font-mono text-xs tabular-nums text-fg-muted">Step 1 of 3</span>
-						<div class="flex items-center gap-2">
-							<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
-								Cancel
-							</Button>
-							<Button type="button" variant="primary" size="sm" onclick={goNext}>
-								Continue
-								<ArrowRight class="h-3.5 w-3.5" />
-							</Button>
-						</div>
-					{:else if createStep === 2}
-						<Button type="button" variant="outline" size="sm" onclick={goBack}>
-							<ArrowLeft class="h-3.5 w-3.5" />
-							Back
-						</Button>
-						<div class="flex items-center gap-2">
-							<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
-								Cancel
-							</Button>
-							<Button type="button" variant="primary" size="sm" onclick={goNext}>
-								Continue
-								<ArrowRight class="h-3.5 w-3.5" />
-							</Button>
-						</div>
+	{#snippet beforeFooter()}
+		<!-- Inline Test Outcome Strip -->
+		{#if testOutcome}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="status"
+				aria-live="polite"
+				class={cn(
+					'flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-2.5 text-xs',
+					testOutcome.status === 'DELIVERED'
+						? 'bg-success-soft text-success'
+						: 'bg-danger-soft text-danger'
+				)}
+			>
+				<div class="flex flex-wrap items-center gap-2">
+					{#if testOutcome.status === 'DELIVERED'}
+						<CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
 					{:else}
-						<Button type="button" variant="outline" size="sm" onclick={goBack}>
-							<ArrowLeft class="h-3.5 w-3.5" />
-							Back
-						</Button>
-						<div class="flex flex-wrap items-center gap-2">
-							<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
-								Cancel
-							</Button>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={testSending || formSubmitting}
-								onclick={() => void handleSendTest()}
-							>
-								<Send class="h-3.5 w-3.5" />
-								{testSending ? 'Sending…' : 'Send Test'}
-							</Button>
-							<Button type="submit" variant="primary" size="sm" disabled={formSubmitting}>
-								{formSubmitting ? 'Creating…' : 'Create Webhook'}
-							</Button>
-						</div>
+						<AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+					{/if}
+					<span class="font-heading font-semibold">
+						Test {testOutcome.status === 'DELIVERED' ? 'Delivered' : 'Failed'}
+					</span>
+					{#if testOutcome.httpStatus !== null && testOutcome.httpStatus !== undefined}
+						<span class="font-mono text-xs tabular-nums">HTTP {testOutcome.httpStatus}</span>
+					{/if}
+					{#if testOutcome.durationMs !== null && testOutcome.durationMs !== undefined}
+						<span class="font-mono text-xs tabular-nums">{testOutcome.durationMs}ms</span>
+					{/if}
+					{#if testWasDraft && isEdit}
+						<span class="text-xs opacity-80">· Draft test (not logged until saved)</span>
 					{/if}
 				</div>
-			</form>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+				{#if testOutcome.errorMessage}
+					<span class="font-mono text-xs">{testOutcome.errorMessage}</span>
+				{/if}
+			</div>
+		{/if}
+	{/snippet}
+
+	{#snippet footer()}
+		{#if isEdit}
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				disabled={testSending || formSubmitting}
+				onclick={() => void handleSendTest()}
+			>
+				<Send class="h-3.5 w-3.5" />
+				{testSending
+					? 'Sending…'
+					: editEndpointOrAuthDirty
+						? 'Test Unsaved Draft'
+						: 'Send Test'}
+			</Button>
+
+			<div class="flex items-center gap-2">
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={formSubmitting}
+					onclick={requestClose}
+				>
+					Cancel
+				</Button>
+				<Button type="submit" variant="primary" size="sm" disabled={formSubmitting}>
+					{formSubmitting ? 'Saving…' : 'Save Changes'}
+				</Button>
+			</div>
+		{:else if createStep === 1}
+			<span class="font-mono text-xs tabular-nums text-fg-muted">Step 1 of 3</span>
+			<div class="flex items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
+					Cancel
+				</Button>
+				<Button type="button" variant="primary" size="sm" onclick={goNext}>
+					Continue
+					<ArrowRight class="h-3.5 w-3.5" />
+				</Button>
+			</div>
+		{:else if createStep === 2}
+			<Button type="button" variant="outline" size="sm" onclick={goBack}>
+				<ArrowLeft class="h-3.5 w-3.5" />
+				Back
+			</Button>
+			<div class="flex items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
+					Cancel
+				</Button>
+				<Button type="button" variant="primary" size="sm" onclick={goNext}>
+					Continue
+					<ArrowRight class="h-3.5 w-3.5" />
+				</Button>
+			</div>
+		{:else}
+			<Button type="button" variant="outline" size="sm" onclick={goBack}>
+				<ArrowLeft class="h-3.5 w-3.5" />
+				Back
+			</Button>
+			<div class="flex flex-wrap items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={requestClose}>
+					Cancel
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={testSending || formSubmitting}
+					onclick={() => void handleSendTest()}
+				>
+					<Send class="h-3.5 w-3.5" />
+					{testSending ? 'Sending…' : 'Send Test'}
+				</Button>
+				<Button type="submit" variant="primary" size="sm" disabled={formSubmitting}>
+					{formSubmitting ? 'Creating…' : 'Create Webhook'}
+				</Button>
+			</div>
+		{/if}
+	{/snippet}
+</Sheet>

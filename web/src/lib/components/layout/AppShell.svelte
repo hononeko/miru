@@ -9,7 +9,7 @@
 	import type { Snippet } from 'svelte';
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
-	import { Popover } from 'bits-ui';
+	import Popover from '$components/ui/Popover.svelte';
 	import { api } from '$api/client';
 	import type { SystemUpdateStatusResponse } from '$api/types';
 	import Radio from '@lucide/svelte/icons/radio';
@@ -774,40 +774,40 @@
 		>
 			{#if isCollapsed}
 				<div class="animate-panel-in flex flex-col items-center gap-2 px-2 motion-reduce:animate-none">
-				<Popover.Root bind:open={collapsedStatusOpen}>
-					<Popover.Trigger
-						type="button"
-						aria-label={collapsedStatus.ariaLabel}
-						title={collapsedStatus.title}
-						data-testid="collapsed-server-status-trigger"
-						data-degraded={collapsedStatus.degraded ? 'true' : 'false'}
-						class={cn(
-							'inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg border transition-[border-color,background-color,color,transform,translate,scale] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
-							collapsedStatus.compactCount ? 'min-w-10 px-1.5' : 'w-9',
-							collapsedStatus.degraded
-								? 'border-danger/40 bg-danger-soft text-danger hover:border-danger/60'
-								: 'border-border bg-elevated text-fg-secondary hover:border-border-strong hover:text-fg-primary'
-						)}
-					>
-						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', collapsedStatus.dotClass)}></span>
-						{#if collapsedStatus.compactCount}
-							<span aria-hidden="true" class="font-mono text-xs leading-none font-semibold tabular-nums">
-								{collapsedStatus.compactCount}
-							</span>
-						{/if}
-					</Popover.Trigger>
-					<Popover.Portal>
-						<Popover.Content
-							side="right"
-							align="end"
-							sideOffset={10}
-							collisionPadding={12}
-							aria-label="Server and live connection status"
-							data-testid="collapsed-server-status-popover"
-							class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+				<Popover
+					bind:open={collapsedStatusOpen}
+					side="right"
+					align="end"
+					sideOffset={10}
+					ariaLabel="Server and live connection status"
+					testId="collapsed-server-status-popover"
+					class="w-64"
+				>
+					{#snippet trigger({ props })}
+						<button
+							{...props}
+							type="button"
+							aria-label={collapsedStatus.ariaLabel}
+							title={collapsedStatus.title}
+							data-testid="collapsed-server-status-trigger"
+							data-degraded={collapsedStatus.degraded ? 'true' : 'false'}
+							class={cn(
+								'inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg border transition-[border-color,background-color,color,transform,translate,scale] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+								collapsedStatus.compactCount ? 'min-w-10 px-1.5' : 'w-9',
+								collapsedStatus.degraded
+									? 'border-danger/40 bg-danger-soft text-danger hover:border-danger/60'
+									: 'border-border bg-elevated text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+							)}
 						>
-							<Popover.Arrow class="text-border-strong" width={10} height={5} />
-							{#if serversStore.hasMultipleServers}
+							<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', collapsedStatus.dotClass)}></span>
+							{#if collapsedStatus.compactCount}
+								<span aria-hidden="true" class="font-mono text-xs leading-none font-semibold tabular-nums">
+									{collapsedStatus.compactCount}
+								</span>
+							{/if}
+						</button>
+					{/snippet}
+					{#if serversStore.hasMultipleServers}
 								<div class="flex flex-col gap-2">
 									<p class="font-heading text-xs font-semibold text-fg-muted">
 										Media servers
@@ -855,9 +855,7 @@
 									Miru v{serverVersion}
 								</p>
 							{/if}
-						</Popover.Content>
-					</Popover.Portal>
-				</Popover.Root>
+				</Popover>
 
 				<a
 					href="/settings"
@@ -916,35 +914,34 @@
 				</a>
 
 				{#if authStore.authMode !== 'none' && authStore.authenticated}
-					<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>
-						<Popover.Trigger
-							type="button"
-							aria-label="Sign out"
-							title="Sign out"
-							class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
-						>
-							<LogOut aria-hidden="true" class="h-4 w-4" />
-						</Popover.Trigger>
-						<Popover.Portal>
-							<Popover.Content
-								side="right"
-								align="end"
-								sideOffset={10}
-								collisionPadding={12}
-								aria-labelledby={signOutTitleId}
-								class="miru-popover z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+					<Popover
+						open={signOutOpen}
+						onOpenChange={handleSignOutOpenChange}
+						side="right"
+						align="end"
+						sideOffset={10}
+						ariaLabelledby={signOutTitleId}
+						class="w-60"
+					>
+						{#snippet trigger({ props })}
+							<button
+								{...props}
+								type="button"
+								aria-label="Sign out"
+								title="Sign out"
+								class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 							>
-								<Popover.Arrow class="text-border-strong" width={10} height={5} />
-								<SignOutConfirmation
-									titleId={signOutTitleId}
-									description={signOutDirtyDescription}
-									descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
-									oncancel={() => handleSignOutOpenChange(false)}
-									onsignedout={() => (signOutOpen = false)}
-								/>
-							</Popover.Content>
-						</Popover.Portal>
-					</Popover.Root>
+								<LogOut aria-hidden="true" class="h-4 w-4" />
+							</button>
+						{/snippet}
+						<SignOutConfirmation
+							titleId={signOutTitleId}
+							description={signOutDirtyDescription}
+							descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
+							oncancel={() => handleSignOutOpenChange(false)}
+							onsignedout={() => (signOutOpen = false)}
+						/>
+					</Popover>
 				{/if}
 			</div>
 		{:else}
@@ -1079,35 +1076,33 @@
 							</span>
 						</button>
 						{#if authStore.authMode !== 'none' && authStore.authenticated}
-							<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>
-								<Popover.Trigger
-									type="button"
-									aria-label="Sign out"
-									title="Sign out"
-									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
-								>
-									<LogOut aria-hidden="true" class="h-4 w-4" />
-								</Popover.Trigger>
-								<Popover.Portal>
-									<Popover.Content
-										side="top"
-										align="end"
-										sideOffset={8}
-										collisionPadding={12}
-										aria-labelledby={signOutTitleId}
-										class="miru-popover z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+							<Popover
+								open={signOutOpen}
+								onOpenChange={handleSignOutOpenChange}
+								side="top"
+								align="end"
+								ariaLabelledby={signOutTitleId}
+								class="w-60"
+							>
+								{#snippet trigger({ props })}
+									<button
+										{...props}
+										type="button"
+										aria-label="Sign out"
+										title="Sign out"
+										class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 									>
-										<Popover.Arrow class="text-border-strong" width={10} height={5} />
-										<SignOutConfirmation
-											titleId={signOutTitleId}
-											description={signOutDirtyDescription}
-											descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
-											oncancel={() => handleSignOutOpenChange(false)}
-											onsignedout={() => (signOutOpen = false)}
-										/>
-									</Popover.Content>
-								</Popover.Portal>
-							</Popover.Root>
+										<LogOut aria-hidden="true" class="h-4 w-4" />
+									</button>
+								{/snippet}
+								<SignOutConfirmation
+									titleId={signOutTitleId}
+									description={signOutDirtyDescription}
+									descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
+									oncancel={() => handleSignOutOpenChange(false)}
+									onsignedout={() => (signOutOpen = false)}
+								/>
+							</Popover>
 						{/if}
 					</div>
 				</div>
@@ -1486,3 +1481,194 @@
 		}}
 	/>
 {/if}
+
+<style>
+	@keyframes -global-miru-seasonal-sparkle {
+		0%,
+		6%,
+		28%,
+		100% {
+			opacity: 1;
+			transform: scale(1) rotate(0deg);
+			filter: brightness(1);
+		}
+		14% {
+			opacity: 1;
+			transform: scale(1.14) rotate(10deg);
+			filter: brightness(1.28);
+		}
+		21% {
+			opacity: 0.85;
+			transform: scale(0.96) rotate(-4deg);
+			filter: brightness(1.05);
+		}
+	}
+
+	@keyframes -global-miru-seasonal-sparkle-hover {
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1) rotate(0deg);
+			filter: brightness(1);
+		}
+		45% {
+			opacity: 1;
+			transform: scale(1.16) rotate(12deg);
+			filter: brightness(1.32);
+		}
+	}
+
+	@keyframes miru-seasonal-shimmer {
+		0% {
+			transform: translateX(-140%);
+			opacity: 0;
+		}
+		4% {
+			opacity: 1;
+		}
+		22% {
+			opacity: 1;
+		}
+		26%,
+		100% {
+			transform: translateX(140%);
+			opacity: 0;
+		}
+	}
+
+	@keyframes miru-seasonal-shimmer-hover {
+		0% {
+			transform: translateX(-140%);
+			opacity: 0;
+		}
+		15% {
+			opacity: 1;
+		}
+		85% {
+			opacity: 1;
+		}
+		100% {
+			transform: translateX(140%);
+			opacity: 0;
+		}
+	}
+
+	@keyframes miru-seasonal-text-glint {
+		0% {
+			background-position: 100% 0;
+		}
+		22%,
+		100% {
+			background-position: 0% 0;
+		}
+	}
+
+	@keyframes miru-seasonal-text-glint-hover {
+		0% {
+			background-position: 100% 0;
+		}
+		100% {
+			background-position: 0% 0;
+		}
+	}
+
+	a :global(.miru-seasonal-sparkle) {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: miru-seasonal-sparkle 4.8s ease-in-out 0.6s infinite;
+	}
+
+	a.group:hover :global(.miru-seasonal-sparkle) {
+		animation: miru-seasonal-sparkle-hover 600ms var(--ease-out-quart) 1;
+	}
+
+	.miru-seasonal-shimmer {
+		position: relative;
+		overflow: hidden;
+	}
+
+	.miru-seasonal-shimmer::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: linear-gradient(
+			110deg,
+			transparent 18%,
+			var(--seasonal-shimmer-glow) 38%,
+			var(--seasonal-shimmer-glint) 50%,
+			var(--seasonal-shimmer-glow) 62%,
+			transparent 82%
+		);
+		transform: translateX(-140%);
+		opacity: 0;
+		will-change: transform, opacity;
+		animation: miru-seasonal-shimmer 4.8s ease-in-out 0.6s infinite;
+	}
+
+	.miru-seasonal-shimmer:hover::after,
+	.group:hover .miru-seasonal-shimmer::after {
+		animation: miru-seasonal-shimmer-hover 750ms var(--ease-out-quart) 1;
+	}
+
+	.miru-seasonal-shimmer-tail::after {
+		animation-delay: 0.92s;
+	}
+
+	.group:hover .miru-seasonal-shimmer-tail::after {
+		animation: miru-seasonal-shimmer-hover 650ms var(--ease-out-quart) 180ms 1;
+	}
+
+	.miru-seasonal-text-glint {
+		background-image: linear-gradient(
+			110deg,
+			var(--primary-text) 0%,
+			var(--primary-text) 40%,
+			var(--seasonal-text-glint) 50%,
+			var(--primary-text) 60%,
+			var(--primary-text) 100%
+		);
+		background-size: 260% 100%;
+		background-position: 100% 0;
+		background-clip: text;
+		-webkit-background-clip: text;
+		-webkit-text-fill-color: transparent;
+		animation: miru-seasonal-text-glint 4.8s ease-in-out 0.72s infinite;
+	}
+
+	.group:hover .miru-seasonal-text-glint {
+		animation: miru-seasonal-text-glint-hover 700ms var(--ease-out-quart) 1;
+	}
+
+	:global(:root[data-motion='reduced']) .miru-seasonal-shimmer::after {
+		animation: none !important;
+		display: none !important;
+	}
+
+	:global(:root[data-motion='reduced']) a :global(.miru-seasonal-sparkle) {
+		animation: none !important;
+	}
+
+	:global(:root[data-motion='reduced']) .miru-seasonal-text-glint {
+		animation: none !important;
+		background-image: none !important;
+		-webkit-text-fill-color: currentColor !important;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(:root:not([data-motion='full'])) .miru-seasonal-shimmer::after {
+			animation: none !important;
+			display: none !important;
+		}
+
+		:global(:root:not([data-motion='full'])) a :global(.miru-seasonal-sparkle) {
+			animation: none !important;
+		}
+
+		:global(:root:not([data-motion='full'])) .miru-seasonal-text-glint {
+			animation: none !important;
+			background-image: none !important;
+			-webkit-text-fill-color: currentColor !important;
+		}
+	}
+</style>

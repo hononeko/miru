@@ -3,7 +3,6 @@
 </script>
 
 <script lang="ts">
-	import { Popover } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -31,6 +30,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -575,32 +575,30 @@
 					</button>
 				</div>
 				{#if canMobileSignOut}
-					<Popover.Root bind:open={() => mobileSignOutOpen, handleMobileSignOutOpenChange}>
-						<Popover.Trigger
-							type="button"
-							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-secondary transition-[background-color,border-color,color,transform,translate,scale] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
-						>
-							<LogOut aria-hidden="true" class="h-4 w-4 shrink-0" />
-							<span>Sign out</span>
-						</Popover.Trigger>
-						<Popover.Portal>
-							<Popover.Content
-								side="bottom"
-								align="end"
-								sideOffset={8}
-								collisionPadding={12}
-								aria-labelledby={mobileSignOutTitleId}
-								class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+					<Popover
+						open={mobileSignOutOpen}
+						onOpenChange={handleMobileSignOutOpenChange}
+						side="bottom"
+						align="end"
+						ariaLabelledby={mobileSignOutTitleId}
+						class="w-64"
+					>
+						{#snippet trigger({ props })}
+							<button
+								{...props}
+								type="button"
+								class="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-secondary transition-[background-color,border-color,color,transform,translate,scale] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
 							>
-								<Popover.Arrow class="text-border-strong" width={10} height={5} />
-								<SignOutConfirmation
-									titleId={mobileSignOutTitleId}
-									oncancel={() => handleMobileSignOutOpenChange(false)}
-									onsignedout={() => (mobileSignOutOpen = false)}
-								/>
-							</Popover.Content>
-						</Popover.Portal>
-					</Popover.Root>
+								<LogOut aria-hidden="true" class="h-4 w-4 shrink-0" />
+								<span>Sign out</span>
+							</button>
+						{/snippet}
+						<SignOutConfirmation
+							titleId={mobileSignOutTitleId}
+							oncancel={() => handleMobileSignOutOpenChange(false)}
+							onsignedout={() => (mobileSignOutOpen = false)}
+						/>
+					</Popover>
 				{/if}
 			</div>
 		{/snippet}

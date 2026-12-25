@@ -100,15 +100,20 @@
 		return prevParts[0] === nextParts[0] && prevParts[1] === nextParts[1] && prevParts[2] === nextParts[2];
 	}
 
-	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
-	let range = $state<StatsRange>(lastDefaultRange);
+	const defaultRange = $derived(preferencesStore.prefs.defaultStatsRange);
+	let rangeOverride = $state<{ forDefault: StatsRange; value: StatsRange } | null>(null);
+	const range = $derived<StatsRange>(
+		rangeOverride !== null && rangeOverride.forDefault === defaultRange
+			? rangeOverride.value
+			: defaultRange
+	);
 	let selectedServerId = $state<string | null>(null);
 
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
-	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
-	let wrappedYear = $state<number>(lastDefaultWrappedYear);
+	let wrappedYearOverride = $state<number | null>(null);
+	const wrappedYear = $derived<number>(wrappedYearOverride ?? defaultWrappedYear);
 
 	let actionNotice = $state<ActionNotice | null>(null);
 	let manageOpen = $state(false);
@@ -135,25 +140,6 @@
 	});
 
 	const accountsEnabled = $derived(authStore.isAdmin);
-
-	$effect(() => {
-		const nextDefault = preferencesStore.prefs.defaultStatsRange;
-		if (nextDefault !== lastDefaultRange) {
-			lastDefaultRange = nextDefault;
-			range = nextDefault;
-		}
-	});
-
-	$effect(() => {
-		const nextDefaultYear = defaultWrappedYear;
-		if (nextDefaultYear !== lastDefaultWrappedYear) {
-			const prevDefault = lastDefaultWrappedYear;
-			lastDefaultWrappedYear = nextDefaultYear;
-			if (wrappedYear === prevDefault) {
-				wrappedYear = nextDefaultYear;
-			}
-		}
-	});
 
 	$effect(() => {
 		if (!authStore.loading && !authStore.isAdmin) {
@@ -787,7 +773,7 @@
 							</Button>
 						{/if}
 					{/if}
-					<RangeTabs value={range} onchange={(r) => (range = r)} />
+					<RangeTabs value={range} onchange={(r) => (rangeOverride = { forDefault: defaultRange, value: r })} />
 				</div>
 			{/snippet}
 		</PageHeader>
@@ -1140,7 +1126,7 @@
 				onretry={() => void wrappedQuery.refetch()}
 				year={wrappedYear}
 				years={availableYears}
-				onyearchange={(year) => (wrappedYear = year)}
+				onyearchange={(year) => (wrappedYearOverride = year === defaultWrappedYear ? null : year)}
 				subjectName={detail.user.displayName || detail.user.username || 'User'}
 				{analyticsMetric}
 				fullPageHref={wrappedFullPageHref}

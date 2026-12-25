@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { Dialog } from 'bits-ui';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -8,8 +7,8 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AccountResponse, MiruRole, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
-	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Sheet, { type SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
 	import PasswordStrengthChecklist from './PasswordStrengthChecklist.svelte';
@@ -21,7 +20,6 @@
 		validateAccountEmail,
 		validateAccountUsername
 	} from '$lib/accounts';
-	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { modalBanner } from '$lib/motion';
 	import { cn, shouldAutoFocusInput, validatePassword } from '$lib/utils';
 
@@ -67,9 +65,7 @@
 	let initialDisplayName = $state('');
 	let linkPickerOpen = $state(false);
 	let selectedMediaUserIds = $state<string[]>([]);
-	let bodyScrollEl: HTMLDivElement | undefined = $state();
 	let dialogContentEl: HTMLDivElement | null = $state(null);
-	let overlayEl: HTMLDivElement | null = $state(null);
 	let usernameInputEl: HTMLInputElement | undefined = $state();
 	let emailInputEl: HTMLInputElement | undefined = $state();
 	let passwordInputEl: HTMLInputElement | undefined = $state();
@@ -99,15 +95,6 @@
 			role !== 'USER' ||
 			selectedMediaUserIds.length > 0
 	);
-
-	$effect(() => {
-		if (!dialogContentEl) return;
-		const drag = sheetDrag(dialogContentEl, {
-			getOverlay: () => overlayEl,
-			onDismiss: () => requestClose()
-		});
-		return () => drag.destroy();
-	});
 
 	$effect(() => {
 		if (open && !wasOpen) {
@@ -191,6 +178,23 @@
 		closeImmediate();
 	}
 
+	function handleBeforeClose(reason: SheetCloseReason): boolean {
+		if (submitting) return false;
+		if (reason === 'escape' && confirmDiscardOpen) {
+			void dismissDiscardConfirm();
+			return false;
+		}
+		if (reason === 'outside' && confirmDiscardOpen) {
+			keepEditingBtnEl?.focus();
+			return false;
+		}
+		if (hasUnsavedChanges) {
+			void openDiscardConfirm();
+			return false;
+		}
+		return true;
+	}
+
 	function toggleMediaUser(id: string) {
 		if (selectedMediaUserIds.includes(id)) {
 			selectedMediaUserIds = selectedMediaUserIds.filter((x) => x !== id);
@@ -208,7 +212,7 @@
 			open = true;
 			return;
 		}
-		requestClose();
+		closeImmediate();
 	}
 
 	function handleDialogKeydown(e: KeyboardEvent) {
@@ -321,123 +325,81 @@
 	}
 </script>
 
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
-	<Dialog.Portal>
-		<Dialog.Overlay
-			bind:ref={overlayEl}
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
-		/>
-		<Dialog.Content
-			bind:ref={dialogContentEl}
-			onkeydown={handleDialogKeydown}
-			onEscapeKeydown={(e) => {
-				if (confirmDiscardOpen) {
-					e.preventDefault();
-					void dismissDiscardConfirm();
-					return;
-				}
-				if (submitting || hasUnsavedChanges) {
-					e.preventDefault();
-					requestClose();
-				}
-			}}
-			onInteractOutside={(e) => {
-				if (submitting || hasUnsavedChanges || confirmDiscardOpen) {
-					e.preventDefault();
-					if (confirmDiscardOpen) {
-						keepEditingBtnEl?.focus();
-					} else {
-						requestClose();
-					}
-				}
-			}}
-			onOpenAutoFocus={(e) => {
-				if (!shouldAutoFocusInput()) {
-					e.preventDefault();
-					dialogContentEl?.focus({ preventScroll: true });
-					return;
-				}
-				if (usernameInputEl) {
-					e.preventDefault();
-					usernameInputEl.focus();
-				}
-			}}
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(560px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
-		>
+<Sheet
+	{open}
+	onOpenChange={handleOpenChange}
+	onBeforeClose={handleBeforeClose}
+	busy={submitting}
+	desktopLayout="center"
+	title="Create Local Account"
+	titleClass="truncate"
+	description={initialLinkedMediaUser
+		? `Create a Miru login and link it to ${initialLinkedMediaUser.displayName || initialLinkedMediaUser.username}`
+		: 'Create a local username and password account for Miru'}
+	contentClass="md:w-[min(560px,calc(100vw-2rem))]"
+	onsubmit={handleSubmit}
+	novalidate
+	onkeydown={handleDialogKeydown}
+	onOpenAutoFocus={(e) => {
+		if (!shouldAutoFocusInput()) {
+			e.preventDefault();
+			dialogContentEl?.focus({ preventScroll: true });
+			return;
+		}
+		if (usernameInputEl) {
+			e.preventDefault();
+			usernameInputEl.focus();
+		}
+	}}
+	bind:contentRef={dialogContentEl}
+>
+	{#snippet banner()}
+		{#if confirmDiscardOpen}
 			<div
-				data-sheet-drag-handle
-				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+				transition:modalBanner={{ duration: 200 }}
+				role="alert"
+				class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
 			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
-			</div>
-			<form onsubmit={handleSubmit} novalidate class="flex min-h-0 flex-1 flex-col">
-				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
-					<div class="flex items-start justify-between gap-3">
-						<div class="min-w-0 flex-1">
-							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
-								Create Local Account
-							</Dialog.Title>
-							<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
-								{initialLinkedMediaUser
-									? `Create a Miru login and link it to ${initialLinkedMediaUser.displayName || initialLinkedMediaUser.username}`
-									: 'Create a local username and password account for Miru'}
-							</Dialog.Description>
-						</div>
-					</div>
+				<span class="font-heading font-semibold text-warning">
+					Discard this new account draft?
+				</span>
+				<div class="flex items-center gap-2">
+					<Button
+						bind:ref={keepEditingBtnEl}
+						type="button"
+						variant="ghost"
+						size="sm"
+						onclick={() => void dismissDiscardConfirm()}
+						class="min-h-11 sm:min-h-8"
+					>
+						Keep editing
+					</Button>
+					<Button
+						type="button"
+						variant="destructive"
+						size="sm"
+						onclick={closeImmediate}
+						class="min-h-11 sm:min-h-8"
+					>
+						Discard
+					</Button>
 				</div>
+			</div>
+		{/if}
 
-				{#if confirmDiscardOpen}
-					<div
-						transition:modalBanner={{ duration: 200 }}
-						role="alert"
-						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
-					>
-						<span class="font-heading font-semibold text-warning">
-							Discard this new account draft?
-						</span>
-						<div class="flex items-center gap-2">
-							<Button
-								bind:ref={keepEditingBtnEl}
-								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => void dismissDiscardConfirm()}
-								class="min-h-11 sm:min-h-8"
-							>
-								Keep editing
-							</Button>
-							<Button
-								type="button"
-								variant="destructive"
-								size="sm"
-								onclick={closeImmediate}
-								class="min-h-11 sm:min-h-8"
-							>
-								Discard
-							</Button>
-						</div>
-					</div>
-				{/if}
+		{#if error}
+			<div
+				id="create-account-error"
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{error}
+			</div>
+		{/if}
+	{/snippet}
 
-				{#if error}
-					<div
-						id="create-account-error"
-						transition:modalBanner={{ duration: 220 }}
-						role="alert"
-						class="shrink-0 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
-					>
-						{error}
-					</div>
-				{/if}
-
-				<!-- Scrollable Body -->
-				<div class="relative flex min-h-0 flex-1 flex-col">
-					<div
-						bind:this={bodyScrollEl}
-						class="miru-overlay-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
-					>
-						<div class="flex flex-col gap-3.5">
+	<div class="flex flex-col gap-3.5">
 							{#if initialLinkedMediaUser}
 								{@const linkedName =
 									initialLinkedMediaUser.displayName || initialLinkedMediaUser.username}
@@ -641,36 +603,27 @@
 									{/if}
 								</div>
 							{/if}
-						</div>
-					</div>
-					<OverlayScrollbar target={bodyScrollEl} />
-				</div>
+	</div>
 
-				<!-- Fixed Footer -->
-				<div
-					class="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-surface px-5 py-3.5"
-				>
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						disabled={submitting}
-						onclick={requestClose}
-						class="min-h-11 sm:min-h-8"
-					>
-						Cancel
-					</Button>
-					<Button
-						type="submit"
-						variant="primary"
-						size="sm"
-						disabled={submitting}
-						class="min-h-11 sm:min-h-8"
-					>
-						{submitting ? 'Creating…' : 'Create Account'}
-					</Button>
-				</div>
-			</form>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+	{#snippet footer()}
+		<Button
+			type="button"
+			variant="ghost"
+			size="sm"
+			disabled={submitting}
+			onclick={requestClose}
+			class="min-h-11 sm:min-h-8"
+		>
+			Cancel
+		</Button>
+		<Button
+			type="submit"
+			variant="primary"
+			size="sm"
+			disabled={submitting}
+			class="min-h-11 sm:min-h-8"
+		>
+			{submitting ? 'Creating…' : 'Create Account'}
+		</Button>
+	{/snippet}
+</Sheet>

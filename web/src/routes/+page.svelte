@@ -1446,8 +1446,7 @@
 								data-testid="music-streams-grid"
 								class={cn(
 									'grid grid-cols-1 gap-4 xl:items-start',
-									displayedMusicStreams.length > 1 && 'xl:grid-cols-2',
-									displayedMusicStreams.length >= 3 && '2xl:grid-cols-3'
+									displayedMusicStreams.length > 1 && 'xl:grid-cols-2'
 								)}
 							>
 								{#if musicStreamCardLoader.Component}

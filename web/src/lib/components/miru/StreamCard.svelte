@@ -275,11 +275,11 @@
 			</div>
 		{/if}
 
-		<!-- Row 1 beside art: badges sit beside the title once the text column reaches @[21rem] (336px),
+		<!-- Row 1 beside art: badges sit beside the title once the text column reaches @[18.5rem] (296px),
 		     keeping 2-column laptop/desktop cards aligned top-right while phones stack cleanly -->
 		<div class="@container col-start-2 row-start-1 min-w-0">
-			<div class="flex flex-col gap-1.5 @[21rem]:flex-row @[21rem]:items-start @[21rem]:justify-between @[21rem]:gap-2">
-				<div class="min-w-0 @[21rem]:flex-1">
+			<div class="flex flex-col gap-1.5 @[18.5rem]:flex-row @[18.5rem]:items-start @[18.5rem]:justify-between @[18.5rem]:gap-2">
+				<div class="min-w-0 @[18.5rem]:flex-1">
 					{#if card.canOpenMediaDetails}
 						<button
 							type="button"
@@ -322,7 +322,7 @@
 					{/if}
 				</div>
 				<div
-					class="flex min-w-0 flex-wrap items-center gap-1 @[21rem]:max-w-[70%] @[21rem]:shrink-0 @[21rem]:justify-end"
+					class="flex min-w-0 flex-wrap items-center gap-1 @[18.5rem]:max-w-[70%] @[18.5rem]:shrink-0 @[18.5rem]:justify-end"
 					data-testid="stream-card-status"
 				>
 					{#if serversStore.hasMultipleServers}
@@ -336,7 +336,7 @@
 					{/if}
 					<span
 						data-testid="stream-state-slot"
-						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @[21rem]:justify-end"
+						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @[18.5rem]:justify-end"
 						style:width={stateBadgeWidth !== null ? `${stateBadgeWidth}px` : undefined}
 					>
 						{#key playbackBadgeKey}
@@ -344,7 +344,7 @@
 								{@attach trackStateBadgeWidth}
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
-								class="left-0 inline-flex origin-left @[21rem]:left-auto @[21rem]:right-0 @[21rem]:origin-right"
+								class="left-0 inline-flex origin-left @[18.5rem]:left-auto @[18.5rem]:right-0 @[18.5rem]:origin-right"
 								in:blurCrossfade={{ duration: 320, delay: 45, easing: easeOutCubic, blurPx: 5, scale: 0.95 }}
 								out:blurCrossfade={{ duration: 240, easing: easeInOutCubic, blurPx: 5, scale: 0.94, pin: true }}
 							>

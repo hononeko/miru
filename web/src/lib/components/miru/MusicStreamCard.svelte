@@ -137,10 +137,10 @@
 			</div>
 		{/if}
 
-		<!-- Row 1 beside art: Track title + Artist · Album (left) and [Server] [Status] (top-right at @[21rem]+) -->
+		<!-- Row 1 beside art: Track title + Artist · Album (left) and [Server] [Status] (top-right at @[18.5rem]+) -->
 		<div class="@container col-start-2 row-start-1 min-w-0">
-			<div class="flex flex-col gap-1.5 @[21rem]:flex-row @[21rem]:items-start @[21rem]:justify-between @[21rem]:gap-2">
-				<div class="min-w-0 @[21rem]:flex-1">
+			<div class="flex flex-col gap-1.5 @[18.5rem]:flex-row @[18.5rem]:items-start @[18.5rem]:justify-between @[18.5rem]:gap-2">
+				<div class="min-w-0 @[18.5rem]:flex-1">
 					{#if card.canOpenMediaDetails}
 						<button
 							type="button"
@@ -183,7 +183,7 @@
 
 				<div
 					data-testid="music-stream-status"
-					class="flex min-w-0 flex-wrap items-center gap-1 @[21rem]:max-w-[70%] @[21rem]:shrink-0 @[21rem]:justify-end"
+					class="flex min-w-0 flex-wrap items-center gap-1 @[18.5rem]:max-w-[70%] @[18.5rem]:shrink-0 @[18.5rem]:justify-end"
 				>
 					{#if serversStore.hasMultipleServers}
 						<ServerBadge
@@ -191,17 +191,18 @@
 							serverType={stream.serverType}
 							serverName={stream.serverName}
 							omitRedundantType
+							class="px-1.5 sm:px-2"
 						/>
 					{/if}
 					<span
 						data-testid="music-stream-state-slot"
-						class="relative inline-flex shrink-0 items-center justify-start @[21rem]:justify-end"
+						class="relative inline-flex shrink-0 items-center justify-start @[18.5rem]:justify-end"
 					>
 						{#key playbackBadgeKey}
 							<span
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
-								class="left-0 inline-flex origin-left @[21rem]:left-auto @[21rem]:right-0 @[21rem]:origin-right"
+								class="left-0 inline-flex origin-left @[18.5rem]:left-auto @[18.5rem]:right-0 @[18.5rem]:origin-right"
 								in:blurCrossfade={{ duration: 260, delay: 30, easing: easeOutCubic, blurPx: 4, scale: 0.96 }}
 								out:blurCrossfade={{ duration: 200, easing: easeInOutCubic, blurPx: 4, scale: 0.95, pin: true }}
 							>

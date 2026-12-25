@@ -70,7 +70,7 @@ fun ServerInstanceRuntime(
     onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     libraryRepository: LibraryRepository? = null,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): ServerInstanceRuntime =
     ServerInstanceRuntime(
         provider = provider,

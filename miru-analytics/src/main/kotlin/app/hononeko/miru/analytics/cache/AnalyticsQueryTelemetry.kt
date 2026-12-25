@@ -76,26 +76,61 @@ class AnalyticsQueryTelemetry(
     companion object {
         const val DEFAULT_SLOW_QUERY_THRESHOLD_MS = 500L
 
-        private val VALID_ENDPOINTS =
-            setOf(
-                "overview",
-                "user",
-                "clients",
-                "transcode_causes",
-                "heatmap",
-                "wrapped",
-                "highlights",
-                "history",
-                "storage_roi",
+        /** All canonical [StatsCacheEndpoint] singletons, kept exhaustive by [canonicalStatsCacheEndpointLabel]. */
+        val ALL_STATS_CACHE_ENDPOINTS: List<StatsCacheEndpoint<*>> =
+            listOf(
+                StatsCacheEndpoint.Overview,
+                StatsCacheEndpoint.User,
+                StatsCacheEndpoint.Heatmap,
+                StatsCacheEndpoint.Clients,
+                StatsCacheEndpoint.TranscodeCauses,
+                StatsCacheEndpoint.Top,
+                StatsCacheEndpoint.Wrapped,
+                StatsCacheEndpoint.LibraryStorageRoi,
+                StatsCacheEndpoint.SectionStorageRoi,
+                StatsCacheEndpoint.BundleStorageRoi,
+                StatsCacheEndpoint.RequestFunnel,
+                StatsCacheEndpoint.RequestFunnelRequesters,
+                StatsCacheEndpoint.PersonalRequestFunnel,
             )
 
-        private val VALID_RANGES =
-            setOf("7d", "30d", "90d", "365d", "all", "year", "current", "page")
+        /** Exhaustive compile-time guard ensuring any new [StatsCacheEndpoint] subclass is added to telemetry allowlists. */
+        fun canonicalStatsCacheEndpointLabel(endpoint: StatsCacheEndpoint<*>): String =
+            when (endpoint) {
+                StatsCacheEndpoint.Overview,
+                StatsCacheEndpoint.User,
+                StatsCacheEndpoint.Heatmap,
+                StatsCacheEndpoint.Clients,
+                StatsCacheEndpoint.TranscodeCauses,
+                StatsCacheEndpoint.Top,
+                StatsCacheEndpoint.Wrapped,
+                StatsCacheEndpoint.LibraryStorageRoi,
+                StatsCacheEndpoint.SectionStorageRoi,
+                StatsCacheEndpoint.BundleStorageRoi,
+                StatsCacheEndpoint.RequestFunnel,
+                StatsCacheEndpoint.RequestFunnelRequesters,
+                StatsCacheEndpoint.PersonalRequestFunnel,
+                -> endpoint.label
+            }
+
+        /** Bounded label allowlist of every canonical [StatsCacheEndpoint] for cache hit/miss/SWR metrics. */
+        val ALL_STATS_CACHE_ENDPOINT_LABELS: Set<String> =
+            ALL_STATS_CACHE_ENDPOINTS.mapTo(linkedSetOf()) { canonicalStatsCacheEndpointLabel(it) }
+
+        private val VALID_ENDPOINTS: Set<String> =
+            ALL_STATS_CACHE_ENDPOINT_LABELS + setOf("highlights", "history", "storage_roi")
+
+        private val VALID_RANGES: Set<String> =
+            setOf("0d", "1d", "7d", "30d", "90d", "365d", "all", "custom", "year", "current", "page")
 
         fun normalizeEndpoint(raw: String?): String {
             val candidate = raw?.trim()?.lowercase().orEmpty()
             return when (candidate) {
-                "library_storage_roi", "section_storage_roi", "storage_roi" -> "storage_roi"
+                StatsCacheEndpoint.LibraryStorageRoi.label,
+                StatsCacheEndpoint.SectionStorageRoi.label,
+                StatsCacheEndpoint.BundleStorageRoi.label,
+                "storage_roi",
+                -> "storage_roi"
                 in VALID_ENDPOINTS -> candidate
                 else -> "other"
             }

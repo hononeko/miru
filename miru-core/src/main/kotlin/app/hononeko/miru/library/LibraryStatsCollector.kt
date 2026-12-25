@@ -76,7 +76,7 @@ class LibraryStatsCollector(
     private val onLibrarySynced: (suspend () -> Unit)? = null,
     private val onDeepSyncCompleted: (suspend () -> Unit)? = null,
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {

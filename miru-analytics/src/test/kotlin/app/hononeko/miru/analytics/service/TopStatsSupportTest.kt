@@ -525,6 +525,7 @@ class TopStatsSupportTest :
                     clock = { nowMs },
                     capabilitiesForServer = capsLookup,
                     mediaServerRepository = null,
+                    featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV)),
                 ).shouldBeRight()
                 coVerify(exactly = 1) {
                     analyticsRepo.queryTopStats(

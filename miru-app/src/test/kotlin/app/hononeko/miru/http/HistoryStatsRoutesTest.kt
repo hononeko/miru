@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
@@ -151,6 +152,7 @@ private fun createHistoryHarness(
             userPreferencesRepository = preferencesRepo,
             wrappedSnapshotRepository = wrappedSnapshotRepo,
             adapterResolverProvider = adapterResolverProvider,
+            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
         )
     val appConfig =
         AppConfig(

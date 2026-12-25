@@ -229,6 +229,7 @@ data class CanonicalImportUserSummary(
     val playsSkippedMissingTimestamp: Int = 0,
     val playsSkippedExcludedLibrary: Int = 0,
     val playsSkippedShort: Int = 0,
+    val playsSkippedUnsupportedMedia: Int = 0,
     val malformedPlays: Int = 0,
 )
 
@@ -285,5 +286,6 @@ data class CanonicalImportResult(
     val playsSkippedMissingTimestamp: Int = 0,
     val playsSkippedExcludedLibrary: Int = 0,
     val playsSkippedShort: Int = 0,
+    val playsSkippedUnsupportedMedia: Int = 0,
     val userSummaries: List<CanonicalImportUserSummary> = emptyList(),
 )

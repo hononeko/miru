@@ -170,8 +170,13 @@ class TracearrImportRoutesAndCliTest :
                     val inspected = MiruJson.decodeFromString<InspectTracearrResponse>(inspectRes.bodyAsText())
                     inspected.servers.single().tracearrServerId shouldBe "tsrv-1"
 
-                    // Follower mode blocks /jobs with 503
+                    // Follower mode blocks /inspect and /jobs with 503
                     leaderFlow.value = false
+                    client.post("/api/v1/admin/imports/tracearr/inspect") {
+                        cookie(SESSION_COOKIE_NAME, adminSession.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(inspectPayload)
+                    }.status shouldBe HttpStatusCode.ServiceUnavailable
                     val startPayload =
                         MiruJson.encodeToString(
                             StartTracearrImportRequest(

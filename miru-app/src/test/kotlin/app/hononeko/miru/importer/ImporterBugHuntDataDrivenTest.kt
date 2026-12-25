@@ -2,6 +2,7 @@ package app.hononeko.miru.importer
 
 import app.hononeko.miru.AdminImportRuntime
 import app.hononeko.miru.ImportCli
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.ServerConfig
@@ -354,6 +355,7 @@ class ImporterBugHuntDataDrivenTest :
                             userRepository = ExposedUserRepository(handle),
                             playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
                             historyReadRepository = ExposedHistoryReadRepository(handle),
+                            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                         )
                     val manifest = CanonicalImportRecord.Manifest(source = "silo-native", exportedAtMs = BASE_TS_MS + ONE_MIN_MS)
                     val play =
@@ -1570,6 +1572,7 @@ class ImporterBugHuntDataDrivenTest :
                         userRepository = ExposedUserRepository(handle),
                         playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
                         historyReadRepository = readRepo,
+                        featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                     )
                 val manifest = CanonicalImportRecord.Manifest(source = "tautulli", exportedAtMs = BASE_TS_MS + ONE_MIN_MS)
 

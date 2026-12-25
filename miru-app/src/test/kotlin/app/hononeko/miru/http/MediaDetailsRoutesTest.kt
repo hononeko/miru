@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexFixtures
@@ -146,6 +147,7 @@ private fun createHarness(
             mediaServerRepository = ExposedMediaServerRepository(handle),
             userRepository = userRepo,
             authAccountRepository = accountRepo,
+            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
         )
     val appConfig =
         AppConfig(

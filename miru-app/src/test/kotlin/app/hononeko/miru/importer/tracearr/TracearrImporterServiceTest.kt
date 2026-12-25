@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.tracearr
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
@@ -433,6 +434,7 @@ class TracearrImporterServiceTest :
                                 authAccountRepository = accountRepo,
                                 onAccountProfileChanged = { profileChangedAccounts += it },
                                 onHistoryImported = { historyImportedHookCalls++ },
+                                featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                             ),
                     )
 
@@ -857,6 +859,7 @@ class TracearrImporterServiceTest :
                                 userRepository = userRepo,
                                 playbackHistoryRepository = historyRepo,
                                 authAccountRepository = accountRepo,
+                                featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                             ),
                     )
 

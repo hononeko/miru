@@ -4,7 +4,11 @@ import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerSlug
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
 import java.util.Locale
 
 private const val MEDIA_SERVER_ENV_PREFIX = "MEDIA_SERVER_"
@@ -594,3 +598,43 @@ private fun parseDeclaredWebsocketEnabled(
 
 private fun hasControlChars(value: String): Boolean =
     value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+
+/**
+ * Loads media-server feature flags (`ENABLE_MUSIC`, `ENABLE_LIVE_TV`) from [env] and optional
+ * [hocon] fallback without requiring full HTTP/auth startup configuration (used by CLI importers).
+ */
+fun loadEnabledMediaFeatures(
+    env: Map<String, String> = System.getenv(),
+    hocon: ConfigSource? = null,
+): Either<MiruError.ValidationError, Set<MiruFeature>> =
+    either {
+        val errors = linkedMapOf<String, String>()
+        val musicRaw =
+            env["ENABLE_MUSIC"]?.takeIf { it.isNotBlank() }?.trim()
+                ?: hocon?.stringOrNull("miru.mediaServers.features.music.enabled")?.trim()?.takeIf { it.isNotBlank() }
+                ?: "false"
+        val musicEnabled = musicRaw.toBooleanStrictOrNull()
+        if (musicEnabled == null) {
+            errors["ENABLE_MUSIC"] = "must be 'true' or 'false'"
+        }
+
+        val liveTvRaw =
+            env["ENABLE_LIVE_TV"]?.takeIf { it.isNotBlank() }?.trim()
+                ?: hocon?.stringOrNull("miru.mediaServers.features.liveTv.enabled")?.trim()?.takeIf { it.isNotBlank() }
+                ?: "false"
+        val liveTvEnabled = liveTvRaw.toBooleanStrictOrNull()
+        if (liveTvEnabled == null) {
+            errors["ENABLE_LIVE_TV"] = "must be 'true' or 'false'"
+        }
+
+        ensure(errors.isEmpty()) {
+            MiruError.ValidationError(
+                message = "Invalid application configuration (${errors.size} error(s))",
+                fieldErrors = errors.toMap(),
+            )
+        }
+        buildSet {
+            if (musicEnabled == true) add(MiruFeature.MUSIC)
+            if (liveTvEnabled == true) add(MiruFeature.LIVE_TV)
+        }
+    }

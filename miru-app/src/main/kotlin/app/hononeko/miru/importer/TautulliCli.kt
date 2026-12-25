@@ -1,7 +1,9 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
+import app.hononeko.miru.config.loadEnabledMediaFeatures
 import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import kotlinx.coroutines.runBlocking
@@ -65,6 +67,20 @@ object TautulliCli {
                     ifRight = { it },
                 )
 
+        val enabledFeatures =
+            loadEnabledMediaFeatures(env = env, hocon = hocon)
+                .fold(
+                    ifLeft = { error ->
+                        err.println("Configuration error: ${error.message}")
+                        error.fieldErrors.forEach { (field, detail) ->
+                            err.println("  - $field: $detail")
+                        }
+                        return 1
+                    },
+                    ifRight = { it },
+                )
+        val featurePolicy = MediaFeaturePolicy(enabledFeatures)
+
         val dbHandle =
             DatabaseFactory
                 .createAndMigrate(config.database)
@@ -79,7 +95,12 @@ object TautulliCli {
         return dbHandle.use { handle ->
             val importer =
                 TautulliImporterService(
-                    importPort = createCanonicalHistoryImportPort(handle, includeAuthAccounts = true),
+                    importPort =
+                        createCanonicalHistoryImportPort(
+                            handle = handle,
+                            includeAuthAccounts = true,
+                            featurePolicy = featurePolicy,
+                        ),
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
                 )
 

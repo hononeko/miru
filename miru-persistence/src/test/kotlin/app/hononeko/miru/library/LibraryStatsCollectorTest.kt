@@ -4,6 +4,7 @@ package app.hononeko.miru.library
 
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
@@ -413,6 +414,7 @@ class LibraryStatsCollectorTest :
                             libraryRepository = harness.libraryRepository,
                             scope = this,
                             clock = { harness.clockMs.get() },
+                            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                         )
 
                     val summary = collector.triggerSync(deep = false, sectionKey = null).shouldBeRight()
@@ -566,6 +568,7 @@ class LibraryStatsCollectorTest :
                             pageSize = 2,
                             clock = { harness.clockMs.get() },
                             idGenerator = { "snap-${seq.getAndIncrement()}" },
+                            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                         )
 
                     val summary = collector.triggerSync(deep = true, sectionKey = null).shouldBeRight()

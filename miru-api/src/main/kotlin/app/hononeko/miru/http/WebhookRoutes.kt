@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
@@ -23,7 +24,14 @@ import io.ktor.server.routing.route
 private val VALID_DELIVERY_EVENT_TYPES: Set<String> =
     (WebhookEventType.allKeys + WebhookEventType.TEST_EVENT_KEY).toSet()
 
-fun Route.webhookRoutes(webhookService: WebhookService) {
+private const val WEBHOOKS_LEADER_ONLY_DETAIL =
+    "Webhook target changes and test deliveries are temporarily unavailable while this instance is standing by " +
+        "during a rolling update; please retry shortly."
+
+fun Route.webhookRoutes(
+    webhookService: WebhookService,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+) {
     requireAdmin {
         route("/api/v1/admin/webhooks") {
             get {
@@ -31,26 +39,6 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         webhookService.listTargets(principal).bind().toResponse()
-                    }
-                call.respondEither(result)
-            }
-
-            post {
-                val request = call.receive<CreateWebhookTargetRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webhookService.createTarget(principal, request.toCommand()).bind().toDto()
-                    }
-                call.respondEither(result, successStatus = HttpStatusCode.Created)
-            }
-
-            post("/test") {
-                val request = call.receive<TestWebhookDraftRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webhookService.testDraft(principal, request.toCommand()).bind().toDto()
                     }
                 call.respondEither(result)
             }
@@ -72,38 +60,63 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 call.respondEither(result)
             }
 
-            patch("/{id}") {
-                val id = call.parameters["id"].orEmpty()
-                val request = call.receive<UpdateWebhookTargetRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webhookService.updateTarget(principal, id, request.toCommand()).bind().toDto()
-                    }
-                call.respondEither(result)
-            }
+            leaderOnly(
+                leadershipState = leadershipState,
+                detail = WEBHOOKS_LEADER_ONLY_DETAIL,
+            ) {
+                post {
+                    val request = call.receive<CreateWebhookTargetRequest>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            webhookService.createTarget(principal, request.toCommand()).bind().toDto()
+                        }
+                    call.respondEither(result, successStatus = HttpStatusCode.Created)
+                }
 
-            delete("/{id}") {
-                val id = call.parameters["id"].orEmpty()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webhookService.deleteTarget(principal, id).bind()
-                    }
-                result.fold(
-                    ifLeft = { error -> call.respondError(error) },
-                    ifRight = { call.respond(HttpStatusCode.NoContent) },
-                )
-            }
+                post("/test") {
+                    val request = call.receive<TestWebhookDraftRequest>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            webhookService.testDraft(principal, request.toCommand()).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
 
-            post("/{id}/test") {
-                val id = call.parameters["id"].orEmpty()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webhookService.testTarget(principal, id).bind().toDto()
-                    }
-                call.respondEither(result)
+                patch("/{id}") {
+                    val id = call.parameters["id"].orEmpty()
+                    val request = call.receive<UpdateWebhookTargetRequest>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            webhookService.updateTarget(principal, id, request.toCommand()).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
+
+                delete("/{id}") {
+                    val id = call.parameters["id"].orEmpty()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            webhookService.deleteTarget(principal, id).bind()
+                        }
+                    result.fold(
+                        ifLeft = { error -> call.respondError(error) },
+                        ifRight = { call.respond(HttpStatusCode.NoContent) },
+                    )
+                }
+
+                post("/{id}/test") {
+                    val id = call.parameters["id"].orEmpty()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            webhookService.testTarget(principal, id).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
             }
         }
     }

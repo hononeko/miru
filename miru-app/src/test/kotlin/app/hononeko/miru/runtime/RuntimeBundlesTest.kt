@@ -2,6 +2,7 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.NamedShutdownTask
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -21,7 +22,11 @@ import app.hononeko.miru.createServerRuntime
 import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.RollupReconcileSummary
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.registerLifecycleHandlers
+import app.hononeko.miru.service.JellyfinQuickConnectService
+import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
@@ -34,12 +39,17 @@ import io.kotest.matchers.shouldBe
 import io.ktor.client.request.get
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -345,14 +355,161 @@ class RuntimeBundlesTest :
                 enabledIntegrationRuntime.seerrIntegrationService.shouldNotBeNull()
                 enabledIntegrationRuntime.seerrRequestSyncService.shouldNotBeNull()
 
-                // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly
+                // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly (including guardrailRuleRepository)
+                val guardrailGenBefore = runtime.coreRuntime.wiring.guardrailRuleRepository.snapshotGeneration()
                 runtime.statsCache.managedRefreshScope?.isActive shouldBe true
                 invalidateRuntimeCaches(runtime.bundles)
+                runtime.coreRuntime.wiring.guardrailRuleRepository.snapshotGeneration() shouldBe guardrailGenBefore + 1
                 runtime.persistenceRuntime.reconcileRollups("test-check")
 
                 // Exercise cleanupOnStartupFailure with full 6-bundle stack (single-node mode)
                 cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
                 runtime.statsCache.managedRefreshScope?.isActive shouldBe false
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("CoreRuntime shutdown invokes jellyfinQuickConnectService.cleanupPendingAttempts before closing HTTP clients") {
+            val dir = Files.createTempDirectory("miru-core-qc-cleanup-")
+            try {
+                val dbPath = dir.resolve("qc.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+                val runtime = createServerRuntime(appConfig = config, appVersion = "1.0.0-test", databaseHandle = handle)
+                val cleanupCalled = AtomicBoolean(false)
+                val engineClosedAtCleanup = AtomicBoolean(true)
+                val mockQuickConnect =
+                    mockk<JellyfinQuickConnectService> {
+                        coEvery { cleanupPendingAttempts() } answers {
+                            cleanupCalled.set(true)
+                            engineClosedAtCleanup.set(runtime.coreRuntime.mediaServerHttpEngine.isClosed)
+                        }
+                    }
+                val patchedCoreRuntime =
+                    CoreRuntime(
+                        wiring = runtime.coreRuntime.wiring.copy(jellyfinQuickConnectService = mockQuickConnect),
+                        mediaServerManagementService = runtime.coreRuntime.mediaServerManagementService,
+                        metricsRuntime = runtime.coreRuntime.metricsRuntime,
+                    )
+
+                closeRuntimeResources(listOf(patchedCoreRuntime, runtime.persistenceRuntime), phase = "test")
+
+                cleanupCalled.get().shouldBeTrue()
+                engineClosedAtCleanup.get().shouldBeFalse()
+                runtime.coreRuntime.mediaServerHttpEngine.isClosed.shouldBeTrue()
+                coVerify(exactly = 1) { mockQuickConnect.cleanupPendingAttempts() }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("HA leader takeover promotes immediately without blocking on rollup reconciliation and cancels on step-down") {
+            val dir = Files.createTempDirectory("miru-ha-async-rollup-")
+            try {
+                val dbPath = dir.resolve("ha.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val reconcileStarted = CompletableDeferred<Unit>()
+                val reconcileCancelled = CompletableDeferred<Unit>()
+                val slowWriteRepo =
+                    mockk<PlaybackWriteRepository>(relaxed = true) {
+                        coEvery { reconcileStatsRollupsChunked(any(), any(), any()) } coAnswers {
+                            reconcileStarted.complete(Unit)
+                            try {
+                                delay(30.seconds)
+                                Either.Right(RollupReconcileSummary(rebuilt = true))
+                            } finally {
+                                reconcileCancelled.complete(Unit)
+                            }
+                        }
+                    }
+                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
+                val base =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { false },
+                        reconcileOnLeaderTakeover = true,
+                    )
+                val persistenceRuntime =
+                    PersistenceRuntime(
+                        databaseHandle = base.databaseHandle,
+                        transactionRunner = base.transactionRunner,
+                        dimensionStore = base.dimensionStore,
+                        mediaServerRepository = base.mediaServerRepository,
+                        userRepository = base.userRepository,
+                        playbackWriteRepository = slowWriteRepo,
+                        historyReadRepository = base.historyReadRepository,
+                        analyticsQueryRepository = base.analyticsQueryRepository,
+                        libraryRepository = base.libraryRepository,
+                        libraryExclusionRepository = base.libraryExclusionRepository,
+                        libraryBundleRepository = base.libraryBundleRepository,
+                        accountRepository = base.accountRepository,
+                        sessionRepository = base.sessionRepository,
+                        apiKeyRepository = base.apiKeyRepository,
+                        userPreferencesRepository = base.userPreferencesRepository,
+                        wrappedSnapshotRepository = base.wrappedSnapshotRepository,
+                        personalHighlightsSnapshotRepository = base.personalHighlightsSnapshotRepository,
+                        activeSessionRepository = base.activeSessionRepository,
+                        scheduledJobRepository = base.scheduledJobRepository,
+                        releaseCheckStateRepository = base.releaseCheckStateRepository,
+                        telemetryStateRepository = base.telemetryStateRepository,
+                        backupSettingsRepository = base.backupSettingsRepository,
+                        backupS3ConfigRepository = base.backupS3ConfigRepository,
+                        externalIntegrationRepository = base.externalIntegrationRepository,
+                        seerrRequestRepository = base.seerrRequestRepository,
+                        identityCache = base.identityCache,
+                        exposedLibraryRepository = mockk(relaxed = true),
+                        cachingLibraryExclusionRepository = mockk(relaxed = true),
+                        cachingLibraryBundleRepository = mockk(relaxed = true),
+                        cachingAccountLinksRepository = mockk(relaxed = true),
+                        cachingUserPreferencesRepository = mockk(relaxed = true),
+                        reconcileOnLeaderTakeover = true,
+                        onRollupsRebuilt = { statsCache.invalidateAll() },
+                    )
+                val pgLeaderConfig =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Postgres("jdbc:postgresql://localhost:5432/miru", "miru", "pw"),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = "0123456789abcdef0123456789abcdef"),
+                        leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
+                    )
+                val lock = SingleNodeTestLeaderLock()
+                val coordinator =
+                    createLeaderElectionCoordinator(
+                        appConfig = pgLeaderConfig,
+                        bundles = listOf(persistenceRuntime),
+                        applicationProvider = { null },
+                        leaderLockFactory = { _, _ -> lock },
+                    ).shouldNotBeNull()
+
+                try {
+                    coordinator.start()
+                    // Promotion must complete immediately while rollup reconciliation is still in progress
+                    withTimeout(2.seconds) {
+                        pollUntilCondition(2_000L) { coordinator.isLeader }
+                        reconcileStarted.await()
+                    }
+                    coordinator.isLeader.shouldBeTrue()
+                    reconcileCancelled.isCompleted.shouldBeFalse()
+
+                    // Stopping coordinator cancels the in-flight async rollup reconciliation before releasing lock
+                    coordinator.stop()
+                    withTimeout(2.seconds) { reconcileCancelled.await() }
+                    coordinator.isLeader.shouldBeFalse()
+                    lock.releaseCalls.get() shouldBe 1
+                } finally {
+                    cleanupOnStartupFailure(bundles = listOf(persistenceRuntime), leaderElectionCoordinator = coordinator)
+                }
             } finally {
                 dir.toFile().deleteRecursively()
             }

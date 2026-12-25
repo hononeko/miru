@@ -1145,17 +1145,7 @@ class MiruMetricsService(
         private val VALID_BACKUP_TRIGGERS = BackupTrigger.entries.map { it.wireValue }.toSet()
         private const val BACKUP_STATUS_SUCCESS = "success"
         private const val BACKUP_STATUS_FAILURE = "failure"
-        private val VALID_STATS_ENDPOINTS =
-            setOf(
-                "overview",
-                "user",
-                "heatmap",
-                "clients",
-                "transcode_causes",
-                "wrapped",
-                "library_storage_roi",
-                "section_storage_roi",
-            )
+        private val VALID_STATS_ENDPOINTS: Set<String> = AnalyticsQueryTelemetry.ALL_STATS_CACHE_ENDPOINT_LABELS
 
         internal fun normalizeCoreWriteOperation(raw: String?): String {
             val candidate = raw?.trim()?.lowercase().orEmpty()

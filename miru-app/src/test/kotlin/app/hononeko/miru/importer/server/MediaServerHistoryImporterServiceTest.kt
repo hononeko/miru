@@ -156,6 +156,7 @@ internal fun createServerHistoryTestService(
             authAccountRepository = accountRepo,
             historyReadRepository = readRepo,
             clock = clock,
+            featurePolicy = featurePolicy,
         )
     return MediaServerHistoryImporterService(
         mediaServerRepository = serverRepo,

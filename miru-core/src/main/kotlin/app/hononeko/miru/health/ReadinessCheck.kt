@@ -45,15 +45,19 @@ class ReadinessService(
                     .map { named ->
                         async {
                             val outcome =
-                                runCatching { named.check.check() }
-                                    .getOrElse { ex ->
-                                        Either.Left(
-                                            MiruError.InternalError(
-                                                message = "Readiness probe '${named.name}' failed unexpectedly",
-                                                cause = ex,
-                                            ),
-                                        )
-                                    }
+                                Either
+                                    .catch { named.check.check() }
+                                    .fold(
+                                        ifLeft = { ex ->
+                                            Either.Left(
+                                                MiruError.InternalError(
+                                                    message = "Readiness probe '${named.name}' failed unexpectedly",
+                                                    cause = ex,
+                                                ),
+                                            )
+                                        },
+                                        ifRight = { it },
+                                    )
                             named.name to outcome
                         }
                     }.awaitAll()

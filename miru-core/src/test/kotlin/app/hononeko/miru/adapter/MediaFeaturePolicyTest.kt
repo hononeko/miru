@@ -1,11 +1,14 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.mockk.mockk
 
 class MediaFeaturePolicyTest :
     FunSpec({
@@ -44,8 +47,40 @@ class MediaFeaturePolicyTest :
             musicEnabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe true
             musicEnabled.isSessionMediaTypeAllowed("track") shouldBe true
 
+            MediaFeaturePolicy.NONE.isLiveTvEnabled shouldBe false
+            MediaFeaturePolicy.NONE.isMusicEnabled shouldBe false
+            MediaFeaturePolicy.NONE.isSessionMediaTypeAllowed(MediaType.MOVIE) shouldBe true
+            MediaFeaturePolicy.NONE.isSessionMediaTypeAllowed(MediaType.EPISODE) shouldBe true
+            MediaFeaturePolicy.NONE.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe false
+            MediaFeaturePolicy.NONE.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe false
+
             MediaFeaturePolicy.ALL_ENABLED.isLiveTvEnabled shouldBe true
             MediaFeaturePolicy.ALL_ENABLED.isMusicEnabled shouldBe true
+        }
+
+        test("MediaServerRegistry.capabilitiesForServer(null) enforces featurePolicy on default full capabilities") {
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+
+            val defaultRegistry = MediaServerRegistry(mediaServerRepository = serverRepo, enabledFeatures = emptySet())
+            val defaultCaps = defaultRegistry.capabilitiesForServer(null)
+            defaultCaps.supportedMediaTypes shouldNotContain MediaType.TRACK
+            defaultCaps.supportedMediaTypes shouldNotContain MediaType.ARTIST
+            defaultCaps.supportedMediaTypes shouldNotContain MediaType.ALBUM
+            defaultCaps.supportedMediaTypes shouldNotContain MediaType.LIVE_TV
+            defaultCaps.supportedMediaTypes shouldContain MediaType.MOVIE
+            defaultCaps.supportedMediaTypes shouldContain MediaType.EPISODE
+
+            val musicOnlyRegistry = MediaServerRegistry(mediaServerRepository = serverRepo, enabledFeatures = setOf(MiruFeature.MUSIC))
+            val musicCaps = musicOnlyRegistry.capabilitiesForServer(null)
+            musicCaps.supportedMediaTypes shouldContain MediaType.TRACK
+            musicCaps.supportedMediaTypes shouldNotContain MediaType.LIVE_TV
+
+            val allEnabledRegistry =
+                MediaServerRegistry(
+                    mediaServerRepository = serverRepo,
+                    enabledFeatures = setOf(MiruFeature.MUSIC, MiruFeature.LIVE_TV),
+                )
+            allEnabledRegistry.capabilitiesForServer(null) shouldBe MediaServerCapabilities.FULL
         }
 
         test("isLibrarySectionEnabled and isLibrarySectionTypeAllowed gate ARTIST sections on MiruFeature.MUSIC") {

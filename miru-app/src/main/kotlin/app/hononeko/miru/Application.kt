@@ -32,6 +32,7 @@ import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.auth.installMiruAuth
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.auth.verifyApiRouteAuthPolicies
+import app.hononeko.miru.auth.verifyApiRouteLeadershipPolicies
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.backup.JdkHttpS3BackupClient
@@ -109,6 +110,7 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
+import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
@@ -127,6 +129,7 @@ import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
@@ -289,6 +292,7 @@ internal data class CoreServiceWiring(
     val sectionAccessChecker: MediaSectionAccessChecker,
     val liveActiveSessionRepository: LiveActiveSessionRepository,
     val streamsAndUsersService: StreamsAndUsersService,
+    val guardrailRuleRepository: CachingGuardrailRuleRepository,
     val streamControlService: StreamControlService,
     val libraryQueryService: LibraryQueryService,
     val libraryExclusionService: LibraryExclusionService,
@@ -399,6 +403,7 @@ internal fun createServerRuntime(
             statsCache = statsCache,
             isLeader = isLeader,
             singleReplicaCacheActive = singleReplicaCacheActive,
+            reconcileOnLeaderTakeover = appConfig.leaderElection.enabled,
         )
     if (!appConfig.leaderElection.enabled) {
         runBlocking { persistenceRuntime.reconcileRollups("startup") }
@@ -475,7 +480,6 @@ internal fun createServerRuntime(
             bundles = bundles,
             applicationProvider = { applicationRef.get() },
             leaderLockFactory = leaderLockFactory,
-            onBeforeLeaderReady = { persistenceRuntime.reconcileRollups("leader takeover") },
         )
     if (leaderElectionCoordinator != null) {
         leadershipRef.set(leaderElectionCoordinator)
@@ -842,11 +846,17 @@ internal fun createCoreServiceWiring(
             databaseHandle, mediaServerRegistry, mediaServerRepository, userRepository,
             historyReadRepository, appConfig, appVersion, accountRepository, isCacheActive,
         )
+    val guardrailRuleRepository =
+        CachingGuardrailRuleRepository(
+            delegate = ExposedGuardrailRuleRepository(databaseHandle),
+            isCacheActive = isCacheActive,
+        )
     val streamControlService =
         createStreamControlService(
             adapterResolver = mediaServerRegistry,
             activeSessionRepository = activeSessionRepository,
             userRepository = userRepository,
+            guardrailRuleRepository = guardrailRuleRepository,
             databaseHandle = databaseHandle,
             appConfig = appConfig,
             authAccountRepository = accountRepository,
@@ -975,6 +985,7 @@ internal fun createCoreServiceWiring(
         sectionAccessChecker = sectionAccessChecker,
         liveActiveSessionRepository = liveActiveSessionRepository,
         streamsAndUsersService = streamsAndUsersService,
+        guardrailRuleRepository = guardrailRuleRepository,
         streamControlService = streamControlService,
         libraryQueryService = libraryQueryService,
         libraryExclusionService = libraryExclusionService,
@@ -1210,7 +1221,7 @@ private fun createMediaDetailsService(
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
     seerrContextResolver: MediaSeerrContextResolver? = null,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): MediaDetailsService =
     MediaDetailsService(
         adapterResolver = adapterResolver,
@@ -1523,6 +1534,7 @@ private fun createStreamControlService(
     adapterResolver: ServerAdapterResolver,
     activeSessionRepository: ExposedActiveSessionRepository,
     userRepository: UserRepository,
+    guardrailRuleRepository: GuardrailRuleRepository,
     databaseHandle: DatabaseHandle,
     appConfig: AppConfig,
     authAccountRepository: AuthAccountRepository?,
@@ -1532,7 +1544,7 @@ private fun createStreamControlService(
         adapterResolver = adapterResolver,
         activeSessionRepository = activeSessionRepository,
         userRepository = userRepository,
-        guardrailRuleRepository = ExposedGuardrailRuleRepository(databaseHandle),
+        guardrailRuleRepository = guardrailRuleRepository,
         auditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         guardrailsConfig = appConfig.guardrails,
         authAccountRepository = authAccountRepository,
@@ -1982,6 +1994,7 @@ fun Application.miruModule(
         staticWebRoutes(config.server.staticWebDir)
     }
     verifyApiRouteAuthPolicies(this)
+    verifyApiRouteLeadershipPolicies(this)
 }
 
 @Suppress("LongMethod", "LongParameterList")
@@ -2079,7 +2092,10 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         )
     }
     if (webhookService != null) {
-        webhookRoutes(webhookService = webhookService)
+        webhookRoutes(
+            webhookService = webhookService,
+            leadershipState = leadershipState,
+        )
     }
     if (analyticsServices != null) {
         historyStatsRoutes(analyticsServices = analyticsServices)

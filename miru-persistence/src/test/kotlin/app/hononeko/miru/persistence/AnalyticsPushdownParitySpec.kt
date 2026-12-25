@@ -147,6 +147,7 @@ internal fun createTestAnalyticsServices(
                 transactionRunner = transactionRunner,
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
+                featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
             ),
         wrapped =
             WrappedStatsService(
@@ -161,6 +162,7 @@ internal fun createTestAnalyticsServices(
                 wrappedSnapshotRepository = wrappedSnapshotRepository,
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
+                featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                 wrappedPatternsService =
                     wrappedPatternsService ?: WrappedPatternsService(
                         analyticsQueryRepository = analyticsQueryRepository,

@@ -29,14 +29,14 @@ class LiveActiveSessionRepository(
     private val mediaServerRepository: MediaServerRepository? = null,
     private val useLiveEngines: () -> Boolean = { true },
     private val topologyVersionProvider: () -> Long = { 0L },
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : ActiveSessionRepository by delegate {
     constructor(
         delegate: ActiveSessionRepository,
         engines: List<SessionStateEngine>,
         mediaServerRepository: MediaServerRepository? = null,
         useLiveEngines: () -> Boolean = { true },
-        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     ) : this(
         delegate = delegate,
         enginesProvider = { engines },

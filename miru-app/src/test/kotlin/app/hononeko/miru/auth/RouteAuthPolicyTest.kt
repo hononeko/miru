@@ -22,12 +22,16 @@ import app.hononeko.miru.http.ActivateUnclaimedProfileRequest
 import app.hononeko.miru.http.ChangePasswordRequest
 import app.hononeko.miru.http.CreateAccountRequest
 import app.hononeko.miru.http.LoginRequest
+import app.hononeko.miru.http.RouteLeadershipPolicy
 import app.hononeko.miru.http.SetupAdminRequest
+import app.hononeko.miru.http.followerSafe
+import app.hononeko.miru.http.leaderOnly
 import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.respondError
 import app.hononeko.miru.http.shouldBeProblem
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.initOidcServices
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -65,6 +69,8 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
+import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
@@ -221,6 +227,7 @@ class RouteAuthPolicyTest :
 
                 try {
                     lateinit var audited: List<AuditedApiRoute>
+                    lateinit var auditedLeadership: List<AuditedMutatingApiRoute>
                     testApplication {
                         application {
                             miruModule(
@@ -250,11 +257,40 @@ class RouteAuthPolicyTest :
                                 scheduledJobService = wiring.syncServices.scheduledJobService,
                             )
                             audited = verifyApiRouteAuthPolicies(this)
+                            auditedLeadership = verifyApiRouteLeadershipPolicies(this)
                         }
                         startApplication()
                     }
 
                     audited.shouldNotBeEmpty()
+                    auditedLeadership.shouldNotBeEmpty()
+                    val leadershipByKey = auditedLeadership.associateBy { "${it.method} ${it.path}" }
+                    leadershipByKey["POST /api/v1/auth/login"]?.policy shouldBe RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/auth/logout"]?.policy shouldBe RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/auth/oidc/logout"]?.policy shouldBe RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/admin/webhooks"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/webhooks/test"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PATCH /api/v1/admin/webhooks/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/admin/webhooks/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/webhooks/{id}/test"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/admin/guardrails/{ruleType}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PATCH /api/v1/users/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PATCH /api/v1/auth/me/profile"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/auth/me/avatar"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/auth/me/avatar"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/auth/me/preferences"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/auth/me/password"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/accounts"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PATCH /api/v1/admin/accounts/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/admin/accounts/{id}/avatar"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/admin/accounts/{id}/avatar"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/admin/accounts/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/admin/accounts/{id}/media-users"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/admin/accounts/{id}/media-user-link-mode"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/api-keys"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/api-keys/{id}/rotate"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/admin/api-keys/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     val byKey = audited.associateBy { "${it.method} ${it.path}" }
 
                     // Public routes (no capabilities)
@@ -862,6 +898,76 @@ class RouteAuthPolicyTest :
                         status shouldBe HttpStatusCode.OK
                         bodyAsText() shouldBe "apikey-ok"
                     }
+                }
+            }
+        }
+
+        test("fail-closed leadership policy audit rejects unmarked non-GET /api routes and conflicting nested policies") {
+            createPolicyHarness().use { h ->
+                // 1. Unmarked POST/PATCH under /api fails audit while unmarked GET passes
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            requireAdmin {
+                                get("/api/v1/test/read") { call.respondText("ok") }
+                                post("/api/v1/test/unmarked-mutation") { call.respondText("bad") }
+                                patch("/api/v1/test/unmarked-patch") { call.respondText("bad") }
+                            }
+                        }
+                        val report = inspectApiRouteLeadershipPolicies(this)
+                        report.auditedRoutes.shouldBeEmpty()
+                        report.violations.map { "${it.method} ${it.path}" } shouldContain "POST /api/v1/test/unmarked-mutation"
+                        report.violations.map { "${it.method} ${it.path}" } shouldContain "PATCH /api/v1/test/unmarked-patch"
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteLeadershipPolicies(this) }
+                        ex.message shouldContain "POST /api/v1/test/unmarked-mutation"
+                        ex.message shouldContain "missing explicit RouteLeadershipPolicy"
+                    }
+                    startApplication()
+                }
+
+                // 2. Conflicting/nested leaderOnly + followerSafe fails audit
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            requireAdmin {
+                                leaderOnly(LeadershipState.ALWAYS_LEADER, detail = "leader only") {
+                                    followerSafe {
+                                        post("/api/v1/test/conflicting") { call.respondText("bad") }
+                                    }
+                                }
+                            }
+                        }
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteLeadershipPolicies(this) }
+                        ex.message shouldContain "POST /api/v1/test/conflicting"
+                        ex.message shouldContain "conflicting/nested RouteLeadershipPolicy"
+                        ex.message shouldContain "LEADER_ONLY -> FOLLOWER_SAFE"
+                    }
+                    startApplication()
+                }
+
+                // 3. Properly marked leaderOnly and followerSafe non-GET routes pass cleanly
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            publicApi {
+                                followerSafe {
+                                    post("/api/v1/test/safe-post") { call.respondText("ok") }
+                                }
+                            }
+                            requireAdmin {
+                                leaderOnly(LeadershipState.ALWAYS_LEADER, detail = "leader only") {
+                                    post("/api/v1/test/leader-post") { call.respondText("ok") }
+                                }
+                            }
+                        }
+                        val audited = verifyApiRouteLeadershipPolicies(this).associateBy { "${it.method} ${it.path}" }
+                        audited["POST /api/v1/test/safe-post"]?.policy shouldBe RouteLeadershipPolicy.FOLLOWER_SAFE
+                        audited["POST /api/v1/test/leader-post"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    }
+                    startApplication()
                 }
             }
         }

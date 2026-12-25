@@ -163,7 +163,14 @@ class MediaDetailsServiceEdgeTest :
                 ).right()
 
             val resolver = ServerAdapterResolver.single(adapter, serverId = "srv-1")
-            val service = MediaDetailsService(resolver, histRepo, libRepo, mediaServerRepository = serverRepo)
+            val service =
+                MediaDetailsService(
+                    resolver,
+                    histRepo,
+                    libRepo,
+                    mediaServerRepository = serverRepo,
+                    featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                )
 
             // Invalid ratingKey & unlinked user
             service.getMediaChildren(admin, "bad key!").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()

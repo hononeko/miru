@@ -3,6 +3,7 @@ package app.hononeko.miru.metrics
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
 import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
@@ -1099,5 +1100,44 @@ class MiruMetricsServiceTest :
             ownsLiveTv("srv-plex", "mov-active", setOf("u-alice")) shouldBe false
             ownsLiveTv("srv-plex", "epg-past", setOf("u-alice")) shouldBe true
             ownsLiveTv("srv-plex", "epg-past", setOf("u-bob")) shouldBe false
+        }
+
+        test("accepts all canonical StatsCacheEndpoint labels and 1d/0d ranges without bucketing to other") {
+            val service = MiruMetricsService()
+            try {
+                for (endpoint in AnalyticsQueryTelemetry.ALL_STATS_CACHE_ENDPOINTS) {
+                    MiruMetricsService.normalizeStatsEndpoint(endpoint.label) shouldBe endpoint.label
+                    service.recordStatsCacheLookup(endpoint.label, hit = true)
+                    service.recordStatsCacheStaleHit(endpoint.label)
+                }
+                val expandedLabels =
+                    listOf("top", "bundle_storage_roi", "request_funnel", "request_funnel_requesters", "personal_request_funnel")
+                for (label in expandedLabels) {
+                    MiruMetricsService.normalizeStatsEndpoint(label) shouldBe label
+                }
+                MiruMetricsService.normalizeStatsEndpoint("/api/v1/users/secret") shouldBe "other"
+
+                service.recordAnalyticsQueryDuration("top", "1d", 5_000_000L)
+                service.recordAnalyticsQueryDuration("top", "0d", 5_000_000L)
+                service.recordAnalyticsQueryDuration("bundle_storage_roi", "30d", 5_000_000L)
+                service.recordAnalyticsQueryDuration("request_funnel", "90d", 5_000_000L)
+                service.recordAnalyticsQueryDuration("request_funnel_requesters", "365d", 5_000_000L)
+                service.recordAnalyticsQueryDuration("personal_request_funnel", "all", 5_000_000L)
+
+                val out = service.scrape()
+                out shouldContain """miru_stats_cache_hits_total{endpoint="top"} 1.0"""
+                out shouldContain """miru_stats_cache_hits_total{endpoint="bundle_storage_roi"} 1.0"""
+                out shouldContain """miru_stats_cache_hits_total{endpoint="request_funnel"} 1.0"""
+                out shouldContain """miru_stats_cache_hits_total{endpoint="request_funnel_requesters"} 1.0"""
+                out shouldContain """miru_stats_cache_hits_total{endpoint="personal_request_funnel"} 1.0"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="top",range="1d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="top",range="0d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="storage_roi",range="30d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="request_funnel",range="90d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="request_funnel_requesters",range="365d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="personal_request_funnel",range="all"} 1"""
+            } finally {
+                service.close()
+            }
         }
     })

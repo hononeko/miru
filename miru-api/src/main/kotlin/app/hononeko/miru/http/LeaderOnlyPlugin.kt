@@ -8,6 +8,18 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
 import io.ktor.server.routing.RoutingResolveContext
+import io.ktor.util.AttributeKey
+
+/**
+ * Explicit high-availability leadership policy attached to every non-`GET`/`HEAD` API route subtree
+ * and verified fail-closed at startup by [app.hononeko.miru.auth.verifyApiRouteLeadershipPolicies].
+ */
+enum class RouteLeadershipPolicy {
+    LEADER_ONLY,
+    FOLLOWER_SAFE,
+}
+
+val RouteLeadershipPolicyKey = AttributeKey<RouteLeadershipPolicy>("MiruRouteLeadershipPolicy")
 
 private class LeaderOnlyPluginConfig {
     var leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER
@@ -40,11 +52,15 @@ private val LeaderOnlyPlugin =
         }
     }
 
-private class TransparentLeaderOnlyRouteSelector : RouteSelector() {
+internal class LeadershipPolicyRouteSelector(
+    val policy: RouteLeadershipPolicy,
+) : RouteSelector() {
     override suspend fun evaluate(
         context: RoutingResolveContext,
         segmentIndex: Int,
     ): RouteSelectorEvaluation = RouteSelectorEvaluation.Transparent
+
+    override fun toString(): String = "leadershipPolicy(${policy.name})"
 }
 
 /**
@@ -56,7 +72,8 @@ fun Route.leaderOnly(
     retryAfterSeconds: Long = 2L,
     build: Route.() -> Unit,
 ): Route {
-    val guardedRoute = createChild(TransparentLeaderOnlyRouteSelector())
+    val guardedRoute = createChild(LeadershipPolicyRouteSelector(RouteLeadershipPolicy.LEADER_ONLY))
+    guardedRoute.attributes.put(RouteLeadershipPolicyKey, RouteLeadershipPolicy.LEADER_ONLY)
     guardedRoute.install(LeaderOnlyPlugin) {
         this.leadershipState = leadershipState
         this.detail = detail
@@ -64,4 +81,15 @@ fun Route.leaderOnly(
     }
     guardedRoute.build()
     return guardedRoute
+}
+
+/**
+ * Declaratively marks a non-`GET`/`HEAD` route subtree as safe to serve on standby HA followers
+ * (for example session login/logout endpoints) so the fail-closed leadership policy audit accepts it.
+ */
+fun Route.followerSafe(build: Route.() -> Unit): Route {
+    val markedRoute = createChild(LeadershipPolicyRouteSelector(RouteLeadershipPolicy.FOLLOWER_SAFE))
+    markedRoute.attributes.put(RouteLeadershipPolicyKey, RouteLeadershipPolicy.FOLLOWER_SAFE)
+    markedRoute.build()
+    return markedRoute
 }

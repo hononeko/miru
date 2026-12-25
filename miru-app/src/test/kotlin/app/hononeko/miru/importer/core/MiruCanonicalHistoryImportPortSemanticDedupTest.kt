@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.core
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -643,6 +644,7 @@ class MiruCanonicalHistoryImportPortSemanticDedupTest :
                         playbackHistoryRepository = writeRepo,
                         authAccountRepository = accountRepo,
                         historyReadRepository = readRepo,
+                        featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                     )
 
                 val trackMedia =

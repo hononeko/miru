@@ -251,7 +251,7 @@ class ServerInstanceRuntime(
     onReconcileCompleted: ((trigger: ReconcileTrigger, durationNanos: Long) -> Unit)? = null,
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     private val libraryRepository: LibraryRepository? = null,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(

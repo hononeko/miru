@@ -237,6 +237,7 @@ class MediaServerCapabilitiesTest :
                         databaseHandle = dbHandle,
                         mediaServerRepository = serverRepo,
                         userRepository = userRepo,
+                        featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV)),
                     )
                 val collector =
                     LibraryStatsCollector(

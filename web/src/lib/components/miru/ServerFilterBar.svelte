@@ -571,7 +571,7 @@
 							aria-expanded={pickerOpen}
 							data-testid="server-filter-trigger"
 							class={cn(
-								'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
+								'inline-flex h-8 min-w-48 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-2.5 py-1 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
 								selectedServer
 									? 'border-accent/70 bg-accent-soft/75 hover:border-accent'
 									: 'border-input-border bg-surface hover:border-accent'

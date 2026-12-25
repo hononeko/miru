@@ -976,7 +976,7 @@
 </div>
 
 <div class="live-dashboard flex flex-col gap-3.5 sm:gap-[1.125rem]">
-	<header
+	<div
 		data-testid="page-header"
 		class="live-header flex flex-col gap-2.5 sm:gap-3"
 		data-live={!authStore.isUnlinkedUser && hasPlayingStream ? 'true' : undefined}
@@ -1027,7 +1027,7 @@
 			</div>
 
 			{#if !authStore.isUnlinkedUser && !suppressEmptySetupPanels}
-				<div class="order-2 shrink-0 xl:order-3">
+				<div class="order-2 shrink-0 lg:order-3">
 					<Button
 						variant="ghost"
 						size="sm"
@@ -1048,7 +1048,7 @@
 			{/if}
 
 			{#if showHeaderControlsRow}
-				<div class="order-3 w-full xl:order-2 xl:ml-auto xl:w-auto">
+				<div class="order-3 w-full lg:order-2 lg:ml-auto lg:w-auto">
 					{#if serverFilterBarLoader.Component}
 						{@const ServerFilterBar = serverFilterBarLoader.Component}
 						<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} />
@@ -1063,7 +1063,7 @@
 				</div>
 			{/if}
 		</div>
-	</header>
+	</div>
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="live streams and playback activity" />

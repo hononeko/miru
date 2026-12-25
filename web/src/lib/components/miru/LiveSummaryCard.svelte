@@ -434,7 +434,7 @@
 					{/each}
 				</div>
 
-				<div class="grid grid-cols-2 gap-x-2.5 gap-y-1 text-xs sm:col-span-full sm:flex sm:flex-wrap sm:items-center sm:gap-x-4 sm:gap-y-1">
+				<div class="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-xs sm:col-span-full sm:flex sm:flex-wrap sm:items-center sm:gap-x-4 sm:gap-y-1">
 					{#each activeBreakdown as row (row.kind)}
 						{#snippet itemContent()}
 							<span
@@ -456,7 +456,7 @@
 								title={isSelected ? `Clear ${row.label} filter` : `Filter streams to ${row.label}`}
 								onclick={() => toggleTriage(row.kind)}
 								class={cn(
-									'-mx-1 inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+									'-mx-1 inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:py-0.5',
 									isSelected
 										? 'bg-accent-soft ring-1 ring-accent/60'
 										: 'hover:bg-elevated'

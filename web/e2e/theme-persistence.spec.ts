@@ -185,7 +185,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect
 				.poll(() => readSettingsTransitions(page))
 				.toMatchObject({
-					indicatorTransition: 'left, right, top, height',
+					indicatorTransition: 'left, right, top, height, background-color, border-color',
 					saveBtnTransition: expect.not.stringMatching(/^none$/)
 				});
 			expect(await readAdminModalAnimation(page)).not.toMatch(/^none$/);
@@ -235,7 +235,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect
 				.poll(() => readSettingsTransitions(reducedOsPage))
 				.toMatchObject({
-					indicatorTransition: 'left, right, top, height',
+					indicatorTransition: 'left, right, top, height, background-color, border-color',
 					saveBtnTransition: expect.not.stringMatching(/^none$/)
 				});
 			expect(await readAdminModalAnimation(reducedOsPage)).not.toMatch(/^none$/);

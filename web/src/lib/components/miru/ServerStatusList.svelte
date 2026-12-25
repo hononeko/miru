@@ -51,7 +51,18 @@
 						status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
 					)}
 				></span>
-				<span class={cn('font-heading text-xs font-medium', status.textClass)}>
+				<span
+					class={cn(
+						'font-heading text-xs',
+						status.kind === 'offline'
+							? 'font-semibold text-danger'
+							: status.kind === 'reconnecting'
+								? 'font-semibold text-warning'
+								: status.kind === 'live'
+									? 'font-medium text-fg-secondary'
+									: 'font-medium text-fg-muted'
+					)}
+				>
 					{status.label}
 					<span class="sr-only">: {status.description}</span>
 				</span>

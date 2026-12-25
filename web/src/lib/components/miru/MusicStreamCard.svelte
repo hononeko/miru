@@ -347,14 +347,14 @@
 		<div aria-hidden="true" class="my-[9px] h-px w-full bg-border/70"></div>
 	{/if}
 
-	<!-- Compact single-line footer: Delivery badge + audio codec + clock/duration (left) and Details / Stop (right) -->
+	<!-- Compact footer: Delivery badge + audio codec + clock/duration (left) and Details / Stop (right) -->
 	<div
 		data-testid="music-stream-tech"
-		class="@container flex min-h-8 items-center justify-between gap-2 text-xs text-fg-secondary"
+		class="@container flex min-h-7 items-start justify-between gap-2 text-xs text-fg-secondary"
 	>
-		<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+		<div class="flex min-h-7 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 			{#if card.decision.kind === 'audio_transcode'}
-				<StatusBadge tone={card.decision.tone} class="shrink-0 font-sans">
+				<StatusBadge tone={card.decision.tone} class="shrink-0 px-2 font-sans">
 					{#snippet indicator()}
 						<span
 							aria-hidden="true"
@@ -365,7 +365,7 @@
 					{card.decision.label}
 				</StatusBadge>
 			{:else}
-				<StatusBadge tone={card.decision.tone} class="shrink-0 font-sans">{card.decision.label}</StatusBadge>
+				<StatusBadge tone={card.decision.tone} class="shrink-0 px-2 font-sans">{card.decision.label}</StatusBadge>
 			{/if}
 			{#if card.audioChain}
 				<span class="truncate font-mono text-xs text-fg-secondary">{card.audioChain}</span>
@@ -396,7 +396,7 @@
 					type="button"
 					aria-expanded={card.detailsOpen}
 					onclick={card.toggleDetails}
-					class="-my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1.5"
+					class="-my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:-mr-1 sm:min-h-7 sm:px-1"
 				>
 					<span>Details</span><span class="sr-only"> for {card.titles.primary}</span>
 					<ChevronDown

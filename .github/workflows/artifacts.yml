@@ -66,6 +66,7 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Restore Gradle build cache

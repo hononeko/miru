@@ -476,6 +476,7 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Cache Detekt Gradle build cache (write on main)
@@ -550,6 +551,7 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Cache Detekt Gradle build cache (write on main)
@@ -640,11 +642,14 @@ jobs:
       - name: Set up Gradle & JDK (shared cache writer)
         if: matrix.shard.write-shared-cache
         uses: hononeko/actions/gradle-setup@v1
+        with:
+          java-distribution: zulu
 
       - name: Set up Gradle & JDK (read-only cache)
         if: "!matrix.shard.write-shared-cache"
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       # The `app` shard compiles all 5 modules, so on `main` pushes it refreshes the shared
@@ -764,6 +769,7 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Restore shared Gradle build cache for build-logic
@@ -869,6 +875,7 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
         with:
+          java-distribution: zulu
           cache-read-only: "true"
 
       - name: Cache integration Gradle build cache (write on main)

@@ -12,6 +12,7 @@ import process from 'node:process';
 
 const CONTEXT_DIR = '.context';
 const AGENTS_FILE = 'AGENTS.md';
+const WEB_AGENTS_FILE = 'web/AGENTS.md';
 const BACKEND_MODULES = [
 	'miru-core',
 	'miru-auth',
@@ -23,7 +24,8 @@ const BACKEND_MODULES = [
 	'miru-app'
 ];
 const KOTLIN_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru`);
-const HTTP_DIR = 'miru-api/src/main/kotlin/app/hononeko/miru/http';
+const TEST_FIXTURE_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/testFixtures/kotlin/app/hononeko/miru`);
+const API_ROOT = 'miru-api/src/main/kotlin/app/hononeko/miru';
 const SERVICE_DIRS = [
 	'miru-core/src/main/kotlin/app/hononeko/miru/service',
 	'miru-auth/src/main/kotlin/app/hononeko/miru/auth/service',
@@ -42,7 +44,9 @@ const WEB_ROUTES_DIR = 'web/src/routes';
 const WEB_STORES_DIR = 'web/src/lib/stores';
 const HELM_TEMPLATES_DIR = 'charts/miru/templates';
 const WORKFLOWS_DIR = '.github/workflows';
-const MAX_LINES = 150;
+const MAX_LINES = 180;
+const MAX_BYTES = 24000;
+const MAX_LINE_CHARS = 900;
 
 const PATH_PREFIXES = [
 	'src/',
@@ -60,6 +64,9 @@ const PATH_PREFIXES = [
 	'docs/',
 	'config/',
 	'gradle/',
+	'native/',
+	'telemetry-worker/',
+	'benchmarks/',
 	'.github/',
 	'.githooks/',
 	'.context/'
@@ -68,11 +75,16 @@ const PATH_PREFIXES = [
 const CONTEXT_REL_PREFIXES = ['domains/', 'flows/'];
 
 // Build outputs referenced in prose that do not exist on a clean checkout.
-const IGNORED_BUILD_PATHS = new Set(['web/build', 'miru-app/build/libs/miru-all.jar']);
+const IGNORED_BUILD_PATHS = new Set([
+	'web/build',
+	'miru-app/build/libs/miru-all.jar',
+	'build/reports/kover/report.xml'
+]);
 
 const DIGEST_RE = /sha256:[0-9a-f]{12,}/i;
 const VERSION_TAG_RE = /[A-Za-z0-9_/-]:v?\d+\.\d+\.\d+/;
 const LINE_LINK_RE = /#L\d+/;
+const INLINE_HEADING_RE = /\S\s+#{2,6}\s+\S/;
 const TABLE_DEF_RE = /^object\s+(\w+)\s*:\s*Table\("([^"]+)"\)/gm;
 
 function toPosix(p) {
@@ -136,7 +148,7 @@ function discoverInventory() {
 	const ktFiles = KOTLIN_ROOTS.flatMap((root) => walkFiles(root, (_rel, name) => name.endsWith('.kt'))).sort();
 	const packages = [...new Set(ktFiles.map((f) => toPosix(path.dirname(f))))].sort();
 
-	const routes = walkFiles(HTTP_DIR, (_rel, name) => name.endsWith('Routes.kt'));
+	const routes = walkFiles(API_ROOT, (_rel, name) => name.endsWith('Routes.kt'));
 	const services = SERVICE_DIRS.flatMap((dir) => walkFiles(dir, (_rel, name) => name.endsWith('.kt'))).sort();
 
 	const tables = [];
@@ -167,6 +179,10 @@ function discoverInventory() {
 	const helmTemplates = walkFiles(HELM_TEMPLATES_DIR, (_rel, name) => name.endsWith('.yaml'));
 	const workflows = walkFiles(WORKFLOWS_DIR, (_rel, name) => name.endsWith('.yml') || name.endsWith('.yaml'));
 
+	const testFixtures = TEST_FIXTURE_ROOTS.flatMap((root) =>
+		walkFiles(root, (_rel, name) => name.endsWith('.kt'))
+	).sort();
+
 	return {
 		packages,
 		routes,
@@ -178,7 +194,8 @@ function discoverInventory() {
 		webRoutes,
 		webStores,
 		helmTemplates,
-		workflows
+		workflows,
+		testFixtures
 	};
 }
 
@@ -213,18 +230,26 @@ function printInventory(inv) {
 	}
 	console.log('\nStores: ' + inv.webStores.map((s) => `\`${s}\``).join(', '));
 
-	console.log('\n## Helm Templates & GitHub Workflows\n');
+	console.log('\n## Helm Templates, Workflows & Test Fixtures\n');
 	console.log('Helm templates: ' + inv.helmTemplates.map((h) => `\`${h}\``).join(', '));
 	console.log('Workflows: ' + inv.workflows.map((w) => `\`${w}\``).join(', '));
+	console.log('Test fixtures: ' + inv.testFixtures.map((f) => `\`${f}\``).join(', '));
 }
 
-function extractCandidatePaths(line, includeContextRelative) {
+function extractCandidatePaths(line, { includeContextRelative = false, baseDir = '' } = {}) {
 	const results = [];
 	const parts = line.split(/[\s`"'(),;|]+/);
 	for (const part of parts) {
 		if (!part) continue;
 		const cleaned = trimEdgeChars(part, '[', ':.,;!?');
-		if (PATH_PREFIXES.some((prefix) => cleaned.startsWith(prefix))) {
+		if (baseDir && cleaned.startsWith('../')) {
+			const resolved = toPosix(path.normalize(path.join(baseDir, cleaned)));
+			if (PATH_PREFIXES.some((prefix) => resolved.startsWith(prefix)) || !resolved.includes('/')) {
+				results.push({ raw: cleaned, resolved });
+			}
+		} else if (baseDir && cleaned.startsWith('src/')) {
+			results.push({ raw: cleaned, resolved: toPosix(path.join(baseDir, cleaned)) });
+		} else if (PATH_PREFIXES.some((prefix) => cleaned.startsWith(prefix))) {
 			results.push({ raw: cleaned, resolved: cleaned });
 		} else if (includeContextRelative && CONTEXT_REL_PREFIXES.some((prefix) => cleaned.startsWith(prefix))) {
 			results.push({ raw: cleaned, resolved: `${CONTEXT_DIR}/${cleaned}` });
@@ -290,7 +315,12 @@ function runCheck(inv) {
 	const httpDoc = domainTexts.get('.context/domains/http-api-and-services.md') ?? '';
 	for (const routeFile of inv.routes) {
 		const base = path.basename(routeFile);
-		if (!containsToken(httpDoc, base) && !containsToken(httpDoc, routeFile)) {
+		const relToApiRoot = toPosix(path.relative(API_ROOT, routeFile));
+		if (
+			!containsToken(httpDoc, base) &&
+			!containsToken(httpDoc, routeFile) &&
+			!containsToken(httpDoc, relToApiRoot)
+		) {
 			problems.push(
 				`not indexed: route \`${routeFile}\` -> add \`${base}\` to .context/domains/http-api-and-services.md`
 			);
@@ -363,39 +393,89 @@ function runCheck(inv) {
 		}
 	}
 
-	// 7. Every .context/domains/*.md and .context/flows/*.md must be routed in AGENTS.md
-	if (!fs.existsSync(AGENTS_FILE)) {
-		problems.push(`missing: ${AGENTS_FILE}`);
-	} else {
-		const agentsText = fs.readFileSync(AGENTS_FILE, 'utf8');
+	// 6b. Every shared backend testFixtures file must be indexed in testing-and-release.md
+	const testingFlowPath = '.context/flows/testing-and-release.md';
+	const testingFlowDoc = fs.existsSync(testingFlowPath) ? fs.readFileSync(testingFlowPath, 'utf8') : '';
+	for (const fixtureFile of inv.testFixtures) {
+		if (!containsToken(testingFlowDoc, fixtureFile)) {
+			problems.push(`not indexed: test fixture \`${fixtureFile}\` -> add to ${testingFlowPath}`);
+		}
+	}
+
+	// 7. Every .context/domains/*.md and .context/flows/*.md must be routed in AGENTS.md;
+	//    validate paths and formatting in AGENTS.md and web/AGENTS.md.
+	function checkAgentsFile(filePath, baseDir) {
+		if (!fs.existsSync(filePath)) {
+			problems.push(`missing: ${filePath}`);
+			return null;
+		}
+		const content = fs.readFileSync(filePath, 'utf8');
+		const lines = content.replace(/\n$/, '').split('\n');
+		const reportedMissing = new Set();
+		let inFence = false;
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i];
+			if (line.trimStart().startsWith('```')) {
+				inFence = !inFence;
+				continue;
+			}
+			if (line.length > MAX_LINE_CHARS) {
+				problems.push(
+					`line too long: ${filePath}:${i + 1} has ${line.length} chars (limit <=${MAX_LINE_CHARS})`
+				);
+			}
+			if (!inFence && INLINE_HEADING_RE.test(line)) {
+				problems.push(`collapsed heading: ${filePath}:${i + 1} has an inline markdown heading`);
+			}
+			for (const candidate of extractCandidatePaths(line, { baseDir })) {
+				const missing = checkStalePath(candidate.resolved);
+				if (missing && !reportedMissing.has(missing)) {
+					reportedMissing.add(missing);
+					problems.push(`stale path: ${filePath}:${i + 1} references ${missing}, which does not exist`);
+				}
+			}
+		}
+		return content;
+	}
+
+	const agentsText = checkAgentsFile(AGENTS_FILE, '');
+	if (agentsText !== null) {
 		for (const mdFile of allMdFiles) {
 			if (!agentsText.includes(mdFile)) {
 				problems.push(`unrouted: \`${mdFile}\` is not listed in ${AGENTS_FILE}`);
 			}
 		}
-		const agentsLines = agentsText.replace(/\n$/, '').split('\n');
-		for (let i = 0; i < agentsLines.length; i++) {
-			for (const candidate of extractCandidatePaths(agentsLines[i], false)) {
-				if (!candidate.resolved.startsWith(`${CONTEXT_DIR}/`)) continue;
-				const missing = checkStalePath(candidate.resolved);
-				if (missing) {
-					problems.push(`stale path: ${AGENTS_FILE}:${i + 1} references ${missing}, which does not exist`);
-				}
-			}
-		}
 	}
+	checkAgentsFile(WEB_AGENTS_FILE, 'web');
 
-	// 8. Per-file line budget (<150), stale path check, and no volatile data check
+	// 8. Per-file line/byte/line-length budgets, stale path check, and no volatile data check
 	for (const mdFile of allMdFiles) {
 		const content = fs.readFileSync(mdFile, 'utf8');
+		const byteLength = Buffer.byteLength(content, 'utf8');
 		const lines = content.replace(/\n$/, '').split('\n');
 		if (lines.length >= MAX_LINES) {
 			problems.push(`too long: ${mdFile} has ${lines.length} lines (limit <${MAX_LINES})`);
 		}
+		if (byteLength > MAX_BYTES) {
+			problems.push(`too large: ${mdFile} has ${byteLength} bytes (limit <=${MAX_BYTES})`);
+		}
 		const reportedMissing = new Set();
+		let inFence = false;
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
-			for (const candidate of extractCandidatePaths(line, true)) {
+			if (line.trimStart().startsWith('```')) {
+				inFence = !inFence;
+				continue;
+			}
+			if (line.length > MAX_LINE_CHARS) {
+				problems.push(
+					`line too long: ${mdFile}:${i + 1} has ${line.length} chars (limit <=${MAX_LINE_CHARS})`
+				);
+			}
+			if (!inFence && INLINE_HEADING_RE.test(line)) {
+				problems.push(`collapsed heading: ${mdFile}:${i + 1} has an inline markdown heading`);
+			}
+			for (const candidate of extractCandidatePaths(line, { includeContextRelative: true })) {
 				const missing = checkStalePath(candidate.resolved);
 				if (missing && !reportedMissing.has(missing)) {
 					reportedMissing.add(missing);
@@ -423,8 +503,8 @@ function runCheck(inv) {
 		`OK: ${inv.packages.length} packages, ${inv.routes.length} routes, ${inv.services.length} services, ` +
 			`${inv.tables.length} tables, ${inv.sqliteMigrations.length} dual-DB migrations, ` +
 			`${inv.webRoutes.length} web routes, ${inv.webStores.length} stores, ` +
-			`${inv.helmTemplates.length} Helm templates, and ${inv.workflows.length} workflows ` +
-			`are indexed across ${allMdFiles.length} .context files`
+			`${inv.helmTemplates.length} Helm templates, ${inv.workflows.length} workflows, ` +
+			`and ${inv.testFixtures.length} testFixtures are indexed across ${allMdFiles.length} .context files`
 	);
 	return 0;
 }

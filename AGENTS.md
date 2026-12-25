@@ -1,6 +1,6 @@
 # Agent & Contributor Guidelines (`AGENTS.md`)
 
-**Miru** (見る) is a media server telemetry, live stream monitor, playback history, and library analytics service for Plex and Jellyfin (Kotlin/Ktor + Arrow-kt, SQLite & PostgreSQL, SvelteKit 5 PWA in `web/`). All agents and contributors must follow these rules; conventions here, in `web/AGENTS.md`, and in `.context/` override generic agent skill defaults.
+**Miru** (見る) is a media server telemetry, live stream monitor, playback history, and library analytics service for Plex, Jellyfin, Silo, music, and Live TV servers (Kotlin/Ktor + Arrow-kt, SQLite & PostgreSQL, SvelteKit 5 PWA in `web/`). All agents and contributors must follow these rules; conventions here, in `web/AGENTS.md`, and in `.context/` override generic agent skill defaults.
 
 ## Context Graph & Fast Routing
 
@@ -11,30 +11,31 @@
 
 | Read | When |
 |---|---|
-| `.context/domains/core-and-config.md` | Entrypoint, DI/lifecycle, leader election, `AppConfig`/env vars, `MiruError` -> Problem Details, probes, JSON logs, Prometheus & Grafana |
-| `.context/domains/media-servers-and-realtime.md` | Plex/Jellyfin adapters & runtimes, OAuth/Quick Connect, `MediaServerRegistry`, session state/reconciler, library/user sync, artwork proxy |
+| `.context/domains/core-and-config.md` | 8-module hexagonal DAG, entrypoint, DI/lifecycle, leader election, `AppConfig`/env vars, `MiruError` -> Problem Details, probes, JSON logs, Prometheus & Grafana |
+| `.context/domains/media-servers-and-realtime.md` | Plex/Jellyfin/Silo/Subsonic/Navidrome/Dispatcharr adapters & runtimes, OAuth/Quick Connect, `MediaServerRegistry`, session state/reconciler, library/user sync, artwork proxy |
 | `.context/domains/auth-and-security.md` | Auth modes (`LOCAL`/`OIDC`/`NONE`), RBAC, principal cache, OIDC PKCE/JWT, email linking, Argon2id/AES-GCM, rate limits, CSP, body limits, SSRF |
 | `.context/domains/persistence.md` | `DatabaseFactory` (SQLite WAL read pool / PostgreSQL), Exposed tables/models/repositories/snapshots, Flyway migrations, dual-DB tests |
-| `.context/domains/http-api-and-services.md` | REST/SSE routes, DTOs, OpenAPI, services, stats cache, viewer identity, guardrails, outbound webhooks, Tautulli importer & API v2 compat |
-| `.context/domains/frontend-web.md` | SvelteKit 5 PWA (`web/`), generated OpenAPI client/types, routes, Rune stores, `$components/ui` & domain widgets, service worker, Vitest/Playwright, `DESIGN.md`/`PRODUCT.md` |
-| `.context/domains/build-deploy-and-ci.md` | Gradle/Detekt/Kover, `Dockerfile`, Helm chart (`charts/miru/`), GitHub Actions workflows & actions, Renovate, docs |
+| `.context/domains/http-api-and-services.md` | REST/SSE routes, DTOs, OpenAPI, services, stats cache, viewer identity, guardrails, outbound webhooks, Tautulli/Tracearr/native importers & API v2 compat |
+| `.context/domains/frontend-web.md` | SvelteKit 5 PWA (`web/`), generated OpenAPI client/types, routes, Rune stores, `$components/ui` & domain widgets, local dev server, service worker, Vitest/Playwright, `DESIGN.md`/`PRODUCT.md` |
+| `.context/domains/build-deploy-and-ci.md` | Gradle/Detekt/Kover, `native/miru-img/`, `telemetry-worker/`, `Dockerfile`, Helm chart (`charts/miru/`), GitHub Actions workflows & actions, Renovate, docs |
 | `.context/flows/add-api-endpoint.md` | Adding or modifying an HTTP/SSE endpoint end-to-end (service -> route -> OpenAPI -> web types -> tests) |
 | `.context/flows/add-db-migration.md` | Adding or modifying tables, columns, indexes, or repositories with SQLite + PostgreSQL parity |
 | `.context/flows/add-media-server-adapter.md` | Adding or extending a media server adapter, runtime, and contract tests |
-| `.context/flows/testing-and-release.md` | Local verification matrix, cross-file parity invariants, snapshots, and RC/release/Helm flow |
+| `.context/flows/testing-and-release.md` | Local verification matrix, cross-file parity invariants, shared `testFixtures`, snapshots, and RC/release/Helm flow |
 
 ## 1. Quality Gates
 
 Run checks matching your changes against CI (`.github/workflows/validate.yml`) before committing or opening a PR. Use the `gradle-run` skill wrapper when available (otherwise `./gradlew`), and use `bun` (never `npm`/`npx`) inside `web/`:
 
-* **Fast iteration:** `./gradlew test --tests "app.hononeko.miru.*"` for backend; `cd web && bun run check && bun run test` for `web/`.
+* **Fast iteration:** Scope Gradle to the affected module (e.g., `./gradlew :miru-core:test --tests "app.hononeko.miru.*"` or `:miru-api:detektMain :miru-api:test`); `cd web && bun run check && bun run test` for `web/`.
 * **Backend pre-PR gate:** `./gradlew check koverXmlReport koverVerify` (add `shadowJar` when changing packaging, `Dockerfile`, or running Playwright E2E; run `./gradlew integrationTest` with Docker for persistence, migration, or leader-election changes).
-* **Frontend / API pre-PR gate:** `cd web && bun run api:check && bun run check && bun run test && bun run build` (plus Playwright E2E for UI flow or accessibility changes).
+* **Frontend / API pre-PR gate:** `cd web && bun run api:check && bun run palettes:check && bun run check && bun run test && bun run build` (plus Playwright E2E for UI flow or accessibility changes).
 
 PRs touching `miru-*/` or Gradle scripts must meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For Helm (`lint`/`helm-unittest`/`kubeconform`), Playwright E2E setup, and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
 
 ## 2. Rules
 
+* **Strict Kotlin, Detekt & module boundaries:** `allWarningsAsErrors = true` and type-resolved Detekt (`detektMain`/`detektTest`: max line 140, long method 120, complexity 30) are fatal in `check`. Keep `:miru-core` free of Ktor, Exposed, and BouncyCastle dependencies (see the 8-module DAG in `.context/domains/core-and-config.md`).
 * **Arrow-kt typed errors:** Use `Either<MiruError, T>` and `Raise<MiruError>` (`either { ... }`) across adapters, repositories, and services. Avoid exception-driven domain flow; map `MiruError` to RFC 7807 Problem Details at the Ktor boundary. At throwing I/O boundaries, wrap calls with `Either.catch { ... }` or `arrow.core.raise.catch(...)`—never `runCatching` or bare `catch (e: Exception)`, which swallow both coroutine `CancellationException` and Arrow's `Raise` short-circuiting.
 * **Kotest for all tests:** Use **Kotest** (`FunSpec` / `kotest-assertions-core` / `kotest-assertions-arrow`) for all unit and integration tests. Do not add JUnit Jupiter `@Test` suites.
 * **Dual-DB parity:** All persistence changes must ship matching migrations and passing tests for both **SQLite** and **PostgreSQL**.

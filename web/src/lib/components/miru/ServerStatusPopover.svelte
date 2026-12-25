@@ -3,7 +3,7 @@
 	import type { MediaServerSummaryDto } from '$api/types';
 	import Popover from '$components/ui/Popover.svelte';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import { getServerStatus } from '$lib/serverStatus';
+	import { getServerStatus, POLLING_DOT_CLASS } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
 	import ServerStatusList from './ServerStatusList.svelte';
 
@@ -36,7 +36,7 @@
 					? 'bg-fg-muted'
 					: statuses.some(({ status }) => status.kind === 'live')
 						? 'bg-success'
-						: 'bg-accent'
+						: POLLING_DOT_CLASS
 	);
 	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)

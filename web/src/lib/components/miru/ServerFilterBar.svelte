@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Popover from '$components/ui/Popover.svelte';
+	import Popover, { type PopoverAlign } from '$components/ui/Popover.svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
@@ -24,15 +24,26 @@
 		onchange: (serverId: string | null) => void;
 		/** Optional subset of servers to display (defaults to all servers in `serversStore`). */
 		servers?: MediaServerSummaryDto[];
+		/** Popover horizontal alignment on desktop picker mode (use `'end'` when right-aligned in page headers). */
+		align?: PopoverAlign;
 		class?: string;
 	};
 
-	let { selectedServerId, onchange, servers: serversProp, class: className = '' }: Props = $props();
+	let {
+		selectedServerId,
+		onchange,
+		servers: serversProp,
+		align = 'start',
+		class: className = ''
+	}: Props = $props();
 
 	const availableServers = $derived(serversProp ?? serversStore.servers);
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+	// Decide picker vs inline bar from the larger of the page's subset and total known servers so
+	// capability-filtered views (/users, /libraries) keep the same control mode as Live & History.
 	const usePicker = $derived(
-		isMobile.current || availableServers.length > INLINE_DESKTOP_MAX_SERVERS
+		isMobile.current ||
+			Math.max(availableServers.length, serversStore.servers.length) > INLINE_DESKTOP_MAX_SERVERS
 	);
 
 	// Inline segmented bar indicator state (desktop with 2–3 servers)
@@ -556,7 +567,7 @@
 					open={pickerOpen}
 					onOpenChange={handlePickerOpenChange}
 					side="bottom"
-					align="start"
+					{align}
 					sideOffset={6}
 					showArrow={false}
 					ariaLabel="Filter by media server"

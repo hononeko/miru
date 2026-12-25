@@ -83,7 +83,11 @@ describe('getServerStatus', () => {
 		expect(status.kind).toBe('polling');
 		expect(status.label).toBe('Polling');
 		expect(status.tone).toBe('accent');
+		expect(status.dotClass).toContain('ring-success');
+		expect(status.dotClass).toContain('bg-transparent');
+		expect(status.dotClass).not.toContain('bg-accent');
 		expect(status.dotClass).not.toContain('direct-stream');
+		expect(status.textClass).toBe('text-success');
 		expect(status.description).toContain('does not support real-time updates');
 		expect(status.description).not.toContain('WebSocket is off');
 	});

@@ -46,7 +46,8 @@
 				<span
 					aria-hidden="true"
 					class={cn(
-						'h-1.5 w-1.5 shrink-0 rounded-full',
+						'shrink-0 rounded-full',
+						status.kind === 'polling' ? 'h-[7px] w-[7px]' : 'h-1.5 w-1.5',
 						status.dotClass,
 						status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
 					)}
@@ -58,7 +59,7 @@
 							? 'font-semibold text-danger'
 							: status.kind === 'reconnecting'
 								? 'font-semibold text-warning'
-								: status.kind === 'live'
+								: status.kind === 'live' || status.kind === 'polling'
 									? 'font-medium text-fg-secondary'
 									: 'font-medium text-fg-muted'
 					)}

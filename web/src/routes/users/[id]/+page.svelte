@@ -671,7 +671,7 @@
 			</div>
 		</div>
 	{:else if detail}
-		<PageHeader back={{ href: '/users', label: 'Users' }}>
+		<PageHeader back={{ href: '/users', label: 'Users' }} actionsClass="w-full md:ml-auto md:w-auto md:justify-end">
 			{#snippet leading()}
 				<ProxiedImage
 					src={detail!.user.avatarUrl}
@@ -753,7 +753,16 @@
 				{/if}
 			{/snippet}
 			{#snippet actions()}
-				<div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+				<ServerFilterBar
+					{selectedServerId}
+					servers={serversStore.userIdentityServers}
+					align="end"
+					class="order-2 w-full md:order-1 md:w-auto md:self-center"
+					onchange={(serverId) => {
+						selectedServerId = serverId;
+					}}
+				/>
+				<div class="order-1 flex w-full flex-wrap items-center justify-between gap-2 md:order-2 md:w-auto md:justify-end">
 					{#if accountsEnabled && accountsMetaReady}
 						{#if linkedAccount}
 							<Button
@@ -874,14 +883,6 @@
 				</Button>
 			</div>
 		{/if}
-
-		<ServerFilterBar
-			{selectedServerId}
-			servers={serversStore.userIdentityServers}
-			onchange={(serverId) => {
-				selectedServerId = serverId;
-			}}
-		/>
 
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 			{#if statsError && !stats}

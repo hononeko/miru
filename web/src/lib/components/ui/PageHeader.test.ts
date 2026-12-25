@@ -42,4 +42,18 @@ describe('PageHeader', () => {
 		expect(screen.getByRole('heading', { name: 'Alice' })).toBeTruthy();
 		expect(screen.getByText('avatar')).toBeTruthy();
 	});
+
+	it('merges custom actionsClass onto the actions container', () => {
+		render(PageHeader, {
+			props: {
+				title: 'Playback History',
+				actionsClass: 'w-full md:w-auto',
+				actions: html('<button type="button">Playback Log</button>')
+			}
+		});
+
+		const actionsWrapper = screen.getByRole('button', { name: 'Playback Log' }).parentElement;
+		expect(actionsWrapper?.className).toContain('w-full');
+		expect(actionsWrapper?.className).toContain('md:w-auto');
+	});
 });

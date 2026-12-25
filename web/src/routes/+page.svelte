@@ -1027,7 +1027,7 @@
 			</div>
 
 			{#if !authStore.isUnlinkedUser && !suppressEmptySetupPanels}
-				<div class="order-2 shrink-0 lg:order-3">
+				<div class="order-2 shrink-0 md:order-3">
 					<Button
 						variant="ghost"
 						size="sm"
@@ -1048,10 +1048,10 @@
 			{/if}
 
 			{#if showHeaderControlsRow}
-				<div class="order-3 w-full lg:order-2 lg:ml-auto lg:w-auto">
+				<div class="order-3 w-full md:order-2 md:ml-auto md:w-auto">
 					{#if serverFilterBarLoader.Component}
 						{@const ServerFilterBar = serverFilterBarLoader.Component}
-						<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} />
+						<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} align="end" />
 					{:else if serverFilterBarLoader.error}
 						<LazyLoadFallback
 							variant="inline"

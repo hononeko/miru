@@ -706,6 +706,7 @@
 						? `${formatCount(totalPeopleCount, 'person', 'people')} · ${formatCount(realAccountsCount, 'Miru account', 'Miru accounts')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 						: `${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 					: 'People, Miru accounts, roles, and lifetime watch totals'}
+				actionsClass="w-full md:ml-auto md:w-auto md:justify-end"
 			>
 				{#snippet badges()}
 					{#if authStore.authMode !== 'none'}
@@ -713,31 +714,46 @@
 					{/if}
 				{/snippet}
 				{#snippet actions()}
-					<div class="flex flex-wrap items-center gap-2">
-						{#if hasUnlinkedMediaUsers}
-							<Button
-								variant={authStore.localEnabled ? 'outline' : 'primary'}
-								size="sm"
-								title="Group media-server profiles under one viewer without creating a Miru sign-in"
-								onclick={() => openCreateUnclaimedProfile(null)}
-								class="min-h-11 sm:min-h-8"
-							>
-								<Users class="h-3.5 w-3.5" />
-								Create Viewer Profile
-							</Button>
-						{/if}
-						{#if authStore.localEnabled}
-							<Button
-								variant="primary"
-								size="sm"
-								onclick={() => openCreateAccount(null)}
-								class="min-h-11 sm:min-h-8"
-							>
-								<Plus class="h-3.5 w-3.5" />
-								Create Account
-							</Button>
-						{/if}
-					</div>
+					<ServerFilterBar
+						{selectedServerId}
+						servers={serversStore.userIdentityServers}
+						align="end"
+						class="order-2 w-full md:order-1 md:w-auto md:self-center"
+						onchange={(serverId) => {
+							selectedServerId = serverId;
+							if (serverId && accessFilter === 'unlinked') {
+								accessFilter = 'all';
+							}
+							syncUsersUrl();
+						}}
+					/>
+					{#if hasUnlinkedMediaUsers || authStore.localEnabled}
+						<div class="order-1 flex flex-wrap items-center gap-2 md:order-2">
+							{#if hasUnlinkedMediaUsers}
+								<Button
+									variant={authStore.localEnabled ? 'outline' : 'primary'}
+									size="sm"
+									title="Group media-server profiles under one viewer without creating a Miru sign-in"
+									onclick={() => openCreateUnclaimedProfile(null)}
+									class="min-h-11 sm:min-h-8"
+								>
+									<Users class="h-3.5 w-3.5" />
+									Create Viewer Profile
+								</Button>
+							{/if}
+							{#if authStore.localEnabled}
+								<Button
+									variant="primary"
+									size="sm"
+									onclick={() => openCreateAccount(null)}
+									class="min-h-11 sm:min-h-8"
+								>
+									<Plus class="h-3.5 w-3.5" />
+									Create Account
+								</Button>
+							{/if}
+						</div>
+					{/if}
 				{/snippet}
 			</PageHeader>
 
@@ -816,7 +832,6 @@
 
 		{#if isMobile.current}
 			{@const activeMobileFilterCount =
-				(selectedServerId ? 1 : 0) +
 				(accessFilter !== 'all' ? 1 : 0) +
 				(sortBy !== 'plays' ? 1 : 0)}
 			<div class="flex flex-col">
@@ -877,25 +892,11 @@
 					open={mobileFiltersOpen}
 					onOpenChange={(next) => (mobileFiltersOpen = next)}
 					title="Filter & Sort Users"
-					description="Narrow by server or account status and choose sort order"
+					description={accountsEnabled && (accounts.length > 0 || users.length > 0)
+						? 'Narrow by account status and choose sort order'
+						: 'Choose sort order for users'}
 				>
 					<div class="flex flex-col gap-4">
-						{#if serversStore.userIdentityServers.length > 1}
-							<div class="flex flex-col gap-1.5">
-								<span class="font-heading text-xs font-semibold text-fg-secondary">Server</span>
-								<ServerFilterBar
-									{selectedServerId}
-									servers={serversStore.userIdentityServers}
-									onchange={(serverId) => {
-										selectedServerId = serverId;
-										if (serverId && accessFilter === 'unlinked') {
-											accessFilter = 'all';
-										}
-										syncUsersUrl();
-									}}
-								/>
-							</div>
-						{/if}
 						<div class="flex flex-col gap-1.5">
 							<label for="users-sort" class="font-heading text-xs font-semibold text-fg-secondary">
 								Sort by
@@ -935,18 +936,6 @@
 				</Sheet>
 			</div>
 		{:else}
-			<ServerFilterBar
-				{selectedServerId}
-				servers={serversStore.userIdentityServers}
-				onchange={(serverId) => {
-					selectedServerId = serverId;
-					if (serverId && accessFilter === 'unlinked') {
-						accessFilter = 'all';
-					}
-					syncUsersUrl();
-				}}
-			/>
-
 			<div class="flex flex-col">
 				<div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between xl:grid xl:grid-cols-3 xl:items-center xl:gap-3.5">
 					<div class="relative w-full md:max-w-sm xl:col-span-1 xl:max-w-none">

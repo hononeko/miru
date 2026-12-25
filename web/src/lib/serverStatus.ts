@@ -17,6 +17,9 @@ export type ServerStatus = {
 	tone: BadgeTone;
 };
 
+/** Hollow operational-green ring: reachable & healthy (same `--success` hue as Live), shape-coded for timer polling. */
+export const POLLING_DOT_CLASS = 'bg-transparent ring-[1.5px] ring-inset ring-success';
+
 const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 	live: {
 		kind: 'live',
@@ -30,8 +33,8 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 		kind: 'polling',
 		label: 'Polling',
 		description: 'Reachable; Miru checks for changes on a timer because the WebSocket is off or not connected',
-		dotClass: 'bg-accent',
-		textClass: 'text-accent-hi',
+		dotClass: POLLING_DOT_CLASS,
+		textClass: 'text-success',
 		tone: 'accent'
 	},
 	reconnecting: {
@@ -64,8 +67,8 @@ const POLLING_ONLY_STATUS: ServerStatus = {
 	kind: 'polling',
 	label: 'Polling',
 	description: 'Reachable; this server does not support real-time updates, so Miru polls on a timer',
-	dotClass: 'bg-accent',
-	textClass: 'text-accent-hi',
+	dotClass: POLLING_DOT_CLASS,
+	textClass: 'text-success',
 	tone: 'accent'
 };
 

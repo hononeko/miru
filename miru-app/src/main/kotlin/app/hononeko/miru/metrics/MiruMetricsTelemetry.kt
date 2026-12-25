@@ -1,12 +1,8 @@
 package app.hononeko.miru.metrics
 
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetryListener
-import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
-import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.analytics.cache.StatsCacheListener
-import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
-import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.artwork.ImageTranscodeFailureReason
 import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
@@ -55,17 +51,15 @@ class MiruMetricsTelemetry(
     val databaseAndJobBinder = DatabaseAndJobMetricsBinder(registry)
     val systemAndBackupBinder = SystemAndBackupMetricsBinder(registry)
 
-    fun databaseTelemetryListener(): DatabaseTelemetryListener = MiruDatabaseTelemetryListener(this)
+    fun databaseTelemetryListener(): DatabaseTelemetryListener = MiruDatabaseTelemetryListener(databaseAndJobBinder)
 
-    fun statsCacheListener(): StatsCacheListener = MiruStatsCacheListener(this)
+    fun statsCacheListener(): StatsCacheListener = MiruStatsCacheListener(cacheAndAnalyticsBinder)
 
     fun analyticsQueryTelemetryListener(): AnalyticsQueryTelemetryListener =
-        AnalyticsQueryTelemetryListener { endpoint, range, durationNanos ->
-            recordAnalyticsQueryDuration(endpoint, range, durationNanos)
-        }
+        AnalyticsQueryTelemetryListener(cacheAndAnalyticsBinder::recordAnalyticsQueryDuration)
 
     fun artworkCacheMetricsListener(): ArtworkCacheMetricsListener =
-        ArtworkCacheMetricsListener(::recordArtworkCacheLookup)
+        ArtworkCacheMetricsListener(cacheAndAnalyticsBinder::recordArtworkCacheLookup)
 
     fun imageTranscodeMetricsListener(): ImageTranscodeMetricsListener =
         object : ImageTranscodeMetricsListener {
@@ -73,7 +67,7 @@ class MiruMetricsTelemetry(
                 format: ImageOutputFormat,
                 durationNanos: Long,
             ) {
-                recordArtworkTranscodeSuccess(format, durationNanos)
+                cacheAndAnalyticsBinder.recordArtworkTranscodeSuccess(format, durationNanos)
             }
 
             override fun onFailure(
@@ -81,103 +75,9 @@ class MiruMetricsTelemetry(
                 reason: ImageTranscodeFailureReason,
                 durationNanos: Long,
             ) {
-                recordArtworkTranscodeFailure(format, reason, durationNanos)
+                cacheAndAnalyticsBinder.recordArtworkTranscodeFailure(format, reason, durationNanos)
             }
         }
 
-    fun backupMetricsListener(): BackupMetricsListener = MiruBackupMetricsListener(this)
-
-    fun recordStatsCacheLookup(
-        endpoint: String,
-        hit: Boolean,
-    ) = cacheAndAnalyticsBinder.recordStatsCacheLookup(endpoint, hit)
-
-    fun recordStatsCacheStaleHit(endpoint: String) = cacheAndAnalyticsBinder.recordStatsCacheStaleHit(endpoint)
-
-    fun recordStatsCacheEviction(reason: StatsCacheEvictionReason) = cacheAndAnalyticsBinder.recordStatsCacheEviction(reason)
-
-    fun recordStatsCacheInvalidation(scope: StatsCacheInvalidationScope) = cacheAndAnalyticsBinder.recordStatsCacheInvalidation(scope)
-
-    fun recordCoreWriteDuration(
-        operation: String,
-        durationNanos: Long,
-    ) = databaseAndJobBinder.recordCoreWriteDuration(operation, durationNanos)
-
-    fun recordDbWriteWaitDuration(
-        priority: String,
-        durationNanos: Long,
-    ) = databaseAndJobBinder.recordDbWriteWaitDuration(priority, durationNanos)
-
-    fun recordDbBusyRetry() = databaseAndJobBinder.recordDbBusyRetry()
-
-    fun recordSessionReconcileDuration(
-        trigger: String,
-        durationNanos: Long,
-    ) = databaseAndJobBinder.recordSessionReconcileDuration(trigger, durationNanos)
-
-    fun recordAnalyticsQueryDuration(
-        endpoint: String,
-        range: String?,
-        durationNanos: Long,
-    ) = cacheAndAnalyticsBinder.recordAnalyticsQueryDuration(endpoint, range, durationNanos)
-
-    fun recordBackupRun(
-        trigger: String,
-        success: Boolean,
-        durationNanos: Long,
-        compressedSizeBytes: Long? = null,
-        completedAtEpochSeconds: Long? = null,
-    ) = systemAndBackupBinder.recordBackupRun(trigger, success, durationNanos, compressedSizeBytes, completedAtEpochSeconds)
-
-    fun updateBackupStoredInventory(
-        storedCount: Int,
-        storedBytes: Long,
-    ) = systemAndBackupBinder.updateBackupStoredInventory(storedCount, storedBytes)
-
-    fun recordBackupsPruned(count: Int) = systemAndBackupBinder.recordBackupsPruned(count)
-
-    fun recordBackupS3Upload(
-        trigger: String,
-        success: Boolean,
-        durationNanos: Long,
-    ) = systemAndBackupBinder.recordBackupS3Upload(trigger, success, durationNanos)
-
-    fun recordBackupS3Pruned(count: Int) = systemAndBackupBinder.recordBackupS3Pruned(count)
-
-    fun setRollupDriftPending(pending: Boolean) = databaseAndJobBinder.setRollupDriftPending(pending)
-
-    fun recordRollupMaintenanceDuration(
-        durationNanos: Long,
-        rebuilt: Boolean,
-    ) = databaseAndJobBinder.recordRollupMaintenanceDuration(durationNanos, rebuilt)
-
-    fun recordArtworkCacheLookup(
-        tier: ArtworkCacheTier,
-        result: ArtworkCacheLookupResult,
-    ) = cacheAndAnalyticsBinder.recordArtworkCacheLookup(tier, result)
-
-    fun recordArtworkTranscodeSuccess(
-        format: ImageOutputFormat,
-        durationNanos: Long,
-    ) = cacheAndAnalyticsBinder.recordArtworkTranscode(
-        format = format,
-        outcome = OUTCOME_SUCCESS,
-        durationNanos = durationNanos,
-    )
-
-    fun recordArtworkTranscodeFailure(
-        format: ImageOutputFormat,
-        reason: ImageTranscodeFailureReason,
-        durationNanos: Long,
-    ) = cacheAndAnalyticsBinder.recordArtworkTranscode(
-        format = format,
-        outcome = OUTCOME_FAILURE,
-        durationNanos = durationNanos,
-        failureReason = reason,
-    )
-
-    private companion object {
-        const val OUTCOME_SUCCESS = "success"
-        const val OUTCOME_FAILURE = "failure"
-    }
+    fun backupMetricsListener(): BackupMetricsListener = MiruBackupMetricsListener(systemAndBackupBinder)
 }

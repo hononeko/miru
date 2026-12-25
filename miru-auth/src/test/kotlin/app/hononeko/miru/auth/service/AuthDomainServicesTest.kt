@@ -208,7 +208,7 @@ class AuthDomainServicesTest :
                 clearedProfile.resolvedDisplayName shouldBe null
 
                 val defaults = auth.preferences.getPreferences(setup.principal).shouldBeRight()
-                defaults.theme shouldBe AuthService.DEFAULT_THEME
+                defaults.theme shouldBe UserPreferencesService.DEFAULT_THEME
 
                 val savedPrefs =
                     auth.preferences
@@ -265,6 +265,41 @@ class AuthDomainServicesTest :
 
                 auth.accountManagement.deleteAccount(member.account.id, setup.principal.accountId).shouldBeRight()
                 auth.accountManagement.listAccounts().shouldBeRight() shouldHaveSize 1
+            }
+        }
+
+        test("AuthService.compose wires shared components cleanly and UserPreferencesService owns ALLOWED_* constants") {
+            val dir = Files.createTempDirectory("miru-auth-compose-test-")
+            try {
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("auth.db").toString())).shouldBeRight().use { handle ->
+                    val accountRepo = ExposedAuthAccountRepository(handle)
+                    val sessionRepo = ExposedAuthSessionRepository(handle)
+                    val apiKeyRepo = ExposedApiKeyRepository(handle)
+                    val userRepo = ExposedUserRepository(handle)
+                    val prefsRepo = ExposedUserPreferencesRepository(handle)
+                    val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret(seed = "compose"))
+                    val linker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
+                    val composed =
+                        AuthService.compose(
+                            accountRepository = accountRepo,
+                            sessionRepository = sessionRepo,
+                            apiKeyRepository = apiKeyRepo,
+                            userRepository = userRepo,
+                            passwordHasher = FAST_TEST_HASHER,
+                            authConfig = authConfig,
+                            preferencesRepository = prefsRepo,
+                            emailLinkerFactory = { _, _ -> linker },
+                        )
+                    composed.emailLinker shouldBe linker
+                    composed.authService.emailLinkingEnabled shouldBe false
+
+                    UserPreferencesService.ALLOWED_THEMES shouldBe listOf("system", "dark", "light")
+                    UserPreferencesService.ALLOWED_TIME_FORMATS shouldBe listOf("24h", "12h")
+                    UserPreferencesService.ALLOWED_DATE_FORMATS shouldBe listOf("iso", "mdy", "dmy")
+                    UserPreferencesService.ALLOWED_STATS_RANGES shouldBe listOf("7d", "30d", "90d", "all")
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
             }
         }
     })

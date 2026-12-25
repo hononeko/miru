@@ -12,9 +12,9 @@ import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.ImportJobLifecycle
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationService
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager

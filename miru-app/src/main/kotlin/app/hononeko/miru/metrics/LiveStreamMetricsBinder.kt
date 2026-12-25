@@ -50,19 +50,19 @@ class LiveStreamMetricsBinder(
 
     private val activeStreamsGauge: MultiGauge =
         MultiGauge
-            .builder(MiruMetricsService.METRIC_ACTIVE_STREAMS)
+            .builder(MiruMetricNames.METRIC_ACTIVE_STREAMS)
             .description("Current number of active media playback streams")
             .register(registry)
 
     private val activeBandwidthGauge: MultiGauge =
         MultiGauge
-            .builder(MiruMetricsService.METRIC_ACTIVE_BANDWIDTH_KBPS)
+            .builder(MiruMetricNames.METRIC_ACTIVE_BANDWIDTH_KBPS)
             .description("Current aggregate bandwidth of active streams in kbps")
             .register(registry)
 
     private val websocketConnectedGauge: MultiGauge =
         MultiGauge
-            .builder(MiruMetricsService.METRIC_WEBSOCKET_CONNECTED)
+            .builder(MiruMetricNames.METRIC_WEBSOCKET_CONNECTED)
             .description("Media server real-time WebSocket connection status (1=connected, 0=disconnected)")
             .register(registry)
 
@@ -104,16 +104,16 @@ class LiveStreamMetricsBinder(
                             hwTranscode = history.streamTech.hwTranscode,
                             mediaType = history.media.mediaType,
                         ).metricDecision
-                    val mediaType = MiruMetricsService.normalizeMediaType(history.media.mediaType)
+                    val mediaType = MetricTagNormalizer.normalizeMediaType(history.media.mediaType)
                     Counter
-                        .builder(MiruMetricsService.METRIC_PLAYS_COMPLETED_TOTAL)
+                        .builder(MiruMetricNames.METRIC_PLAYS_COMPLETED_TOTAL)
                         .description("Total completed playback sessions persisted to history")
                         .tags(
-                            MiruMetricsService.TAG_SERVER,
+                            MiruMetricNames.TAG_SERVER,
                             server,
-                            MiruMetricsService.TAG_DECISION,
+                            MiruMetricNames.TAG_DECISION,
                             decision,
-                            MiruMetricsService.TAG_MEDIA_TYPE,
+                            MiruMetricNames.TAG_MEDIA_TYPE,
                             mediaType,
                         ).register(registry)
                         .increment()
@@ -152,9 +152,9 @@ class LiveStreamMetricsBinder(
         refreshServerNameCache()
         val server = resolveWebsocketEventLabel(event.serverId, event.serverName, event.runtimeKey)
         Counter
-            .builder(MiruMetricsService.METRIC_WEBSOCKET_RECONNECTS_TOTAL)
+            .builder(MiruMetricNames.METRIC_WEBSOCKET_RECONNECTS_TOTAL)
             .description("Total media server real-time WebSocket reconnections")
-            .tag(MiruMetricsService.TAG_SERVER, server)
+            .tag(MiruMetricNames.TAG_SERVER, server)
             .register(registry)
             .increment()
     }
@@ -162,9 +162,9 @@ class LiveStreamMetricsBinder(
     suspend fun recordSingleWebsocketReconnect() {
         val server = resolveActiveWebsocketServerLabel()
         Counter
-            .builder(MiruMetricsService.METRIC_WEBSOCKET_RECONNECTS_TOTAL)
+            .builder(MiruMetricNames.METRIC_WEBSOCKET_RECONNECTS_TOTAL)
             .description("Total media server real-time WebSocket reconnections")
-            .tag(MiruMetricsService.TAG_SERVER, server)
+            .tag(MiruMetricNames.TAG_SERVER, server)
             .register(registry)
             .increment()
     }
@@ -186,7 +186,7 @@ class LiveStreamMetricsBinder(
 
     suspend fun refreshServerNameCache() {
         val provider = allServerNamesProvider ?: return
-        val disambiguated = MiruMetricsService.disambiguateServerLabels(provider())
+        val disambiguated = MetricTagNormalizer.disambiguateServerLabels(provider())
         serverNameCache.clear()
         serverNameCache.putAll(disambiguated)
     }
@@ -238,8 +238,8 @@ class LiveStreamMetricsBinder(
                     mediaType = session.media.mediaType,
                 )
             val decision = effective.metricDecision
-            val location = MiruMetricsService.normalizeLocation(session.player.location)
-            val mediaType = MiruMetricsService.normalizeMediaType(session.media.mediaType)
+            val location = MetricTagNormalizer.normalizeLocation(session.player.location)
+            val mediaType = MetricTagNormalizer.normalizeMediaType(session.media.mediaType)
             val hwTranscode = (effective == EffectiveStreamDecision.HW_TRANSCODE).toString()
 
             val streamKey =
@@ -261,15 +261,15 @@ class LiveStreamMetricsBinder(
             streamCounts.map { (key, count) ->
                 MultiGauge.Row.of(
                     Tags.of(
-                        MiruMetricsService.TAG_SERVER,
+                        MiruMetricNames.TAG_SERVER,
                         key.server,
-                        MiruMetricsService.TAG_DECISION,
+                        MiruMetricNames.TAG_DECISION,
                         key.decision,
-                        MiruMetricsService.TAG_LOCATION,
+                        MiruMetricNames.TAG_LOCATION,
                         key.location,
-                        MiruMetricsService.TAG_MEDIA_TYPE,
+                        MiruMetricNames.TAG_MEDIA_TYPE,
                         key.mediaType,
-                        MiruMetricsService.TAG_HW_TRANSCODE,
+                        MiruMetricNames.TAG_HW_TRANSCODE,
                         key.hwTranscode,
                     ),
                     count,
@@ -279,9 +279,9 @@ class LiveStreamMetricsBinder(
             bandwidthSums.map { (key, totalKbps) ->
                 MultiGauge.Row.of(
                     Tags.of(
-                        MiruMetricsService.TAG_SERVER,
+                        MiruMetricNames.TAG_SERVER,
                         key.server,
-                        MiruMetricsService.TAG_LOCATION,
+                        MiruMetricNames.TAG_LOCATION,
                         key.location,
                     ),
                     totalKbps,
@@ -312,13 +312,13 @@ class LiveStreamMetricsBinder(
             keyByRuntimeKey[state.runtimeKey] = uniqueKey
             rawLabelsByKey[uniqueKey] = resolveWebsocketEventLabel(state.serverId, state.serverName, state.runtimeKey)
         }
-        val finalLabels = MiruMetricsService.disambiguateServerLabels(rawLabelsByKey)
+        val finalLabels = MetricTagNormalizer.disambiguateServerLabels(rawLabelsByKey)
         val rows =
             states.map { state ->
                 val uniqueKey = keyByRuntimeKey[state.runtimeKey] ?: state.runtimeKey
                 val label = finalLabels[uniqueKey] ?: DEFAULT_SERVER_LABEL
                 val value = if (state.connected) 1.0 else 0.0
-                MultiGauge.Row.of(Tags.of(MiruMetricsService.TAG_SERVER, label), value)
+                MultiGauge.Row.of(Tags.of(MiruMetricNames.TAG_SERVER, label), value)
             }
         synchronized(gaugePublishLock) {
             websocketConnectedGauge.register(rows, true)
@@ -344,7 +344,7 @@ class LiveStreamMetricsBinder(
         val value = if (connected) 1.0 else 0.0
         synchronized(gaugePublishLock) {
             websocketConnectedGauge.register(
-                listOf(MultiGauge.Row.of(Tags.of(MiruMetricsService.TAG_SERVER, server), value)),
+                listOf(MultiGauge.Row.of(Tags.of(MiruMetricNames.TAG_SERVER, server), value)),
                 true,
             )
         }

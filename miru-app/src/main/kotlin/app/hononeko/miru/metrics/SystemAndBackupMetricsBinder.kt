@@ -24,32 +24,32 @@ class SystemAndBackupMetricsBinder(
 
     private val backupPrunedCounter: Counter =
         Counter
-            .builder(MiruMetricsService.METRIC_BACKUP_PRUNED_TOTAL)
+            .builder(MiruMetricNames.METRIC_BACKUP_PRUNED_TOTAL)
             .description("Total expired scheduled database backups deleted by retention pruning")
             .register(registry)
 
     private val backupS3PrunedCounter: Counter =
         Counter
-            .builder(MiruMetricsService.METRIC_BACKUP_S3_PRUNED_TOTAL)
+            .builder(MiruMetricNames.METRIC_BACKUP_S3_PRUNED_TOTAL)
             .description("Total expired scheduled database backups deleted from S3 by retention pruning")
             .register(registry)
 
     init {
         Gauge
-            .builder(MiruMetricsService.METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS) {
+            .builder(MiruMetricNames.METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS) {
                 backupLastSuccessTimestampSeconds.get().toDouble()
             }.description("Unix epoch timestamp in seconds of the most recent successful database backup")
             .register(registry)
         Gauge
-            .builder(MiruMetricsService.METRIC_BACKUP_LAST_SIZE_BYTES) { backupLastSizeBytes.get().toDouble() }
+            .builder(MiruMetricNames.METRIC_BACKUP_LAST_SIZE_BYTES) { backupLastSizeBytes.get().toDouble() }
             .description("Compressed size in bytes of the most recent successful database backup")
             .register(registry)
         Gauge
-            .builder(MiruMetricsService.METRIC_BACKUP_STORED_COUNT) { backupStoredCount.get().toDouble() }
+            .builder(MiruMetricNames.METRIC_BACKUP_STORED_COUNT) { backupStoredCount.get().toDouble() }
             .description("Number of database backup archives currently stored on disk")
             .register(registry)
         Gauge
-            .builder(MiruMetricsService.METRIC_BACKUP_STORED_BYTES) { backupStoredBytes.get().toDouble() }
+            .builder(MiruMetricNames.METRIC_BACKUP_STORED_BYTES) { backupStoredBytes.get().toDouble() }
             .description("Total compressed size in bytes of database backups currently stored on disk")
             .register(registry)
     }
@@ -61,19 +61,19 @@ class SystemAndBackupMetricsBinder(
         compressedSizeBytes: Long? = null,
         completedAtEpochSeconds: Long? = null,
     ) {
-        val normalizedTrigger = MiruMetricsService.normalizeBackupTrigger(trigger)
+        val normalizedTrigger = MetricTagNormalizer.normalizeBackupTrigger(trigger)
         val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
         Counter
-            .builder(MiruMetricsService.METRIC_BACKUPS_TOTAL)
+            .builder(MiruMetricNames.METRIC_BACKUPS_TOTAL)
             .description("Total database backup attempts by trigger and outcome status")
-            .tags(MiruMetricsService.TAG_TRIGGER, normalizedTrigger, MiruMetricsService.TAG_STATUS, status)
+            .tags(MiruMetricNames.TAG_TRIGGER, normalizedTrigger, MiruMetricNames.TAG_STATUS, status)
             .register(registry)
             .increment()
         if (durationNanos >= 0L) {
             latencyTimerBuilder(
-                MiruMetricsService.METRIC_BACKUP_DURATION_SECONDS,
+                MiruMetricNames.METRIC_BACKUP_DURATION_SECONDS,
                 "Database backup execution duration in seconds by trigger",
-            ).tag(MiruMetricsService.TAG_TRIGGER, normalizedTrigger)
+            ).tag(MiruMetricNames.TAG_TRIGGER, normalizedTrigger)
                 .register(registry)
                 .record(durationNanos, TimeUnit.NANOSECONDS)
         }
@@ -102,19 +102,19 @@ class SystemAndBackupMetricsBinder(
         success: Boolean,
         durationNanos: Long,
     ) {
-        val normalizedTrigger = MiruMetricsService.normalizeBackupTrigger(trigger)
+        val normalizedTrigger = MetricTagNormalizer.normalizeBackupTrigger(trigger)
         val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
         Counter
-            .builder(MiruMetricsService.METRIC_BACKUP_S3_UPLOADS_TOTAL)
+            .builder(MiruMetricNames.METRIC_BACKUP_S3_UPLOADS_TOTAL)
             .description("Total S3 off-site database backup upload attempts by trigger and outcome status")
-            .tags(MiruMetricsService.TAG_TRIGGER, normalizedTrigger, MiruMetricsService.TAG_STATUS, status)
+            .tags(MiruMetricNames.TAG_TRIGGER, normalizedTrigger, MiruMetricNames.TAG_STATUS, status)
             .register(registry)
             .increment()
         if (durationNanos >= 0L) {
             latencyTimerBuilder(
-                MiruMetricsService.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
+                MiruMetricNames.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
                 "S3 off-site database backup upload duration in seconds by trigger",
-            ).tag(MiruMetricsService.TAG_TRIGGER, normalizedTrigger)
+            ).tag(MiruMetricNames.TAG_TRIGGER, normalizedTrigger)
                 .register(registry)
                 .record(durationNanos, TimeUnit.NANOSECONDS)
         }

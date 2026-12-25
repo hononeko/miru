@@ -1,4 +1,4 @@
-package app.hononeko.miru.importer.core
+package app.hononeko.miru.importer.port
 
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either

@@ -353,7 +353,7 @@ class ReleaseCheckService(
 
     private fun parsePublishedAtMs(raw: String?): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+        return Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
     }
 
     companion object {

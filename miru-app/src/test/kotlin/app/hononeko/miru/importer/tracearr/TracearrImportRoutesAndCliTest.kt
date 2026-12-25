@@ -14,7 +14,15 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ImportCli
+import app.hononeko.miru.importer.cli.TracearrCli
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.InspectTracearrRequest
+import app.hononeko.miru.importer.port.InspectTracearrResponse
+import app.hononeko.miru.importer.port.StartTracearrImportRequest
+import app.hononeko.miru.importer.port.TracearrImportJobResponse
+import app.hononeko.miru.importer.port.TracearrImportJobStatus
+import app.hononeko.miru.importer.port.TracearrServerMappingRequest
+import app.hononeko.miru.importer.port.TracearrServerTargetMode
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory

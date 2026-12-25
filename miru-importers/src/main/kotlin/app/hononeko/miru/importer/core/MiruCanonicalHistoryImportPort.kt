@@ -1,13 +1,11 @@
 package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
-import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.PlayRichness
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -16,11 +14,6 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
-import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
-import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
@@ -33,10 +26,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.slf4j.Logger
 import java.util.Locale
 import java.util.UUID
-import app.hononeko.miru.domain.PlayRichness
 
 /**
  * Default Miru persistence-backed implementation of [CanonicalHistoryImportPort].
@@ -670,35 +661,6 @@ class MiruCanonicalHistoryImportPort(
                 )
             }
     }
-}
-
-/**
- * Convenience factory wiring a [MiruCanonicalHistoryImportPort] directly from a [DatabaseHandle]
- * for standalone CLI subcommands so source-specific CLIs never touch repositories or analytics directly.
- */
-fun createCanonicalHistoryImportPort(
-    handle: DatabaseHandle,
-    includeAuthAccounts: Boolean = false,
-    logger: Logger? = null,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
-): CanonicalHistoryImportPort {
-    val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
-    val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
-    return MiruCanonicalHistoryImportPort(
-        mediaServerRepository = ExposedMediaServerRepository(handle),
-        userRepository = ExposedUserRepository(handle),
-        playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
-        authAccountRepository = if (includeAuthAccounts) ExposedAuthAccountRepository(handle) else null,
-        onHistoryImported =
-            createPostImportInvalidator(
-                wrappedSnapshotRepository = wrappedSnapshotRepository,
-                personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-                onHistoryOptimized = { handle.optimizeQueryPlanner() },
-                logger = logger,
-            ),
-        historyReadRepository = ExposedHistoryReadRepository(handle),
-        featurePolicy = featurePolicy,
-    )
 }
 
 private fun MediaServerRecord.toTargetServer(): CanonicalImportTargetServer =

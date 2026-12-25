@@ -1,5 +1,7 @@
 package app.hononeko.miru.domain
 
+import arrow.core.Either
+import arrow.core.getOrElse
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -173,8 +175,8 @@ private fun extractQueryParam(
         if (key == name) {
             val rawValue = pair.substring(idx + 1)
             val decoded =
-                runCatching { URLDecoder.decode(rawValue, StandardCharsets.UTF_8) }
-                    .getOrDefault(rawValue)
+                Either.catch { URLDecoder.decode(rawValue, StandardCharsets.UTF_8) }
+                    .getOrElse { rawValue }
                     .trim()
             if (decoded.isNotEmpty()) return decoded
         }

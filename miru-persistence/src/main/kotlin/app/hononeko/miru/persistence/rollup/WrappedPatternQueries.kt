@@ -12,6 +12,8 @@ import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.model.PriorTitlePatternSummary
+import arrow.core.Either
+import arrow.core.getOrElse
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
 import java.time.Instant
@@ -982,9 +984,9 @@ private fun queryPriorGenresByTitle(
 }
 
 private fun decodePriorGenresJson(rawJson: String): List<String> =
-    runCatching {
+    Either.catch {
         MiruJson
             .decodeFromString<List<String>>(rawJson)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-    }.getOrDefault(emptyList())
+    }.getOrElse { emptyList() }

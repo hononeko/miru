@@ -7,17 +7,31 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.shouldBe
+import java.nio.file.Files
+import java.nio.file.Path
 
 private const val ROOT_PKG = "app.hononeko.miru"
+private const val MAX_PRODUCTION_FILE_LINES = 1_200
 
 /**
- * Pre-existing `runCatching` sites inside `suspend`/`either` blocks in legacy importer files.
- * TODO(MRU-304): remove once importer refactoring migrates these to `Either.catch`.
+ * Frozen ratchet for pre-existing production Kotlin files exceeding [MAX_PRODUCTION_FILE_LINES].
+ * New production files must stay at or below [MAX_PRODUCTION_FILE_LINES] LOC; existing entries may
+ * never grow past their ceiling and must be removed once refactored below [MAX_PRODUCTION_FILE_LINES].
  */
-private val LEGACY_IMPORTER_RUN_CATCHING_ALLOWLIST: Set<String> =
-    setOf(
-        "TautulliImportJobManager.kt",
-        "TautulliSqliteReader.kt",
+private val LEGACY_LARGE_PRODUCTION_FILE_CEILINGS: Map<String, Int> =
+    mapOf(
+        "miru-persistence/MediaGraphStore.kt" to 1_629,
+        "miru-core/LibraryStatsCollector.kt" to 1_471,
+        "miru-analytics/LibraryQueryService.kt" to 1_441,
+        "miru-adapters/SiloMediaServerAdapter.kt" to 1_432,
+        "miru-core/ServerInstanceRuntime.kt" to 1_389,
+        "miru-persistence/HistoryDimensionStore.kt" to 1_377,
+        "miru-persistence/ExposedHistoryMediaQueries.kt" to 1_337,
+        "miru-adapters/PlexMediaServerAdapter.kt" to 1_273,
+        "miru-persistence/MediaGraphQueries.kt" to 1_254,
+        "miru-analytics/StatsOverviewService.kt" to 1_241,
+        "miru-core/SessionStateEngine.kt" to 1_233,
+        "miru-persistence/ExposedAnalyticsQueryRepository.kt" to 1_216,
     )
 
 /**
@@ -30,10 +44,26 @@ private val BLOCK_COMMENT_REGEX = Regex("""/\*.*?\*/""", setOf(RegexOption.DOT_M
 private val TRIPLE_QUOTED_STRING_REGEX = Regex("""["]{3}[\s\S]*?["]{3}""")
 private val DOUBLE_QUOTED_STRING_REGEX = Regex(""""(?:\\.|[^"\\])*"""")
 private val RUN_CATCHING_CALL_REGEX = Regex("""\brunCatching\b""")
-private val EITHER_BLOCK_REGEX = Regex("""\beither\s*\{""")
 private val EXIT_PROCESS_CALL_REGEX = Regex("""\bexitProcess\s*\(""")
 private val WEAK_DIGEST_REGEX =
     Regex("""MessageDigest\s*\.\s*getInstance\s*\(\s*"(?:MD2|MD5|SHA|SHA-1|SHA1)"\s*\)""", RegexOption.IGNORE_CASE)
+private val NON_TEST_PERSISTENCE_PROJECT_DEP_REGEX =
+    Regex("""\b(?:implementation|api|compileOnly|runtimeOnly)\s*\(\s*project\s*\(\s*":miru-persistence"\s*\)\s*\)""")
+private val ANY_IMPORTERS_PROJECT_DEP_REGEX =
+    Regex("""project\s*\(\s*":miru-importers"\s*\)""")
+
+private fun countLines(text: String): Int {
+    if (text.isEmpty()) return 0
+    val normalized = text.removeSuffix("\n").removeSuffix("\r")
+    return normalized.count { it == '\n' } + 1
+}
+
+private fun readRepoBuildScript(relativePath: String): String {
+    val direct = Path.of(relativePath)
+    val resolved = if (Files.isRegularFile(direct)) direct else Path.of("..", relativePath)
+    require(Files.isRegularFile(resolved)) { "Expected Gradle build script at '$relativePath'" }
+    return stripComments(Files.readString(resolved))
+}
 
 private fun stripComments(source: String): String =
     BLOCK_COMMENT_REGEX
@@ -260,12 +290,42 @@ class ArchitectureBoundaryTest :
         }
 
         test("importer.core.. is source-agnostic and Tautulli/Tracearr/Server importers do not cross-import") {
+            val portFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.port")
+            withClue("importer.port.. must live strictly in :miru-core") {
+                portFiles.shouldNotBeEmpty()
+                portFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-core")
+            }
+            val portForbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "org.flywaydb",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.persistence.exposed",
+                    "$ROOT_PKG.runtime",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("importer.port..", portFiles, portForbidden)
+            assertNoForbiddenFqns("importer.port..", portFiles, portForbidden)
+            assertNoForbiddenImports(
+                scopeLabel = "importer.port.. -> concrete importers",
+                files = portFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = { _, imp -> matchesPrefix(imp, "$ROOT_PKG.importer.port") },
+            )
+
             val coreFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.core")
             assertNoForbiddenImports(
                 scopeLabel = "importer.core..",
                 files = coreFiles,
                 forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
-                ignoreImport = { _, imp -> matchesPrefix(imp, "$ROOT_PKG.importer.core") },
+                ignoreImport = { _, imp ->
+                    matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port")
+                },
             )
 
             val pureImporterCoreFiles =
@@ -276,7 +336,6 @@ class ArchitectureBoundaryTest :
                             "CanonicalImportNdjson.kt",
                             "CanonicalHistoryImportPort.kt",
                             "DuplicateClusterer.kt",
-                            "ImportOperationCoordinator.kt",
                             "ImportPlayNormalizer.kt",
                             "SemanticDeduplicator.kt",
                         )
@@ -298,7 +357,13 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenImports(
                 scopeLabel = "importer (Tautulli)",
                 files = tautulliFiles,
-                forbiddenPrefixes = listOf("$ROOT_PKG.importer.tracearr", "$ROOT_PKG.importer.server"),
+                forbiddenPrefixes =
+                    listOf(
+                        "$ROOT_PKG.importer.tracearr",
+                        "$ROOT_PKG.importer.server",
+                        "$ROOT_PKG.importer.reconcile",
+                        "$ROOT_PKG.importer.cli",
+                    ),
             )
 
             val tracearrFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr")
@@ -308,6 +373,7 @@ class ArchitectureBoundaryTest :
                 forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
                 ignoreImport = { _, imp ->
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.tracearr")
                 },
             )
@@ -319,6 +385,7 @@ class ArchitectureBoundaryTest :
                 forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
                 ignoreImport = { _, imp ->
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.server")
                 },
             )
@@ -795,6 +862,74 @@ class ArchitectureBoundaryTest :
                 )
             assertNoForbiddenImports("miru-persistence -> analytics/importers", persistenceFiles, forbiddenInPersistence)
             assertNoForbiddenFqns("miru-persistence -> analytics/importers", persistenceFiles, forbiddenInPersistence)
+
+            // :miru-importers depends on :miru-core ports, never on :miru-persistence compile/runtime internals
+            val importersBuildScript = readRepoBuildScript("miru-importers/build.gradle.kts")
+            withClue("miru-importers/build.gradle.kts must not depend on :miru-persistence for main sources") {
+                NON_TEST_PERSISTENCE_PROJECT_DEP_REGEX.containsMatchIn(importersBuildScript) shouldBe false
+            }
+            val importerModuleFiles = productionFiles.filter { it.moduleName == "miru-importers" }
+            val forbiddenInImporters =
+                listOf(
+                    "org.jetbrains.exposed",
+                    "org.flywaydb",
+                    "$ROOT_PKG.persistence.DatabaseFactory",
+                    "$ROOT_PKG.persistence.DatabaseHandle",
+                    "$ROOT_PKG.persistence.exposed",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.persistence.leadership",
+                )
+            assertNoForbiddenImports("miru-importers -> persistence internals", importerModuleFiles, forbiddenInImporters)
+            assertNoForbiddenFqns("miru-importers -> persistence internals", importerModuleFiles, forbiddenInImporters)
+
+            // :miru-api depends only on :miru-core importer ports, never on :miru-importers
+            val apiBuildScript = readRepoBuildScript("miru-api/build.gradle.kts")
+            withClue("miru-api/build.gradle.kts must not depend on :miru-importers") {
+                ANY_IMPORTERS_PROJECT_DEP_REGEX.containsMatchIn(apiBuildScript) shouldBe false
+            }
+            val apiModuleFiles = productionFiles.filter { it.moduleName == "miru-api" }
+            assertNoForbiddenImports(
+                scopeLabel = "miru-api -> concrete importers",
+                files = apiModuleFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = { _, imp -> matchesPrefix(imp, "$ROOT_PKG.importer.port") },
+            )
+            assertNoForbiddenFqns(
+                scopeLabel = "miru-api -> concrete importers",
+                files = apiModuleFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreFqn = { _, fqn -> matchesPrefix(fqn, "$ROOT_PKG.importer.port") },
+            )
+
+            // Importer CLIs live in :miru-app composition root (never :miru-importers)
+            val importerCliFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.cli")
+            withClue("importer.cli.. must live strictly in :miru-app") {
+                importerCliFiles.shouldNotBeEmpty()
+                importerCliFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-app")
+            }
+
+            // Metrics binders depend on MiruMetricNames / MetricTagNormalizer, never back on MiruMetricsService
+            val metricBinderFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.metrics")
+                    .filter { it.nameWithExtension.endsWith("MetricsBinder.kt") }
+            withClue("Expected metrics binder files under $ROOT_PKG.metrics") {
+                metricBinderFiles.shouldNotBeEmpty()
+            }
+            val binderBackReferences =
+                metricBinderFiles.mapNotNull { file ->
+                    if (Regex("""\bMiruMetricsService\b""").containsMatchIn(stripCommentsAndStrings(file.text))) {
+                        file.nameWithExtension
+                    } else {
+                        null
+                    }
+                }
+            withClue(
+                "Metrics binders must reference MiruMetricNames / MetricTagNormalizer instead of MiruMetricsService:\n" +
+                    binderBackReferences.joinToString("\n"),
+            ) {
+                binderBackReferences.shouldBeEmpty()
+            }
         }
 
         test("service.., analytics.service.., and analytics.cache.. have zero HTTP DTO or route imports") {
@@ -897,6 +1032,7 @@ class ArchitectureBoundaryTest :
                 forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
                 ignoreImport = { _, imp ->
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.server")
                 },
             )
@@ -917,23 +1053,18 @@ class ArchitectureBoundaryTest :
                 forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
                 ignoreImport = { _, imp ->
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.reconcile")
                 },
             )
         }
 
-        test("production suspend functions and either blocks never use runCatching (use Either.catch)") {
-            val allFunctions = productionScope.functions(includeNested = true, includeLocal = true)
+        test("production Kotlin files never use runCatching (use Either.catch)") {
             val violations =
-                allFunctions.mapNotNull { fn ->
-                    val file = fn.containingFile
-                    if (file.nameWithExtension in LEGACY_IMPORTER_RUN_CATCHING_ALLOWLIST) {
-                        return@mapNotNull null
-                    }
-                    val stripped = stripCommentsAndStrings(fn.text)
-                    val isSuspendOrEither = fn.hasSuspendModifier || EITHER_BLOCK_REGEX.containsMatchIn(stripped)
-                    if (isSuspendOrEither && RUN_CATCHING_CALL_REGEX.containsMatchIn(stripped)) {
-                        "${file.nameWithExtension} (${file.packagee?.name}) -> ${fn.name}()"
+                productionFiles.mapNotNull { file ->
+                    val stripped = stripCommentsAndStrings(file.text)
+                    if (RUN_CATCHING_CALL_REGEX.containsMatchIn(stripped)) {
+                        "${file.moduleName}/${file.nameWithExtension} (${file.packagee?.name})"
                     } else {
                         null
                     }
@@ -943,6 +1074,57 @@ class ArchitectureBoundaryTest :
                     violations.joinToString("\n"),
             ) {
                 violations.shouldBeEmpty()
+            }
+        }
+
+        test("production Kotlin file size stays within $MAX_PRODUCTION_FILE_LINES LOC budget (MRU-314 ratchet)") {
+            val actualLineCounts: Map<String, Int> =
+                productionFiles.associate { file ->
+                    "${file.moduleName}/${file.nameWithExtension}" to countLines(file.text)
+                }
+
+            val unexpectedLargeFiles =
+                actualLineCounts.entries
+                    .filter { (key, lines) -> lines > MAX_PRODUCTION_FILE_LINES && key !in LEGACY_LARGE_PRODUCTION_FILE_CEILINGS }
+                    .sortedByDescending { it.value }
+                    .map { (key, lines) -> "$key ($lines LOC > $MAX_PRODUCTION_FILE_LINES)" }
+
+            val grownLegacyFiles =
+                LEGACY_LARGE_PRODUCTION_FILE_CEILINGS.entries.mapNotNull { (key, ceiling) ->
+                    val actual = actualLineCounts[key] ?: return@mapNotNull null
+                    if (actual > ceiling) "$key grew from ceiling $ceiling to $actual LOC" else null
+                }
+
+            val resolvedLegacyFiles =
+                LEGACY_LARGE_PRODUCTION_FILE_CEILINGS.entries.mapNotNull { (key, _) ->
+                    val actual = actualLineCounts[key]
+                    when {
+                        actual == null -> "$key no longer exists (remove from LEGACY_LARGE_PRODUCTION_FILE_CEILINGS)"
+                        actual <= MAX_PRODUCTION_FILE_LINES ->
+                            "$key is now $actual LOC <= $MAX_PRODUCTION_FILE_LINES (remove from LEGACY_LARGE_PRODUCTION_FILE_CEILINGS)"
+                        else -> null
+                    }
+                }
+
+            withClue(
+                buildString {
+                    if (unexpectedLargeFiles.isNotEmpty()) {
+                        appendLine("New production files exceeding $MAX_PRODUCTION_FILE_LINES LOC are forbidden:")
+                        unexpectedLargeFiles.forEach { appendLine("  + $it") }
+                    }
+                    if (grownLegacyFiles.isNotEmpty()) {
+                        appendLine("Pre-existing large files must not grow past their frozen ceiling:")
+                        grownLegacyFiles.forEach { appendLine("  + $it") }
+                    }
+                    if (resolvedLegacyFiles.isNotEmpty()) {
+                        appendLine("Tighten LEGACY_LARGE_PRODUCTION_FILE_CEILINGS — resolved entries:")
+                        resolvedLegacyFiles.forEach { appendLine("  - $it") }
+                    }
+                },
+            ) {
+                unexpectedLargeFiles.shouldBeEmpty()
+                grownLegacyFiles.shouldBeEmpty()
+                resolvedLegacyFiles.shouldBeEmpty()
             }
         }
 

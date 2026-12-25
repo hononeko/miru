@@ -1,12 +1,13 @@
 package app.hononeko.miru.logging
 
+import app.hononeko.miru.domain.logging.LogField
+import arrow.core.Either
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.spi.IThrowableProxy
 import ch.qos.logback.core.encoder.EncoderBase
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.format.DateTimeFormatter
-import app.hononeko.miru.domain.logging.LogField
 
 private const val DEFAULT_MAX_DEPTH_PER_THROWABLE = 30
 private const val MAX_CAUSE_CHAIN_DEPTH = 16
@@ -39,7 +40,7 @@ class MiruJsonLogEncoder : EncoderBase<ILoggingEvent>() {
 
         val emittedKeys = HashSet<String>(RESERVED_KEYS)
 
-        val mdc = runCatching { event.mdcPropertyMap }.getOrNull()
+        val mdc = Either.catch { event.mdcPropertyMap }.getOrNull()
         if (!mdc.isNullOrEmpty()) {
             for ((key, value) in mdc) {
                 if (key.isNotBlank() && value != null && emittedKeys.add(key)) {

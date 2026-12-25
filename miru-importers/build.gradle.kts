@@ -5,7 +5,6 @@ plugins {
 dependencies {
     implementation(project(":miru-core"))
     implementation(project(":miru-adapters"))
-    implementation(project(":miru-persistence"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.arrow.core)
@@ -15,6 +14,7 @@ dependencies {
     implementation(libs.sqlite.jdbc)
 
     testImplementation(testFixtures(project(":miru-core")))
+    testImplementation(project(":miru-persistence"))
     testImplementation(testFixtures(project(":miru-persistence")))
     testImplementation(libs.ktor.client.mock)
     testImplementation(libs.testcontainers)

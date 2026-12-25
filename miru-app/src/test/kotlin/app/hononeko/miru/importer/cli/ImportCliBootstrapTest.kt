@@ -1,8 +1,10 @@
-package app.hononeko.miru.importer.core
+package app.hononeko.miru.importer.cli
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseFactory
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -48,6 +50,12 @@ class ImportCliBootstrapTest :
 
                 exitCode shouldBe 0
                 errBuf.toString(StandardCharsets.UTF_8) shouldBe ""
+
+                // Direct factory test for createCanonicalHistoryImportPort
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { handle ->
+                    val directPort = createCanonicalHistoryImportPort(handle, includeAuthAccounts = true)
+                    directPort.listTargetServers().shouldBeRight() shouldBe emptyList()
+                }
 
                 // loadMediaFeatures = false bypasses feature flag parsing
                 val noFeaturesCode =

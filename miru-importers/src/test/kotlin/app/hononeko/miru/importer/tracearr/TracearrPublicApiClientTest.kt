@@ -2,6 +2,8 @@ package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.port.InspectTracearrRequest
+import app.hononeko.miru.importer.port.StartTracearrImportRequest
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

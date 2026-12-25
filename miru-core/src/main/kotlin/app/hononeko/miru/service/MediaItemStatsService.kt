@@ -33,24 +33,19 @@ class MediaItemStatsService(
     ): Either<MiruError, MediaStatsResult> =
         either {
             val windowDays = parseStatsDays(daysRaw).bind()
-            val detailsResult =
+            val target =
                 mediaDetailsQueryService
-                    .getMediaDetails(
+                    .resolveAccessibleMediaTarget(
                         principal = principal,
                         ratingKey = ratingKey,
                         serverId = serverId,
                     ).bind()
             val matchCriteria =
-                when (detailsResult) {
-                    is MediaDetailsResult.Live ->
-                        buildLiveMediaMatchCriteria(details = detailsResult.details, fallbackRatingKey = ratingKey)
-                    is MediaDetailsResult.Archived ->
-                        buildArchivedResultMatchCriteria(archived = detailsResult, fallbackRatingKey = ratingKey)
-                }
-            val serverRecord =
-                when (detailsResult) {
-                    is MediaDetailsResult.Live -> detailsResult.server
-                    is MediaDetailsResult.Archived -> detailsResult.server
+                when (target) {
+                    is AccessibleMediaTarget.Live ->
+                        buildLiveMediaMatchCriteria(details = target.details, fallbackRatingKey = ratingKey)
+                    is AccessibleMediaTarget.Archived ->
+                        buildArchivedMatchCriteria(latest = target.latest, fallbackRatingKey = ratingKey)
                 }
             val detailedStats =
                 playbackHistoryRepository
@@ -59,7 +54,7 @@ class MediaItemStatsService(
                         windowDays = windowDays,
                         nowMs = clock(),
                         tenantScope = principal.tenantScope(),
-                        serverId = detailsResult.serverId,
+                        serverId = target.serverId,
                     ).bind()
 
             val identities =
@@ -99,11 +94,11 @@ class MediaItemStatsService(
                 }
 
             MediaStatsResult(
-                serverId = detailsResult.serverId,
-                server = serverRecord,
-                ratingKey = detailsResult.ratingKey,
-                mediaType = detailsResult.mediaType,
-                title = detailsResult.title,
+                serverId = target.serverId,
+                server = target.server,
+                ratingKey = target.ratingKey,
+                mediaType = target.mediaType,
+                title = target.title,
                 windows =
                     detailedStats.windows.map { window ->
                         MediaStatsWindowEntry(
@@ -113,7 +108,7 @@ class MediaItemStatsService(
                         )
                     },
                 users = userEntries,
-                removedFromServer = detailsResult.removedFromServer,
+                removedFromServer = target.removedFromServer,
             )
         }
 

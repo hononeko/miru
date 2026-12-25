@@ -3,6 +3,7 @@ package app.hononeko.miru.importer.core
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.domain.error.toProblemDetails
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent

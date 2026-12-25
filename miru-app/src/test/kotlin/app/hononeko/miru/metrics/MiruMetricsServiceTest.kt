@@ -374,22 +374,22 @@ class MiruMetricsServiceTest :
         }
 
         test("normalizes unknown labels, deduplicates matching library series, and handles empty or error responses") {
-            MiruMetricsService.normalizeDecision("DIRECT_STREAM") shouldBe "direct_stream"
-            MiruMetricsService.normalizeDecision("weird_decision") shouldBe "unknown"
-            MiruMetricsService.normalizeDecision(null) shouldBe "unknown"
+            MetricTagNormalizer.normalizeDecision("DIRECT_STREAM") shouldBe "direct_stream"
+            MetricTagNormalizer.normalizeDecision("weird_decision") shouldBe "unknown"
+            MetricTagNormalizer.normalizeDecision(null) shouldBe "unknown"
 
-            MiruMetricsService.normalizeLocation("WAN") shouldBe "wan"
-            MiruMetricsService.normalizeLocation("satellite") shouldBe "unknown"
+            MetricTagNormalizer.normalizeLocation("WAN") shouldBe "wan"
+            MetricTagNormalizer.normalizeLocation("satellite") shouldBe "unknown"
 
-            MiruMetricsService.normalizeMediaType("LIVE_TV") shouldBe "live_tv"
-            MiruMetricsService.normalizeMediaType("audiobook") shouldBe "unknown"
+            MetricTagNormalizer.normalizeMediaType("LIVE_TV") shouldBe "live_tv"
+            MetricTagNormalizer.normalizeMediaType("audiobook") shouldBe "unknown"
 
-            MiruMetricsService.normalizeSectionType("ARTIST") shouldBe "artist"
-            MiruMetricsService.normalizeSectionType("comics") shouldBe "other"
+            MetricTagNormalizer.normalizeSectionType("ARTIST") shouldBe "artist"
+            MetricTagNormalizer.normalizeSectionType("comics") shouldBe "other"
 
-            MiruMetricsService.normalizeLibraryLabel("  Anime  ", "9") shouldBe "Anime"
-            MiruMetricsService.normalizeLibraryLabel("   ", "9") shouldBe "9"
-            MiruMetricsService.normalizeLibraryLabel("", "") shouldBe "unknown"
+            MetricTagNormalizer.normalizeLibraryLabel("  Anime  ", "9") shouldBe "Anime"
+            MetricTagNormalizer.normalizeLibraryLabel("   ", "9") shouldBe "9"
+            MetricTagNormalizer.normalizeLibraryLabel("", "") shouldBe "unknown"
 
             var shouldFailLibrary = true
             val duplicateSections =
@@ -568,10 +568,10 @@ class MiruMetricsServiceTest :
         test("counts stats cache hits and misses per endpoint") {
             val service = MiruMetricsService()
             try {
-                service.recordStatsCacheLookup("overview", hit = false)
-                service.recordStatsCacheLookup("overview", hit = true)
-                service.recordStatsCacheLookup("overview", hit = true)
-                service.recordStatsCacheLookup("heatmap", hit = false)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheLookup("overview", hit = false)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheLookup("overview", hit = true)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheLookup("overview", hit = true)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheLookup("heatmap", hit = false)
 
                 val out = service.scrape()
                 out shouldContain """miru_stats_cache_hits_total{endpoint="overview"} 2.0"""
@@ -591,11 +591,14 @@ class MiruMetricsServiceTest :
                 )
             val service = MiruMetricsService(artworkCacheStatsProvider = { tier -> stats.getValue(tier) })
             try {
-                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.HIT)
-                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.MISS)
-                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.NEGATIVE_HIT)
-                service.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.HIT)
-                service.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.ERROR)
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.HIT)
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.MISS)
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkCacheLookup(
+                    ArtworkCacheTier.L1,
+                    ArtworkCacheLookupResult.NEGATIVE_HIT,
+                )
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.HIT)
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.ERROR)
 
                 val out = service.scrape()
                 out shouldContain """miru_artwork_cache_requests_total{result="hit",tier="l1"} 1.0"""
@@ -692,13 +695,13 @@ class MiruMetricsServiceTest :
 
             val histogramTimerBases =
                 listOf(
-                    MiruMetricsService.METRIC_CORE_WRITE_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_DB_WRITE_WAIT_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_SESSION_RECONCILE_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_BACKUP_DURATION_SECONDS,
-                    MiruMetricsService.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_CORE_WRITE_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_DB_WRITE_WAIT_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_SESSION_RECONCILE_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_BACKUP_DURATION_SECONDS,
+                    MiruMetricNames.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
                 )
             val histogramSeries =
                 histogramTimerBases.flatMap { base ->
@@ -707,33 +710,33 @@ class MiruMetricsServiceTest :
 
             val exposedMetricNames =
                 setOf(
-                    MiruMetricsService.METRIC_ACTIVE_STREAMS,
-                    MiruMetricsService.METRIC_ACTIVE_BANDWIDTH_KBPS,
-                    MiruMetricsService.METRIC_LIBRARY_ITEMS,
-                    MiruMetricsService.METRIC_LIBRARY_SIZE_BYTES,
-                    MiruMetricsService.METRIC_PLAYS_COMPLETED_TOTAL,
-                    MiruMetricsService.METRIC_WEBSOCKET_CONNECTED,
-                    MiruMetricsService.METRIC_WEBSOCKET_RECONNECTS_TOTAL,
-                    MiruMetricsService.METRIC_STATS_CACHE_HITS_TOTAL,
-                    MiruMetricsService.METRIC_STATS_CACHE_MISSES_TOTAL,
-                    MiruMetricsService.METRIC_STATS_CACHE_STALE_HITS_TOTAL,
-                    MiruMetricsService.METRIC_STATS_CACHE_BYTES,
-                    MiruMetricsService.METRIC_STATS_CACHE_ENTRIES,
-                    MiruMetricsService.METRIC_STATS_CACHE_EVICTIONS_TOTAL,
-                    MiruMetricsService.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL,
-                    MiruMetricsService.METRIC_DB_BUSY_RETRIES_TOTAL,
-                    MiruMetricsService.METRIC_ROLLUP_DRIFT_PENDING,
-                    MiruMetricsService.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL,
-                    MiruMetricsService.METRIC_ARTWORK_CACHE_BYTES,
-                    MiruMetricsService.METRIC_ARTWORK_CACHE_ENTRIES,
-                    MiruMetricsService.METRIC_BACKUPS_TOTAL,
-                    MiruMetricsService.METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS,
-                    MiruMetricsService.METRIC_BACKUP_LAST_SIZE_BYTES,
-                    MiruMetricsService.METRIC_BACKUP_STORED_COUNT,
-                    MiruMetricsService.METRIC_BACKUP_STORED_BYTES,
-                    MiruMetricsService.METRIC_BACKUP_PRUNED_TOTAL,
-                    MiruMetricsService.METRIC_BACKUP_S3_UPLOADS_TOTAL,
-                    MiruMetricsService.METRIC_BACKUP_S3_PRUNED_TOTAL,
+                    MiruMetricNames.METRIC_ACTIVE_STREAMS,
+                    MiruMetricNames.METRIC_ACTIVE_BANDWIDTH_KBPS,
+                    MiruMetricNames.METRIC_LIBRARY_ITEMS,
+                    MiruMetricNames.METRIC_LIBRARY_SIZE_BYTES,
+                    MiruMetricNames.METRIC_PLAYS_COMPLETED_TOTAL,
+                    MiruMetricNames.METRIC_WEBSOCKET_CONNECTED,
+                    MiruMetricNames.METRIC_WEBSOCKET_RECONNECTS_TOTAL,
+                    MiruMetricNames.METRIC_STATS_CACHE_HITS_TOTAL,
+                    MiruMetricNames.METRIC_STATS_CACHE_MISSES_TOTAL,
+                    MiruMetricNames.METRIC_STATS_CACHE_STALE_HITS_TOTAL,
+                    MiruMetricNames.METRIC_STATS_CACHE_BYTES,
+                    MiruMetricNames.METRIC_STATS_CACHE_ENTRIES,
+                    MiruMetricNames.METRIC_STATS_CACHE_EVICTIONS_TOTAL,
+                    MiruMetricNames.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL,
+                    MiruMetricNames.METRIC_DB_BUSY_RETRIES_TOTAL,
+                    MiruMetricNames.METRIC_ROLLUP_DRIFT_PENDING,
+                    MiruMetricNames.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL,
+                    MiruMetricNames.METRIC_ARTWORK_CACHE_BYTES,
+                    MiruMetricNames.METRIC_ARTWORK_CACHE_ENTRIES,
+                    MiruMetricNames.METRIC_BACKUPS_TOTAL,
+                    MiruMetricNames.METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS,
+                    MiruMetricNames.METRIC_BACKUP_LAST_SIZE_BYTES,
+                    MiruMetricNames.METRIC_BACKUP_STORED_COUNT,
+                    MiruMetricNames.METRIC_BACKUP_STORED_BYTES,
+                    MiruMetricNames.METRIC_BACKUP_PRUNED_TOTAL,
+                    MiruMetricNames.METRIC_BACKUP_S3_UPLOADS_TOTAL,
+                    MiruMetricNames.METRIC_BACKUP_S3_PRUNED_TOTAL,
                 ) + histogramSeries
 
             val referencedMiruMetrics =
@@ -753,27 +756,31 @@ class MiruMetricsServiceTest :
                     statsCacheEntriesProvider = { 3 },
                 )
             try {
-                probe.recordCoreWriteDuration("session_finalize", 12_000_000L)
-                probe.recordDbWriteWaitDuration("high", 2_000_000L)
-                probe.recordDbBusyRetry()
-                probe.recordSessionReconcileDuration("periodic", 5_000_000L)
-                probe.recordAnalyticsQueryDuration("overview", "30d", 8_000_000L)
-                probe.recordStatsCacheStaleHit("overview")
-                probe.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
-                probe.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
-                probe.setRollupDriftPending(false)
-                probe.recordRollupMaintenanceDuration(15_000_000L, rebuilt = false)
-                probe.recordBackupRun(
+                probe.telemetry.databaseAndJobBinder.recordCoreWriteDuration("session_finalize", 12_000_000L)
+                probe.telemetry.databaseAndJobBinder.recordDbWriteWaitDuration("high", 2_000_000L)
+                probe.telemetry.databaseAndJobBinder.recordDbBusyRetry()
+                probe.telemetry.databaseAndJobBinder.recordSessionReconcileDuration("periodic", 5_000_000L)
+                probe.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("overview", "30d", 8_000_000L)
+                probe.telemetry.cacheAndAnalyticsBinder.recordStatsCacheStaleHit("overview")
+                probe.telemetry.cacheAndAnalyticsBinder.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
+                probe.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
+                probe.telemetry.databaseAndJobBinder.setRollupDriftPending(false)
+                probe.telemetry.databaseAndJobBinder.recordRollupMaintenanceDuration(15_000_000L, rebuilt = false)
+                probe.telemetry.systemAndBackupBinder.recordBackupRun(
                     trigger = "manual",
                     success = true,
                     durationNanos = 250_000_000L,
                     compressedSizeBytes = 102_400L,
                     completedAtEpochSeconds = 1_765_700_000L,
                 )
-                probe.updateBackupStoredInventory(storedCount = 2, storedBytes = 204_800L)
-                probe.recordBackupsPruned(3)
-                probe.recordBackupS3Upload(trigger = "scheduled", success = true, durationNanos = 180_000_000L)
-                probe.recordBackupS3Pruned(2)
+                probe.telemetry.systemAndBackupBinder.updateBackupStoredInventory(storedCount = 2, storedBytes = 204_800L)
+                probe.telemetry.systemAndBackupBinder.recordBackupsPruned(3)
+                probe.telemetry.systemAndBackupBinder.recordBackupS3Upload(
+                    trigger = "scheduled",
+                    success = true,
+                    durationNanos = 180_000_000L,
+                )
+                probe.telemetry.systemAndBackupBinder.recordBackupS3Pruned(2)
 
                 val scraped = probe.scrape()
                 for (expected in listOf(
@@ -817,27 +824,31 @@ class MiruMetricsServiceTest :
                     statsCacheEntriesProvider = entries::get,
                 )
             try {
-                service.recordCoreWriteDuration("session_finalize", 5_000_000L)
-                service.recordCoreWriteDuration("http://secret-server/api?token=xyz", 5_000_000L)
-                service.recordDbWriteWaitDuration("background", 3_000_000L)
-                service.recordDbWriteWaitDuration("unknown-priority", 1_000_000L)
-                service.recordDbBusyRetry()
-                service.recordDbBusyRetry()
-                service.recordSessionReconcileDuration("notification", 4_000_000L)
-                service.recordSessionReconcileDuration("https://plex.internal:32400", 4_000_000L)
-                service.recordAnalyticsQueryDuration("overview", "365d", 10_000_000L)
-                service.recordAnalyticsQueryDuration("wrapped", "2026", 12_000_000L)
-                service.recordAnalyticsQueryDuration("/api/v1/users/u-secret-id", "custom-sql", 12_000_000L)
-                service.recordStatsCacheStaleHit("wrapped")
-                service.recordStatsCacheStaleHit("/secret/endpoint")
-                service.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
-                service.recordStatsCacheEviction(StatsCacheEvictionReason.EXPIRED)
-                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.ALL)
-                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
-                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.LIBRARY)
-                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.USER)
-                service.setRollupDriftPending(true)
-                service.recordRollupMaintenanceDuration(20_000_000L, rebuilt = true)
+                service.telemetry.databaseAndJobBinder.recordCoreWriteDuration("session_finalize", 5_000_000L)
+                service.telemetry.databaseAndJobBinder.recordCoreWriteDuration("http://secret-server/api?token=xyz", 5_000_000L)
+                service.telemetry.databaseAndJobBinder.recordDbWriteWaitDuration("background", 3_000_000L)
+                service.telemetry.databaseAndJobBinder.recordDbWriteWaitDuration("unknown-priority", 1_000_000L)
+                service.telemetry.databaseAndJobBinder.recordDbBusyRetry()
+                service.telemetry.databaseAndJobBinder.recordDbBusyRetry()
+                service.telemetry.databaseAndJobBinder.recordSessionReconcileDuration("notification", 4_000_000L)
+                service.telemetry.databaseAndJobBinder.recordSessionReconcileDuration("https://plex.internal:32400", 4_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("overview", "365d", 10_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("wrapped", "2026", 12_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration(
+                    "/api/v1/users/u-secret-id",
+                    "custom-sql",
+                    12_000_000L,
+                )
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheStaleHit("wrapped")
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheStaleHit("/secret/endpoint")
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheEviction(StatsCacheEvictionReason.EXPIRED)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.ALL)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.LIBRARY)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.USER)
+                service.telemetry.databaseAndJobBinder.setRollupDriftPending(true)
+                service.telemetry.databaseAndJobBinder.recordRollupMaintenanceDuration(20_000_000L, rebuilt = true)
 
                 val out = service.scrape()
                 out shouldContain """miru_core_write_duration_seconds_count{operation="session_finalize"} 1"""
@@ -875,11 +886,11 @@ class MiruMetricsServiceTest :
         }
 
         test("disambiguateServerLabels keeps unique names unchanged and appends short server ID suffix on duplicates") {
-            MiruMetricsService.disambiguateServerLabels(
+            MetricTagNormalizer.disambiguateServerLabels(
                 mapOf("srv-1" to "Home Plex", "srv-2" to "Studio Jellyfin"),
             ) shouldBe mapOf("srv-1" to "Home Plex", "srv-2" to "Studio Jellyfin")
 
-            MiruMetricsService.disambiguateServerLabels(
+            MetricTagNormalizer.disambiguateServerLabels(
                 mapOf(
                     "abcd1234-first" to "Media Server",
                     "efgh5678-second" to "Media Server",
@@ -1096,23 +1107,23 @@ class MiruMetricsServiceTest :
             val service = MiruMetricsService()
             try {
                 for (endpoint in AnalyticsQueryTelemetry.ALL_STATS_CACHE_ENDPOINTS) {
-                    MiruMetricsService.normalizeStatsEndpoint(endpoint.label) shouldBe endpoint.label
-                    service.recordStatsCacheLookup(endpoint.label, hit = true)
-                    service.recordStatsCacheStaleHit(endpoint.label)
+                    MetricTagNormalizer.normalizeStatsEndpoint(endpoint.label) shouldBe endpoint.label
+                    service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheLookup(endpoint.label, hit = true)
+                    service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheStaleHit(endpoint.label)
                 }
                 val expandedLabels =
                     listOf("top", "bundle_storage_roi", "request_funnel", "request_funnel_requesters", "personal_request_funnel")
                 for (label in expandedLabels) {
-                    MiruMetricsService.normalizeStatsEndpoint(label) shouldBe label
+                    MetricTagNormalizer.normalizeStatsEndpoint(label) shouldBe label
                 }
-                MiruMetricsService.normalizeStatsEndpoint("/api/v1/users/secret") shouldBe "other"
+                MetricTagNormalizer.normalizeStatsEndpoint("/api/v1/users/secret") shouldBe "other"
 
-                service.recordAnalyticsQueryDuration("top", "1d", 5_000_000L)
-                service.recordAnalyticsQueryDuration("top", "0d", 5_000_000L)
-                service.recordAnalyticsQueryDuration("bundle_storage_roi", "30d", 5_000_000L)
-                service.recordAnalyticsQueryDuration("request_funnel", "90d", 5_000_000L)
-                service.recordAnalyticsQueryDuration("request_funnel_requesters", "365d", 5_000_000L)
-                service.recordAnalyticsQueryDuration("personal_request_funnel", "all", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("top", "1d", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("top", "0d", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("bundle_storage_roi", "30d", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("request_funnel", "90d", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("request_funnel_requesters", "365d", 5_000_000L)
+                service.telemetry.cacheAndAnalyticsBinder.recordAnalyticsQueryDuration("personal_request_funnel", "all", 5_000_000L)
 
                 val out = service.scrape()
                 out shouldContain """miru_stats_cache_hits_total{endpoint="top"} 1.0"""
@@ -1134,7 +1145,7 @@ class MiruMetricsServiceTest :
         test("R15: imageTranscodeMetricsListener records bounded artwork transcode counts, failure reasons, and durations") {
             val service = MiruMetricsService()
             try {
-                val listener = service.imageTranscodeMetricsListener()
+                val listener = service.telemetry.imageTranscodeMetricsListener()
                 listener.onSuccess(format = ImageOutputFormat.WEBP, durationNanos = 12_000_000L)
                 listener.onFailure(
                     format = ImageOutputFormat.JPEG,
@@ -1146,8 +1157,11 @@ class MiruMetricsServiceTest :
                     reason = ImageTranscodeFailureReason.INTERNAL_PANIC,
                     durationNanos = 7_000_000L,
                 )
-                service.recordArtworkTranscodeSuccess(format = ImageOutputFormat.JPEG, durationNanos = 5_000_000L)
-                service.recordArtworkTranscodeFailure(
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkTranscodeSuccess(
+                    format = ImageOutputFormat.JPEG,
+                    durationNanos = 5_000_000L,
+                )
+                service.telemetry.cacheAndAnalyticsBinder.recordArtworkTranscodeFailure(
                     format = ImageOutputFormat.WEBP,
                     reason = ImageTranscodeFailureReason.DECODE_FAILED,
                     durationNanos = 3_000_000L,

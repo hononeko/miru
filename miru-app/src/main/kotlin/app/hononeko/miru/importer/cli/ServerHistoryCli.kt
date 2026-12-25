@@ -1,4 +1,4 @@
-package app.hononeko.miru.importer.server
+package app.hononeko.miru.importer.cli
 
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -17,15 +17,16 @@ import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseAndSessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.core.CliArgScanner
-import app.hononeko.miru.importer.core.ImportCliBootstrap
-import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.importer.port.ServerHistoryImportReport
+import app.hononeko.miru.importer.server.MediaServerHistoryImporterService
+import app.hononeko.miru.importer.server.ServerHistoryImportOptions
 import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.CoroutineScope

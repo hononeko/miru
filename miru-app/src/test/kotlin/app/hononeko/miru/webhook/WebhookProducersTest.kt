@@ -43,9 +43,10 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.SetupAdminRequest
 import app.hononeko.miru.importer.TautulliImportJobManager
-import app.hononeko.miru.importer.TautulliImportJobStatus
-import app.hononeko.miru.importer.TautulliImportReport
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.port.ImportChunkReader
+import app.hononeko.miru.importer.port.TautulliImportJobStatus
+import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -83,7 +84,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
-import io.ktor.utils.io.ByteReadChannel
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
@@ -595,7 +595,7 @@ class WebhookProducersTest :
                     ).right()
 
                 val up1 = manager.createUpload("tautulli.db").shouldBeRight()
-                manager.appendChunk(up1.uploadId, 0, ByteReadChannel(bytes), bytes.size.toLong()).shouldBeRight()
+                manager.appendChunk(up1.uploadId, 0, ImportChunkReader.fromBytes(bytes), bytes.size.toLong()).shouldBeRight()
                 manager.finalizeUpload(up1.uploadId).shouldBeRight()
                 val job1 = manager.startJob(up1.uploadId, dryRun = false, serverId = "srv-1").shouldBeRight()
                 withTimeout(5_000L) {
@@ -612,7 +612,7 @@ class WebhookProducersTest :
                 coEvery { importer.import(any(), any(), any()) } returns
                     MiruError.ValidationError("Invalid Tautulli schema").left()
                 val up2 = manager.createUpload("bad.db").shouldBeRight()
-                manager.appendChunk(up2.uploadId, 0, ByteReadChannel(bytes), bytes.size.toLong()).shouldBeRight()
+                manager.appendChunk(up2.uploadId, 0, ImportChunkReader.fromBytes(bytes), bytes.size.toLong()).shouldBeRight()
                 manager.finalizeUpload(up2.uploadId).shouldBeRight()
                 val job2 = manager.startJob(up2.uploadId, dryRun = true, serverId = "srv-1").shouldBeRight()
                 withTimeout(5_000L) {

@@ -5,6 +5,9 @@ import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.TautulliImportOptions
+import app.hononeko.miru.importer.port.TautulliImportPhase
+import app.hononeko.miru.importer.port.TautulliImportProgress
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -20,16 +23,12 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
-import java.io.PrintStream
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -623,101 +622,6 @@ class TautulliImporterTest :
                     ).shouldBeRight()
             config.database shouldBe DatabaseConfig.Sqlite("/tmp/miru-cli-test.db")
             config.session.watchedThresholdPercent shouldBe 90
-        }
-
-        test("TautulliCli runs dry-run and real import without PLEX_TOKEN and rejects invalid args") {
-            val dir = Files.createTempDirectory("miru-cli-test-")
-            try {
-                val targetDbPath = dir.resolve("miru-cli.db").toString()
-                val sourceDb = createRichTautulliFixture(dir.resolve("tautulli.db"))
-                val cliEnv = mapOf("DB_ENGINE" to "sqlite", "SQLITE_PATH" to targetDbPath)
-
-                val dryOut = ByteArrayOutputStream()
-                val dryErr = ByteArrayOutputStream()
-                val dryCode =
-                    TautulliCli.run(
-                        args = listOf("tautulli", "--file", sourceDb.toString(), "--dry-run"),
-                        out = PrintStream(dryOut, true, StandardCharsets.UTF_8),
-                        err = PrintStream(dryErr, true, StandardCharsets.UTF_8),
-                        env = cliEnv,
-                        hocon = null,
-                    )
-                dryCode shouldBe 0
-                dryOut.toString(StandardCharsets.UTF_8) shouldContain "Tautulli DRY-RUN complete"
-
-                // Seed an explicit server and target it via --server-id=
-                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(targetDbPath)).shouldBeRight().use { handle ->
-                    kotlinx.coroutines.runBlocking {
-                        ExposedMediaServerRepository(handle)
-                            .upsert(
-                                MediaServerRecord(
-                                    id = "srv-cli",
-                                    name = "CLI Plex",
-                                    serverType = "plex",
-                                    machineId = "mach-cli",
-                                    baseUrl = "http://plex.local:32400",
-                                    createdAtMs = 1_000L,
-                                    updatedAtMs = 1_000L,
-                                ),
-                            ).shouldBeRight()
-                    }
-                }
-
-                val realOut = ByteArrayOutputStream()
-                val realErr = ByteArrayOutputStream()
-                val realCode =
-                    TautulliCli.run(
-                        args = listOf("tautulli", "-f", sourceDb.toString(), "--server-id=srv-cli"),
-                        out = PrintStream(realOut, true, StandardCharsets.UTF_8),
-                        err = PrintStream(realErr, true, StandardCharsets.UTF_8),
-                        env = cliEnv,
-                        hocon = null,
-                    )
-                realCode shouldBe 0
-                val realText = realOut.toString(StandardCharsets.UTF_8)
-                realText shouldContain "serverId:                srv-cli"
-                realText shouldContain "historyImported:         3"
-
-                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(targetDbPath)).shouldBeRight().use { handle ->
-                    kotlinx.coroutines.runBlocking {
-                        ExposedPlaybackHistoryRepository(handle)
-                            .query(HistoryFilter(serverId = "srv-cli"))
-                            .shouldBeRight()
-                            .totalCount shouldBe 3L
-                    }
-                }
-
-                val badOut = ByteArrayOutputStream()
-                val badErr = ByteArrayOutputStream()
-                TautulliCli.run(
-                    args = listOf("tautulli", "--unknown-flag"),
-                    out = PrintStream(badOut, true, StandardCharsets.UTF_8),
-                    err = PrintStream(badErr, true, StandardCharsets.UTF_8),
-                    env = cliEnv,
-                    hocon = null,
-                ) shouldBe 1
-                badErr.toString(StandardCharsets.UTF_8) shouldContain "Unknown option"
-
-                TautulliCli.run(
-                    args = listOf("other"),
-                    out = PrintStream(badOut, true, StandardCharsets.UTF_8),
-                    err = PrintStream(badErr, true, StandardCharsets.UTF_8),
-                    env = cliEnv,
-                    hocon = null,
-                ) shouldBe 1
-
-                val missingFileErr = ByteArrayOutputStream()
-                TautulliCli.run(
-                    args = listOf("tautulli"),
-                    out = PrintStream(badOut, true, StandardCharsets.UTF_8),
-                    err = PrintStream(missingFileErr, true, StandardCharsets.UTF_8),
-                    env = cliEnv,
-                    hocon = null,
-                ) shouldBe 1
-                missingFileErr.toString(StandardCharsets.UTF_8).shouldNotBeNull()
-            } finally {
-                dir.toFile().deleteRecursively()
-            }
         }
 
         test("excludes multi-day idle gaps when merging reference_id chunks, keeps millisecond units, and skips unused Local user") {

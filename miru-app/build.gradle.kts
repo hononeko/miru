@@ -42,6 +42,9 @@ tasks.named<Test>("test") {
     // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest
     inputs.file(rootProject.layout.projectDirectory.file("docs/grafana/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("charts/miru/files/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
+    // Checked for module dependency boundaries by ArchitectureBoundaryTest
+    inputs.file(rootProject.layout.projectDirectory.file("miru-importers/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("miru-api/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
     // Checked for env-var, logback, and webhook documentation parity by RepoDocumentationParityTest & HelmChartConfigParityTest
     inputs.file(rootProject.layout.projectDirectory.file("docs/environment-variables.md")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file(".env.example")).withPathSensitivity(PathSensitivity.RELATIVE)

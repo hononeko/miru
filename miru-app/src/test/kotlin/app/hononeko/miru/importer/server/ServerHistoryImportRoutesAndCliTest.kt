@@ -29,7 +29,11 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.cli.ServerHistoryCli
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.ServerHistoryImportJobResponse
+import app.hononeko.miru.importer.port.ServerHistoryImportJobStatus
+import app.hononeko.miru.importer.port.ServerHistoryPreflightResponse
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory

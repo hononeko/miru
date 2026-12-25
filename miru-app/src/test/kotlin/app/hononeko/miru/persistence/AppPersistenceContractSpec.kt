@@ -13,8 +13,8 @@ import app.hononeko.miru.auth.service.PasswordHasher
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.port.TautulliImportOptions
 import app.hononeko.miru.importer.core.CanonicalImportMedia
 import app.hononeko.miru.importer.core.CanonicalImportOptions
 import app.hononeko.miru.importer.core.CanonicalImportRecord

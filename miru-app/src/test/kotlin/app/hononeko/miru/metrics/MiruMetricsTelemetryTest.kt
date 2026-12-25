@@ -54,28 +54,28 @@ class MiruMetricsTelemetryTest :
                 backupListener.onS3BackupsPruned(count = 3)
 
                 val scraped = service.scrape()
-                scraped shouldContain MiruMetricsService.METRIC_CORE_WRITE_DURATION_SECONDS
-                scraped shouldContain MiruMetricsService.METRIC_DB_WRITE_WAIT_DURATION_SECONDS
-                scraped shouldContain "${MiruMetricsService.METRIC_DB_BUSY_RETRIES_TOTAL} 1.0"
-                scraped shouldContain MiruMetricsService.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS
-                scraped shouldContain "${MiruMetricsService.METRIC_ROLLUP_DRIFT_PENDING} 1.0"
-                scraped shouldContain MiruMetricsService.METRIC_SESSION_RECONCILE_DURATION_SECONDS
-                scraped shouldContain MiruMetricsService.METRIC_STATS_CACHE_HITS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_STATS_CACHE_MISSES_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_STATS_CACHE_STALE_HITS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_STATS_CACHE_EVICTIONS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_ANALYTICS_QUERY_DURATION_SECONDS
-                scraped shouldContain MiruMetricsService.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_BACKUPS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_BACKUP_DURATION_SECONDS
-                scraped shouldContain "${MiruMetricsService.METRIC_BACKUP_LAST_SIZE_BYTES} 4096.0"
-                scraped shouldContain "${MiruMetricsService.METRIC_BACKUP_STORED_COUNT} 2.0"
-                scraped shouldContain "${MiruMetricsService.METRIC_BACKUP_STORED_BYTES} 8192.0"
-                scraped shouldContain "${MiruMetricsService.METRIC_BACKUP_PRUNED_TOTAL} 1.0"
-                scraped shouldContain MiruMetricsService.METRIC_BACKUP_S3_UPLOADS_TOTAL
-                scraped shouldContain MiruMetricsService.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS
-                scraped shouldContain "${MiruMetricsService.METRIC_BACKUP_S3_PRUNED_TOTAL} 3.0"
+                scraped shouldContain MiruMetricNames.METRIC_CORE_WRITE_DURATION_SECONDS
+                scraped shouldContain MiruMetricNames.METRIC_DB_WRITE_WAIT_DURATION_SECONDS
+                scraped shouldContain "${MiruMetricNames.METRIC_DB_BUSY_RETRIES_TOTAL} 1.0"
+                scraped shouldContain MiruMetricNames.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS
+                scraped shouldContain "${MiruMetricNames.METRIC_ROLLUP_DRIFT_PENDING} 1.0"
+                scraped shouldContain MiruMetricNames.METRIC_SESSION_RECONCILE_DURATION_SECONDS
+                scraped shouldContain MiruMetricNames.METRIC_STATS_CACHE_HITS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_STATS_CACHE_MISSES_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_STATS_CACHE_STALE_HITS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_STATS_CACHE_EVICTIONS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_ANALYTICS_QUERY_DURATION_SECONDS
+                scraped shouldContain MiruMetricNames.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_BACKUPS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_BACKUP_DURATION_SECONDS
+                scraped shouldContain "${MiruMetricNames.METRIC_BACKUP_LAST_SIZE_BYTES} 4096.0"
+                scraped shouldContain "${MiruMetricNames.METRIC_BACKUP_STORED_COUNT} 2.0"
+                scraped shouldContain "${MiruMetricNames.METRIC_BACKUP_STORED_BYTES} 8192.0"
+                scraped shouldContain "${MiruMetricNames.METRIC_BACKUP_PRUNED_TOTAL} 1.0"
+                scraped shouldContain MiruMetricNames.METRIC_BACKUP_S3_UPLOADS_TOTAL
+                scraped shouldContain MiruMetricNames.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS
+                scraped shouldContain "${MiruMetricNames.METRIC_BACKUP_S3_PRUNED_TOTAL} 3.0"
             } finally {
                 service.close()
             }

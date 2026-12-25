@@ -1,10 +1,10 @@
 package app.hononeko.miru
 
 import app.hononeko.miru.config.ConfigSource
-import app.hononeko.miru.importer.TautulliCli
-import app.hononeko.miru.importer.reconcile.ReconcileCli
-import app.hononeko.miru.importer.server.ServerHistoryCli
-import app.hononeko.miru.importer.tracearr.TracearrCli
+import app.hononeko.miru.importer.cli.ReconcileCli
+import app.hononeko.miru.importer.cli.ServerHistoryCli
+import app.hononeko.miru.importer.cli.TautulliCli
+import app.hononeko.miru.importer.cli.TracearrCli
 import java.io.PrintStream
 
 /**

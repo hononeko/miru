@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.PlexPinStart
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -351,7 +352,7 @@ class PlexOAuthClient(
             expiresAt
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { raw -> runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull() }
+                ?.let { raw -> Either.catch { Instant.parse(raw).toEpochMilli() }.getOrNull() }
         if (parsed != null) return parsed
         val ttlMs = expiresInSeconds?.let { it * MILLIS_PER_SECOND } ?: DEFAULT_PIN_TTL_MS
         return clock() + ttlMs
@@ -473,12 +474,12 @@ class PlexOAuthClient(
         }
 
     private fun isValidHttpUri(raw: String): Boolean =
-        runCatching {
+        Either.catch {
             val uri = URI(raw)
             (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)) &&
                 !uri.host.isNullOrBlank() &&
                 uri.rawUserInfo == null
-        }.getOrDefault(false)
+        }.getOrElse { false }
 
     private fun sanitizeMessage(
         raw: String?,

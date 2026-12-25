@@ -33,9 +33,9 @@ import app.hononeko.miru.http.ConnectMediaServerRequest
 import app.hononeko.miru.http.JellyfinQuickConnectStartRequest
 import app.hononeko.miru.http.PlexSelectServerRequest
 import app.hononeko.miru.domain.error.ProblemDetails
-import app.hononeko.miru.importer.CreateTautulliUploadRequest
-import app.hononeko.miru.importer.CreateTautulliUploadResponse
-import app.hononeko.miru.importer.RunTautulliImportRequest
+import app.hononeko.miru.importer.port.CreateTautulliUploadRequest
+import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
+import app.hononeko.miru.importer.port.RunTautulliImportRequest
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.ActiveSessionRecord

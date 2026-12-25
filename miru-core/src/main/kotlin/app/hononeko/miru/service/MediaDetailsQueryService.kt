@@ -34,6 +34,44 @@ private const val NOT_AVAILABLE_MESSAGE = "This media item is no longer availabl
 private const val RECENT_PLAYS_LIMIT = 5
 
 /**
+ * Lightweight resolved media item target after RBAC/section access checks and archived fallback,
+ * before computing expensive play summaries, recent plays, series rollups, or Seerr provenance.
+ */
+sealed interface AccessibleMediaTarget {
+    val serverId: String?
+    val server: MediaServerRecord?
+    val ratingKey: String
+    val mediaType: String
+    val title: String
+    val removedFromServer: Boolean
+
+    data class Live(
+        val resolvedServerId: String?,
+        override val server: MediaServerRecord?,
+        val details: MediaItemDetails,
+    ) : AccessibleMediaTarget {
+        override val serverId: String? get() = server?.id
+        override val ratingKey: String get() = details.ratingKey
+        override val mediaType: String get() = details.mediaType.name.lowercase()
+        override val title: String get() = details.title
+        override val removedFromServer: Boolean get() = false
+    }
+
+    data class Archived(
+        val latest: PlaybackHistoryRecord,
+        override val server: MediaServerRecord?,
+        val preloadedAccess: ResolvedLibraryAccess?,
+        private val fallbackRatingKey: String,
+    ) : AccessibleMediaTarget {
+        override val serverId: String get() = latest.serverId
+        override val ratingKey: String get() = latest.media.ratingKey.ifBlank { fallbackRatingKey }
+        override val mediaType: String get() = latest.media.mediaType.lowercase()
+        override val title: String get() = latest.media.title
+        override val removedFromServer: Boolean get() = true
+    }
+}
+
+/**
  * Resolves live and archived media item details enriched with RBAC-scoped playback summaries,
  * recent plays, series context, and optional Seerr context.
  */
@@ -50,12 +88,17 @@ class MediaDetailsQueryService(
     private val seerrContextResolver: MediaSeerrContextResolver? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
-    suspend fun getMediaDetails(
+    /**
+     * Resolves an accessible live or archived media target (including RBAC section checks,
+     * recycled-key fallback, and media feature gating) without loading recent plays, series
+     * rollups, or Seerr context. Used directly by [MediaItemStatsService].
+     */
+    suspend fun resolveAccessibleMediaTarget(
         principal: MiruPrincipal,
         ratingKey: String,
         serverId: String? = null,
         archivedOnly: Boolean = false,
-    ): Either<MiruError, MediaDetailsResult> =
+    ): Either<MiruError, AccessibleMediaTarget> =
         either {
             ensure(MediaRatingKey.isValid(ratingKey)) {
                 MiruError.ValidationError(
@@ -78,7 +121,7 @@ class MediaDetailsQueryService(
                                 ResolvedLibraryAccess.EMPTY
                             } else {
                                 val archived =
-                                    tryArchivedFallbackWithoutLiveAccess(
+                                    tryArchivedTargetWithoutLiveAccess(
                                         principal = principal,
                                         ratingKey = ratingKey,
                                         requestedServerId = normalizedServerId,
@@ -93,7 +136,7 @@ class MediaDetailsQueryService(
                         }
                     }
                 }
-            tryEarlyArchivedOrRejectServer(
+            tryEarlyArchivedTargetOrRejectServer(
                 principal = principal,
                 ratingKey = ratingKey,
                 requestedServerId = normalizedServerId,
@@ -116,7 +159,7 @@ class MediaDetailsQueryService(
                 when (fetched) {
                     is Either.Right -> fetched.value
                     is Either.Left ->
-                        return@either handleFetchDetailsError(
+                        return@either handleFetchTargetError(
                             error = fetched.value,
                             principal = principal,
                             ratingKey = ratingKey,
@@ -126,7 +169,7 @@ class MediaDetailsQueryService(
                 }
 
             val recycledFallback =
-                maybeArchivedFallbackForRecycledKey(
+                maybeArchivedTargetForRecycledKey(
                     principal = principal,
                     ratingKey = ratingKey,
                     resolvedServerId = resolvedServerId,
@@ -148,12 +191,49 @@ class MediaDetailsQueryService(
             if (!featurePolicy.isSessionMediaTypeAllowed(details.mediaType)) {
                 raise(disabledMediaTypeConflict(details.mediaType))
             }
-            buildLiveMediaDetailsResult(
-                principal = principal,
-                ratingKey = ratingKey,
+            val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
+            AccessibleMediaTarget.Live(
                 resolvedServerId = resolvedServerId,
+                server = serverRecord,
                 details = details,
-            ).bind()
+            )
+        }
+
+    suspend fun getMediaDetails(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        serverId: String? = null,
+        archivedOnly: Boolean = false,
+    ): Either<MiruError, MediaDetailsResult> =
+        either {
+            when (
+                val target =
+                    resolveAccessibleMediaTarget(
+                        principal = principal,
+                        ratingKey = ratingKey,
+                        serverId = serverId,
+                        archivedOnly = archivedOnly,
+                    ).bind()
+            ) {
+                is AccessibleMediaTarget.Live ->
+                    buildLiveMediaDetailsResult(
+                        principal = principal,
+                        ratingKey = ratingKey,
+                        resolvedServerId = target.resolvedServerId,
+                        details = target.details,
+                        serverRecord = target.server,
+                    ).bind()
+
+                is AccessibleMediaTarget.Archived ->
+                    buildArchivedResponse(
+                        principal = principal,
+                        ratingKey = ratingKey,
+                        latest = target.latest,
+                        tenantScope = principal.tenantScope(),
+                        preloadedAccess = target.preloadedAccess,
+                        serverRecord = target.server,
+                    ).bind()
+            }
         }
 
     private suspend fun buildLiveMediaDetailsResult(
@@ -161,6 +241,7 @@ class MediaDetailsQueryService(
         ratingKey: String,
         resolvedServerId: String?,
         details: MediaItemDetails,
+        serverRecord: MediaServerRecord?,
     ): Either<MiruError, MediaDetailsResult.Live> =
         either {
             val tenantScope = principal.tenantScope()
@@ -199,7 +280,6 @@ class MediaDetailsQueryService(
                         }
                 }
 
-            val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
             val seerrContext =
                 seerrContextResolver?.resolveForLive(
                     principal = principal,
@@ -223,11 +303,11 @@ class MediaDetailsQueryService(
      * (e.g. revoked shares or missing access sync), without touching upstream servers or exposing an
      * existence oracle for items they have not watched.
      */
-    private suspend fun tryArchivedFallbackWithoutLiveAccess(
+    private suspend fun tryArchivedTargetWithoutLiveAccess(
         principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
-    ): Either<MiruError, MediaDetailsResult?> =
+    ): Either<MiruError, AccessibleMediaTarget.Archived?> =
         either {
             val tenantScope = principal.tenantScope()
             val latest =
@@ -247,22 +327,20 @@ class MediaDetailsQueryService(
                 return@either null
             }
 
-            buildArchivedResponse(
-                principal = principal,
+            toArchivedTarget(
                 ratingKey = ratingKey,
                 latest = latest,
-                tenantScope = tenantScope,
                 preloadedAccess = ResolvedLibraryAccess.EMPTY,
-            ).bind()
+            )
         }
 
-    private suspend fun maybeArchivedFallbackForRecycledKey(
+    private suspend fun maybeArchivedTargetForRecycledKey(
         principal: MiruPrincipal,
         ratingKey: String,
         resolvedServerId: String?,
         details: MediaItemDetails,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResult?> =
+    ): Either<MiruError, AccessibleMediaTarget.Archived?> =
         either {
             val tenantScope = principal.tenantScope()
             if (details.mediaType == MediaType.CLIP || details.mediaType == MediaType.UNKNOWN) {
@@ -274,13 +352,11 @@ class MediaDetailsQueryService(
                             serverId = resolvedServerId,
                         ).bind()
                 if (latest != null && !latest.media.mediaType.equals("clip", ignoreCase = true)) {
-                    return@either buildArchivedResponse(
-                        principal = principal,
+                    return@either toArchivedTarget(
                         ratingKey = ratingKey,
                         latest = latest,
-                        tenantScope = tenantScope,
                         preloadedAccess = preloadedAccess,
-                    ).bind()
+                    )
                 }
                 return@either null
             }
@@ -302,23 +378,21 @@ class MediaDetailsQueryService(
                         serverId = resolvedServerId,
                     ).bind()
             if (latest != null && !isCompatibleMediaType(latest.media.mediaType, details.mediaType)) {
-                return@either buildArchivedResponse(
-                    principal = principal,
+                return@either toArchivedTarget(
                     ratingKey = ratingKey,
                     latest = latest,
-                    tenantScope = tenantScope,
                     preloadedAccess = preloadedAccess,
-                ).bind()
+                )
             }
             null
         }
 
-    private suspend fun buildArchivedFallback(
+    private suspend fun resolveArchivedTargetFallback(
         principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResult> =
+    ): Either<MiruError, AccessibleMediaTarget.Archived> =
         either {
             val tenantScope = principal.tenantScope()
             val latest =
@@ -336,14 +410,24 @@ class MediaDetailsQueryService(
                         ),
                     )
 
-            buildArchivedResponse(
-                principal = principal,
+            toArchivedTarget(
                 ratingKey = ratingKey,
                 latest = latest,
-                tenantScope = tenantScope,
                 preloadedAccess = preloadedAccess,
-            ).bind()
+            )
         }
+
+    private suspend fun toArchivedTarget(
+        ratingKey: String,
+        latest: PlaybackHistoryRecord,
+        preloadedAccess: ResolvedLibraryAccess?,
+    ): AccessibleMediaTarget.Archived =
+        AccessibleMediaTarget.Archived(
+            latest = latest,
+            server = mediaServerRepository?.findById(latest.serverId)?.getOrNull(),
+            preloadedAccess = preloadedAccess,
+            fallbackRatingKey = ratingKey,
+        )
 
     private suspend fun buildArchivedResponse(
         principal: MiruPrincipal,
@@ -351,6 +435,7 @@ class MediaDetailsQueryService(
         latest: PlaybackHistoryRecord,
         tenantScope: TenantScope,
         preloadedAccess: ResolvedLibraryAccess?,
+        serverRecord: MediaServerRecord?,
     ): Either<MiruError, MediaDetailsResult> =
         either {
             val matchCriteria = buildArchivedMatchCriteria(latest = latest, fallbackRatingKey = ratingKey)
@@ -387,7 +472,6 @@ class MediaDetailsQueryService(
                     null
                 }
 
-            val serverRecord = mediaServerRepository?.findById(latest.serverId)?.getOrNull()
             val rawSectionKey = latest.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
             val canSeeSectionMeta =
                 rawSectionKey != null &&
@@ -427,16 +511,16 @@ class MediaDetailsQueryService(
             )
         }
 
-    private suspend fun tryEarlyArchivedOrRejectServer(
+    private suspend fun tryEarlyArchivedTargetOrRejectServer(
         principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
         archivedOnly: Boolean,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResult?> =
+    ): Either<MiruError, AccessibleMediaTarget.Archived?> =
         either {
             if (archivedOnly) {
-                return@either buildArchivedFallback(
+                return@either resolveArchivedTargetFallback(
                     principal = principal,
                     ratingKey = ratingKey,
                     requestedServerId = requestedServerId,
@@ -450,7 +534,7 @@ class MediaDetailsQueryService(
                 return@either null
             }
             val archived =
-                tryArchivedFallbackWithoutLiveAccess(
+                tryArchivedTargetWithoutLiveAccess(
                     principal = principal,
                     ratingKey = ratingKey,
                     requestedServerId = requestedServerId,
@@ -458,16 +542,16 @@ class MediaDetailsQueryService(
             archived ?: raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
         }
 
-    private suspend fun handleFetchDetailsError(
+    private suspend fun handleFetchTargetError(
         error: MiruError,
         principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResult> =
+    ): Either<MiruError, AccessibleMediaTarget> =
         either {
             if (error is MiruError.NotFound && error.resource != MEDIA_SERVER_RESOURCE) {
-                return@either buildArchivedFallback(
+                return@either resolveArchivedTargetFallback(
                     principal = principal,
                     ratingKey = ratingKey,
                     requestedServerId = requestedServerId,
@@ -476,7 +560,7 @@ class MediaDetailsQueryService(
             }
             if (error is MiruError.Conflict) {
                 val archived =
-                    buildArchivedFallback(
+                    resolveArchivedTargetFallback(
                         principal = principal,
                         ratingKey = ratingKey,
                         requestedServerId = requestedServerId,
@@ -488,7 +572,7 @@ class MediaDetailsQueryService(
             }
             if (error is MiruError.Forbidden) {
                 val archived =
-                    tryArchivedFallbackWithoutLiveAccess(
+                    tryArchivedTargetWithoutLiveAccess(
                         principal = principal,
                         ratingKey = ratingKey,
                         requestedServerId = requestedServerId,
@@ -774,7 +858,7 @@ internal fun buildLiveMediaMatchCriteria(
     }
 }
 
-private fun buildArchivedMatchCriteria(
+internal fun buildArchivedMatchCriteria(
     latest: PlaybackHistoryRecord,
     fallbackRatingKey: String,
 ): MediaPlayMatchCriteria {
@@ -802,39 +886,6 @@ private fun buildArchivedMatchCriteria(
             MediaPlayMatchCriteria.Artist(
                 artistRatingKey = resolvedKey,
                 artistName = latest.media.title,
-            )
-        else -> MediaPlayMatchCriteria.ExactItem(ratingKey = resolvedKey)
-    }
-}
-
-internal fun buildArchivedResultMatchCriteria(
-    archived: MediaDetailsResult.Archived,
-    fallbackRatingKey: String,
-): MediaPlayMatchCriteria {
-    val resolvedKey = archived.ratingKey.ifBlank { fallbackRatingKey }
-    return when (archived.mediaType.trim().lowercase()) {
-        "show" ->
-            MediaPlayMatchCriteria.Show(
-                showRatingKey = resolvedKey,
-                seriesTitle = archived.title,
-            )
-        "season" ->
-            MediaPlayMatchCriteria.Season(
-                seasonRatingKey = resolvedKey,
-                seriesTitle = archived.grandparentTitle ?: archived.parentTitle,
-                seasonIndex = archived.parentIndex ?: archived.mediaIndex,
-                seasonTitle = archived.title,
-            )
-        "album" ->
-            MediaPlayMatchCriteria.Album(
-                albumRatingKey = resolvedKey,
-                albumTitle = archived.title,
-                artistName = archived.parentTitle ?: archived.grandparentTitle,
-            )
-        "artist" ->
-            MediaPlayMatchCriteria.Artist(
-                artistRatingKey = resolvedKey,
-                artistName = archived.title,
             )
         else -> MediaPlayMatchCriteria.ExactItem(ratingKey = resolvedKey)
     }

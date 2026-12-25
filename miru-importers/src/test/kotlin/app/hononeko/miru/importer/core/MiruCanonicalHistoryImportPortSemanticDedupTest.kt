@@ -17,6 +17,7 @@ import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -461,8 +462,15 @@ class MiruCanonicalHistoryImportPortSemanticDedupTest :
                         ),
                     ).shouldBeRight()
 
-                // Verify CLI factory wires historyReadRepository and works end-to-end
-                val cliPort = createCanonicalHistoryImportPort(handle, includeAuthAccounts = true)
+                // Verify direct MiruCanonicalHistoryImportPort wiring with historyReadRepository works end-to-end
+                val cliPort =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                        authAccountRepository = ExposedAuthAccountRepository(handle),
+                        historyReadRepository = ExposedHistoryReadRepository(handle),
+                    )
                 val manifest = CanonicalImportRecord.Manifest(source = "plex_native", exportedAtMs = T0 + 10_000 * MIN_MS)
 
                 // Two plays of a brand-new movie (not in media_entities yet) split across batchSize = 1

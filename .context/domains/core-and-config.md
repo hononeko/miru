@@ -8,7 +8,7 @@ HTTP routes: `http-api-and-services.md`.
 
 ```
 main() (Application.kt)
-  ├── args[0] == "import" -> ImportCli.run() (ImportCli.kt -> TautulliCli / TracearrCli)
+  ├── args[0] == "import" -> ImportCli.run() (ImportCli.kt -> importer/cli/{TautulliCli,TracearrCli,ServerHistoryCli,ReconcileCli})
   ├── args[0] == "backup" -> BackupCli.run() (BackupCli.kt -> offline MIRUENC1 decrypt)
   └── runServer() (returns Either<MiruError, Unit>; only main()/*Cli call exitProcess)
         ├── loadStartupConfig()              -> AppConfigLoader.load(env, application.conf)
@@ -38,7 +38,7 @@ main() (Application.kt)
 | Error mapper | `miru-api/src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Ktor transport adapter delegating to `domain/error/ProblemDetails.kt` (`application/problem+json`, `Retry-After` on 429/503, logs path only) |
 | Readiness probes | `miru-core/src/main/kotlin/app/hononeko/miru/health/ReadinessCheck.kt` | `ReadinessCheck` fun interface + `ReadinessService` (evaluates named checks concurrently for `/readyz`; DB check in `persistence/DatabaseReadinessCheck.kt`, passing probes logged at debug) |
 | JSON logging | `miru-app/src/main/kotlin/app/hononeko/miru/logging/MiruJsonLogEncoder.kt`, `miru-core/src/main/kotlin/app/hononeko/miru/domain/logging/LogField.kt` | Zero-dependency Logback NDJSON encoder + Logback-free `LogField` / `kv(key, value)` helper for top-level JSON log fields. Wired in `miru-app/src/main/resources/logback.xml` |
-| Prometheus metrics | `miru-app/src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt`, `MiruMetricsTelemetry.kt`, `LiveStreamMetricsBinder.kt`, `LibraryMetricsBinder.kt`, `CacheAndAnalyticsMetricsBinder.kt`, `DatabaseAndJobMetricsBinder.kt`, `SystemAndBackupMetricsBinder.kt` | Bounded-cardinality Micrometer `PrometheusMeterRegistry` gauges/counters/histograms coordinated by `MiruMetricsService` + `MiruMetricsTelemetry` across 5 domain meter binders. Served via `http/MetricsRoutes.kt` |
+| Prometheus metrics | `miru-app/src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt`, `MiruMetricsTelemetry.kt`, `MiruMetricsListeners.kt`, `MiruMetricNames.kt`, `MetricTagNormalizer.kt`, `LiveStreamMetricsBinder.kt`, `LibraryMetricsBinder.kt`, `CacheAndAnalyticsMetricsBinder.kt`, `DatabaseAndJobMetricsBinder.kt`, `SystemAndBackupMetricsBinder.kt` | Bounded-cardinality Micrometer `PrometheusMeterRegistry` gauges/counters/histograms coordinated by `MiruMetricsService` + `MiruMetricsTelemetry` across 5 domain meter binders backed by shared `MiruMetricNames` constants and `MetricTagNormalizer` tag normalizers. Served via `http/MetricsRoutes.kt` |
 | Grafana dashboard | `docs/grafana/miru-dashboard.json` | Canonical dashboard JSON; mirrored verbatim in `charts/miru/files/miru-dashboard.json` |
 
 ## Background Lifecycle Contract

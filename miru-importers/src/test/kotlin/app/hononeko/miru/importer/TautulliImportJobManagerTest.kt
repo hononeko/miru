@@ -4,6 +4,12 @@ import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.ImportChunkReader
+import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
+import app.hononeko.miru.importer.port.TautulliImportJobResponse
+import app.hononeko.miru.importer.port.TautulliImportJobStatus
+import app.hononeko.miru.importer.port.TautulliImportPhase
+import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.persistence.port.DbWritePriorityContext
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -21,7 +27,6 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
-import io.ktor.utils.io.ByteReadChannel
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
@@ -231,32 +236,32 @@ class TautulliImportJobManagerTest :
 
                     // Out-of-order and negative chunk indices fail
                     manager
-                        .appendChunk(upload.uploadId, -1, ByteReadChannel(part0), part0.size.toLong())
+                        .appendChunk(upload.uploadId, -1, ImportChunkReader.fromBytes(part0), part0.size.toLong())
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
                     manager
-                        .appendChunk(upload.uploadId, 1, ByteReadChannel(part0), part0.size.toLong())
+                        .appendChunk(upload.uploadId, 1, ImportChunkReader.fromBytes(part0), part0.size.toLong())
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
 
                     // Empty chunk fails
                     manager
-                        .appendChunk(upload.uploadId, 0, ByteReadChannel(ByteArray(0)), 0L)
+                        .appendChunk(upload.uploadId, 0, ImportChunkReader.fromBytes(ByteArray(0)), 0L)
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
                     manager
-                        .appendChunk(upload.uploadId, 0, ByteReadChannel(ByteArray(0)), null)
+                        .appendChunk(upload.uploadId, 0, ImportChunkReader.fromBytes(ByteArray(0)), null)
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
 
                     // Chunk larger than maxChunkBytes fails (both declared and streamed) without corrupting upload
                     val tooBigChunk = ByteArray(4097) { 1 }
                     manager
-                        .appendChunk(upload.uploadId, 0, ByteReadChannel(tooBigChunk), tooBigChunk.size.toLong())
+                        .appendChunk(upload.uploadId, 0, ImportChunkReader.fromBytes(tooBigChunk), tooBigChunk.size.toLong())
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
                     manager
-                        .appendChunk(upload.uploadId, 0, ByteReadChannel(tooBigChunk), null)
+                        .appendChunk(upload.uploadId, 0, ImportChunkReader.fromBytes(tooBigChunk), null)
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
 
@@ -271,7 +276,7 @@ class TautulliImportJobManagerTest :
                     var expectedReceived = 0L
                     chunks.forEachIndexed { idx, chunk ->
                         val declared = if (idx == 0) chunk.size.toLong() else null
-                        val res = manager.appendChunk(upload.uploadId, idx, ByteReadChannel(chunk), declared).shouldBeRight()
+                        val res = manager.appendChunk(upload.uploadId, idx, ImportChunkReader.fromBytes(chunk), declared).shouldBeRight()
                         expectedReceived += chunk.size
                         res.receivedBytes shouldBe expectedReceived
                     }
@@ -290,7 +295,7 @@ class TautulliImportJobManagerTest :
                     // Double finalize and appending after finalize -> 409
                     manager.finalizeUpload(upload.uploadId).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
                     manager
-                        .appendChunk(upload.uploadId, chunks.size, ByteReadChannel(part0), part0.size.toLong())
+                        .appendChunk(upload.uploadId, chunks.size, ImportChunkReader.fromBytes(part0), part0.size.toLong())
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.Conflict>()
 
@@ -331,7 +336,7 @@ class TautulliImportJobManagerTest :
                 try {
                     // Valid gzip upload
                     val uValid = manager.createUpload("tautulli.db.gz", "gzip", null).shouldBeRight()
-                    manager.appendChunk(uValid.uploadId, 0, ByteReadChannel(gzDbBytes), gzDbBytes.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uValid.uploadId, 0, ImportChunkReader.fromBytes(gzDbBytes), gzDbBytes.size.toLong()).shouldBeRight()
                     val finalized = manager.finalizeUpload(uValid.uploadId).shouldBeRight()
                     finalized.uncompressedBytes shouldBe dbBytes.size.toLong()
                     // .gz deleted, only .db remains
@@ -343,7 +348,7 @@ class TautulliImportJobManagerTest :
                     // Zip-bomb (> maxUncompressedBytes after decompression) -> 413 + deletes both .gz and partial .db
                     val bombGz = gzipBytes(ByteArray(80 * 1024) { 65 })
                     val uBomb = manager.createUpload("bomb.db.gz", "gzip", null).shouldBeRight()
-                    manager.appendChunk(uBomb.uploadId, 0, ByteReadChannel(bombGz), bombGz.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uBomb.uploadId, 0, ImportChunkReader.fromBytes(bombGz), bombGz.size.toLong()).shouldBeRight()
                     manager
                         .finalizeUpload(uBomb.uploadId)
                         .shouldBeLeft()
@@ -353,7 +358,7 @@ class TautulliImportJobManagerTest :
                     // Corrupt gzip stream -> 400 + cleanup
                     val uBadGz = manager.createUpload("bad.db.gz", "gzip", null).shouldBeRight()
                     val junk = byteArrayOf(0x1f, 0x8b.toByte(), 0x08, 0x00, 1, 2, 3, 4)
-                    manager.appendChunk(uBadGz.uploadId, 0, ByteReadChannel(junk), junk.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uBadGz.uploadId, 0, ImportChunkReader.fromBytes(junk), junk.size.toLong()).shouldBeRight()
                     manager
                         .finalizeUpload(uBadGz.uploadId)
                         .shouldBeLeft()
@@ -364,7 +369,7 @@ class TautulliImportJobManagerTest :
                     // Empty gzip stream -> 400 + cleanup
                     val emptyGz = gzipBytes(ByteArray(0))
                     val uEmptyGz = manager.createUpload("empty.db.gz", "gzip", null).shouldBeRight()
-                    manager.appendChunk(uEmptyGz.uploadId, 0, ByteReadChannel(emptyGz), emptyGz.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uEmptyGz.uploadId, 0, ImportChunkReader.fromBytes(emptyGz), emptyGz.size.toLong()).shouldBeRight()
                     manager
                         .finalizeUpload(uEmptyGz.uploadId)
                         .shouldBeLeft()
@@ -374,7 +379,7 @@ class TautulliImportJobManagerTest :
                     // Gzipped non-SQLite payload -> 400 + cleanup
                     val textGz = gzipBytes("not-a-sqlite-database".toByteArray())
                     val uNonSqlite = manager.createUpload("text.db.gz", "gzip", null).shouldBeRight()
-                    manager.appendChunk(uNonSqlite.uploadId, 0, ByteReadChannel(textGz), textGz.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uNonSqlite.uploadId, 0, ImportChunkReader.fromBytes(textGz), textGz.size.toLong()).shouldBeRight()
                     manager
                         .finalizeUpload(uNonSqlite.uploadId)
                         .shouldBeLeft()
@@ -385,10 +390,10 @@ class TautulliImportJobManagerTest :
                     // Cumulative byte overflow across chunks -> 413 + deletes temp file
                     val uOverflow = manager.createUpload("overflow.db", "identity", null).shouldBeRight()
                     val chunk32k = ByteArray(32 * 1024) { 1 }
-                    manager.appendChunk(uOverflow.uploadId, 0, ByteReadChannel(chunk32k), null).shouldBeRight()
-                    manager.appendChunk(uOverflow.uploadId, 1, ByteReadChannel(chunk32k), null).shouldBeRight()
+                    manager.appendChunk(uOverflow.uploadId, 0, ImportChunkReader.fromBytes(chunk32k), null).shouldBeRight()
+                    manager.appendChunk(uOverflow.uploadId, 1, ImportChunkReader.fromBytes(chunk32k), null).shouldBeRight()
                     manager
-                        .appendChunk(uOverflow.uploadId, 2, ByteReadChannel(ByteArray(1)), null)
+                        .appendChunk(uOverflow.uploadId, 2, ImportChunkReader.fromBytes(ByteArray(1)), null)
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
                     harness.stagedFiles().shouldBeEmpty()
@@ -406,7 +411,7 @@ class TautulliImportJobManagerTest :
                 try {
                     // Missing tables -> FAILED job with ProblemDetails
                     val uBad = manager.createUpload("missing.db", "identity", badTableDb.size.toLong()).shouldBeRight()
-                    manager.appendChunk(uBad.uploadId, 0, ByteReadChannel(badTableDb), badTableDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uBad.uploadId, 0, ImportChunkReader.fromBytes(badTableDb), badTableDb.size.toLong()).shouldBeRight()
                     manager.finalizeUpload(uBad.uploadId).shouldBeRight()
                     val badJob = manager.startJob(uBad.uploadId, dryRun = false).shouldBeRight()
                     val badTerminal = awaitTerminalJob(manager, badJob.jobId)
@@ -425,7 +430,7 @@ class TautulliImportJobManagerTest :
 
                     // stop() deletes any remaining staged temp files
                     val uPending = manager.createUpload("pending.db", "identity", validDb.size.toLong()).shouldBeRight()
-                    manager.appendChunk(uPending.uploadId, 0, ByteReadChannel(validDb), validDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(uPending.uploadId, 0, ImportChunkReader.fromBytes(validDb), validDb.size.toLong()).shouldBeRight()
                     harness.stagedFiles().size shouldBe 1
                     manager.stop()
                     harness.stagedFiles().shouldBeEmpty()
@@ -453,7 +458,7 @@ class TautulliImportJobManagerTest :
                     )
                 try {
                     val upload1 = manager.createUpload("first.db", "identity", validDb.size.toLong()).shouldBeRight()
-                    manager.appendChunk(upload1.uploadId, 0, ByteReadChannel(validDb), validDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload1.uploadId, 0, ImportChunkReader.fromBytes(validDb), validDb.size.toLong()).shouldBeRight()
                     manager.finalizeUpload(upload1.uploadId).shouldBeRight()
                     val job1 = manager.startJob(upload1.uploadId, dryRun = true).shouldBeRight()
                     awaitTerminalJob(manager, job1.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
@@ -464,7 +469,7 @@ class TautulliImportJobManagerTest :
                     // Restarting after stop preserves parentScope and runs new jobs cleanly.
                     manager.start()
                     val upload2 = manager.createUpload("second.db", "identity", validDb.size.toLong()).shouldBeRight()
-                    manager.appendChunk(upload2.uploadId, 0, ByteReadChannel(validDb), validDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload2.uploadId, 0, ImportChunkReader.fromBytes(validDb), validDb.size.toLong()).shouldBeRight()
                     manager.finalizeUpload(upload2.uploadId).shouldBeRight()
                     val job2 = manager.startJob(upload2.uploadId, dryRun = true).shouldBeRight()
                     awaitTerminalJob(manager, job2.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
@@ -530,7 +535,7 @@ class TautulliImportJobManagerTest :
                 val manager = TautulliImportJobManager(tautulliImporterService = mockService, stagingDir = harness.stagingDir)
                 try {
                     val upload = manager.createUpload("prio.db", "identity", dbBytes.size.toLong()).shouldBeRight()
-                    manager.appendChunk(upload.uploadId, 0, ByteReadChannel(dbBytes), dbBytes.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload.uploadId, 0, ImportChunkReader.fromBytes(dbBytes), dbBytes.size.toLong()).shouldBeRight()
                     manager.finalizeUpload(upload.uploadId).shouldBeRight()
                     val uploadJob = manager.startJob(upload.uploadId, dryRun = true).shouldBeRight()
                     awaitTerminalJob(manager, uploadJob.jobId).status shouldBe TautulliImportJobStatus.COMPLETED

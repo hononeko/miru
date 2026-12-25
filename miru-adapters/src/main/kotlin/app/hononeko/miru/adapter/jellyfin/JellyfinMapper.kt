@@ -25,6 +25,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.TranscodeCauseClassifier
+import arrow.core.Either
 import java.net.Inet6Address
 import java.net.InetAddress
 
@@ -520,7 +521,7 @@ object JellyfinMapper {
             }
         val literal = host.substringBefore('%').trim()
         if (literal.equals("localhost", ignoreCase = true)) return true
-        val address = runCatching { InetAddress.ofLiteral(literal) }.getOrNull() ?: return false
+        val address = Either.catch { InetAddress.ofLiteral(literal) }.getOrNull() ?: return false
         if (address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress) {
             return true
         }

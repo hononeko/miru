@@ -25,13 +25,13 @@ class LibraryMetricsBinder(
 
     private val libraryItemsGauge: MultiGauge =
         MultiGauge
-            .builder(MiruMetricsService.METRIC_LIBRARY_ITEMS)
+            .builder(MiruMetricNames.METRIC_LIBRARY_ITEMS)
             .description("Total items tracked in each media library section")
             .register(registry)
 
     private val librarySizeBytesGauge: MultiGauge =
         MultiGauge
-            .builder(MiruMetricsService.METRIC_LIBRARY_SIZE_BYTES)
+            .builder(MiruMetricNames.METRIC_LIBRARY_SIZE_BYTES)
             .description("Total storage size in bytes for each media library section")
             .register(registry)
 
@@ -50,8 +50,8 @@ class LibraryMetricsBinder(
         val aggregated = linkedMapOf<LibrarySeriesKey, LibraryTotals>()
         for (section in sections) {
             val server = resolveServerLabel(section.serverId)
-            val library = MiruMetricsService.normalizeLibraryLabel(section.title, section.sectionKey)
-            val mediaType = MiruMetricsService.normalizeSectionType(section.sectionType)
+            val library = MetricTagNormalizer.normalizeLibraryLabel(section.title, section.sectionKey)
+            val mediaType = MetricTagNormalizer.normalizeSectionType(section.sectionType)
             val key = LibrarySeriesKey(server = server, library = library, mediaType = mediaType)
             val previous = aggregated[key]
             val items = section.itemCount.coerceAtLeast(0).toLong()
@@ -67,11 +67,11 @@ class LibraryMetricsBinder(
             aggregated.map { (key, totals) ->
                 MultiGauge.Row.of(
                     Tags.of(
-                        MiruMetricsService.TAG_SERVER,
+                        MiruMetricNames.TAG_SERVER,
                         key.server,
-                        MiruMetricsService.TAG_LIBRARY,
+                        MiruMetricNames.TAG_LIBRARY,
                         key.library,
-                        MiruMetricsService.TAG_MEDIA_TYPE,
+                        MiruMetricNames.TAG_MEDIA_TYPE,
                         key.mediaType,
                     ),
                     totals.items,
@@ -81,11 +81,11 @@ class LibraryMetricsBinder(
             aggregated.map { (key, totals) ->
                 MultiGauge.Row.of(
                     Tags.of(
-                        MiruMetricsService.TAG_SERVER,
+                        MiruMetricNames.TAG_SERVER,
                         key.server,
-                        MiruMetricsService.TAG_LIBRARY,
+                        MiruMetricNames.TAG_LIBRARY,
                         key.library,
-                        MiruMetricsService.TAG_MEDIA_TYPE,
+                        MiruMetricNames.TAG_MEDIA_TYPE,
                         key.mediaType,
                     ),
                     totals.sizeBytes,

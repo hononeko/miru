@@ -187,7 +187,7 @@ internal fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, Zo
 internal fun parseStoredIanaTimeZone(raw: String?): ZoneId? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (trimmed !in AVAILABLE_IANA_ZONE_IDS) return null
-    return runCatching { ZoneId.of(trimmed) }.getOrNull()
+    return Either.catch { ZoneId.of(trimmed) }.getOrNull()
 }
 
 internal fun isUtcZone(zone: ZoneId): Boolean =

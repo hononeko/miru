@@ -76,15 +76,15 @@ data class UpdateOwnProfileCommand(
 
 data class UserPreferences(
     val theme: String,
-    val palette: String = AuthService.DEFAULT_PALETTE,
+    val palette: String = UserPreferencesService.DEFAULT_PALETTE,
     val timeFormat: String,
     val dateFormat: String,
     val defaultStatsRange: String,
     val relativeTimestamps: Boolean,
-    val analyticsMetric: String = AuthService.DEFAULT_ANALYTICS_METRIC,
-    val motionPreference: String = AuthService.DEFAULT_MOTION_PREFERENCE,
-    val smoothLiveProgress: Boolean = AuthService.DEFAULT_SMOOTH_LIVE_PROGRESS,
-    val showDashboardHighlights: Boolean = AuthService.DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS,
+    val analyticsMetric: String = UserPreferencesService.DEFAULT_ANALYTICS_METRIC,
+    val motionPreference: String = UserPreferencesService.DEFAULT_MOTION_PREFERENCE,
+    val smoothLiveProgress: Boolean = UserPreferencesService.DEFAULT_SMOOTH_LIVE_PROGRESS,
+    val showDashboardHighlights: Boolean = UserPreferencesService.DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS,
     val timeZone: String? = null,
     val updatedAtMs: Long? = null,
 )

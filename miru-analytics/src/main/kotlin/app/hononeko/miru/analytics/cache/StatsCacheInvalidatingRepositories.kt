@@ -754,6 +754,18 @@ class StatsInvalidatingLibraryRepository(
             write = { delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys) },
         )
 
+    override suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int> =
+        invalidatingWhen(
+            onMatch = { invalidateLibraries(setOf(serverId)) },
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.deleteItemsUpdatedBefore(serverId, sectionKey, updatedBeforeMs) },
+        )
+
     override suspend fun replaceUserLibraryAccess(
         serverId: String,
         records: List<UserLibraryAccessRecord>,

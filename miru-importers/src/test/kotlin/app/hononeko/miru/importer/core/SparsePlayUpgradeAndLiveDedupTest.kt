@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.core
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -472,8 +473,9 @@ class SparsePlayUpgradeAndLiveDedupTest :
                 inspectResp.miruServers.single { it.id == "srv-plex" }.sparseNativePlayCount shouldBe 1L
                 inspectResp.miruServers.single { it.id == "srv-plex-2" }.sparseNativePlayCount shouldBe 0L
 
-                val adapter = mockk<MediaServerAdapter>()
+                val adapter = mockk<FullMediaServerAdapter>()
                 every { adapter.capabilities } returns MediaServerCapabilities(historyExportMode = HistoryExportMode.PER_PLAY_LOG)
+                every { adapter.historyExport } returns adapter
                 coEvery { adapter.probePlaybackHistoryAvailability() } returns Either.Right(Unit)
                 val serverHistoryService =
                     MediaServerHistoryImporterService(

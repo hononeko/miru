@@ -2,15 +2,9 @@ package app.hononeko.miru.adapter.dispatcharr
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
-import app.hononeko.miru.adapter.MediaUser
-import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
@@ -58,6 +52,7 @@ private val SAFE_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
 class DispatcharrMediaServerAdapter(
     private val authSession: DispatcharrAuthSession,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val stableMachineId: String? = null,
 ) : MediaServerAdapter {
     constructor(
         baseUrl: String,
@@ -67,9 +62,11 @@ class DispatcharrMediaServerAdapter(
                 allowedOrigins = dispatcharrAllowedOrigins(baseUrl),
             ),
         clock: () -> Long = System::currentTimeMillis,
+        stableMachineId: String? = null,
     ) : this(
         authSession = DispatcharrAuthSession(baseUrl = baseUrl, credentials = credentials, httpClient = httpClient),
         clock = clock,
+        stableMachineId = stableMachineId,
     )
 
     private data class CachedChannels(
@@ -133,18 +130,28 @@ class DispatcharrMediaServerAdapter(
             val statusJson = authSession.getJson("/proxy/ts/status", resourceHint = "proxy status").bind()
             decodeProxyStatus(statusJson).bind()
 
-            val version =
+            val versionDto =
                 authSession
                     .getPublicJson("/api/core/version/")
                     .getOrNull()
                     ?.let { raw -> Either.catch { DispatcharrJson.decodeFromString<DispatcharrVersionDto>(raw) }.getOrNull() }
+            val version =
+                versionDto
                     ?.version
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
                     ?: "unknown"
+            val upstreamInstanceId =
+                versionDto?.serverId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: versionDto?.instanceId?.trim()?.takeIf { it.isNotEmpty() }
 
             ServerIdentity(
-                machineIdentifier = DispatcharrMapper.deterministicMachineId(authSession.normalizedBaseUrl),
+                machineIdentifier =
+                    DispatcharrMapper.resolveMachineId(
+                        upstreamInstanceId = upstreamInstanceId,
+                        stableMachineId = stableMachineId,
+                        normalizedBaseUrl = authSession.normalizedBaseUrl,
+                    ),
                 friendlyName = DispatcharrMediaServerProvider.DISPLAY_NAME,
                 version = version,
                 platform = DispatcharrMediaServerProvider.DISPLAY_NAME,
@@ -179,30 +186,6 @@ class DispatcharrMediaServerAdapter(
             )
         }
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = Either.Right(emptyList())
-
-    override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
-        Either.Right(emptyList())
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
-        Either.Right(emptyList())
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = Either.Right(0)
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> =
-        Either.Right(LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()))
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        MiruError.NotFound("Media item", ratingKey).left()
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -235,14 +218,6 @@ class DispatcharrMediaServerAdapter(
         val canonicalPath = "/api/channels/logos/$logoId/cache"
         return authSession.getBytes(canonicalPath, resourceHint = canonicalPath)
     }
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> =
-        MiruError
-            .Conflict("Dispatcharr servers do not support remote stream termination.")
-            .left()
 
     private suspend fun fetchChannelMarkerArtwork(markerPath: String): Either<MiruError, ArtworkData> {
         val channelId = markerPath.removePrefix(CHANNEL_LOGO_MARKER_PREFIX).trim()

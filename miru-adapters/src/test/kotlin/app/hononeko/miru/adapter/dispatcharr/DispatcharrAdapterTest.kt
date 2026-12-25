@@ -322,14 +322,15 @@ class DispatcharrAdapterTest :
             }
             adapter.fetchArtwork("/api/channels/logos/99/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
-            // Unsupported methods return empty/error cleanly
-            adapter.fetchUsers().shouldBeRight().shouldBeEmpty()
-            adapter.fetchUserLibraryAccess().shouldBeRight().shouldBeEmpty()
-            adapter.fetchLibrarySections().shouldBeRight().shouldBeEmpty()
-            adapter.fetchLibraryCount("1", null).shouldBeRight() shouldBe 0
-            adapter.fetchLibraryItems("1", 0, 10, null).shouldBeRight().items.shouldBeEmpty()
+            // Unsupported capability facets are null (no stubbed library/user/details/termination/history/realtime methods)
+            adapter.userRoster.shouldBeNull()
+            adapter.libraryCatalog.shouldBeNull()
+            adapter.mediaDetails.shouldBeNull()
+            adapter.sessionControl.shouldBeNull()
+            adapter.historyExport.shouldBeNull()
+            adapter.imageScaling.shouldBeNull()
+            adapter.realtimeEvents.shouldBeNull()
             adapter.fetchMediaDetails("channel:c-9").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
-            adapter.terminateSession("s-1", "reason").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
         }
 
         test("DispatcharrMediaServerProvider exposes LIVE_TV feature gate, capabilities, openConnection, and revoke notice") {

@@ -1,6 +1,7 @@
 package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
@@ -81,10 +82,11 @@ private fun stubSectionAdapter(
 ): MediaServerAdapter =
     Proxy.newProxyInstance(
         MediaServerAdapter::class.java.classLoader,
-        arrayOf(MediaServerAdapter::class.java),
-    ) { _, method, args ->
+        arrayOf(MediaServerAdapter::class.java, MediaDetailsCapability::class.java),
+    ) { proxy, method, args ->
         when (method.name) {
             "getServerType" -> "jellyfin"
+            "getMediaDetails" -> proxy
             "fetchMediaSectionKey" -> {
                 callCount.incrementAndGet()
                 lookup(args[0] as String).right()

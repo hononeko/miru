@@ -89,9 +89,20 @@ private class StubMultiServerAdapter(
     private val sectionsProvider: () -> Either<MiruError, List<LibrarySectionInfo>> = { emptyList<LibrarySectionInfo>().right() },
     private val artworkLookup: (String) -> Either<MiruError, ArtworkData> = { MiruError.NotFound("Artwork", it).left() },
     private val terminateHandler: (String, String) -> Either<MiruError, Unit> = { _, _ -> Unit.right() },
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    RealtimeEventSource {
     val terminatedSessions = mutableListOf<String>()
     val sectionFetchCount = AtomicInteger(0)
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override fun events(): Flow<MediaServerEvent> = emptyFlow()
 
@@ -913,20 +924,22 @@ class MultiSameTypeServerRoutingDefectsTest :
                     )
                 runtime.initialize().shouldBeRight() shouldBe true
 
-                // While offline, baseUrl fallback returns old ID transiently but MUST NOT permanently cache it.
+                // While offline, baseUrl fallback returns old ID transiently without mutating DB or caching it.
                 runtime.serverIdProvider().shouldBeRight() shouldBe "srv-old-1"
                 runtime.cachedServerIdOrNull().shouldBeNull()
 
-                // Online with placeholder "unknown" machineId is rejected instead of colliding on "unknown".
+                // Online with placeholder "unknown" machineId is rejected by registration instead of colliding on "unknown".
                 online = true
                 machineIdToReturn = "unknown"
-                runtime.serverIdProvider().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                runtime.ensureServerRegistered().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                runtime.cachedServerIdOrNull().shouldBeNull()
 
-                // Once real machineIdentifier is returned, it creates & caches a distinct server ID (NOT srv-old-1).
+                // Once real machineIdentifier is returned, explicit registration creates & caches a distinct server ID (NOT srv-old-1).
                 machineIdToReturn = "mach-new-2"
-                val resolvedId = runtime.serverIdProvider().shouldBeRight()
+                val resolvedId = runtime.ensureServerRegistered().shouldBeRight()
                 resolvedId shouldNotBe "srv-old-1"
                 runtime.cachedServerIdOrNull() shouldBe resolvedId
+                runtime.serverIdProvider().shouldBeRight() shouldBe resolvedId
                 runtime.stop()
             } finally {
                 handle.close()

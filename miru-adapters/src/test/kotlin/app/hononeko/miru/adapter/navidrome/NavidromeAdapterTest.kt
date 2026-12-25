@@ -288,9 +288,11 @@ class NavidromeAdapterTest :
                 )
             opened.notificationSource.shouldBeNull()
             opened.adapter.capabilities.supportsRealtime shouldBe false
+            opened.adapter.realtimeEvents.shouldBeNull()
             opened.adapter.checkHealth().shouldBeRight().friendlyName shouldBe "Navidrome"
-            opened.adapter.fetchLibraryCount("1", LibraryItemType.ALBUM).shouldBeRight() shouldBe 1
-            opened.adapter.fetchRecentLibraryItems("1", 0, 5, LibraryItemType.ALBUM).shouldBeRight().items shouldHaveSize 1
+            val catalog = opened.adapter.libraryCatalog.shouldNotBeNull()
+            catalog.fetchLibraryCount("1", LibraryItemType.ALBUM).shouldBeRight() shouldBe 1
+            catalog.fetchRecentLibraryItems("1", 0, 5, LibraryItemType.ALBUM).shouldBeRight().items shouldHaveSize 1
             sawLogin shouldBe false
             opened.onClose()
 

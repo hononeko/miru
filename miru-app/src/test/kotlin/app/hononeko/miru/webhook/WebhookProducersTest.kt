@@ -2,17 +2,20 @@ package app.hononeko.miru.webhook
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 import app.hononeko.miru.auth.service.Argon2Params
@@ -99,7 +102,10 @@ import app.hononeko.miru.runtime.OperationsRouteDeps
 
 private class ProducerStubAdapter(
     override val serverType: String = "plex",
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability {
     var terminateResult: Either<MiruError, Unit> = Unit.right()
     var sectionsResult: Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
     val itemsBySection: MutableMap<String, Either<MiruError, LibraryItemsPage>> = linkedMapOf()
@@ -128,8 +134,6 @@ private class ProducerStubAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         itemsBySection[sectionKey] ?: LibraryItemsPage(0, start, emptyList()).right()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
 
     override fun mediaArtworkPath(
         ratingKey: String,
@@ -330,7 +334,13 @@ class WebhookProducersTest :
                 failed[0].reason shouldBe "Connection timed out"
 
                 emitter.clear()
-                adapter.sectionsResult = MiruError.UpstreamUnavailable("plex", "Plex server is not configured").left()
+                adapter.sectionsResult =
+                    MiruError
+                        .UpstreamUnavailable(
+                            provider = "plex",
+                            message = "Plex server is not configured",
+                            reason = UpstreamFailureReason.NOT_CONFIGURED,
+                        ).left()
                 collector.syncFastCounts().shouldBeLeft()
                 emitter.eventsOf<WebhookEvent.LibrarySyncFailed>().shouldBeEmpty()
             } finally {

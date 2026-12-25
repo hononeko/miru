@@ -109,6 +109,7 @@ class NavidromeMediaServerProvider(
                 defaultDisplayName = DISPLAY_NAME,
                 authenticatedUsername = config.credentials.usernameOrNull(),
                 defaultCoverArtIdResolver = NavidromeMediaServerAdapter::defaultNavidromeCoverArtId,
+                stableMachineId = config.persistedMachineId,
             )
         val listener =
             sseClient?.let {

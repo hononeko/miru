@@ -222,6 +222,7 @@ internal class CoreRuntime(
             add(wiring.mediaServerHttpEngine)
             add(wiring.releaseCheckHttpClient)
             add(wiring.telemetryHttpClient)
+            add(wiring.artworkProxyService)
             add(wiring.artworkCache)
             metricsRuntime?.service?.let { service ->
                 add(AutoCloseable { service.close() })

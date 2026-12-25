@@ -91,8 +91,18 @@ private class CustomEmbyAdapter(
     private val machineId: String = "emby-mid-1",
     private val friendlyName: String = "Living Room Emby",
     private val sectionKeyByRatingKey: Map<String, String> = mapOf("rk-emby-1" to "sec-emby-movies"),
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability {
     override val serverType: String = "emby"
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = machineId, friendlyName = friendlyName, version = "4.8.10").right()

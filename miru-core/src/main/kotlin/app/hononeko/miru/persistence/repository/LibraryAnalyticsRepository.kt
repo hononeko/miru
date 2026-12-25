@@ -54,6 +54,12 @@ interface LibraryAnalyticsRepository {
         offset: Int = 0,
     ): Either<MiruError.PersistenceError, StaleMediaReportRecord>
 
+    /** Aggregate `(totalSizeBytes, totalDurationMs)` across cached items for ([serverId], [sectionKey]). */
+    suspend fun summarizeCachedSectionMedia(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Pair<Long, Long>>
+
     suspend fun summarizeStaleMediaBySection(
         serverId: String? = null,
         unwatchedCutoffMs: Long?,

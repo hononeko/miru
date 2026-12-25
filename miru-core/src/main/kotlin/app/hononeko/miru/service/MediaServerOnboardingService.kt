@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
@@ -645,8 +646,9 @@ class MediaServerOnboardingService(
         adapter: MediaServerAdapter,
         credentials: ServerCredentials,
     ): Pair<List<DiscoveredServerLibrary>, Boolean> {
+        val catalog = adapter.libraryCatalog ?: return emptyList<DiscoveredServerLibrary>() to false
         val sections =
-            adapter
+            catalog
                 .fetchLibrarySections()
                 .fold(
                     ifLeft = { err ->
@@ -664,7 +666,7 @@ class MediaServerOnboardingService(
             return emptyList<DiscoveredServerLibrary>() to false
         }
 
-        val resolvedCounts = fetchFastSectionCounts(adapter, sections)
+        val resolvedCounts = fetchFastSectionCounts(catalog, sections)
         val entries =
             sections
                 .map { section ->
@@ -681,7 +683,7 @@ class MediaServerOnboardingService(
     }
 
     private suspend fun fetchFastSectionCounts(
-        adapter: MediaServerAdapter,
+        catalog: LibraryCatalogCapability,
         sections: List<LibrarySectionInfo>,
     ): Map<String, Int> {
         val resolvedCounts = ConcurrentHashMap<String, Int>()
@@ -695,7 +697,7 @@ class MediaServerOnboardingService(
                     } else {
                         launch {
                             semaphore.withPermit {
-                                adapter
+                                catalog
                                     .fetchLibraryCount(
                                         sectionKey = section.sectionKey,
                                         itemType = primaryCountItemType(section.type),

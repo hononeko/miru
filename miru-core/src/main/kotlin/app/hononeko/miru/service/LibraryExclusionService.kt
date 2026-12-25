@@ -236,10 +236,14 @@ class LibraryExclusionService(
 
     private suspend fun fetchLiveSections(serverId: String): Pair<List<LibrarySectionInfo>, Boolean> {
         val runtime = mediaServerRegistry.runtimeForServerId(serverId)
-        if (runtime == null || !runtime.isConfigured() || !runtime.capabilities.supportsLibraries) {
+        if (runtime == null || !runtime.isConfigured()) {
             return emptyList<LibrarySectionInfo>() to true
         }
-        return runtime.adapter.fetchLibrarySections().fold(
+        val catalog = runtime.adapter.libraryCatalog
+        if (!runtime.capabilities.supportsLibraries || catalog == null) {
+            return emptyList<LibrarySectionInfo>() to true
+        }
+        return catalog.fetchLibrarySections().fold(
             ifLeft = { err ->
                 logger.debug("Live library section fetch unavailable for server '{}': {}", serverId, err.message)
                 emptyList<LibrarySectionInfo>() to true

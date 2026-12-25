@@ -3,10 +3,15 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
+import app.hononeko.miru.adapter.HistoryExportCapability
+import app.hononeko.miru.adapter.ImageScaleMode
+import app.hononeko.miru.adapter.ImageScalingCapability
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -16,6 +21,9 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.RealtimeEventSource
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
@@ -99,9 +107,17 @@ class JellyfinMediaServerAdapter(
     httpClient: HttpClient = createJellyfinHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     appVersion: String = "1.0.0",
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    HistoryExportCapability,
+    ImageScalingCapability,
+    RealtimeEventSource {
     override val serverType: String = PROVIDER_NAME
     override val capabilities: MediaServerCapabilities = JellyfinMediaServerProvider.CAPABILITIES
+    override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS
 
     private val logger = LoggerFactory.getLogger(JellyfinMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

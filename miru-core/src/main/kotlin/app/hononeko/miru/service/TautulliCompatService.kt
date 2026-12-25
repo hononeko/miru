@@ -486,9 +486,12 @@ class TautulliCompatService(
         allLeaves: Boolean,
     ): Set<String> {
         val adapter = requirePlex(serverId)
+        val details =
+            adapter.mediaDetails
+                ?: raise(MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable"))
         val expanded = linkedSetOf<String>()
         for (key in keys) {
-            for (child in adapter.fetchMediaChildren(key, allLeaves).bind()) {
+            for (child in details.fetchMediaChildren(key, allLeaves).bind()) {
                 expanded += child.ratingKey
                 ensure(expanded.size <= MAX_LIVE_DESCENDANT_KEYS) {
                     MiruError.ValidationError(
@@ -506,7 +509,11 @@ class TautulliCompatService(
     ): Either<MiruError, MediaItemDetails> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            val details = requirePlex(serverId).fetchMediaDetails(ratingKey).bind()
+            val adapter = requirePlex(serverId)
+            val detailsCapability =
+                adapter.mediaDetails
+                    ?: raise(MiruError.NotFound(resource = "Media item", id = ratingKey))
+            val details = detailsCapability.fetchMediaDetails(ratingKey).bind()
             if (!featurePolicy.isSessionMediaTypeAllowed(details.mediaType)) {
                 raise(disabledMediaTypeConflict(details.mediaType))
             }
@@ -519,7 +526,11 @@ class TautulliCompatService(
     ): Either<MiruError, List<MediaItemDetails>> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            val children = requirePlex(serverId).fetchMediaChildren(ratingKey).bind()
+            val adapter = requirePlex(serverId)
+            val detailsCapability =
+                adapter.mediaDetails
+                    ?: raise(MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable"))
+            val children = detailsCapability.fetchMediaChildren(ratingKey).bind()
             val allowed = children.filter { featurePolicy.isSessionMediaTypeAllowed(it.mediaType) }
             if (children.isNotEmpty() && allowed.isEmpty()) {
                 raise(disabledMediaTypeConflict(children.first().mediaType))

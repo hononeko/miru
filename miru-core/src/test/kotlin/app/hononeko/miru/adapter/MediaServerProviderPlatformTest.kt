@@ -162,9 +162,10 @@ private class StubMusicProvider(
     ): OpenedServerConnection {
         capturedConfigs += config
         val adapter =
-            object : MediaServerAdapter {
+            object : FullMediaServerAdapter {
                 override val serverType: String = this@StubMusicProvider.serverType
                 override val capabilities: MediaServerCapabilities = this@StubMusicProvider.capabilities
+                override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS
 
                 override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
                     Either.Right(
@@ -217,6 +218,15 @@ private class StubMusicProvider(
                     sessionId: String,
                     reason: String,
                 ): Either<MiruError, Unit> = Either.Left(MiruError.Conflict("Unsupported"))
+
+                override suspend fun fetchPlaybackHistory(
+                    cursor: String?,
+                    pageSize: Int,
+                    sinceMs: Long?,
+                    excludedSectionKeys: Set<String>,
+                    allowedExternalUserIds: Set<String>?,
+                ): Either<MiruError, MediaServerHistoryPage> =
+                    Either.Left(MiruError.UpstreamUnavailable(serverType, "Unsupported"))
 
                 override fun events(): Flow<MediaServerEvent> = emptyFlow()
             }

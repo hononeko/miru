@@ -1,6 +1,6 @@
 package app.hononeko.miru.service
 
-import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.AuthSource
@@ -53,9 +53,10 @@ class MediaSectionAccessCheckerTest :
                 authSource = AuthSource.SESSION_COOKIE,
             )
 
-        fun adapter(supportsLibraryAccess: Boolean = true): MediaServerAdapter =
-            mockk<MediaServerAdapter>(relaxed = true).also {
+        fun adapter(supportsLibraryAccess: Boolean = true): FullMediaServerAdapter =
+            mockk<FullMediaServerAdapter>(relaxed = true).also {
                 every { it.capabilities } returns MediaServerCapabilities(supportsLibraryAccess = supportsLibraryAccess)
+                every { it.mediaDetails } returns it
             }
 
         test("canAccessKnownSection returns true for ADMIN without touching repository or upstream HTTP") {

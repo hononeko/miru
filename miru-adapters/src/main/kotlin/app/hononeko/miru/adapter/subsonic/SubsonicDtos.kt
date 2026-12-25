@@ -93,6 +93,8 @@ data class SubsonicResponse(
     val version: String? = null,
     val type: String? = null,
     val serverVersion: String? = null,
+    val serverId: String? = null,
+    val instanceId: String? = null,
     val openSubsonic: Boolean? = null,
     val error: SubsonicErrorDto? = null,
     val openSubsonicExtensions: List<OpenSubsonicExtensionDto>? = null,

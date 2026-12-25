@@ -3,14 +3,10 @@ package app.hononeko.miru.webhook.delivery
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.SessionControlCapability
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
@@ -105,7 +101,8 @@ private data class DeliveredWebhook(
 
 private class E2eStubAdapter(
     override val serverType: String = "plex",
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    SessionControlCapability {
     var fetchResult: Either<MiruError, List<ActiveStreamSnapshot>> = emptyList<ActiveStreamSnapshot>().right()
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = fetchResult
@@ -116,24 +113,6 @@ private class E2eStubAdapter(
     ): Either<MiruError, Unit> = Unit.right()
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
-
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = error("unused")
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = error("unused")
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = error("unused")
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = error("unused")
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
 
     override fun mediaArtworkPath(
         ratingKey: String,

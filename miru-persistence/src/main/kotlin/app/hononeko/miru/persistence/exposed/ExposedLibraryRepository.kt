@@ -60,6 +60,7 @@ import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.notExists
@@ -1347,6 +1348,38 @@ class ExposedLibraryRepository(
                 serverId = serverId,
                 deletedRatingKeys = toDelete,
                 deletedGrandparentKeys = toDeleteRows.mapNotNull { it.second },
+            )
+            deletedCount
+        }.also { result ->
+            if (result.fold(ifLeft = { true }, ifRight = { it > 0 })) {
+                runAfterTransactionCommit(::invalidateDeepSyncCache)
+            }
+        }
+
+    override suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("library_delete_items_updated_before") {
+            val stalePredicate =
+                (MediaItemsCacheTable.serverId eq serverId) and
+                    (MediaItemsCacheTable.sectionKey eq sectionKey) and
+                    (MediaItemsCacheTable.updatedAtMs less updatedBeforeMs)
+            val staleRows =
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.ratingKey, MediaItemsCacheTable.grandparentRatingKey)
+                    .where { stalePredicate }
+                    .map { it[MediaItemsCacheTable.ratingKey] to it[MediaItemsCacheTable.grandparentRatingKey] }
+            if (staleRows.isEmpty()) return@exposedQuery 0
+
+            val deletedCount = MediaItemsCacheTable.deleteWhere { stalePredicate }
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            MediaGraphStore.markPrunedKeysOffline(
+                conn = jdbc,
+                serverId = serverId,
+                deletedRatingKeys = staleRows.map { it.first },
+                deletedGrandparentKeys = staleRows.mapNotNull { it.second },
             )
             deletedCount
         }.also { result ->

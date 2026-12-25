@@ -5,8 +5,13 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.RealtimeEventSource
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
@@ -62,10 +67,21 @@ private class StubSecurityAdapter(
     private val rosterProvider: () -> Either<MiruError, MediaUserRoster> = {
         MediaUserRoster(emptyList(), complete = true).right()
     },
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    LibraryCatalogCapability,
+    UserRosterCapability,
+    SessionControlCapability,
+    MediaDetailsCapability,
+    RealtimeEventSource {
     val sectionCalls = AtomicInteger(0)
     val detailsCalls = AtomicInteger(0)
     val artworkCalls = AtomicInteger(0)
+
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
 
     override fun events(): Flow<MediaServerEvent> = emptyFlow()
 

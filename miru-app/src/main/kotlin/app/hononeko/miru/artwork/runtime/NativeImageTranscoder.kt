@@ -1,6 +1,13 @@
 package app.hononeko.miru.artwork.runtime
 
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
+import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
+import app.hononeko.miru.artwork.ImageTranscoder
+import app.hononeko.miru.artwork.NoOpImageTranscoder
+import app.hononeko.miru.artwork.TranscodedImage
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.logging.kv
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -19,10 +26,6 @@ import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 import java.nio.file.Files
 import java.nio.file.Path
-import app.hononeko.miru.artwork.ImageOutputFormat
-import app.hononeko.miru.artwork.ImageTranscoder
-import app.hononeko.miru.artwork.NoOpImageTranscoder
-import app.hononeko.miru.artwork.TranscodedImage
 
 private const val DEFAULT_NATIVE_LIB_PATH = "/opt/miru/native/libmiru_img.so"
 private const val LIB_PATH_SYSTEM_PROPERTY = "miru.image.lib.path"
@@ -176,6 +179,7 @@ class NativeImageTranscoder internal constructor(
     private val maxInputPixels: Long = DEFAULT_MAX_INPUT_PIXELS,
     private val maxInputDimension: Int = DEFAULT_MAX_INPUT_DIMENSION,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val metricsListener: ImageTranscodeMetricsListener = ImageTranscodeMetricsListener.NO_OP,
 ) : ImageTranscoder {
     init {
         require(maxConcurrency > 0) { "maxConcurrency must be > 0" }
@@ -225,12 +229,29 @@ class NativeImageTranscoder internal constructor(
                     quality = clampedQuality,
                 )
 
+            val startedNanos = System.nanoTime()
             val outcome =
                 semaphore.withPermit {
                     withContext(dispatcher) {
                         Either
                             .catch { kernel.resize(request) }
                             .mapLeft { cause ->
+                                val durationNanos = System.nanoTime() - startedNanos
+                                metricsListener.onFailure(
+                                    format = format,
+                                    reason = ImageTranscodeFailureReason.INTERNAL_PANIC,
+                                    durationNanos = durationNanos,
+                                )
+                                logger.error(
+                                    "Native image transcoder threw unexpected exception during transcode",
+                                    kv("event", "image_transcode_panic"),
+                                    kv("reason", ImageTranscodeFailureReason.INTERNAL_PANIC.label),
+                                    kv("format", format.cacheKeyToken),
+                                    kv("inputBytes", input.size),
+                                    kv("maxWidth", maxWidth ?: 0),
+                                    kv("maxHeight", maxHeight ?: 0),
+                                    cause,
+                                )
                                 MiruError.InternalError(
                                     message = "Native image transcoder invocation failed",
                                     cause = cause,
@@ -239,11 +260,25 @@ class NativeImageTranscoder internal constructor(
                     }
                 }.bind()
 
+            val durationNanos = System.nanoTime() - startedNanos
             when (outcome) {
                 is NativeResizeOutcome.Success -> {
-                    ensure(outcome.bytes.isNotEmpty() && outcome.width > 0 && outcome.height > 0) {
-                        MiruError.InternalError(message = "Native image transcoder returned an empty image")
+                    if (outcome.bytes.isEmpty() || outcome.width <= 0 || outcome.height <= 0) {
+                        metricsListener.onFailure(
+                            format = format,
+                            reason = ImageTranscodeFailureReason.ENCODE_FAILED,
+                            durationNanos = durationNanos,
+                        )
+                        logger.warn(
+                            "Native image transcoder returned an empty image",
+                            kv("event", "image_transcode_failed"),
+                            kv("reason", ImageTranscodeFailureReason.ENCODE_FAILED.label),
+                            kv("format", format.cacheKeyToken),
+                            kv("inputBytes", input.size),
+                        )
+                        raise(MiruError.InternalError(message = "Native image transcoder returned an empty image"))
                     }
+                    metricsListener.onSuccess(format = format, durationNanos = durationNanos)
                     TranscodedImage(
                         bytes = outcome.bytes,
                         contentType = format.contentType,
@@ -252,9 +287,82 @@ class NativeImageTranscoder internal constructor(
                     )
                 }
 
-                is NativeResizeOutcome.Failure -> raise(mapNativeError(outcome.errorCode))
+                is NativeResizeOutcome.Failure -> {
+                    val failureReason = classifyNativeFailure(outcome.errorCode)
+                    metricsListener.onFailure(
+                        format = format,
+                        reason = failureReason,
+                        durationNanos = durationNanos,
+                    )
+                    logNativeFailure(
+                        errorCode = outcome.errorCode,
+                        reason = failureReason,
+                        format = format,
+                        inputBytes = input.size,
+                        maxWidth = maxWidth,
+                        maxHeight = maxHeight,
+                    )
+                    raise(mapNativeError(outcome.errorCode))
+                }
             }
         }
+
+    private fun classifyNativeFailure(errorCode: Int): ImageTranscodeFailureReason =
+        when (errorCode) {
+            NATIVE_ERR_INVALID_ARGS -> ImageTranscodeFailureReason.INVALID_ARGS
+            NATIVE_ERR_UNSUPPORTED_OR_CORRUPT -> ImageTranscodeFailureReason.CORRUPT_OR_UNSUPPORTED
+            NATIVE_ERR_DIMENSIONS_EXCEEDED -> ImageTranscodeFailureReason.DIMENSIONS_EXCEEDED
+            NATIVE_ERR_DECODE_FAILED -> ImageTranscodeFailureReason.DECODE_FAILED
+            NATIVE_ERR_RESIZE_FAILED -> ImageTranscodeFailureReason.RESIZE_FAILED
+            NATIVE_ERR_ENCODE_FAILED -> ImageTranscodeFailureReason.ENCODE_FAILED
+            NATIVE_ERR_INTERNAL_PANIC -> ImageTranscodeFailureReason.INTERNAL_PANIC
+            else -> ImageTranscodeFailureReason.UNEXPECTED_ERROR
+        }
+
+    private fun logNativeFailure(
+        errorCode: Int,
+        reason: ImageTranscodeFailureReason,
+        format: ImageOutputFormat,
+        inputBytes: Int,
+        maxWidth: Int?,
+        maxHeight: Int?,
+    ) {
+        when (errorCode) {
+            NATIVE_ERR_INTERNAL_PANIC ->
+                logger.error(
+                    "Native image transcoder panicked during transcode",
+                    kv("event", "image_transcode_panic"),
+                    kv("reason", reason.label),
+                    kv("errorCode", errorCode),
+                    kv("format", format.cacheKeyToken),
+                    kv("inputBytes", inputBytes),
+                    kv("maxWidth", maxWidth ?: 0),
+                    kv("maxHeight", maxHeight ?: 0),
+                )
+
+            NATIVE_ERR_DIMENSIONS_EXCEEDED ->
+                logger.warn(
+                    "Native image transcoder rejected oversized image (possible pixel bomb)",
+                    kv("event", "image_transcode_pixel_bomb_rejected"),
+                    kv("reason", reason.label),
+                    kv("errorCode", errorCode),
+                    kv("format", format.cacheKeyToken),
+                    kv("inputBytes", inputBytes),
+                    kv("maxInputPixels", maxInputPixels),
+                    kv("maxInputDimension", maxInputDimension),
+                )
+
+            else ->
+                logger.warn(
+                    "Native image transcoder failed",
+                    kv("event", "image_transcode_failed"),
+                    kv("reason", reason.label),
+                    kv("errorCode", errorCode),
+                    kv("format", format.cacheKeyToken),
+                    kv("inputBytes", inputBytes),
+                )
+        }
+    }
 
     private fun mapNativeError(errorCode: Int): MiruError =
         when (errorCode) {
@@ -316,11 +424,13 @@ class NativeImageTranscoder internal constructor(
             libraryPath: Path = resolveLibraryPath(),
             maxConcurrency: Int = DEFAULT_MAX_CONCURRENT_TRANSCODES,
             dispatcher: CoroutineDispatcher = Dispatchers.IO,
+            metricsListener: ImageTranscodeMetricsListener = ImageTranscodeMetricsListener.NO_OP,
         ): ImageTranscoder =
             tryLoad(
                 libraryPath = libraryPath,
                 maxConcurrency = maxConcurrency,
                 dispatcher = dispatcher,
+                metricsListener = metricsListener,
                 kernelLoader = ::FfmResizeKernel,
             )
 
@@ -332,17 +442,20 @@ class NativeImageTranscoder internal constructor(
             configuredPath: String?,
             maxConcurrency: Int = DEFAULT_MAX_CONCURRENT_TRANSCODES,
             dispatcher: CoroutineDispatcher = Dispatchers.IO,
+            metricsListener: ImageTranscodeMetricsListener = ImageTranscodeMetricsListener.NO_OP,
         ): ImageTranscoder =
             tryLoad(
                 libraryPath = resolveLibraryPath(configuredPath = configuredPath),
                 maxConcurrency = maxConcurrency,
                 dispatcher = dispatcher,
+                metricsListener = metricsListener,
             )
 
         internal fun tryLoad(
             libraryPath: Path,
             maxConcurrency: Int = DEFAULT_MAX_CONCURRENT_TRANSCODES,
             dispatcher: CoroutineDispatcher = Dispatchers.IO,
+            metricsListener: ImageTranscodeMetricsListener = ImageTranscodeMetricsListener.NO_OP,
             kernelLoader: (Path) -> NativeResizeKernel,
         ): ImageTranscoder {
             if (!Files.isRegularFile(libraryPath)) {
@@ -359,6 +472,7 @@ class NativeImageTranscoder internal constructor(
                     kernel = kernel,
                     maxConcurrency = maxConcurrency,
                     dispatcher = dispatcher,
+                    metricsListener = metricsListener,
                 )
             } catch (e: UnsatisfiedLinkError) {
                 logLoadFailure(libraryPath, e)

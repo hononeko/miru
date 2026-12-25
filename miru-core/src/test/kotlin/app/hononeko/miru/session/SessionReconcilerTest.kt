@@ -4,14 +4,10 @@ package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
@@ -66,7 +62,8 @@ private fun playing(
 private class FakeAdapter(
     private val clock: () -> Long,
     private val eventFlow: Flow<MediaServerEvent>? = null,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    RealtimeEventSource {
     val events = MutableSharedFlow<MediaServerEvent>()
     val fetchStarts = mutableListOf<Long>()
     var fetchDelay: Duration = Duration.ZERO
@@ -92,24 +89,6 @@ private class FakeAdapter(
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = error("unused")
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = error("unused")
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = error("unused")
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = error("unused")
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -120,11 +99,6 @@ private class FakeAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = error("unused")
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Either.Right(Unit)
 }
 
 private data class Reconciled(

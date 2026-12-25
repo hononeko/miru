@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
+import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -161,7 +162,11 @@ class LibraryExclusionServiceTest :
             val serverRepo = mockk<MediaServerRepository>()
             val libraryRepo = mockk<LibraryRepository>()
             val exclusionRepo = mockk<LibraryExclusionRepository>()
-            val adapter = mockk<DelegatingMediaServerAdapter>()
+            val catalog = mockk<LibraryCatalogCapability>()
+            val adapter =
+                mockk<DelegatingMediaServerAdapter> {
+                    every { libraryCatalog } returns catalog
+                }
             val runtime =
                 mockk<ManagedMediaServerRuntime> {
                     every { isConfigured() } returns true
@@ -172,7 +177,7 @@ class LibraryExclusionServiceTest :
             coEvery { serverRepo.findById("srv-1") } returns server.right()
             every { registry.featurePolicy } returns MediaFeaturePolicy.ALL_ENABLED
             every { registry.runtimeForServerId("srv-1") } returns runtime
-            coEvery { adapter.fetchLibrarySections() } returns
+            coEvery { catalog.fetchLibrarySections() } returns
                 listOf(
                     LibrarySectionInfo("sec-1", "Movies Live", LibrarySectionType.MOVIE, 5),
                     LibrarySectionInfo("sec-2", "TV Live", LibrarySectionType.SHOW, 8),
@@ -217,7 +222,7 @@ class LibraryExclusionServiceTest :
             updated.libraries.first { it.sectionKey == "sec-2" }.excluded shouldBe false
 
             // Live adapter failure gracefully marks liveFetchUnavailable = true
-            coEvery { adapter.fetchLibrarySections() } returns MiruError.UpstreamUnavailable("plex", "down").left()
+            coEvery { catalog.fetchLibrarySections() } returns MiruError.UpstreamUnavailable("plex", "down").left()
             service.listServerLibraries("srv-1").shouldBeRight().liveFetchUnavailable shouldBe true
         }
 
@@ -227,7 +232,11 @@ class LibraryExclusionServiceTest :
             val libraryRepo = mockk<LibraryRepository>()
             val exclusionRepo = mockk<LibraryExclusionRepository>()
             val bundleRepo = mockk<LibraryBundleRepository>()
-            val adapter = mockk<DelegatingMediaServerAdapter>()
+            val catalog = mockk<LibraryCatalogCapability>()
+            val adapter =
+                mockk<DelegatingMediaServerAdapter> {
+                    every { libraryCatalog } returns catalog
+                }
             val runtime =
                 mockk<ManagedMediaServerRuntime> {
                     every { isConfigured() } returns true
@@ -240,7 +249,7 @@ class LibraryExclusionServiceTest :
             coEvery { registry.currentSessions() } returns emptyList()
             coEvery { registry.discardExcludedSessions(any(), any()) } returns 0.right()
             coEvery { serverRepo.findById("srv-1") } returns server.right()
-            coEvery { adapter.fetchLibrarySections() } returns
+            coEvery { catalog.fetchLibrarySections() } returns
                 listOf(
                     LibrarySectionInfo("sec-1", "Movies", LibrarySectionType.MOVIE, 10),
                     LibrarySectionInfo("sec-2", "TV Shows", LibrarySectionType.SHOW, 8),

@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.domain.IsoTimestampParser
 import arrow.core.Either
@@ -30,7 +31,6 @@ private val INACTIVE_CHANNEL_STATES = setOf("stopping", "stopped", "error")
 private val BUFFERING_CHANNEL_STATES = setOf("buffering", "initializing", "connecting")
 private val PASSTHROUGH_PROFILE_KEYWORDS = setOf("proxy", "redirect", "passthrough", "copy", "direct", "default")
 private val DIMENSION_REGEX = Regex("""(\d{3,4})\s*[xX×]\s*(\d{3,4})""")
-private val NON_SLUG_CHARS_REGEX = Regex("""[^a-z0-9]+""")
 
 /**
  * Pure translation functions mapping Dispatcharr proxy status, channel catalog, and EPG payloads
@@ -38,13 +38,36 @@ private val NON_SLUG_CHARS_REGEX = Regex("""[^a-z0-9]+""")
  */
 object DispatcharrMapper {
     private const val CHANNEL_RATING_KEY_PREFIX = "channel:"
-    private const val SYNTHETIC_USER_PREFIX = "client:"
+    private const val MACHINE_ID_PREFIX = "dispatcharr-"
+
+    /**
+     * Resolves a stable `machineIdentifier` for a Dispatcharr server:
+     * 1. Upstream server-reported `server_id` / `instance_id` when present.
+     * 2. Persisted/configured [stableMachineId] (preserving server identity across `baseUrl` edits).
+     * 3. Legacy deterministic origin hash ([deterministicMachineId]) for initial onboarding and
+     *    backward compatibility with existing Dispatcharr installations.
+     */
+    fun resolveMachineId(
+        upstreamInstanceId: String?,
+        stableMachineId: String?,
+        normalizedBaseUrl: String,
+    ): String {
+        val upstream = upstreamInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (upstream != null) {
+            return if (upstream.startsWith(MACHINE_ID_PREFIX)) upstream else "$MACHINE_ID_PREFIX$upstream"
+        }
+        val persisted = stableMachineId?.trim()?.takeIf { it.isNotEmpty() }
+        if (persisted != null) {
+            return persisted
+        }
+        return deterministicMachineId(normalizedBaseUrl)
+    }
 
     fun deterministicMachineId(normalizedBaseUrl: String): String {
         val canonicalOrigin =
             ServerOrigin.fromHttpUrl(normalizedBaseUrl)?.toOriginString()
                 ?: normalizedBaseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
-        return "dispatcharr-${sha256Hex(canonicalOrigin).take(MACHINE_ID_HASH_HEX_LEN)}"
+        return "$MACHINE_ID_PREFIX${sha256Hex(canonicalOrigin).take(MACHINE_ID_HASH_HEX_LEN)}"
     }
 
     fun channelRatingKey(channelId: String): String = "$CHANNEL_RATING_KEY_PREFIX${channelId.trim()}"
@@ -143,19 +166,10 @@ object DispatcharrMapper {
         val isLocal = isLocalAddress(ip)
         val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
 
-        // Key synthetic users on normalized app/product so the users table stays bounded across
+        // Key anonymous viewers on normalized app/product so the users table stays bounded across
         // DHCP/IPv6/mobile IP rotations; exact client IP is preserved on StreamPlayer + playback_history.
-        val productSlug =
-            NON_SLUG_CHARS_REGEX
-                .replace(product.lowercase(Locale.ROOT), "_")
-                .trim('_')
-                .ifEmpty { "unknown" }
-        val user =
-            StreamUser(
-                externalId = "$SYNTHETIC_USER_PREFIX$productSlug",
-                username = product,
-                thumbUrl = null,
-            )
+        val viewerIdentity = ViewerIdentity.fromClientProduct(product)
+        val user = StreamUser.fromIdentity(viewerIdentity)
         val player =
             StreamPlayer(
                 machineIdentifier = sha256Hex("${ip.orEmpty()}|${ua.orEmpty()}").take(CLIENT_HASH_HEX_LEN),

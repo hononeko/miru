@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.server
 
+import app.hononeko.miru.adapter.HistoryExportCapability
 import app.hononeko.miru.adapter.HistoryExportMode
 import app.hononeko.miru.adapter.HistoryImportContext
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -63,6 +64,7 @@ class MediaServerHistoryImporterService(
     internal data class ResolvedImportServer(
         val record: MediaServerRecord,
         val adapter: MediaServerAdapter,
+        val historyExport: HistoryExportCapability,
         val historyExportMode: HistoryExportMode,
     )
 
@@ -86,12 +88,18 @@ class MediaServerHistoryImporterService(
                         ),
                     )
             val mode = adapter.capabilities.historyExportMode
-            ensure(mode != HistoryExportMode.NONE) {
+            val historyExport = adapter.historyExport
+            ensure(mode != HistoryExportMode.NONE && historyExport != null) {
                 MiruError.Conflict(
                     "Media server '${server.name}' (${server.serverType}) does not support native watch-history export.",
                 )
             }
-            ResolvedImportServer(record = server, adapter = adapter, historyExportMode = mode)
+            ResolvedImportServer(
+                record = server,
+                adapter = adapter,
+                historyExport = historyExport,
+                historyExportMode = mode,
+            )
         }
 
     suspend fun countSparseNativePlays(serverRef: String): Either<MiruError, SparseNativePlayCountResponse> =
@@ -115,7 +123,7 @@ class MediaServerHistoryImporterService(
             val resolved = resolveImportableServer(serverRef).bind()
             val server = resolved.record
 
-            resolved.adapter.probePlaybackHistoryAvailability().bind()
+            resolved.historyExport.probePlaybackHistoryAvailability().bind()
 
             val allServers = mediaServerRepository.findAll().bind()
             val cachedItemCount = libraryRepository.countCachedItemsByServer(server.id).bind()
@@ -197,7 +205,7 @@ class MediaServerHistoryImporterService(
 
             val resolved = resolveImportableServer(serverRef).bind()
             val server = resolved.record
-            val adapter = resolved.adapter
+            val historyExport = resolved.historyExport
             val existingUsers = userRepository.findByServer(server.id).bind()
             val allowedExternalUserIds = resolveAllowedExternalUserIds(options.userIds, existingUsers)
 
@@ -253,7 +261,7 @@ class MediaServerHistoryImporterService(
                     .importStream(manifest = manifest, options = canonicalOptions) { writer ->
                         streamAdapterHistoryPages(
                             serverType = server.serverType,
-                            adapter = adapter,
+                            historyExport = historyExport,
                             sinceMs = options.sinceMs,
                             excludedSectionKeys = excludedSectionKeys,
                             allowedExternalUserIds = allowedExternalUserIds,
@@ -281,7 +289,7 @@ class MediaServerHistoryImporterService(
     @Suppress("LongParameterList", "CyclomaticComplexMethod")
     private suspend fun streamAdapterHistoryPages(
         serverType: String,
-        adapter: MediaServerAdapter,
+        historyExport: HistoryExportCapability,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
         allowedExternalUserIds: Set<String>?,
@@ -305,7 +313,7 @@ class MediaServerHistoryImporterService(
                 currentCoroutineContext().ensureActive()
                 pages++
                 val page =
-                    adapter
+                    historyExport
                         .fetchPlaybackHistory(
                             cursor = cursor,
                             pageSize = MediaServerAdapter.DEFAULT_HISTORY_PAGE_SIZE,

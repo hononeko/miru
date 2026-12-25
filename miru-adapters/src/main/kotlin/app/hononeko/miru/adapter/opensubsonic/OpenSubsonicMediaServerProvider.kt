@@ -59,6 +59,7 @@ class OpenSubsonicMediaServerProvider(
                 credentials = config.credentials,
                 httpClient = restClient,
                 clientName = config.clientIdentifier ?: SubsonicAuthSigner.DEFAULT_CLIENT_NAME,
+                stableMachineId = config.persistedMachineId,
             )
         return OpenedServerConnection(
             adapter = adapter,

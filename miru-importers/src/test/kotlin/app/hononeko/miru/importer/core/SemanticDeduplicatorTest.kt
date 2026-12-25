@@ -3,17 +3,15 @@ package app.hononeko.miru.importer.core
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
+import app.hononeko.miru.adapter.HistoryExportCapability
 import app.hononeko.miru.adapter.HistoryExportMode
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.fetchPlaybackHistory
+import app.hononeko.miru.adapter.probePlaybackHistoryAvailability
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaType
-import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.domain.error.MiruError
@@ -312,7 +310,8 @@ class SemanticDeduplicatorTest :
             test("default fetchPlaybackHistory returns UpstreamUnavailable and DelegatingMediaServerAdapter forwards calls") {
                 val baseAdapter = FakeMinimalAdapter()
                 baseAdapter.capabilities.historyExportMode shouldBe HistoryExportMode.NONE
-                baseAdapter.probePlaybackHistoryAvailability().shouldBeRight() shouldBe Unit
+                baseAdapter.historyExport shouldBe null
+                baseAdapter.probePlaybackHistoryAvailability().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                 val err = baseAdapter.fetchPlaybackHistory(cursor = "c1", pageSize = 50, sinceMs = 100L).shouldBeLeft()
                 err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
@@ -408,25 +407,6 @@ private class FakeMinimalAdapter(
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = Either.Right(emptyList())
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = Either.Right(emptyList())
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = Either.Right(emptyList())
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = Either.Right(0)
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = Either.Right(LibraryItemsPage(totalSize = 0, offset = 0, items = emptyList()))
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        Either.Left(MiruError.UpstreamUnavailable(serverType, "unused"))
-
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,
@@ -438,29 +418,28 @@ private class FakeMinimalAdapter(
         isBackdrop: Boolean,
     ): String? = null
 
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Either.Right(Unit)
+    override val historyExport: HistoryExportCapability? =
+        historyPage?.let { page ->
+            object : HistoryExportCapability {
+                override suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> {
+                    probeCalled = true
+                    return Either.Right(Unit)
+                }
 
-    override suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> {
-        probeCalled = true
-        return super.probePlaybackHistoryAvailability()
-    }
-
-    override suspend fun fetchPlaybackHistory(
-        cursor: String?,
-        pageSize: Int,
-        sinceMs: Long?,
-        excludedSectionKeys: Set<String>,
-        allowedExternalUserIds: Set<String>?,
-    ): Either<MiruError, MediaServerHistoryPage> {
-        lastCursor = cursor
-        lastPageSize = pageSize
-        lastSinceMs = sinceMs
-        lastExcluded = excludedSectionKeys
-        lastAllowedUsers = allowedExternalUserIds
-        return historyPage?.let { Either.Right(it) }
-            ?: super.fetchPlaybackHistory(cursor, pageSize, sinceMs, excludedSectionKeys, allowedExternalUserIds)
-    }
+                override suspend fun fetchPlaybackHistory(
+                    cursor: String?,
+                    pageSize: Int,
+                    sinceMs: Long?,
+                    excludedSectionKeys: Set<String>,
+                    allowedExternalUserIds: Set<String>?,
+                ): Either<MiruError, MediaServerHistoryPage> {
+                    lastCursor = cursor
+                    lastPageSize = pageSize
+                    lastSinceMs = sinceMs
+                    lastExcluded = excludedSectionKeys
+                    lastAllowedUsers = allowedExternalUserIds
+                    return Either.Right(page)
+                }
+            }
+        }
 }

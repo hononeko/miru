@@ -175,6 +175,23 @@ object MediaServerAdapterContractSpec {
             val adapter = harness.createEmptySessionsAdapter()
             adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
         }
+
+        test("[$label] typed capability facets match declared MediaServerCapabilities") {
+            val (adapter, _) = harness.createHealthyAdapter()
+            val caps = adapter.capabilities
+            caps shouldBe harness.expectedCapabilities
+
+            (adapter.libraryCatalog != null) shouldBe caps.supportsLibraries
+            (adapter.userRoster != null) shouldBe caps.supportsUserRoster
+            (adapter.sessionControl != null) shouldBe caps.supportsTermination
+            (adapter.mediaDetails != null) shouldBe caps.supportsMediaDetails
+            (adapter.historyExport != null) shouldBe (caps.historyExportMode != HistoryExportMode.NONE)
+            (adapter.imageScaling != null) shouldBe caps.serverSideImageScaling
+            (adapter.realtimeEvents != null) shouldBe caps.supportsRealtime
+            adapter.imageScaling?.let { scaling ->
+                scaling.supportsServerSideScaling shouldBe true
+            }
+        }
     }
 
     private fun usersAndLibrariesContract(

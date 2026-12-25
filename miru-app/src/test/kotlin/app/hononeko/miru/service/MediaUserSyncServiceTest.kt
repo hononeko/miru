@@ -2,15 +2,12 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemType
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
-import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
-import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.UserRosterCapability
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.runtime.ServerInstanceRuntime
@@ -48,8 +45,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -114,7 +109,8 @@ private class InMemorySyncUserRepository : UserRepository {
 private class FakeUserAdapter(
     var rosterComplete: Boolean = false,
     var nextResult: () -> Either<MiruError, List<MediaUser>>,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    UserRosterCapability {
     override val serverType: String = "plex"
     val fetchCalls = AtomicInteger(0)
 
@@ -131,20 +127,6 @@ private class FakeUserAdapter(
         return nextResult()
     }
 
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, Int> = 0.right()
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        itemType: LibraryItemType?,
-    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, 0, emptyList()).right()
-
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
@@ -155,16 +137,6 @@ private class FakeUserAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> = MiruError.NotFound("Artwork", path).left()
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        MiruError.NotFound("Media", ratingKey).left()
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> = Unit.right()
-
-    override fun events(): Flow<MediaServerEvent> = emptyFlow()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -570,7 +542,12 @@ class MediaUserSyncServiceTest :
                 val adapter =
                     FakeUserAdapter {
                         if (!configured) {
-                            MiruError.UpstreamUnavailable("plex", "Plex server is not configured").left()
+                            MiruError
+                                .UpstreamUnavailable(
+                                    provider = "plex",
+                                    message = "Plex server is not configured",
+                                    reason = UpstreamFailureReason.NOT_CONFIGURED,
+                                ).left()
                         } else {
                             listOf(
                                 MediaUser(
@@ -590,7 +567,12 @@ class MediaUserSyncServiceTest :
                         adapter = adapter,
                         serverIdProvider = {
                             if (!configured) {
-                                MiruError.UpstreamUnavailable("plex", "Plex server is not configured").left()
+                                MiruError
+                                    .UpstreamUnavailable(
+                                        provider = "plex",
+                                        message = "Plex server is not configured",
+                                        reason = UpstreamFailureReason.NOT_CONFIGURED,
+                                    ).left()
                             } else {
                                 "srv-1".right()
                             }

@@ -2,6 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
@@ -740,8 +741,9 @@ class PerformanceHotPathOptimizationTest :
                         override suspend fun findAccessibleLibrariesForMediaUsers(mediaUserIds: Set<String>) =
                             libraries.findAccessibleLibrariesForMediaUsers(mediaUserIds).also { accessReads.incrementAndGet() }
                     }
-                val adapter = mockk<MediaServerAdapter>()
+                val adapter = mockk<FullMediaServerAdapter>()
                 every { adapter.capabilities } returns app.hononeko.miru.adapter.MediaServerCapabilities.FULL
+                every { adapter.mediaDetails } returns adapter
                 coEvery { adapter.fetchMediaSectionKey("rk-9") } returns "1".right()
                 val checker = MediaSectionAccessChecker(countingLibs, ServerAdapterResolver.single(adapter, "srv-1"))
                 val userPrincipal =

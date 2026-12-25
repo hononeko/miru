@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.persistence.SqlDialectOps
 import org.jetbrains.exposed.v1.core.IColumnType
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.TextColumnType
@@ -85,14 +86,14 @@ internal fun JdbcTransaction.loadSeerrLiveFootprints(
     movieEntityIds: List<Long>,
     showEntityIds: List<Long>,
     serverId: String?,
-    isPostgres: Boolean,
+    dialect: SqlDialectOps,
 ): Map<Long, List<SeerrLiveMediaFootprint>> {
     val result = HashMap<Long, MutableList<SeerrLiveMediaFootprint>>()
     if (movieEntityIds.isNotEmpty()) {
-        loadSeerrLiveMovieFootprints(movieEntityIds, serverId, isPostgres, result)
+        loadSeerrLiveMovieFootprints(movieEntityIds, serverId, dialect, result)
     }
     if (showEntityIds.isNotEmpty()) {
-        loadSeerrLiveShowFootprints(showEntityIds, serverId, isPostgres, result)
+        loadSeerrLiveShowFootprints(showEntityIds, serverId, dialect, result)
     }
     return result
 }
@@ -100,10 +101,10 @@ internal fun JdbcTransaction.loadSeerrLiveFootprints(
 private fun JdbcTransaction.loadSeerrLiveMovieFootprints(
     entityIds: List<Long>,
     serverId: String?,
-    isPostgres: Boolean,
+    dialect: SqlDialectOps,
     out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
 ) {
-    val trueLiteral = if (isPostgres) "TRUE" else "1"
+    val trueLiteral = dialect.trueLiteral
     val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
     for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
         val placeholders = chunk.joinToString(",") { "?" }
@@ -171,10 +172,10 @@ private fun JdbcTransaction.loadSeerrLiveMovieFootprints(
 private fun JdbcTransaction.loadSeerrLiveShowFootprints(
     entityIds: List<Long>,
     serverId: String?,
-    isPostgres: Boolean,
+    dialect: SqlDialectOps,
     out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
 ) {
-    val trueLiteral = if (isPostgres) "TRUE" else "1"
+    val trueLiteral = dialect.trueLiteral
     val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
     for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
         loadSeerrShowEpisodeFootprintsChunk(chunk, normalizedServerId, trueLiteral, out)

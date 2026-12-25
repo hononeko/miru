@@ -6,7 +6,6 @@ import app.hononeko.miru.persistence.exposed.EntityUnionFind
 import app.hononeko.miru.persistence.exposed.buildFallbackCanonicalKey
 import app.hononeko.miru.persistence.exposed.guidsConflict
 import app.hononeko.miru.persistence.exposed.insertEntityGuids
-import app.hononeko.miru.persistence.exposed.isPostgresJdbc
 import app.hononeko.miru.persistence.exposed.mergeDuplicateEntities
 import kotlinx.serialization.SerializationException
 import org.flywaydb.core.api.MigrationVersion
@@ -59,7 +58,7 @@ class ReconcileMediaGraphMigration : JavaMigration {
         val conn = context.connection
         if (!hasRows(conn, "SELECT 1 FROM media_entities LIMIT 1")) return
 
-        val isPostgres = isPostgresJdbc(conn)
+        val dialect = SqlDialectOps.forConnection(conn)
         val nowMs = System.currentTimeMillis()
         val nodesById = loadAllEntityNodes(conn)
         if (nodesById.isEmpty()) return
@@ -70,7 +69,7 @@ class ReconcileMediaGraphMigration : JavaMigration {
         val parentNodes = nodesById.values.filter { it.mediaType in PARENT_MEDIA_TYPES }
         val parentMergeMap = computeTypeGroupMerges(parentNodes, useEpisodeParentKey = false)
         if (parentMergeMap.isNotEmpty()) {
-            mergeDuplicateEntities(conn, isPostgres, hasGuidsTable = true, rawMergeMap = parentMergeMap, nowMs = nowMs)
+            mergeDuplicateEntities(conn, dialect, hasGuidsTable = true, rawMergeMap = parentMergeMap, nowMs = nowMs)
             applyMergeMapToInMemoryNodes(nodesById, parentMergeMap)
         }
 
@@ -78,7 +77,7 @@ class ReconcileMediaGraphMigration : JavaMigration {
         val childNodes = nodesById.values.filter { it.mediaType !in PARENT_MEDIA_TYPES }
         val childMergeMap = computeTypeGroupMerges(childNodes, useEpisodeParentKey = true)
         if (childMergeMap.isNotEmpty()) {
-            mergeDuplicateEntities(conn, isPostgres, hasGuidsTable = true, rawMergeMap = childMergeMap, nowMs = nowMs)
+            mergeDuplicateEntities(conn, dialect, hasGuidsTable = true, rawMergeMap = childMergeMap, nowMs = nowMs)
             applyMergeMapToInMemoryNodes(nodesById, childMergeMap)
         }
 
@@ -88,7 +87,7 @@ class ReconcileMediaGraphMigration : JavaMigration {
                 allGuidRows += Triple(node.mediaType, g, node.id)
             }
         }
-        insertEntityGuids(conn, isPostgres, allGuidRows)
+        insertEntityGuids(conn, dialect, allGuidRows)
 
         val mergedTotal = parentMergeMap.size + childMergeMap.size
         if (allGuidRows.isNotEmpty() || mergedTotal > 0) {
@@ -96,7 +95,7 @@ class ReconcileMediaGraphMigration : JavaMigration {
                 "V64 reconciled canonical media graph (guidsIndexed={}, entitiesMerged={}, dialect={})",
                 allGuidRows.size,
                 mergedTotal,
-                if (isPostgres) "POSTGRES" else "SQLITE",
+                dialect.dialect.name,
             )
         }
     }

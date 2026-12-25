@@ -19,7 +19,11 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
+import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -60,7 +64,10 @@ import kotlin.time.Duration.Companion.seconds
 class LibraryStatsCollector(
     private val adapter: MediaServerAdapter,
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
-    private val libraryRepository: LibraryRepository,
+    private val libraryCatalogRepository: LibraryCatalogRepository,
+    private val libraryAccessRepository: LibraryAccessRepository,
+    private val libraryAnalyticsRepository: LibraryAnalyticsRepository,
+    private val mediaGraphReadRepository: MediaGraphReadRepository,
     private val scope: CoroutineScope,
     private val deepScanInterval: Duration = DEFAULT_DEEP_SCAN_INTERVAL,
     private val accessSyncInterval: Duration = DEFAULT_ACCESS_SYNC_INTERVAL,
@@ -81,6 +88,54 @@ class LibraryStatsCollector(
     maxPendingDirtySections: Int = DirtySectionTracker.DEFAULT_MAX_PENDING_SECTIONS,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
+    constructor(
+        adapter: MediaServerAdapter,
+        serverIdProvider: suspend () -> Either<MiruError, String>,
+        libraryRepository: LibraryRepository,
+        scope: CoroutineScope,
+        deepScanInterval: Duration = DEFAULT_DEEP_SCAN_INTERVAL,
+        accessSyncInterval: Duration = DEFAULT_ACCESS_SYNC_INTERVAL,
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+        timelineDebounceWindow: Duration = DEFAULT_TIMELINE_DEBOUNCE_WINDOW,
+        timelineMaxWait: Duration = DEFAULT_TIMELINE_MAX_WAIT,
+        clock: () -> Long = System::currentTimeMillis,
+        idGenerator: () -> String = { UUID.randomUUID().toString() },
+        webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+        incrementalMaxPages: Int = DEFAULT_INCREMENTAL_MAX_PAGES,
+        snapshotRetentionDays: Int = DEFAULT_SNAPSHOT_RETENTION_DAYS,
+        compactionInterval: Duration = DEFAULT_COMPACTION_INTERVAL,
+        enablePeriodicLoop: Boolean = true,
+        onLibrarySynced: (suspend () -> Unit)? = null,
+        onDeepSyncCompleted: (suspend () -> Unit)? = null,
+        excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+        maxPendingDirtySections: Int = DirtySectionTracker.DEFAULT_MAX_PENDING_SECTIONS,
+    ) : this(
+        adapter = adapter,
+        serverIdProvider = serverIdProvider,
+        libraryCatalogRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        libraryAnalyticsRepository = libraryRepository,
+        mediaGraphReadRepository = libraryRepository,
+        scope = scope,
+        deepScanInterval = deepScanInterval,
+        accessSyncInterval = accessSyncInterval,
+        pageSize = pageSize,
+        timelineDebounceWindow = timelineDebounceWindow,
+        timelineMaxWait = timelineMaxWait,
+        clock = clock,
+        idGenerator = idGenerator,
+        webhookEmitter = webhookEmitter,
+        incrementalMaxPages = incrementalMaxPages,
+        snapshotRetentionDays = snapshotRetentionDays,
+        compactionInterval = compactionInterval,
+        enablePeriodicLoop = enablePeriodicLoop,
+        onLibrarySynced = onLibrarySynced,
+        onDeepSyncCompleted = onDeepSyncCompleted,
+        excludedSectionsProvider = excludedSectionsProvider,
+        featurePolicy = featurePolicy,
+        maxPendingDirtySections = maxPendingDirtySections,
+    )
     init {
         require(deepScanInterval.isPositive()) { "deepScanInterval must be positive" }
         require(accessSyncInterval.isPositive()) { "accessSyncInterval must be positive" }
@@ -224,7 +279,7 @@ class LibraryStatsCollector(
                 withBackgroundWritePriority {
                     either {
                         val serverId = serverIdProvider().bind()
-                        val pendingSections = libraryRepository.findSectionKeysNeedingMetadataEnrichment(serverId).bind()
+                        val pendingSections = libraryCatalogRepository.findSectionKeysNeedingMetadataEnrichment(serverId).bind()
                         if (pendingSections.isEmpty()) {
                             null
                         } else {
@@ -284,8 +339,11 @@ class LibraryStatsCollector(
                         val serverId = serverIdProvider().bind()
                         resolvedServerId = serverId
                         val needsDeepBackfill =
-                            libraryRepository.lacksGrandparentKeys(serverId).bind() ||
-                                (!adapter.capabilities.supportsMediaChildren && libraryRepository.lacksEpisodeIndices(serverId).bind())
+                            libraryCatalogRepository.lacksGrandparentKeys(serverId).bind() ||
+                                (
+                                    !adapter.capabilities.supportsMediaChildren &&
+                                        libraryCatalogRepository.lacksEpisodeIndices(serverId).bind()
+                                )
                         if (needsDeepBackfill) {
                             syncDeepLocked(
                                 sectionKeyFilter = null,
@@ -337,7 +395,7 @@ class LibraryStatsCollector(
                         )
                     }
                 }
-            libraryRepository.replaceUserLibraryAccess(serverId, records).bind()
+            libraryAccessRepository.replaceUserLibraryAccess(serverId, records).bind()
             onLibrarySynced?.invoke()
             records.size
         }
@@ -372,7 +430,7 @@ class LibraryStatsCollector(
                         }
                     }
                 withBackgroundWritePriority {
-                    libraryRepository.replaceUserLibraryAccess(serverId, records)
+                    libraryAccessRepository.replaceUserLibraryAccess(serverId, records)
                 }.onLeft { error ->
                     logger.warn("Failed to persist shared library access: {}", error.message)
                 }
@@ -415,7 +473,7 @@ class LibraryStatsCollector(
                 return@either emptySyncSummary(LibrarySyncMode.FAST)
             }
             val existingByKey =
-                libraryRepository.findSectionsByServerIncludingExcluded(serverId).bind().associateBy { it.sectionKey }
+                libraryCatalogRepository.findSectionsByServerIncludingExcluded(serverId).bind().associateBy { it.sectionKey }
 
             var syncedSections = 0
             var failedSections = 0
@@ -448,7 +506,7 @@ class LibraryStatsCollector(
                                 lastSyncedAtMs = nowMs,
                                 updatedAtMs = nowMs,
                             )
-                        libraryRepository.upsertSection(record).bind()
+                        libraryCatalogRepository.upsertSection(record).bind()
                         syncedSections += 1
                     },
                 )
@@ -613,9 +671,9 @@ class LibraryStatsCollector(
             var firstError: MiruError? = null
 
             for (section in targetSections) {
-                val existingSection = libraryRepository.findSection(serverId, section.sectionKey).bind()
+                val existingSection = libraryCatalogRepository.findSection(serverId, section.sectionKey).bind()
                 val latestSnapshot =
-                    libraryRepository.findSnapshots(serverId, section.sectionKey, limit = 1).bind().firstOrNull()
+                    libraryCatalogRepository.findSnapshots(serverId, section.sectionKey, limit = 1).bind().firstOrNull()
 
                 if (existingSection == null || latestSnapshot == null) {
                     syncSectionDeep(catalog = catalog, serverId = serverId, section = section).fold(
@@ -721,7 +779,7 @@ class LibraryStatsCollector(
                 if (items.isEmpty()) break
 
                 val itemTimestampMs = clock()
-                val inheritedShowMetadata = loadInheritedShowMetadata(libraryRepository, serverId, section.type, items)
+                val inheritedShowMetadata = loadInheritedShowMetadata(mediaGraphReadRepository, serverId, section.type, items)
                 val uniquePageItems =
                     buildIncrementalPageItems(
                         serverId = serverId,
@@ -735,7 +793,7 @@ class LibraryStatsCollector(
                 var allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
                 if (uniquePageItems.isNotEmpty()) {
                     val pageKeys = uniquePageItems.mapTo(linkedSetOf()) { it.first.ratingKey }
-                    val existingKeys = libraryRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
+                    val existingKeys = libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
                     for ((item, cacheRecord) in uniquePageItems) {
                         if (item.ratingKey !in existingKeys) {
                             newlyAddedItems += item
@@ -744,7 +802,7 @@ class LibraryStatsCollector(
                             allCachedAndOlderThanLookback = false
                         }
                     }
-                    libraryRepository.upsertMediaItems(uniquePageItems.map { it.second }).map {}.bind()
+                    libraryCatalogRepository.upsertMediaItems(uniquePageItems.map { it.second }).map {}.bind()
                     itemsSynced += uniquePageItems.size
                     yield()
                 }
@@ -756,7 +814,7 @@ class LibraryStatsCollector(
 
             val completedAtMs = clock()
             val (cachedSizeBytes, cachedDurationMs) =
-                libraryRepository.summarizeCachedSectionMedia(serverId, section.sectionKey).bind()
+                libraryAnalyticsRepository.summarizeCachedSectionMedia(serverId, section.sectionKey).bind()
             val hasItems = counts.leafCount > 0 || counts.itemCount > 0
             val totalSizeBytes =
                 if (cachedSizeBytes == 0L && hasItems) existingSection.totalSizeBytes else cachedSizeBytes
@@ -777,7 +835,7 @@ class LibraryStatsCollector(
                     lastSyncedAtMs = completedAtMs,
                     updatedAtMs = completedAtMs,
                 )
-            libraryRepository.upsertSection(sectionRecord).bind()
+            libraryCatalogRepository.upsertSection(sectionRecord).bind()
 
             val snapshotChanged =
                 counts.itemCount != latestSnapshot.itemCount ||
@@ -799,7 +857,7 @@ class LibraryStatsCollector(
                             totalDurationMs = totalDurationMs,
                             aggregatesJson = latestSnapshot.aggregatesJson,
                         )
-                    libraryRepository.insertSnapshot(snapshot).bind()
+                    libraryCatalogRepository.insertSnapshot(snapshot).bind()
                     1
                 } else {
                     0
@@ -816,7 +874,7 @@ class LibraryStatsCollector(
     private suspend fun compactOldSnapshotsLocked(): Either<MiruError, Int> {
         val nowMs = clock()
         val olderThanMs = nowMs - snapshotRetentionDays.toLong() * MILLIS_PER_DAY
-        return libraryRepository.compactSnapshots(olderThanMs).onRight { deleted ->
+        return libraryCatalogRepository.compactSnapshots(olderThanMs).onRight { deleted ->
             lastCompactionAtMs = nowMs
             if (deleted > 0) {
                 logger.info(
@@ -867,7 +925,7 @@ class LibraryStatsCollector(
                     else -> emptyMap()
                 }
             val trackNewlyAdded =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findRecentlyAdded(serverId, section.sectionKey, limit = 1)
                     .getOrNull()
                     ?.isNotEmpty() == true
@@ -906,7 +964,7 @@ class LibraryStatsCollector(
 
                 val existingPageKeys =
                     if (trackNewlyAdded && pageSeenKeys.isNotEmpty()) {
-                        libraryRepository.findExistingRatingKeys(serverId, section.sectionKey, pageSeenKeys).getOrNull().orEmpty()
+                        libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageSeenKeys).getOrNull().orEmpty()
                     } else {
                         emptySet()
                     }
@@ -942,7 +1000,7 @@ class LibraryStatsCollector(
                 }
 
                 if (pageItems.isNotEmpty()) {
-                    libraryRepository.upsertMediaItems(pageItems).map {}.bind()
+                    libraryCatalogRepository.upsertMediaItems(pageItems).map {}.bind()
                     itemsSynced += pageItems.size
                     yield()
                 }
@@ -954,7 +1012,7 @@ class LibraryStatsCollector(
 
             val completedAtMs = clock()
             val pruned =
-                libraryRepository
+                libraryCatalogRepository
                     .deleteItemsUpdatedBefore(
                         serverId = serverId,
                         sectionKey = section.sectionKey,
@@ -1008,7 +1066,7 @@ class LibraryStatsCollector(
                     lastSyncedAtMs = completedAtMs,
                     updatedAtMs = completedAtMs,
                 )
-            libraryRepository.upsertSection(sectionRecord).bind()
+            libraryCatalogRepository.upsertSection(sectionRecord).bind()
 
             val snapshot =
                 LibrarySnapshotRecord(
@@ -1023,7 +1081,7 @@ class LibraryStatsCollector(
                     totalDurationMs = totalDurationMs,
                     aggregatesJson = MiruJson.encodeToString(aggregates),
                 )
-            libraryRepository.insertSnapshot(snapshot).bind()
+            libraryCatalogRepository.insertSnapshot(snapshot).bind()
         }
 
     private suspend fun resolveTargetSections(

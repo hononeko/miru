@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.persistence.SqlDialectOps
 import java.sql.Connection
 import java.sql.Types
 
@@ -35,7 +36,7 @@ internal fun guidsConflict(
 
 internal fun insertEntityGuids(
     conn: Connection,
-    isPostgres: Boolean,
+    dialect: SqlDialectOps,
     rows: Collection<Triple<String, String, Long>>,
 ) {
     if (rows.isEmpty()) return
@@ -48,13 +49,12 @@ internal fun insertEntityGuids(
             compareBy<Map.Entry<Pair<String, String>, Long>> { it.key.first }.thenBy { it.key.second },
         )
     val sql =
-        if (isPostgres) {
-            "INSERT INTO media_entity_guids (media_type, provider_guid, entity_id) " +
-                "VALUES (?, ?, ?) ON CONFLICT (media_type, provider_guid) DO NOTHING"
-        } else {
-            "INSERT OR IGNORE INTO media_entity_guids (media_type, provider_guid, entity_id) " +
-                "VALUES (?, ?, ?)"
-        }
+        dialect.insertOrIgnore(
+            table = "media_entity_guids",
+            columns = "media_type, provider_guid, entity_id",
+            valuesSql = "?, ?, ?",
+            conflictColumns = listOf("media_type", "provider_guid"),
+        )
     for (chunk in sortedEntries.chunked(MERGER_CHUNK_SIZE)) {
         conn.prepareStatement(sql).use { stmt ->
             for ((key, entityId) in chunk) {
@@ -177,7 +177,7 @@ private data class MergeEntityMeta(
  */
 internal fun mergeDuplicateEntities(
     conn: Connection,
-    isPostgres: Boolean,
+    dialect: SqlDialectOps,
     hasGuidsTable: Boolean,
     rawMergeMap: Map<Long, Long>,
     nowMs: Long,
@@ -195,7 +195,7 @@ internal fun mergeDuplicateEntities(
     // Lock the singleton stats_rollup_state row FIRST on PostgreSQL so entity-merge updates to
     // history_media_dim and media rollup tables follow the exact same lock hierarchy as playback
     // writes and server deletes (re-locking the same row inside a playback write tx is a no-op).
-    lockStatsRollupStateForWriteJdbc(conn, isPostgres)
+    dialect.lockRowForUpdate(conn, "SELECT id FROM stats_rollup_state WHERE id = 1")
 
     val allIds = LinkedHashSet<Long>(mergeMap.size * 2)
     allIds.addAll(mergeMap.keys)
@@ -247,28 +247,12 @@ internal fun mergeDuplicateEntities(
         primaryFill = survivorPrimaryFill.toSortedMap(),
     )
     if (hasGuidsTable && guidsToEnsure.isNotEmpty()) {
-        insertEntityGuids(conn, isPostgres, guidsToEnsure)
+        insertEntityGuids(conn, dialect, guidsToEnsure)
     }
 
     val survivors = mergeMap.values.sorted().toCollection(LinkedHashSet())
-    MediaGraphStore.refreshEntitiesLiveState(conn, isPostgres, survivors, nowMs)
+    MediaGraphStore.refreshEntitiesLiveState(conn, dialect, survivors, nowMs)
     return survivors
-}
-
-private fun lockStatsRollupStateForWriteJdbc(
-    conn: Connection,
-    isPostgres: Boolean,
-) {
-    if (!isPostgres) return
-    conn
-        .prepareStatement("SELECT id FROM stats_rollup_state WHERE id = 1 FOR UPDATE")
-        .use { stmt ->
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    // Drain row to keep JDBC statement/result lifecycle clean.
-                }
-            }
-        }
 }
 
 private fun loadMergeEntityMeta(

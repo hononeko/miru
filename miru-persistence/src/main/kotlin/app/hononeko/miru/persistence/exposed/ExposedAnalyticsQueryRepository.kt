@@ -4,8 +4,8 @@ package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.persistence.rollup.SqlColumnPrefix
 import app.hononeko.miru.persistence.rollup.StatsQueryScope
-import app.hononeko.miru.persistence.rollup.appendHistoryScopeClauses
-import app.hononeko.miru.persistence.rollup.bindParams
+import app.hononeko.miru.persistence.rollup.andHistoryScope
+import app.hononeko.miru.persistence.rollup.buildHistoryWhereQuery
 import app.hononeko.miru.persistence.rollup.queryActiveUserIdsInWindow
 import app.hononeko.miru.persistence.rollup.queryActiveUserIdsRollup
 import app.hononeko.miru.persistence.rollup.queryBulkImportedMovieDays
@@ -23,7 +23,10 @@ import app.hononeko.miru.persistence.rollup.queryTopMediaRollup
 import app.hononeko.miru.persistence.rollup.queryTopMusicTracks
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -112,63 +115,63 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_stats") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql =
-                """
-                SELECT ph.user_id,
-                       m.media_type,
-                       m.rating_key,
-                       m.title,
-                       m.parent_title,
-                       m.grandparent_title,
-                       m.thumb_path,
-                       m.library_section_key,
-                       ph.watched_duration_sec,
-                       s.stream_decision,
-                       s.hw_transcode,
-                       d.player_platform,
-                       d.player_product,
-                       ph.stopped_at_ms,
-                       ph.completion_percent,
-                       ph.is_watched,
-                       s.video_decision,
-                       s.audio_decision,
-                       s.video_codec,
-                       s.audio_codec,
-                       s.video_resolution,
-                       d.player_name,
-                       ph.started_at_ms,
-                       s.transcode_video_codec,
-                       s.transcode_audio_codec,
-                       s.container,
-                       s.transcode_container,
-                       s.subtitle_decision,
-                       s.subtitle_codec,
-                       s.transcode_video_resolution,
-                       s.audio_channels,
-                       s.transcode_audio_channels,
-                       s.hdr_tone_mapped,
-                       s.server_transcode_reasons,
-                       s.primary_transcode_cause,
-                       s.transcode_causes,
-                       ph.server_id,
-                       m.duration_ms,
-                       m.year
-                FROM playback_history ph
-                JOIN history_device_dim d ON d.id = ph.device_dim_id
-                JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
-                JOIN history_media_dim m ON m.id = ph.media_dim_id
-                $whereSql
-                ORDER BY ph.stopped_at_ms ASC, ph.id ASC
-                """.trimIndent()
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(rs.toPlaybackHistoryStatsRow())
-                    }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT ph.user_id,
+                               m.media_type,
+                               m.rating_key,
+                               m.title,
+                               m.parent_title,
+                               m.grandparent_title,
+                               m.thumb_path,
+                               m.library_section_key,
+                               ph.watched_duration_sec,
+                               s.stream_decision,
+                               s.hw_transcode,
+                               d.player_platform,
+                               d.player_product,
+                               ph.stopped_at_ms,
+                               ph.completion_percent,
+                               ph.is_watched,
+                               s.video_decision,
+                               s.audio_decision,
+                               s.video_codec,
+                               s.audio_codec,
+                               s.video_resolution,
+                               d.player_name,
+                               ph.started_at_ms,
+                               s.transcode_video_codec,
+                               s.transcode_audio_codec,
+                               s.container,
+                               s.transcode_container,
+                               s.subtitle_decision,
+                               s.subtitle_codec,
+                               s.transcode_video_resolution,
+                               s.audio_channels,
+                               s.transcode_audio_channels,
+                               s.hdr_tone_mapped,
+                               s.server_transcode_reasons,
+                               s.primary_transcode_cause,
+                               s.transcode_causes,
+                               ph.server_id,
+                               m.duration_ms,
+                               m.year
+                        FROM playback_history ph
+                        JOIN history_device_dim d ON d.id = ph.device_dim_id
+                        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+                        JOIN history_media_dim m ON m.id = ph.media_dim_id
+                        """.trimIndent(),
+                    )
+                    append("\n")
+                    appendQuery(where)
+                    append("\nORDER BY ph.stopped_at_ms ASC, ph.id ASC")
                 }
+            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(rs.toPlaybackHistoryStatsRow())
             }
         }
     }
@@ -186,46 +189,46 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_overview_stats") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql =
-                """
-                SELECT ph.user_id,
-                       m.media_type,
-                       m.rating_key,
-                       m.title,
-                       m.grandparent_title,
-                       m.thumb_path,
-                       ph.watched_duration_sec,
-                       s.stream_decision,
-                       s.hw_transcode,
-                       ph.stopped_at_ms
-                FROM playback_history ph
-                JOIN history_media_dim m ON m.id = ph.media_dim_id
-                JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
-                $whereSql
-                ORDER BY ph.stopped_at_ms ASC, ph.id ASC
-                """.trimIndent()
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(
-                            OverviewStatsRow(
-                                userId = rs.getString(1),
-                                mediaType = rs.getString(2),
-                                ratingKey = rs.getString(3),
-                                title = rs.getString(4),
-                                grandparentTitle = rs.getString(5),
-                                thumbPath = rs.getString(6),
-                                watchedDurationSec = rs.getInt(7),
-                                streamDecision = rs.getString(8),
-                                hwTranscode = rs.getBoolean(9),
-                                stoppedAtMs = rs.getLong(10),
-                            ),
-                        )
-                    }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT ph.user_id,
+                               m.media_type,
+                               m.rating_key,
+                               m.title,
+                               m.grandparent_title,
+                               m.thumb_path,
+                               ph.watched_duration_sec,
+                               s.stream_decision,
+                               s.hw_transcode,
+                               ph.stopped_at_ms
+                        FROM playback_history ph
+                        JOIN history_media_dim m ON m.id = ph.media_dim_id
+                        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+                        """.trimIndent(),
+                    )
+                    append("\n")
+                    appendQuery(where)
+                    append("\nORDER BY ph.stopped_at_ms ASC, ph.id ASC")
                 }
+            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(
+                    OverviewStatsRow(
+                        userId = rs.getString(1),
+                        mediaType = rs.getString(2),
+                        ratingKey = rs.getString(3),
+                        title = rs.getString(4),
+                        grandparentTitle = rs.getString(5),
+                        thumbPath = rs.getString(6),
+                        watchedDurationSec = rs.getInt(7),
+                        streamDecision = rs.getString(8),
+                        hwTranscode = rs.getBoolean(9),
+                        stoppedAtMs = rs.getLong(10),
+                    ),
+                )
             }
         }
     }
@@ -243,55 +246,55 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_client_stats") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql =
-                """
-                SELECT ph.watched_duration_sec,
-                       d.player_product,
-                       d.player_name,
-                       d.player_platform,
-                       s.stream_decision,
-                       s.video_decision,
-                       s.audio_decision,
-                       s.subtitle_decision,
-                       s.video_codec,
-                       s.audio_codec,
-                       s.transcode_video_codec,
-                       s.transcode_audio_codec,
-                       s.container,
-                       s.transcode_container,
-                       s.media_type
-                FROM playback_history ph
-                JOIN history_device_dim d ON d.id = ph.device_dim_id
-                JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
-                $whereSql
-                """.trimIndent()
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(
-                            ClientStatsRow(
-                                watchedDurationSec = rs.getInt(1),
-                                playerProduct = rs.getString(2),
-                                playerName = rs.getString(3),
-                                playerPlatform = rs.getString(4),
-                                streamDecision = rs.getString(5),
-                                videoDecision = rs.getString(6),
-                                audioDecision = rs.getString(7),
-                                subtitleDecision = rs.getString(8),
-                                videoCodec = rs.getString(9),
-                                audioCodec = rs.getString(10),
-                                transcodeVideoCodec = rs.getString(11),
-                                transcodeAudioCodec = rs.getString(12),
-                                container = rs.getString(13),
-                                transcodeContainer = rs.getString(14),
-                                mediaType = rs.getString(15),
-                            ),
-                        )
-                    }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT ph.watched_duration_sec,
+                               d.player_product,
+                               d.player_name,
+                               d.player_platform,
+                               s.stream_decision,
+                               s.video_decision,
+                               s.audio_decision,
+                               s.subtitle_decision,
+                               s.video_codec,
+                               s.audio_codec,
+                               s.transcode_video_codec,
+                               s.transcode_audio_codec,
+                               s.container,
+                               s.transcode_container,
+                               s.media_type
+                        FROM playback_history ph
+                        JOIN history_device_dim d ON d.id = ph.device_dim_id
+                        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+                        """.trimIndent(),
+                    )
+                    append("\n")
+                    appendQuery(where)
                 }
+            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(
+                    ClientStatsRow(
+                        watchedDurationSec = rs.getInt(1),
+                        playerProduct = rs.getString(2),
+                        playerName = rs.getString(3),
+                        playerPlatform = rs.getString(4),
+                        streamDecision = rs.getString(5),
+                        videoDecision = rs.getString(6),
+                        audioDecision = rs.getString(7),
+                        subtitleDecision = rs.getString(8),
+                        videoCodec = rs.getString(9),
+                        audioCodec = rs.getString(10),
+                        transcodeVideoCodec = rs.getString(11),
+                        transcodeAudioCodec = rs.getString(12),
+                        container = rs.getString(13),
+                        transcodeContainer = rs.getString(14),
+                        mediaType = rs.getString(15),
+                    ),
+                )
             }
         }
     }
@@ -309,16 +312,13 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_heatmap_stats") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql = "SELECT ph.stopped_at_ms, ph.watched_duration_sec FROM playback_history ph $whereSql"
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(rs.getLong(1), rs.getInt(2))
-                    }
-                }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            buildSql(dialect) {
+                append("SELECT ph.stopped_at_ms, ph.watched_duration_sec FROM playback_history ph ")
+                appendQuery(where)
+            }.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(rs.getLong(1), rs.getInt(2))
             }
         }
     }
@@ -370,16 +370,13 @@ class ExposedAnalyticsQueryRepository(
         }
         return readDatabase.exposedReadQuery("playback_history_stream_local_day_user_samples") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql = "SELECT ph.stopped_at_ms, ph.user_id, ph.watched_duration_sec FROM playback_history ph $whereSql"
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(rs.getLong(1), rs.getString(2), rs.getInt(3))
-                    }
-                }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            buildSql(dialect) {
+                append("SELECT ph.stopped_at_ms, ph.user_id, ph.watched_duration_sec FROM playback_history ph ")
+                appendQuery(where)
+            }.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(rs.getLong(1), rs.getString(2), rs.getInt(3))
             }
         }
     }
@@ -536,46 +533,46 @@ class ExposedAnalyticsQueryRepository(
         }
         return readDatabase.exposedReadQuery("playback_history_stream_daily_media_plays") {
             val jdbc = connection.connection as Connection
-            val (whereSql, params) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             // Intentionally unordered: DailyMediaAccumulator tracks exact max (stoppedAtMs, id) in any order,
             // enabling Hash Join + PostgreSQL BRIN Bitmap Heap Scan without index-order heap fetches.
-            val sql =
-                """
-                SELECT ph.id,
-                       ph.server_id,
-                       ph.user_id,
-                       ph.watched_duration_sec,
-                       ph.stopped_at_ms,
-                       m.media_type,
-                       m.rating_key,
-                       m.title,
-                       m.grandparent_title,
-                       m.thumb_path
-                FROM playback_history ph
-                JOIN history_media_dim m ON m.id = ph.media_dim_id
-                $whereSql
-                """.trimIndent()
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, params, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        onRow(
-                            DailyMediaPlayRow(
-                                id = rs.getString(1),
-                                serverId = rs.getString(2),
-                                userId = rs.getString(3),
-                                watchedDurationSec = rs.getInt(4),
-                                stoppedAtMs = rs.getLong(5),
-                                mediaType = rs.getString(6),
-                                ratingKey = rs.getString(7),
-                                title = rs.getString(8),
-                                grandparentTitle = rs.getString(9),
-                                thumbPath = rs.getString(10),
-                            ),
-                        )
-                    }
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT ph.id,
+                               ph.server_id,
+                               ph.user_id,
+                               ph.watched_duration_sec,
+                               ph.stopped_at_ms,
+                               m.media_type,
+                               m.rating_key,
+                               m.title,
+                               m.grandparent_title,
+                               m.thumb_path
+                        FROM playback_history ph
+                        JOIN history_media_dim m ON m.id = ph.media_dim_id
+                        """.trimIndent(),
+                    )
+                    append("\n")
+                    appendQuery(where)
                 }
+            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                onRow(
+                    DailyMediaPlayRow(
+                        id = rs.getString(1),
+                        serverId = rs.getString(2),
+                        userId = rs.getString(3),
+                        watchedDurationSec = rs.getInt(4),
+                        stoppedAtMs = rs.getLong(5),
+                        mediaType = rs.getString(6),
+                        ratingKey = rs.getString(7),
+                        title = rs.getString(8),
+                        grandparentTitle = rs.getString(9),
+                        thumbPath = rs.getString(10),
+                    ),
+                )
             }
         }
     }
@@ -615,67 +612,69 @@ class ExposedAnalyticsQueryRepository(
             val dialect = SqlDialectOps.forConnection(jdbc)
             val bigintCast = dialect.bigintCastSuffix
             val maxPairExpr = dialect.maxLexPairExpr("ph.stopped_at_ms", "ph.id")
-            val (whereSql, scopeParams) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
-            val sql =
-                """
-                WITH agg AS (
-                    SELECT ph.server_id,
-                           ph.user_id,
-                           ph.media_dim_id,
-                           COUNT(*)$bigintCast AS play_count,
-                           COALESCE(SUM(ph.watched_duration_sec)$bigintCast, 0) AS watch_duration_sec,
-                           MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
-                           MAX($maxPairExpr) AS max_pair
-                    FROM playback_history ph
-                    $whereSql
-                    GROUP BY (ph.stopped_at_ms / ?), ph.server_id, ph.user_id, ph.media_dim_id
-                )
-                SELECT a.server_id,
-                       a.user_id,
-                       a.play_count,
-                       a.watch_duration_sec,
-                       a.max_stopped_at_ms,
-                       a.max_pair,
-                       m.media_type,
-                       m.rating_key,
-                       m.title,
-                       m.grandparent_title,
-                       m.thumb_path
-                FROM agg a
-                JOIN history_media_dim m ON m.id = a.media_dim_id
-                """.trimIndent()
-            val allParams = ArrayList<Any>(scopeParams.size + 1)
-            allParams.addAll(scopeParams)
-            allParams += bucketWidthMs
-            jdbc.prepareStatement(sql).use { stmt ->
-                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
-                bindParams(stmt, allParams, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        val maxPair = rs.getString(6)
-                        val maxId =
-                            if (maxPair != null && maxPair.length >= MAX_PAIR_ID_OFFSET) {
-                                maxPair.substring(MAX_PAIR_ID_OFFSET)
-                            } else {
-                                ""
-                            }
-                        onBucket(
-                            DailyMediaBucketRow(
-                                serverId = rs.getString(1),
-                                userId = rs.getString(2),
-                                playCount = rs.getLong(3),
-                                watchDurationSec = rs.getLong(4),
-                                maxStoppedAtMs = rs.getLong(5),
-                                maxId = maxId,
-                                mediaType = rs.getString(7),
-                                ratingKey = rs.getString(8),
-                                title = rs.getString(9),
-                                grandparentTitle = rs.getString(10),
-                                thumbPath = rs.getString(11),
-                            ),
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        WITH agg AS (
+                            SELECT ph.server_id,
+                                   ph.user_id,
+                                   ph.media_dim_id,
+                                   COUNT(*)$bigintCast AS play_count,
+                                   COALESCE(SUM(ph.watched_duration_sec)$bigintCast, 0) AS watch_duration_sec,
+                                   MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
+                                   MAX($maxPairExpr) AS max_pair
+                            FROM playback_history ph
+                        """.trimIndent(),
+                    )
+                    append("\n")
+                    appendQuery(where)
+                    append("\n    GROUP BY (ph.stopped_at_ms / ")
+                    param(bucketWidthMs)
+                    append(
+                        """
+                        ), ph.server_id, ph.user_id, ph.media_dim_id
                         )
-                    }
+                        SELECT a.server_id,
+                               a.user_id,
+                               a.play_count,
+                               a.watch_duration_sec,
+                               a.max_stopped_at_ms,
+                               a.max_pair,
+                               m.media_type,
+                               m.rating_key,
+                               m.title,
+                               m.grandparent_title,
+                               m.thumb_path
+                        FROM agg a
+                        JOIN history_media_dim m ON m.id = a.media_dim_id
+                        """.trimIndent(),
+                    )
                 }
+            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
+                val maxPair = rs.getString(6)
+                val maxId =
+                    if (maxPair != null && maxPair.length >= MAX_PAIR_ID_OFFSET) {
+                        maxPair.substring(MAX_PAIR_ID_OFFSET)
+                    } else {
+                        ""
+                    }
+                onBucket(
+                    DailyMediaBucketRow(
+                        serverId = rs.getString(1),
+                        userId = rs.getString(2),
+                        playCount = rs.getLong(3),
+                        watchDurationSec = rs.getLong(4),
+                        maxStoppedAtMs = rs.getLong(5),
+                        maxId = maxId,
+                        mediaType = rs.getString(7),
+                        ratingKey = rs.getString(8),
+                        title = rs.getString(9),
+                        grandparentTitle = rs.getString(10),
+                        thumbPath = rs.getString(11),
+                    ),
+                )
             }
         }
     }
@@ -871,33 +870,22 @@ class ExposedAnalyticsQueryRepository(
         }
         val safeLimit = query.limit.coerceAtLeast(0)
         val safeOffset = query.offset.coerceAtLeast(0)
-        val spec = buildTopStatsSqlSpec(query, anonymousServerIds)
 
         return readDatabase.exposedReadQuery("analytics_query_top_stats") {
             val jdbc = connection.connection as Connection
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val spec = buildTopStatsSqlSpec(query, anonymousServerIds, safeLimit, safeOffset, dialect)
             val totalCount =
-                jdbc.prepareStatement(spec.countSql).use { stmt ->
-                    bindParams(stmt, spec.countParams, startIndex = 1)
-                    stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+                spec.countQuery.query(jdbc, dialect) { rs ->
+                    if (rs.next()) rs.getLong(1) else 0L
                 }
             if (totalCount == 0L || safeLimit == 0 || safeOffset.toLong() >= totalCount) {
                 return@exposedReadQuery TopStatsPageRecord(items = emptyList(), totalCount = totalCount)
             }
 
-            val pageParams =
-                ArrayList<Any>(spec.pageBaseParams.size + 2).apply {
-                    addAll(spec.pageBaseParams)
-                    add(safeLimit)
-                    add(safeOffset)
-                }
             val items = ArrayList<TopStatRow>(safeLimit.coerceAtMost(256))
-            jdbc.prepareStatement(spec.pageSql).use { stmt ->
-                bindParams(stmt, pageParams, startIndex = 1)
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        items += rs.toTopStatRow(query)
-                    }
-                }
+            spec.pageQuery.forEachRow(jdbc, dialect) { rs ->
+                items += rs.toTopStatRow(query)
             }
             TopStatsPageRecord(items = items, totalCount = totalCount)
         }
@@ -905,161 +893,192 @@ class ExposedAnalyticsQueryRepository(
 }
 
 private data class TopStatsSqlSpec(
-    val countSql: String,
-    val countParams: List<Any>,
-    val pageSql: String,
-    val pageBaseParams: List<Any>,
+    val countQuery: PreparedQuery,
+    val pageQuery: PreparedQuery,
 )
 
 private fun buildTopStatsSqlSpec(
     query: TopStatsQuery,
     anonymousServerIds: Set<String> = emptySet(),
+    limit: Int,
+    offset: Int,
+    dialect: SqlDialectOps,
 ): TopStatsSqlSpec {
-    val clauses = mutableListOf<String>()
-    val whereParams = mutableListOf<Any>()
-    appendHistoryScopeClauses(
-        clauses = clauses,
-        params = whereParams,
-        scope = StatsQueryScope(query.serverId, query.userIds, query.fromMs, query.toMs),
-        prefix = SqlColumnPrefix.PH,
-    )
-    query.librarySectionKey?.let { sectionKey ->
-        clauses += "m.library_section_key = ?"
-        whereParams += sectionKey
-    }
     val sortedAnonymous = anonymousServerIds.sorted()
-    when (query.entity) {
-        TopStatsEntity.MOVIES -> clauses += "LOWER(m.media_type) = 'movie'"
-        TopStatsEntity.SHOWS -> clauses += "LOWER(m.media_type) = 'episode'"
-        TopStatsEntity.ARTISTS -> clauses += "LOWER(m.media_type) = 'track'"
-        TopStatsEntity.CHANNELS -> clauses += "LOWER(m.media_type) = 'live_tv'"
-        TopStatsEntity.USERS ->
-            if (sortedAnonymous.isNotEmpty()) {
-                val placeholders = sortedAnonymous.joinToString(",") { "?" }
-                clauses += "NOT (ph.server_id IN ($placeholders) AND link.account_id IS NULL)"
-                whereParams.addAll(sortedAnonymous)
+    val where =
+        buildWhere(dialect) {
+            andHistoryScope(
+                scope = StatsQueryScope(query.serverId, query.userIds, query.fromMs, query.toMs),
+                prefix = SqlColumnPrefix.PH,
+            )
+            query.librarySectionKey?.let { sectionKey ->
+                and {
+                    append("m.library_section_key = ")
+                    param(sectionKey)
+                }
             }
-    }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+            when (query.entity) {
+                TopStatsEntity.MOVIES -> andRaw("LOWER(m.media_type) = 'movie'")
+                TopStatsEntity.SHOWS -> andRaw("LOWER(m.media_type) = 'episode'")
+                TopStatsEntity.ARTISTS -> andRaw("LOWER(m.media_type) = 'track'")
+                TopStatsEntity.CHANNELS -> andRaw("LOWER(m.media_type) = 'live_tv'")
+                TopStatsEntity.USERS ->
+                    if (sortedAnonymous.isNotEmpty()) {
+                        and {
+                            append("NOT (")
+                            inStrings("ph.server_id", sortedAnonymous)
+                            append(" AND link.account_id IS NULL)")
+                        }
+                    }
+            }
+        }
     val groupKeyExpr = topStatsGroupKeyExpr(query.entity, query.serverId)
     val displayTitleExpr = topStatsDisplayTitleExpr(query.entity)
-    val (canonicalViewerExpr, viewerExprParams) =
+    val canonicalViewerFragment =
         if (query.entity != TopStatsEntity.USERS && sortedAnonymous.isNotEmpty()) {
-            val placeholders = sortedAnonymous.joinToString(",") { "?" }
-            (
-                "CASE WHEN ph.server_id IN ($placeholders) AND link.account_id IS NULL " +
-                    "THEN NULL ELSE COALESCE(link.account_id, ph.user_id) END"
-            ) to sortedAnonymous
+            buildSql(dialect) {
+                append("CASE WHEN ")
+                inStrings("ph.server_id", sortedAnonymous)
+                append(" AND link.account_id IS NULL THEN NULL ELSE COALESCE(link.account_id, ph.user_id) END")
+            }
         } else {
-            "COALESCE(link.account_id, ph.user_id)" to emptyList()
+            PreparedQuery("COALESCE(link.account_id, ph.user_id)", emptyList())
         }
     val (orderByInner, orderByOuter) = topStatsOrderByClauses(query.sortBy)
 
-    val countSql =
-        """
-        SELECT COUNT(DISTINCT $groupKeyExpr)
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
-        $whereSql
-        """.trimIndent()
-    val pageSql =
-        buildTopStatsPageSql(
+    val countQuery =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT COUNT(DISTINCT $groupKeyExpr)
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(where)
+        }
+    val pageQuery =
+        buildTopStatsPageQuery(
+            dialect = dialect,
             groupKeyExpr = groupKeyExpr,
             displayTitleExpr = displayTitleExpr,
-            canonicalViewerExpr = canonicalViewerExpr,
-            whereSql = whereSql,
+            canonicalViewerFragment = canonicalViewerFragment,
+            where = where,
             orderByInner = orderByInner,
             orderByOuter = orderByOuter,
+            limit = limit,
+            offset = offset,
         )
-    val pageBaseParams =
-        ArrayList<Any>(viewerExprParams.size + whereParams.size).apply {
-            addAll(viewerExprParams)
-            addAll(whereParams)
-        }
     return TopStatsSqlSpec(
-        countSql = countSql,
-        countParams = whereParams,
-        pageSql = pageSql,
-        pageBaseParams = pageBaseParams,
+        countQuery = countQuery,
+        pageQuery = pageQuery,
     )
 }
 
-private fun buildTopStatsPageSql(
+private fun buildTopStatsPageQuery(
+    dialect: SqlDialectOps,
     groupKeyExpr: String,
     displayTitleExpr: String,
-    canonicalViewerExpr: String,
-    whereSql: String,
+    canonicalViewerFragment: PreparedQuery,
+    where: PreparedQuery,
     orderByInner: String,
     orderByOuter: String,
-): String =
-    """
-    WITH filtered AS (
-        SELECT
-            $groupKeyExpr AS group_key,
-            $displayTitleExpr AS display_title,
-            m.rating_key,
-            m.year,
-            ph.server_id,
-            m.library_section_key,
-            m.thumb_path,
-            ph.user_id,
-            $canonicalViewerExpr AS canonical_viewer_id,
-            ph.watched_duration_sec,
-            ph.stopped_at_ms,
-            ph.id
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
-        $whereSql
-    ),
-    agg AS (
-        SELECT
-            group_key,
-            COUNT(*) AS play_count,
-            COALESCE(SUM(watched_duration_sec), 0) AS watch_sec,
-            COUNT(DISTINCT canonical_viewer_id) AS unique_viewers,
-            MAX(stopped_at_ms) AS last_watched_at_ms
-        FROM filtered
-        GROUP BY group_key
-    ),
-    ranked AS (
-        SELECT group_key, play_count, watch_sec, unique_viewers, last_watched_at_ms
-        FROM agg
-        ORDER BY $orderByInner
-        LIMIT ? OFFSET ?
-    ),
-    latest AS (
-        SELECT
-            f.group_key,
-            f.display_title,
-            f.rating_key,
-            f.year,
-            f.server_id,
-            f.library_section_key,
-            f.thumb_path,
-            f.user_id,
-            ROW_NUMBER() OVER (PARTITION BY f.group_key ORDER BY f.stopped_at_ms DESC, f.id DESC) AS rn
-        FROM filtered f
-        JOIN ranked r ON r.group_key = f.group_key
-    )
-    SELECT
-        r.group_key,
-        l.display_title,
-        l.rating_key,
-        l.year,
-        l.server_id,
-        l.library_section_key,
-        l.thumb_path,
-        l.user_id,
-        r.play_count,
-        r.watch_sec,
-        r.unique_viewers,
-        r.last_watched_at_ms
-    FROM ranked r
-    JOIN latest l ON l.group_key = r.group_key AND l.rn = 1
-    ORDER BY $orderByOuter
-    """.trimIndent()
+    limit: Int,
+    offset: Int,
+): PreparedQuery =
+    buildSql(dialect) {
+        append(
+            """
+            WITH filtered AS (
+                SELECT
+                    $groupKeyExpr AS group_key,
+                    $displayTitleExpr AS display_title,
+                    m.rating_key,
+                    m.year,
+                    ph.server_id,
+                    m.library_section_key,
+                    m.thumb_path,
+                    ph.user_id,
+            """.trimIndent(),
+        )
+        append("\n        ")
+        appendQuery(canonicalViewerFragment)
+        append(" AS canonical_viewer_id,\n")
+        append(
+            """
+                    ph.watched_duration_sec,
+                    ph.stopped_at_ms,
+                    ph.id
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
+            """.trimIndent(),
+        )
+        append("\n    ")
+        appendQuery(where)
+        append(
+            """
+
+            ),
+            agg AS (
+                SELECT
+                    group_key,
+                    COUNT(*) AS play_count,
+                    COALESCE(SUM(watched_duration_sec), 0) AS watch_sec,
+                    COUNT(DISTINCT canonical_viewer_id) AS unique_viewers,
+                    MAX(stopped_at_ms) AS last_watched_at_ms
+                FROM filtered
+                GROUP BY group_key
+            ),
+            ranked AS (
+                SELECT group_key, play_count, watch_sec, unique_viewers, last_watched_at_ms
+                FROM agg
+                ORDER BY $orderByInner
+                LIMIT 
+            """.trimIndent(),
+        )
+        param(limit)
+        append(" OFFSET ")
+        param(offset)
+        append(
+            """
+
+            ),
+            latest AS (
+                SELECT
+                    f.group_key,
+                    f.display_title,
+                    f.rating_key,
+                    f.year,
+                    f.server_id,
+                    f.library_section_key,
+                    f.thumb_path,
+                    f.user_id,
+                    ROW_NUMBER() OVER (PARTITION BY f.group_key ORDER BY f.stopped_at_ms DESC, f.id DESC) AS rn
+                FROM filtered f
+                JOIN ranked r ON r.group_key = f.group_key
+            )
+            SELECT
+                r.group_key,
+                l.display_title,
+                l.rating_key,
+                l.year,
+                l.server_id,
+                l.library_section_key,
+                l.thumb_path,
+                l.user_id,
+                r.play_count,
+                r.watch_sec,
+                r.unique_viewers,
+                r.last_watched_at_ms
+            FROM ranked r
+            JOIN latest l ON l.group_key = r.group_key AND l.rn = 1
+            ORDER BY $orderByOuter
+            """.trimIndent(),
+        )
+    }
 
 private fun topStatsGroupKeyExpr(
     entity: TopStatsEntity,
@@ -1130,23 +1149,18 @@ internal fun buildStatsCondition(
     }
 }
 
-private fun buildScopedWhereClause(
+private fun buildScopedWhereQuery(
     serverId: String?,
     userIds: Set<String>?,
     fromMs: Long?,
     toMs: Long?,
-): Pair<String, List<Any>> {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(
-        clauses = clauses,
-        params = params,
+    dialect: SqlDialectOps,
+): PreparedQuery =
+    buildHistoryWhereQuery(
         scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
         prefix = SqlColumnPrefix.PH,
+        dialect = dialect,
     )
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return whereSql to params
-}
 
 internal fun ResultSet.getNullableInt(columnIndex: Int): Int? {
     val value = getInt(columnIndex)

@@ -6,11 +6,13 @@ import app.hononeko.miru.analytics.rollup.rewatchedCandidateComparator
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
-import java.sql.PreparedStatement
+import java.sql.ResultSet
 
 private const val REWATCH_RATING_KEY_CHUNK_SIZE = 500
 
@@ -25,10 +27,10 @@ internal fun queryMostRewatched(
     if (scope.fromMs != null && scope.toMs != null && scope.fromMs > scope.toMs) return emptyList()
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val allCandidates = ArrayList<RankedRewatchKey>()
-    allCandidates += collectRewatchedMovies(jdbc, cast, scope, watchedThresholdPercent)
-    allCandidates += collectRewatchedNonMovies(jdbc, scope, watchedThresholdPercent)
+    allCandidates += collectRewatchedMovies(jdbc, dialect, scope, watchedThresholdPercent)
+    allCandidates += collectRewatchedNonMovies(jdbc, dialect, scope, watchedThresholdPercent)
     if (allCandidates.isEmpty()) return emptyList()
 
     val keyComp = rewatchKeyComparator(metric)
@@ -68,7 +70,7 @@ internal fun queryMostRewatched(
 
 private fun collectRewatchedMovies(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     watchedThresholdPercent: Int,
 ): List<RankedRewatchKey> {
@@ -78,10 +80,10 @@ private fun collectRewatchedMovies(
     val movieByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
 
     if (split.hasFullMonths) {
-        foldFullMonthlyRewatchMoviesSql(jdbc, cast, scope, split, isPersonal, movieByKeyAndViewer)
+        foldFullMonthlyRewatchMoviesSql(jdbc, dialect, scope, split, isPersonal, movieByKeyAndViewer)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialRewatchMoviesSql(jdbc, scope, partial, isPersonal, movieByKeyAndViewer)
+        foldPartialRewatchMoviesSql(jdbc, dialect, scope, partial, isPersonal, movieByKeyAndViewer)
     }
 
     return buildRewatchKeysFromViewerMap(movieByKeyAndViewer, isMovie = true, isPersonal = isPersonal, watchedThresholdPercent)
@@ -89,157 +91,159 @@ private fun collectRewatchedMovies(
 
 private fun foldFullMonthlyRewatchMoviesSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     isPersonal: Boolean,
     target: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
-    val clauses = mutableListOf("r.media_type = 'movie'")
-    val params = mutableListOf<Any>()
-    scope.serverId?.let {
-        clauses += "r.server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
-    split.fullFromMonth?.let {
-        clauses += "r.utc_month >= ?"
-        params += it
-    }
-    split.fullToMonth?.let {
-        clauses += "r.utc_month <= ?"
-        params += it
-    }
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        if (isPersonal) {
-            "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
-                "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
-                "FROM monthly_media_rollups r $whereSql GROUP BY r.media_key " +
-                if (split.isFullMonthsOnly) "HAVING SUM(r.completed_plays) >= 2" else ""
-        } else {
-            "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
-                "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
-                "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
-                "FROM monthly_media_rollups r " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id " +
-                "$whereSql GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id) " +
-                if (split.isFullMonthsOnly) "HAVING SUM(r.completed_plays) >= 2" else ""
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'movie'")
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
         }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val key = rs.getString(1)
-                val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(2)
-                val offset = if (isPersonal) 2 else 3
-                addMediaCounts4(
-                    target = target.getOrPut(key) { HashMap() },
-                    key = viewerId,
-                    plays = rs.getLong(offset),
-                    watchSec = rs.getLong(offset + 1),
-                    completed = rs.getLong(offset + 2),
-                    ratioBp = rs.getLong(offset + 3),
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                        "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                        "FROM monthly_media_rollups r ",
                 )
+                appendQuery(where)
+                append(" GROUP BY r.media_key ")
+            } else {
+                append(
+                    "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                        "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                        "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                        "FROM monthly_media_rollups r " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id ",
+                )
+                appendQuery(where)
+                append(" GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id) ")
+            }
+            if (split.isFullMonthsOnly) {
+                append("HAVING SUM(r.completed_plays) >= 2")
             }
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val key = rs.getString(1)
+        val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(2)
+        val offset = if (isPersonal) 2 else 3
+        addMediaCounts4(
+            target = target.getOrPut(key) { HashMap() },
+            key = viewerId,
+            plays = rs.getLong(offset),
+            watchSec = rs.getLong(offset + 1),
+            completed = rs.getLong(offset + 2),
+            ratioBp = rs.getLong(offset + 3),
+        )
     }
 }
 
 private fun foldPartialRewatchMoviesSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     isPersonal: Boolean,
     target: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
-    val clauses = mutableListOf("LOWER(m.media_type) = 'movie'")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        if (isPersonal) {
-            "SELECT m.title, m.year, m.duration_ms, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id $whereSql"
-        } else {
-            "SELECT m.title, m.year, COALESCE(amu.account_id, p.user_id), " +
-                "m.duration_ms, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
+    val where =
+        buildWhere(dialect) {
+            andRaw("LOWER(m.media_type) = 'movie'")
+            andHistoryScope(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
         }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val title = rs.getString(1)
-                val year = rs.getObject(2)?.let { (it as Number).toInt() }
-                val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
-                val offset = if (isPersonal) 3 else 4
-                val durationMs = rs.getLong(offset)
-                val watchedSec = rs.getInt(offset + 1)
-                val isWatched = rs.getBoolean(offset + 2)
-                val key = normalizeMovieKey(title, year)
-                addMediaCounts4(
-                    target = target.getOrPut(key) { HashMap() },
-                    key = viewerId,
-                    plays = 1L,
-                    watchSec = watchedSec.toLong(),
-                    completed = if (isWatched) 1L else 0L,
-                    ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched),
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    "SELECT m.title, m.year, m.duration_ms, p.watched_duration_sec, p.is_watched " +
+                        "FROM playback_history p " +
+                        "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+                )
+            } else {
+                append(
+                    "SELECT m.title, m.year, COALESCE(amu.account_id, p.user_id), " +
+                        "m.duration_ms, p.watched_duration_sec, p.is_watched " +
+                        "FROM playback_history p " +
+                        "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
                 )
             }
+            appendQuery(where)
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val title = rs.getString(1)
+        val year = rs.getObject(2)?.let { (it as Number).toInt() }
+        val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
+        val offset = if (isPersonal) 3 else 4
+        val durationMs = rs.getLong(offset)
+        val watchedSec = rs.getInt(offset + 1)
+        val isWatched = rs.getBoolean(offset + 2)
+        val key = normalizeMovieKey(title, year)
+        addMediaCounts4(
+            target = target.getOrPut(key) { HashMap() },
+            key = viewerId,
+            plays = 1L,
+            watchSec = watchedSec.toLong(),
+            completed = if (isWatched) 1L else 0L,
+            ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched),
+        )
     }
 }
 
 private fun collectRewatchedNonMovies(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     watchedThresholdPercent: Int,
 ): List<RankedRewatchKey> {
     val isPersonal = scope.userIds != null
-    val watchedTrue = SqlDialectOps.forConnection(jdbc).trueLiteral
+    val watchedTrue = dialect.trueLiteral
 
     // Stage 1: Covering partial index scan on idx_playback_history_watched_rewatch (is_watched = TRUE)
     // without touching history_media_dim; Stage 2 filters out movies/tracks on the tiny candidate set.
-    val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue")
-    val stage1Params = mutableListOf<Any>()
-    appendHistoryScopeClauses(stage1Clauses, stage1Params, scope, prefix = SqlColumnPrefix.P)
-    val stage1Where = "WHERE ${stage1Clauses.joinToString(" AND ")}"
-    val stage1Sql =
-        if (isPersonal) {
-            "SELECT p.server_id, p.rating_key FROM playback_history p " +
-                "$stage1Where GROUP BY p.server_id, p.rating_key HAVING COUNT(*) >= 2"
-        } else {
-            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) " +
-                "FROM playback_history p " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
-                "$stage1Where GROUP BY p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) HAVING COUNT(*) >= 2"
+    val stage1Where =
+        buildWhere(dialect) {
+            andRaw("p.is_watched = $watchedTrue")
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
+        }
+    val stage1Query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append("SELECT p.server_id, p.rating_key FROM playback_history p ")
+                appendQuery(stage1Where)
+                append(" GROUP BY p.server_id, p.rating_key HAVING COUNT(*) >= 2")
+            } else {
+                append(
+                    "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) " +
+                        "FROM playback_history p " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
+                )
+                appendQuery(stage1Where)
+                append(" GROUP BY p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) HAVING COUNT(*) >= 2")
+            }
         }
 
     val candidatePairs = HashMap<String, MutableSet<String>>()
     val ratingKeysByServer = LinkedHashMap<String, LinkedHashSet<String>>()
-    jdbc.prepareStatement(stage1Sql).use { stmt ->
-        bindParams(stmt, stage1Params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val sid = rs.getString(1)
-                val rk = rs.getString(2)
-                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
-                val scopedKey = encodeServerRatingKey(sid, rk)
-                candidatePairs.getOrPut(scopedKey) { HashSet() }.add(viewer)
-                ratingKeysByServer.getOrPut(sid) { LinkedHashSet() }.add(rk)
-            }
-        }
+    stage1Query.forEachRow(jdbc, dialect) { rs ->
+        val sid = rs.getString(1)
+        val rk = rs.getString(2)
+        val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
+        val scopedKey = encodeServerRatingKey(sid, rk)
+        candidatePairs.getOrPut(scopedKey) { HashSet() }.add(viewer)
+        ratingKeysByServer.getOrPut(sid) { LinkedHashSet() }.add(rk)
     }
     if (candidatePairs.isEmpty()) return emptyList()
 
     // Stage 1.5: Filter out movies/tracks via history_media_dim before Stage 2 touches playback_history,
     // and cache media_dim_id -> duration_ms so Stage 2 skips joining history_media_dim altogether.
     val nonMovieDurationByDimId = HashMap<Long, Long>()
-    val nonMovieRatingKeysByServer = resolveNonMovieRewatchRatingKeys(jdbc, ratingKeysByServer, nonMovieDurationByDimId)
+    val nonMovieRatingKeysByServer = resolveNonMovieRewatchRatingKeys(jdbc, dialect, ratingKeysByServer, nonMovieDurationByDimId)
     if (nonMovieRatingKeysByServer.isEmpty()) return emptyList()
 
     // Stage 2: Full watch_ratio_bp verification per server using idx_playback_history_server_rating_stopped
@@ -248,6 +252,7 @@ private fun collectRewatchedNonMovies(
         for (chunk in ratingKeys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
             foldRewatchedNonMovieChunk(
                 jdbc = jdbc,
+                dialect = dialect,
                 scope = scope,
                 serverId = serverId,
                 isPersonal = isPersonal,
@@ -264,18 +269,18 @@ private fun collectRewatchedNonMovies(
 
 private fun resolveNonMovieRewatchRatingKeys(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     ratingKeysByServer: Map<String, Set<String>>,
     durationByDimId: MutableMap<Long, Long>,
 ): Map<String, Set<String>> {
     val filtered = LinkedHashMap<String, LinkedHashSet<String>>()
-    val isPg = SqlDialectOps.forConnection(jdbc).isPostgres
     for ((serverId, ratingKeys) in ratingKeysByServer) {
         if (ratingKeys.isEmpty()) continue
-        if (isPg) {
-            collectNonMovieDimsForServerPg(jdbc, serverId, ratingKeys, filtered, durationByDimId)
+        if (dialect.supportsArrayUnnest) {
+            collectNonMovieDimsForServerPg(jdbc, dialect, serverId, ratingKeys, filtered, durationByDimId)
         } else {
             for (chunk in ratingKeys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
-                collectNonMovieDimsForServerChunk(jdbc, serverId, chunk, filtered, durationByDimId)
+                collectNonMovieDimsForServerChunk(jdbc, dialect, serverId, chunk, filtered, durationByDimId)
             }
         }
     }
@@ -284,62 +289,57 @@ private fun resolveNonMovieRewatchRatingKeys(
 
 private fun collectNonMovieDimsForServerPg(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     serverId: String,
     ratingKeys: Set<String>,
     filtered: MutableMap<String, LinkedHashSet<String>>,
     durationByDimId: MutableMap<Long, Long>,
 ) {
-    val sql =
-        "SELECT id, rating_key, duration_ms FROM history_media_dim " +
-            "WHERE server_id = ? AND rating_key = ANY(?::text[]) AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')"
-    val rkArr = jdbc.createArrayOf("text", ratingKeys.toTypedArray())
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setString(1, serverId)
-            stmt.setArray(2, rkArr)
-            readNonMovieDimRows(stmt, serverId, filtered, durationByDimId)
-        }
-    } finally {
-        rkArr.free()
+    buildSql(dialect) {
+        append("SELECT id, rating_key, duration_ms FROM history_media_dim WHERE server_id = ")
+        param(serverId)
+        append(" AND rating_key = ANY(")
+        textArrayParam(ratingKeys.toList())
+        append("::text[]) AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')")
+    }.forEachRow(jdbc, dialect) { rs ->
+        readNonMovieDimRow(rs, serverId, filtered, durationByDimId)
     }
 }
 
 private fun collectNonMovieDimsForServerChunk(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     serverId: String,
     chunk: List<String>,
     filtered: MutableMap<String, LinkedHashSet<String>>,
     durationByDimId: MutableMap<Long, Long>,
 ) {
-    val placeholders = chunk.joinToString(",") { "?" }
-    val sql =
-        "SELECT id, rating_key, duration_ms FROM history_media_dim " +
-            "WHERE server_id = ? AND rating_key IN ($placeholders) AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')"
-    jdbc.prepareStatement(sql).use { stmt ->
-        stmt.setString(1, serverId)
-        bindParams(stmt, chunk, startIndex = 2)
-        readNonMovieDimRows(stmt, serverId, filtered, durationByDimId)
+    buildSql(dialect) {
+        append("SELECT id, rating_key, duration_ms FROM history_media_dim WHERE server_id = ")
+        param(serverId)
+        append(" AND ")
+        inStrings("rating_key", chunk)
+        append(" AND LOWER(media_type) NOT IN ('movie', 'track', 'live_tv')")
+    }.forEachRow(jdbc, dialect) { rs ->
+        readNonMovieDimRow(rs, serverId, filtered, durationByDimId)
     }
 }
 
-private fun readNonMovieDimRows(
-    stmt: PreparedStatement,
+private fun readNonMovieDimRow(
+    rs: ResultSet,
     serverId: String,
     filtered: MutableMap<String, LinkedHashSet<String>>,
     durationByDimId: MutableMap<Long, Long>,
 ) {
-    stmt.executeQuery().use { rs ->
-        while (rs.next()) {
-            val dimId = rs.getLong(1)
-            val rk = rs.getString(2)
-            durationByDimId[dimId] = rs.getLong(3)
-            filtered.getOrPut(serverId) { LinkedHashSet() }.add(rk)
-        }
-    }
+    val dimId = rs.getLong(1)
+    val rk = rs.getString(2)
+    durationByDimId[dimId] = rs.getLong(3)
+    filtered.getOrPut(serverId) { LinkedHashSet() }.add(rk)
 }
 
 private fun foldRewatchedNonMovieChunk(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     serverId: String,
     isPersonal: Boolean,
@@ -348,49 +348,48 @@ private fun foldRewatchedNonMovieChunk(
     nonMovieDurationByDimId: Map<Long, Long>,
     totals: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
-    val stage2Clauses =
-        mutableListOf(
-            "p.server_id = ?",
-            "p.rating_key IN (${chunk.joinToString(",") { "?" }})",
-        )
-    val stage2Params = mutableListOf<Any>(serverId)
-    stage2Params.addAll(chunk)
-    appendHistoryScopeClauses(stage2Clauses, stage2Params, scope.copy(serverId = null), prefix = SqlColumnPrefix.P)
-    val stage2Where = "WHERE ${stage2Clauses.joinToString(" AND ")}"
-    val stage2Sql =
-        if (isPersonal) {
-            "SELECT p.server_id, p.rating_key, p.media_dim_id, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p $stage2Where"
-        } else {
-            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id), " +
-                "p.media_dim_id, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $stage2Where"
+    val stage2Where =
+        buildWhere(dialect) {
+            and {
+                append("p.server_id = ")
+                param(serverId)
+            }
+            and { inStrings("p.rating_key", chunk) }
+            andHistoryScope(scope.copy(serverId = null), prefix = SqlColumnPrefix.P)
         }
-    jdbc.prepareStatement(stage2Sql).use { stmt ->
-        bindParams(stmt, stage2Params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val sid = rs.getString(1)
-                val rk = rs.getString(2)
-                val scopedKey = encodeServerRatingKey(sid, rk)
-                val allowedViewers = candidatePairs[scopedKey] ?: continue
-                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
-                if (viewer !in allowedViewers) continue
-                val offset = if (isPersonal) 3 else 4
-                val durationMs = nonMovieDurationByDimId[rs.getLong(offset)] ?: continue
-                val watchedSec = rs.getInt(offset + 1)
-                val isWatched = rs.getBoolean(offset + 2)
-                addMediaCounts4(
-                    target = totals.getOrPut(scopedKey) { HashMap() },
-                    key = viewer,
-                    plays = 1L,
-                    watchSec = watchedSec.toLong(),
-                    completed = if (isWatched) 1L else 0L,
-                    ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched),
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append("SELECT p.server_id, p.rating_key, p.media_dim_id, p.watched_duration_sec, p.is_watched FROM playback_history p ")
+            } else {
+                append(
+                    "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id), " +
+                        "p.media_dim_id, p.watched_duration_sec, p.is_watched " +
+                        "FROM playback_history p " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
                 )
             }
+            appendQuery(stage2Where)
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val sid = rs.getString(1)
+        val rk = rs.getString(2)
+        val scopedKey = encodeServerRatingKey(sid, rk)
+        val allowedViewers = candidatePairs[scopedKey] ?: return@forEachRow
+        val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
+        if (viewer !in allowedViewers) return@forEachRow
+        val offset = if (isPersonal) 3 else 4
+        val durationMs = nonMovieDurationByDimId[rs.getLong(offset)] ?: return@forEachRow
+        val watchedSec = rs.getInt(offset + 1)
+        val isWatched = rs.getBoolean(offset + 2)
+        addMediaCounts4(
+            target = totals.getOrPut(scopedKey) { HashMap() },
+            key = viewer,
+            plays = 1L,
+            watchSec = watchedSec.toLong(),
+            completed = if (isWatched) 1L else 0L,
+            ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched),
+        )
     }
 }
 

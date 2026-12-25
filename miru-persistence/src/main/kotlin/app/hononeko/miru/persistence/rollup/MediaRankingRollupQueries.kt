@@ -12,7 +12,10 @@ import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowKey
 import app.hononeko.miru.domain.parseMovieKey
+import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
@@ -36,16 +39,16 @@ internal fun queryTopMediaRollup(
     if (split.isEmpty) return TopMediaStatsRollup.EMPTY
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val ranked =
         when (rankingStrategy) {
             TopMediaRankingStrategy.OVERVIEW ->
-                queryTopMediaOverview(jdbc, cast, scope, split, movieMetric, showMetric, limit, watchedThresholdPercent)
+                queryTopMediaOverview(jdbc, dialect, scope, split, movieMetric, showMetric, limit, watchedThresholdPercent)
             TopMediaRankingStrategy.WRAPPED ->
                 if (scope.userIds != null) {
-                    queryTopMediaWrappedPersonal(jdbc, cast, scope, split, showMetric, limit, watchedThresholdPercent)
+                    queryTopMediaWrappedPersonal(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
                 } else {
-                    queryTopMediaWrappedServerWide(jdbc, cast, scope, split, showMetric, limit, watchedThresholdPercent)
+                    queryTopMediaWrappedServerWide(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
                 }
         }
 
@@ -79,7 +82,7 @@ private data class RankedTopMediaOutcome(
 
 private fun queryTopMediaOverview(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     movieMetric: TopMediaSortMetric,
@@ -98,7 +101,7 @@ private fun queryTopMediaOverview(
         if (canUseYearlyRollup) {
             queryYearlyRollupsRankedSql(
                 jdbc = jdbc,
-                cast = cast,
+                dialect = dialect,
                 serverId = scope.serverId,
                 fromYear = split.fullFromMonth?.let { Math.floorDiv(it, MONTHS_PER_YEAR) },
                 toYear = split.fullToMonth?.let { Math.floorDiv(it, MONTHS_PER_YEAR) },
@@ -110,7 +113,7 @@ private fun queryTopMediaOverview(
         } else if (split.isFullMonthsOnly && limit > 0) {
             queryMonthlyRollupsRankedSql(
                 jdbc = jdbc,
-                cast = cast,
+                dialect = dialect,
                 serverId = scope.serverId,
                 userIds = scope.userIds,
                 fromMonth = split.fullFromMonth,
@@ -125,10 +128,10 @@ private fun queryTopMediaOverview(
             val showTotals = HashMap<String, LongArray>()
             val channelTotals = HashMap<String, LongArray>()
             if (split.hasFullMonths) {
-                foldFullMonthlyMediaSql(jdbc, cast, scope, split, movieTotals, showTotals, channelTotals)
+                foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals, channelTotals)
             }
             for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-                foldPartialMonthlyMediaSql(jdbc, scope, partial, movieTotals, showTotals, channelTotals)
+                foldPartialMonthlyMediaSql(jdbc, dialect, scope, partial, movieTotals, showTotals, channelTotals)
             }
             RankedMediaRollupResult(
                 uniqueMoviesCount = movieTotals.size,
@@ -154,7 +157,7 @@ private fun queryTopMediaOverview(
 
 private fun queryTopMediaWrappedPersonal(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     showMetric: TopMediaSortMetric,
@@ -164,10 +167,10 @@ private fun queryTopMediaWrappedPersonal(
     val movieTotals = HashMap<String, LongArray>()
     val showTotals = HashMap<String, LongArray>()
     if (split.hasFullMonths) {
-        foldFullMonthlyMediaSql(jdbc, cast, scope, split, movieTotals, showTotals)
+        foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMonthlyMediaSql(jdbc, scope, partial, movieTotals, showTotals)
+        foldPartialMonthlyMediaSql(jdbc, dialect, scope, partial, movieTotals, showTotals)
     }
 
     val allMovies =
@@ -220,7 +223,7 @@ private fun queryTopMediaWrappedPersonal(
 
 private fun queryTopMediaWrappedServerWide(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     showMetric: TopMediaSortMetric,
@@ -228,7 +231,7 @@ private fun queryTopMediaWrappedServerWide(
     watchedThresholdPercent: Int,
 ): RankedTopMediaOutcome {
     if (split.isFullMonthsOnly && limit > 0) {
-        return queryTopMediaWrappedServerWideFullMonthsSql(jdbc, cast, scope, split, showMetric, limit, watchedThresholdPercent)
+        return queryTopMediaWrappedServerWideFullMonthsSql(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
     }
 
     val movieByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
@@ -236,10 +239,10 @@ private fun queryTopMediaWrappedServerWide(
     val distinctMovieViewers = HashSet<String>()
 
     if (split.hasFullMonths) {
-        foldFullMonthlyMediaByViewerSql(jdbc, cast, scope, split, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
+        foldFullMonthlyMediaByViewerSql(jdbc, dialect, scope, split, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMonthlyMediaByViewerSql(jdbc, scope, partial, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
+        foldPartialMonthlyMediaByViewerSql(jdbc, dialect, scope, partial, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
     }
 
     val allMovies =
@@ -298,141 +301,137 @@ private fun queryTopMediaWrappedServerWide(
 @Suppress("LongMethod")
 private fun queryTopMediaWrappedServerWideFullMonthsSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     showMetric: TopMediaSortMetric,
     limit: Int,
     watchedThresholdPercent: Int,
 ): RankedTopMediaOutcome {
+    val cast = dialect.bigintCastSuffix
     val divisor = effectiveCompletionsDivisor(watchedThresholdPercent)
-    val baseClauses = mutableListOf<String>()
-    val baseParams = mutableListOf<Any>()
-    scope.serverId?.let {
-        baseClauses += "r.server_id = ?"
-        baseParams += it
-    }
-    split.fullFromMonth?.let {
-        baseClauses += "r.utc_month >= ?"
-        baseParams += it
-    }
-    split.fullToMonth?.let {
-        baseClauses += "r.utc_month <= ?"
-        baseParams += it
-    }
+    val movieWhere =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'movie'")
+            andMonthlyRollupScope(scope.serverId, userIds = null, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
+        }
+    val movieQuery =
+        buildSql(dialect) {
+            append(
+                """
+                WITH per_viewer AS (
+                    SELECT r.media_key,
+                           COALESCE(amu.account_id, r.user_id) AS viewer_id,
+                           SUM(r.play_count)$cast AS pc,
+                           SUM(r.watch_duration_sec)$cast AS wd,
+                           SUM(r.completed_plays)$cast AS cp,
+                           SUM(r.watch_ratio_bp)$cast AS wr
+                    FROM monthly_media_rollups r
+                    LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(movieWhere)
+            append(
+                """
 
-    val movieClauses = listOf("r.media_type = 'movie'") + baseClauses
-    val movieWhere = "WHERE ${movieClauses.joinToString(" AND ")}"
-    val movieSql =
-        """
-        WITH per_viewer AS (
-            SELECT r.media_key,
-                   COALESCE(amu.account_id, r.user_id) AS viewer_id,
-                   SUM(r.play_count)$cast AS pc,
-                   SUM(r.watch_duration_sec)$cast AS wd,
-                   SUM(r.completed_plays)$cast AS cp,
-                   SUM(r.watch_ratio_bp)$cast AS wr
-            FROM monthly_media_rollups r
-            LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id
-            $movieWhere
-            GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)
-        ),
-        with_e AS (
-            SELECT media_key, viewer_id, pc, wd, cp, wr,
-                   CASE WHEN cp <= 0 OR wr <= 0 THEN 0
-                        WHEN cp < ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / ?) THEN cp
-                        ELSE ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / ?)
-                   END AS eff
-            FROM per_viewer
-        ),
-        agg AS (
-            SELECT media_key,
-                   SUM(pc)$cast AS pc,
-                   SUM(wd)$cast AS wd,
-                   SUM(cp)$cast AS cp,
-                   SUM(wr)$cast AS wr,
-                   SUM(eff)$cast AS eff,
-                   SUM(CASE WHEN eff >= 1 THEN 1 ELSE 0 END) AS uv
-            FROM with_e
-            GROUP BY media_key
-        ),
-        meta AS (
-            SELECT COUNT(DISTINCT viewer_id) AS total_viewers,
-                   (SELECT MAX(eff) FROM agg) AS max_eff,
-                   (SELECT COUNT(*) FROM agg) AS unique_movies
-            FROM per_viewer
-        ),
-        ranked AS (
-            SELECT a.media_key, a.pc, a.wd, a.cp, a.wr, a.eff, a.uv,
-                   m.total_viewers, m.max_eff, m.unique_movies,
-                   RANK() OVER (
-                       ORDER BY
-                           CASE WHEN m.total_viewers > 1 THEN a.uv ELSE 0 END DESC,
-                           a.eff DESC,
-                           CASE WHEN m.total_viewers <= 1 AND m.max_eff <= 1 THEN a.wd ELSE a.wr END DESC,
-                           CASE WHEN m.total_viewers <= 1 AND m.max_eff <= 1 THEN a.wr ELSE a.wd END DESC,
-                           a.pc DESC
-                   ) AS rnk
-            FROM agg a
-            CROSS JOIN meta m
-        )
-        SELECT media_key, pc, wd, cp, wr, eff, uv, total_viewers, max_eff, unique_movies
-        FROM ranked
-        WHERE rnk <= ?
-        """.trimIndent()
+                    GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)
+                ),
+                with_e AS (
+                    SELECT media_key, viewer_id, pc, wd, cp, wr,
+                           CASE WHEN cp <= 0 OR wr <= 0 THEN 0
+                                WHEN cp < ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / :divisor) THEN cp
+                                ELSE ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / :divisor)
+                           END AS eff
+                    FROM per_viewer
+                ),
+                agg AS (
+                    SELECT media_key,
+                           SUM(pc)$cast AS pc,
+                           SUM(wd)$cast AS wd,
+                           SUM(cp)$cast AS cp,
+                           SUM(wr)$cast AS wr,
+                           SUM(eff)$cast AS eff,
+                           SUM(CASE WHEN eff >= 1 THEN 1 ELSE 0 END) AS uv
+                    FROM with_e
+                    GROUP BY media_key
+                ),
+                meta AS (
+                    SELECT COUNT(DISTINCT viewer_id) AS total_viewers,
+                           (SELECT MAX(eff) FROM agg) AS max_eff,
+                           (SELECT COUNT(*) FROM agg) AS unique_movies
+                    FROM per_viewer
+                ),
+                ranked AS (
+                    SELECT a.media_key, a.pc, a.wd, a.cp, a.wr, a.eff, a.uv,
+                           m.total_viewers, m.max_eff, m.unique_movies,
+                           RANK() OVER (
+                               ORDER BY
+                                   CASE WHEN m.total_viewers > 1 THEN a.uv ELSE 0 END DESC,
+                                   a.eff DESC,
+                                   CASE WHEN m.total_viewers <= 1 AND m.max_eff <= 1 THEN a.wd ELSE a.wr END DESC,
+                                   CASE WHEN m.total_viewers <= 1 AND m.max_eff <= 1 THEN a.wr ELSE a.wd END DESC,
+                                   a.pc DESC
+                           ) AS rnk
+                    FROM agg a
+                    CROSS JOIN meta m
+                )
+                SELECT media_key, pc, wd, cp, wr, eff, uv, total_viewers, max_eff, unique_movies
+                FROM ranked
+                WHERE rnk <= :limit
+                """.trimIndent(),
+            )
+            bind("divisor", divisor)
+            bind("limit", limit)
+        }
 
     val movieCandidates = ArrayList<RankedMediaKey>()
     var uniqueMovies = 0
     var totalMovieViewers = 0
     var maxMovieEff = 0L
-    jdbc.prepareStatement(movieSql).use { stmt ->
-        var idx = bindParams(stmt, baseParams, startIndex = 1)
-        stmt.setLong(idx++, divisor)
-        stmt.setLong(idx++, divisor)
-        stmt.setInt(idx, limit)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                movieCandidates +=
-                    RankedMediaKey(
-                        key = rs.getString(1),
-                        playCount = rs.getLong(2),
-                        watchDurationSec = rs.getLong(3),
-                        completedPlays = rs.getLong(4),
-                        watchRatioBp = rs.getLong(5),
-                        effectiveCompletions = rs.getLong(6),
-                        uniqueViewers = rs.getInt(7),
-                    )
-                totalMovieViewers = rs.getInt(8)
-                maxMovieEff = rs.getLong(9)
-                uniqueMovies = rs.getInt(10)
-            }
-        }
+    movieQuery.forEachRow(jdbc, dialect) { rs ->
+        movieCandidates +=
+            RankedMediaKey(
+                key = rs.getString(1),
+                playCount = rs.getLong(2),
+                watchDurationSec = rs.getLong(3),
+                completedPlays = rs.getLong(4),
+                watchRatioBp = rs.getLong(5),
+                effectiveCompletions = rs.getLong(6),
+                uniqueViewers = rs.getInt(7),
+            )
+        totalMovieViewers = rs.getInt(8)
+        maxMovieEff = rs.getLong(9)
+        uniqueMovies = rs.getInt(10)
     }
 
-    val showClauses = listOf("r.media_type = 'episode'") + baseClauses
-    val showWhere = "WHERE ${showClauses.joinToString(" AND ")}"
-    val showSql =
-        "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
-            "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
-            "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
-            "FROM monthly_media_rollups r " +
-            "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id " +
-            "$showWhere GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)"
-    val showByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
-    jdbc.prepareStatement(showSql).use { stmt ->
-        bindParams(stmt, baseParams, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                addMediaCounts4(
-                    target = showByKeyAndViewer.getOrPut(rs.getString(1)) { HashMap() },
-                    key = rs.getString(2),
-                    plays = rs.getLong(3),
-                    watchSec = rs.getLong(4),
-                    completed = rs.getLong(5),
-                    ratioBp = rs.getLong(6),
-                )
-            }
+    val showWhere =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'episode'")
+            andMonthlyRollupScope(scope.serverId, userIds = null, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
         }
+    val showQuery =
+        buildSql(dialect) {
+            append(
+                "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                    "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                    "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                    "FROM monthly_media_rollups r " +
+                    "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id ",
+            )
+            appendQuery(showWhere)
+            append(" GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)")
+        }
+    val showByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
+    showQuery.forEachRow(jdbc, dialect) { rs ->
+        addMediaCounts4(
+            target = showByKeyAndViewer.getOrPut(rs.getString(1)) { HashMap() },
+            key = rs.getString(2),
+            plays = rs.getLong(3),
+            watchSec = rs.getLong(4),
+            completed = rs.getLong(5),
+            ratioBp = rs.getLong(6),
+        )
     }
     val allShows =
         showByKeyAndViewer.entries.map { (key, viewers) ->
@@ -626,7 +625,7 @@ private data class RankedMediaRollupResult(
 
 private fun queryYearlyRollupsRankedSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     serverId: String?,
     fromYear: Int?,
     toYear: Int?,
@@ -635,27 +634,33 @@ private fun queryYearlyRollupsRankedSql(
     limit: Int,
     watchedThresholdPercent: Int,
 ): RankedMediaRollupResult {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    serverId?.let {
-        clauses += "server_id = ?"
-        params += it
-    }
-    fromYear?.let {
-        clauses += "utc_year >= ?"
-        params += it
-    }
-    toYear?.let {
-        clauses += "utc_year <= ?"
-        params += it
-    }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+    val where =
+        buildWhere(dialect) {
+            serverId?.let {
+                and {
+                    append("server_id = ")
+                    param(it)
+                }
+            }
+            fromYear?.let {
+                and {
+                    append("utc_year >= ")
+                    param(it)
+                }
+            }
+            toYear?.let {
+                and {
+                    append("utc_year <= ")
+                    param(it)
+                }
+            }
+            andRaw("media_type IN ('movie', 'episode', 'live_tv')")
+        }
     return executeRankedMediaRollupQuery(
         jdbc = jdbc,
-        cast = cast,
+        dialect = dialect,
         table = RankedMediaRollupTable.YEARLY,
-        whereSql = whereSql,
-        params = params,
+        where = where,
         movieMetric = movieMetric,
         showMetric = showMetric,
         limit = limit,
@@ -665,7 +670,7 @@ private fun queryYearlyRollupsRankedSql(
 
 private fun queryMonthlyRollupsRankedSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     serverId: String?,
     userIds: Set<String>?,
     fromMonth: Int?,
@@ -676,13 +681,16 @@ private fun queryMonthlyRollupsRankedSql(
     watchedThresholdPercent: Int,
 ): RankedMediaRollupResult {
     val table = if (userIds == null) RankedMediaRollupTable.SERVER_MONTHLY else RankedMediaRollupTable.USER_MONTHLY
-    val filter = buildMonthlyRollupSqlFilter(serverId, userIds, fromMonth, toMonth)
+    val where =
+        buildWhere(dialect) {
+            andMonthlyRollupScope(serverId, userIds, fromMonth, toMonth)
+            andRaw("media_type IN ('movie', 'episode', 'live_tv')")
+        }
     return executeRankedMediaRollupQuery(
         jdbc = jdbc,
-        cast = cast,
+        dialect = dialect,
         table = table,
-        whereSql = filter.whereSql,
-        params = filter.params,
+        where = where,
         movieMetric = movieMetric,
         showMetric = showMetric,
         limit = limit,
@@ -700,15 +708,15 @@ private enum class RankedMediaRollupTable(
 
 private fun executeRankedMediaRollupQuery(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     table: RankedMediaRollupTable,
-    whereSql: String,
-    params: List<Any>,
+    where: PreparedQuery,
     movieMetric: TopMediaSortMetric,
     showMetric: TopMediaSortMetric,
     limit: Int,
     watchedThresholdPercent: Int,
 ): RankedMediaRollupResult {
+    val cast = dialect.bigintCastSuffix
     val orderSql =
         if (movieMetric == showMetric) {
             when (movieMetric) {
@@ -728,34 +736,39 @@ private fun executeRankedMediaRollupQuery(
                 }
             "$primaryExpr DESC, $secondaryExpr DESC"
         }
-    val effectiveWhereSql =
-        if (whereSql.isBlank()) {
-            "WHERE media_type IN ('movie', 'episode', 'live_tv')"
-        } else {
-            "$whereSql AND media_type IN ('movie', 'episode', 'live_tv')"
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                WITH agg AS (
+                    SELECT media_type, media_key,
+                           SUM(play_count)$cast AS pc,
+                           SUM(watch_duration_sec)$cast AS wd,
+                           SUM(completed_plays)$cast AS cp,
+                           SUM(watch_ratio_bp)$cast AS wr
+                    FROM ${table.tableName}
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(where)
+            append(
+                """
+
+                    GROUP BY media_type, media_key
+                ),
+                ranked AS (
+                    SELECT media_type, media_key, pc, wd, cp, wr,
+                           COUNT(*) OVER (PARTITION BY media_type) AS unique_count,
+                           RANK() OVER (PARTITION BY media_type ORDER BY $orderSql) AS rnk
+                    FROM agg
+                )
+                SELECT media_type, media_key, pc, wd, cp, wr, unique_count
+                FROM ranked
+                WHERE rnk <= 
+                """.trimIndent(),
+            )
+            param(limit)
         }
-    val sql =
-        """
-        WITH agg AS (
-            SELECT media_type, media_key,
-                   SUM(play_count)$cast AS pc,
-                   SUM(watch_duration_sec)$cast AS wd,
-                   SUM(completed_plays)$cast AS cp,
-                   SUM(watch_ratio_bp)$cast AS wr
-            FROM ${table.tableName}
-            $effectiveWhereSql
-            GROUP BY media_type, media_key
-        ),
-        ranked AS (
-            SELECT media_type, media_key, pc, wd, cp, wr,
-                   COUNT(*) OVER (PARTITION BY media_type) AS unique_count,
-                   RANK() OVER (PARTITION BY media_type ORDER BY $orderSql) AS rnk
-            FROM agg
-        )
-        SELECT media_type, media_key, pc, wd, cp, wr, unique_count
-        FROM ranked
-        WHERE rnk <= ?
-        """.trimIndent()
 
     var uniqueMovies = 0
     var uniqueShows = 0
@@ -763,38 +776,32 @@ private fun executeRankedMediaRollupQuery(
     val movies = ArrayList<RankedMediaKey>()
     val shows = ArrayList<RankedMediaKey>()
     val channels = ArrayList<RankedMediaKey>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        val idx = bindParams(stmt, params, startIndex = 1)
-        stmt.setInt(idx, limit)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val mediaType = rs.getString(1)
-                val cp = rs.getLong(5)
-                val wr = rs.getLong(6)
-                val entry =
-                    RankedMediaKey(
-                        key = rs.getString(2),
-                        playCount = rs.getLong(3),
-                        watchDurationSec = rs.getLong(4),
-                        completedPlays = cp,
-                        watchRatioBp = wr,
-                        effectiveCompletions = effectiveCompletions(cp, wr, watchedThresholdPercent),
-                    )
-                val uniqueCount = rs.getInt(7)
-                when (mediaType) {
-                    "movie" -> {
-                        uniqueMovies = uniqueCount
-                        movies += entry
-                    }
-                    "episode" -> {
-                        uniqueShows = uniqueCount
-                        shows += entry
-                    }
-                    "live_tv" -> {
-                        uniqueChannels = uniqueCount
-                        channels += entry
-                    }
-                }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val mediaType = rs.getString(1)
+        val cp = rs.getLong(5)
+        val wr = rs.getLong(6)
+        val entry =
+            RankedMediaKey(
+                key = rs.getString(2),
+                playCount = rs.getLong(3),
+                watchDurationSec = rs.getLong(4),
+                completedPlays = cp,
+                watchRatioBp = wr,
+                effectiveCompletions = effectiveCompletions(cp, wr, watchedThresholdPercent),
+            )
+        val uniqueCount = rs.getInt(7)
+        when (mediaType) {
+            "movie" -> {
+                uniqueMovies = uniqueCount
+                movies += entry
+            }
+            "episode" -> {
+                uniqueShows = uniqueCount
+                shows += entry
+            }
+            "live_tv" -> {
+                uniqueChannels = uniqueCount
+                channels += entry
             }
         }
     }
@@ -803,70 +810,70 @@ private fun executeRankedMediaRollupQuery(
 
 private fun foldFullMonthlyMediaSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
     channelTotals: MutableMap<String, LongArray>? = null,
 ) {
+    val cast = dialect.bigintCastSuffix
     val tableName = if (scope.userIds == null) "server_monthly_media_rollups" else "monthly_media_rollups"
-    val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
     val mediaInClause =
         if (channelTotals != null) {
             "media_type IN ('movie', 'episode', 'live_tv')"
         } else {
             "media_type IN ('movie', 'episode')"
         }
-    val effectiveWhere =
-        if (filter.whereSql.isBlank()) {
-            "WHERE $mediaInClause"
-        } else {
-            "${filter.whereSql} AND $mediaInClause"
+    val where =
+        buildWhere(dialect) {
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+            andRaw(mediaInClause)
         }
-    val sql =
-        "SELECT media_type, media_key, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
-            "SUM(completed_plays)$cast, SUM(watch_ratio_bp)$cast " +
-            "FROM $tableName $effectiveWhere GROUP BY media_type, media_key"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val target =
-                    when (rs.getString(1)) {
-                        "movie" -> movieTotals
-                        "episode" -> showTotals
-                        "live_tv" -> channelTotals
-                        else -> null
-                    } ?: continue
-                addMediaCounts4(target, rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6))
-            }
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT media_type, media_key, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
+                    "SUM(completed_plays)$cast, SUM(watch_ratio_bp)$cast " +
+                    "FROM $tableName ",
+            )
+            appendQuery(where)
+            append(" GROUP BY media_type, media_key")
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val target =
+            when (rs.getString(1)) {
+                "movie" -> movieTotals
+                "episode" -> showTotals
+                "live_tv" -> channelTotals
+                else -> null
+            } ?: return@forEachRow
+        addMediaCounts4(target, rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6))
     }
 }
 
 private fun foldPartialMonthlyMediaSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
     channelTotals: MutableMap<String, LongArray>? = null,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val sql =
-        "SELECT m.media_type, m.title, m.grandparent_title, m.year, m.duration_ms, " +
-            "p.watched_duration_sec, p.is_watched " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            filter.whereSql
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                foldPartialMonthlyMediaRow(rs, movieTotals, showTotals, channelTotals)
-            }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT m.media_type, m.title, m.grandparent_title, m.year, m.duration_ms, " +
+                    "p.watched_duration_sec, p.is_watched " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+            )
+            appendQuery(where)
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        foldPartialMonthlyMediaRow(rs, movieTotals, showTotals, channelTotals)
     }
 }
 
@@ -899,98 +906,87 @@ private fun foldPartialMonthlyMediaRow(
 
 private fun foldFullMonthlyMediaByViewerSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     movieByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     showByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     distinctMovieViewers: MutableSet<String>,
 ) {
-    val clauses = mutableListOf("r.media_type IN ('movie', 'episode')")
-    val params = mutableListOf<Any>()
-    scope.serverId?.let {
-        clauses += "r.server_id = ?"
-        params += it
-    }
-    split.fullFromMonth?.let {
-        clauses += "r.utc_month >= ?"
-        params += it
-    }
-    split.fullToMonth?.let {
-        clauses += "r.utc_month <= ?"
-        params += it
-    }
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        "SELECT r.media_type, r.media_key, COALESCE(amu.account_id, r.user_id), " +
-            "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
-            "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
-            "FROM monthly_media_rollups r " +
-            "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id " +
-            "$whereSql GROUP BY r.media_type, r.media_key, COALESCE(amu.account_id, r.user_id)"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val mediaType = rs.getString(1)
-                val key = rs.getString(2)
-                val viewerId = rs.getString(3)
-                val plays = rs.getLong(4)
-                val watchSec = rs.getLong(5)
-                val completed = rs.getLong(6)
-                val ratioBp = rs.getLong(7)
-                if (mediaType == "movie") {
-                    distinctMovieViewers += viewerId
-                    addMediaCounts4(movieByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, plays, watchSec, completed, ratioBp)
-                } else {
-                    addMediaCounts4(showByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, plays, watchSec, completed, ratioBp)
-                }
-            }
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andRaw("r.media_type IN ('movie', 'episode')")
+            andMonthlyRollupScope(scope.serverId, userIds = null, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
+        }
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT r.media_type, r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                    "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                    "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                    "FROM monthly_media_rollups r " +
+                    "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id ",
+            )
+            appendQuery(where)
+            append(" GROUP BY r.media_type, r.media_key, COALESCE(amu.account_id, r.user_id)")
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val mediaType = rs.getString(1)
+        val key = rs.getString(2)
+        val viewerId = rs.getString(3)
+        val plays = rs.getLong(4)
+        val watchSec = rs.getLong(5)
+        val completed = rs.getLong(6)
+        val ratioBp = rs.getLong(7)
+        if (mediaType == "movie") {
+            distinctMovieViewers += viewerId
+            addMediaCounts4(movieByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, plays, watchSec, completed, ratioBp)
+        } else {
+            addMediaCounts4(showByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, plays, watchSec, completed, ratioBp)
         }
     }
 }
 
 private fun foldPartialMonthlyMediaByViewerSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     movieByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     showByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     distinctMovieViewers: MutableSet<String>,
 ) {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        "SELECT m.media_type, m.title, m.grandparent_title, m.year, " +
-            "COALESCE(amu.account_id, p.user_id), m.duration_ms, p.watched_duration_sec, p.is_watched " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val mediaType = rs.getString(1)
-                val title = rs.getString(2)
-                val grandparentTitle = rs.getString(3)
-                val year = rs.getObject(4)?.let { (it as Number).toInt() }
-                val viewerId = rs.getString(5)
-                val durationMs = rs.getLong(6)
-                val watchedSec = rs.getInt(7)
-                val isWatched = rs.getBoolean(8)
-                val completed = if (isWatched) 1L else 0L
-                val ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched)
-                if (mediaType.equals("movie", ignoreCase = true)) {
-                    distinctMovieViewers += viewerId
-                    val key = normalizeMovieKey(title, year)
-                    addMediaCounts4(movieByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, 1L, watchedSec.toLong(), completed, ratioBp)
-                } else if (mediaType.equals("episode", ignoreCase = true)) {
-                    val key = normalizeShowKey(grandparentTitle, title)
-                    addMediaCounts4(showByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, 1L, watchedSec.toLong(), completed, ratioBp)
-                }
-            }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT m.media_type, m.title, m.grandparent_title, m.year, " +
+                    "COALESCE(amu.account_id, p.user_id), m.duration_ms, p.watched_duration_sec, p.is_watched " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+                    "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
+            )
+            appendQuery(where)
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val mediaType = rs.getString(1)
+        val title = rs.getString(2)
+        val grandparentTitle = rs.getString(3)
+        val year = rs.getObject(4)?.let { (it as Number).toInt() }
+        val viewerId = rs.getString(5)
+        val durationMs = rs.getLong(6)
+        val watchedSec = rs.getInt(7)
+        val isWatched = rs.getBoolean(8)
+        val completed = if (isWatched) 1L else 0L
+        val ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched)
+        if (mediaType.equals("movie", ignoreCase = true)) {
+            distinctMovieViewers += viewerId
+            val key = normalizeMovieKey(title, year)
+            addMediaCounts4(movieByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, 1L, watchedSec.toLong(), completed, ratioBp)
+        } else if (mediaType.equals("episode", ignoreCase = true)) {
+            val key = normalizeShowKey(grandparentTitle, title)
+            addMediaCounts4(showByKeyAndViewer.getOrPut(key) { HashMap() }, viewerId, 1L, watchedSec.toLong(), completed, ratioBp)
         }
     }
 }

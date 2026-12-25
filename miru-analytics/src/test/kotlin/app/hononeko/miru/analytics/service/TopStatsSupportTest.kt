@@ -228,7 +228,7 @@ class TopStatsSupportTest :
                             ),
                     ).right()
 
-                val scopeSupport = AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = userRepo)
+                val scopeSupport = AnalyticsScopeSupport(mediaGraphReadRepository = libRepo, userRepository = userRepo)
                 val resp =
                     executeTopStatsEncoded(
                         principal = admin,
@@ -264,7 +264,7 @@ class TopStatsSupportTest :
                 coEvery { libRepo.resolveLiveMovieTargets(any(), any()) } returns resolvedTargets.right()
 
                 val scopeSupport =
-                    AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = mockk(relaxed = true))
+                    AnalyticsScopeSupport(mediaGraphReadRepository = libRepo, userRepository = mockk(relaxed = true))
                 val highlights =
                     WrappedHighlightsResult(
                         standoutPick = StandoutPickResult("srv-1", "rk-1", "Dune", 2021, "/old1", "instant_watch", 7200, 1.0, 0, 1, 100.0),
@@ -307,7 +307,7 @@ class TopStatsSupportTest :
                 val libRepo = mockk<LibraryRepository>(relaxed = true)
                 val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
                 val userRepo = mockk<UserRepository>(relaxed = true)
-                val scopeSupport = AnalyticsScopeSupport(libraryRepository = libRepo, userRepository = userRepo)
+                val scopeSupport = AnalyticsScopeSupport(mediaGraphReadRepository = libRepo, userRepository = userRepo)
 
                 executeTopStatsEncoded(
                     principal = admin,
@@ -375,7 +375,7 @@ class TopStatsSupportTest :
                 val scopeSupport =
                     AnalyticsScopeSupport(
                         userRepository = userRepo,
-                        libraryRepository = libRepo,
+                        mediaGraphReadRepository = libRepo,
                         clock = { nowMs },
                     )
                 val admin =
@@ -489,7 +489,7 @@ class TopStatsSupportTest :
                 val scopeSupport =
                     AnalyticsScopeSupport(
                         userRepository = userRepo,
-                        libraryRepository = libRepo,
+                        mediaGraphReadRepository = libRepo,
                         mediaServerRepository = serverRepo,
                         clock = { nowMs },
                     )

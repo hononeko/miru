@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.SqlDialectOps
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
@@ -93,7 +94,7 @@ class MediaGraphMergerTest :
                     val survivors =
                         mergeDuplicateEntities(
                             conn = recordingConn,
-                            isPostgres = true,
+                            dialect = SqlDialectOps.POSTGRES,
                             hasGuidsTable = true,
                             rawMergeMap = mapOf(40L to 30L, 20L to 10L),
                             nowMs = 2_000L,
@@ -121,14 +122,14 @@ class MediaGraphMergerTest :
                     // Empty / self-only merge maps are no-ops
                     mergeDuplicateEntities(
                         conn,
-                        isPostgres = false,
+                        dialect = SqlDialectOps.SQLITE,
                         hasGuidsTable = true,
                         rawMergeMap = emptyMap(),
                         nowMs = 1_000L,
                     ) shouldBe emptySet()
                     mergeDuplicateEntities(
                         conn,
-                        isPostgres = false,
+                        dialect = SqlDialectOps.SQLITE,
                         hasGuidsTable = true,
                         rawMergeMap = mapOf(1L to 1L),
                         nowMs = 1_000L,
@@ -169,7 +170,7 @@ class MediaGraphMergerTest :
                     val survivors =
                         mergeDuplicateEntities(
                             conn = conn,
-                            isPostgres = false,
+                            dialect = SqlDialectOps.SQLITE,
                             hasGuidsTable = true,
                             rawMergeMap = mapOf(40L to 30L, 30L to 20L, 60L to 50L),
                             nowMs = 2_000L,

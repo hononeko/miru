@@ -35,7 +35,7 @@ import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -253,7 +253,7 @@ class ServerInstanceRuntime(
     private val onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
     onReconcileCompleted: ((trigger: ReconcileTrigger, durationNanos: Long) -> Unit)? = null,
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
-    private val libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: LibraryAccessRepository? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {

@@ -1,0 +1,901 @@
+package app.hononeko.miru.persistence.rollup
+
+import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
+import app.hononeko.miru.analytics.rollup.rollupUtcHour
+import app.hononeko.miru.analytics.rollup.watchRatioToBp
+import app.hononeko.miru.domain.EffectiveStreamDecision
+import app.hononeko.miru.domain.MediaPlaybackSemantics
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.classifyStreamDecision
+import app.hononeko.miru.domain.formatPlatformKey
+import app.hononeko.miru.domain.formatPlayerPlatformKey
+import app.hononeko.miru.domain.normalizeClientKey
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
+import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
+import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
+import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
+import app.hononeko.miru.persistence.table.MonthlyMediaRollupsTable
+import app.hononeko.miru.persistence.table.MonthlyStreamTechRollupsTable
+import app.hononeko.miru.persistence.table.ServerHourlyPlaybackRollupsTable
+import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
+import app.hononeko.miru.persistence.table.YearlyMediaRollupsTable
+import org.jetbrains.exposed.v1.core.Column
+import org.jetbrains.exposed.v1.core.Op
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.coalesce
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.plus
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
+import org.jetbrains.exposed.v1.core.statements.UpdateStatement
+import org.jetbrains.exposed.v1.core.statements.UpsertBuilder
+import org.jetbrains.exposed.v1.jdbc.batchInsert
+import org.jetbrains.exposed.v1.jdbc.batchUpsert
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.update
+import java.time.LocalDate
+import java.util.Locale
+
+private const val ROLLUP_UPSERT_BATCH_SIZE = 1_024
+
+internal data class HourlyPlaybackKey(
+    val utcHour: Long,
+    val serverId: String,
+    val userId: String,
+) : Comparable<HourlyPlaybackKey> {
+    override fun compareTo(other: HourlyPlaybackKey): Int {
+        var cmp = utcHour.compareTo(other.utcHour)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        return userId.compareTo(other.userId)
+    }
+}
+
+internal data class ServerHourlyPlaybackKey(
+    val utcHour: Long,
+    val serverId: String,
+) : Comparable<ServerHourlyPlaybackKey> {
+    override fun compareTo(other: ServerHourlyPlaybackKey): Int {
+        val cmp = utcHour.compareTo(other.utcHour)
+        if (cmp != 0) return cmp
+        return serverId.compareTo(other.serverId)
+    }
+}
+
+internal data class MonthlyStreamTechKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val userId: String,
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
+) : Comparable<MonthlyStreamTechKey> {
+    override fun compareTo(other: MonthlyStreamTechKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = userId.compareTo(other.userId)
+        if (cmp != 0) return cmp
+        cmp = deviceDimId.compareTo(other.deviceDimId)
+        if (cmp != 0) return cmp
+        return streamProfileDimId.compareTo(other.streamProfileDimId)
+    }
+}
+
+internal data class DailyPlaybackKey(
+    val utcDay: Long,
+    val serverId: String,
+    val userId: String,
+) : Comparable<DailyPlaybackKey> {
+    override fun compareTo(other: DailyPlaybackKey): Int {
+        var cmp = utcDay.compareTo(other.utcDay)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        return userId.compareTo(other.userId)
+    }
+}
+
+internal data class MonthlyDecisionKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val userId: String,
+    val streamDecision: String,
+    val hwTranscode: Boolean,
+) : Comparable<MonthlyDecisionKey> {
+    override fun compareTo(other: MonthlyDecisionKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = userId.compareTo(other.userId)
+        if (cmp != 0) return cmp
+        cmp = streamDecision.compareTo(other.streamDecision)
+        if (cmp != 0) return cmp
+        return hwTranscode.compareTo(other.hwTranscode)
+    }
+}
+
+internal data class MonthlyDimensionKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val userId: String,
+    val dimensionType: String,
+    val dimensionKey: String,
+) : Comparable<MonthlyDimensionKey> {
+    override fun compareTo(other: MonthlyDimensionKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = userId.compareTo(other.userId)
+        if (cmp != 0) return cmp
+        cmp = dimensionType.compareTo(other.dimensionType)
+        if (cmp != 0) return cmp
+        return dimensionKey.compareTo(other.dimensionKey)
+    }
+}
+
+internal data class MonthlyMediaKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val userId: String,
+    val mediaType: String,
+    val mediaKey: String,
+) : Comparable<MonthlyMediaKey> {
+    override fun compareTo(other: MonthlyMediaKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = userId.compareTo(other.userId)
+        if (cmp != 0) return cmp
+        cmp = mediaType.compareTo(other.mediaType)
+        if (cmp != 0) return cmp
+        return mediaKey.compareTo(other.mediaKey)
+    }
+}
+
+internal data class ServerMonthlyMediaKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val mediaType: String,
+    val mediaKey: String,
+) : Comparable<ServerMonthlyMediaKey> {
+    override fun compareTo(other: ServerMonthlyMediaKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = mediaType.compareTo(other.mediaType)
+        if (cmp != 0) return cmp
+        return mediaKey.compareTo(other.mediaKey)
+    }
+}
+
+internal data class YearlyMediaKey(
+    val utcYear: Int,
+    val serverId: String,
+    val mediaType: String,
+    val mediaKey: String,
+) : Comparable<YearlyMediaKey> {
+    override fun compareTo(other: YearlyMediaKey): Int {
+        var cmp = utcYear.compareTo(other.utcYear)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = mediaType.compareTo(other.mediaType)
+        if (cmp != 0) return cmp
+        return mediaKey.compareTo(other.mediaKey)
+    }
+}
+
+internal class DecisionDelta(
+    var playCount: Long = 0L,
+    var watchDurationSec: Long = 0L,
+    var completedPlays: Long = 0L,
+    var completionPercentBp: Long = 0L,
+) {
+    fun isZero(): Boolean =
+        playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && completionPercentBp == 0L
+}
+
+internal class CountDurationDelta(
+    var playCount: Long = 0L,
+    var watchDurationSec: Long = 0L,
+) {
+    fun isZero(): Boolean = playCount == 0L && watchDurationSec == 0L
+}
+
+internal class MediaRollupDelta(
+    var playCount: Long = 0L,
+    var watchDurationSec: Long = 0L,
+    var completedPlays: Long = 0L,
+    var watchRatioBp: Long = 0L,
+    var mediaEntityId: Long? = null,
+) {
+    fun isZero(): Boolean =
+        playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && watchRatioBp == 0L && mediaEntityId == null
+}
+
+internal class StatsRollupDeltaBatch {
+    private val dailyPlayback = HashMap<DailyPlaybackKey, CountDurationDelta>()
+    private val hourlyPlayback = HashMap<HourlyPlaybackKey, CountDurationDelta>()
+    private val serverHourlyPlayback = HashMap<ServerHourlyPlaybackKey, CountDurationDelta>()
+    private val monthlyStreamTech = HashMap<MonthlyStreamTechKey, CountDurationDelta>()
+    private val monthlyDecision = HashMap<MonthlyDecisionKey, DecisionDelta>()
+    private val monthlyDimension = HashMap<MonthlyDimensionKey, CountDurationDelta>()
+    private val monthlyMedia = HashMap<MonthlyMediaKey, MediaRollupDelta>()
+    private val serverMonthlyMedia = HashMap<ServerMonthlyMediaKey, MediaRollupDelta>()
+    private val yearlyMedia = HashMap<YearlyMediaKey, MediaRollupDelta>()
+
+    val entryCount: Int
+        get() =
+            dailyPlayback.size +
+                hourlyPlayback.size +
+                serverHourlyPlayback.size +
+                monthlyStreamTech.size +
+                monthlyDecision.size +
+                monthlyDimension.size +
+                monthlyMedia.size +
+                serverMonthlyMedia.size +
+                yearlyMedia.size
+
+    fun addRecord(
+        record: PlaybackHistoryRecord,
+        sign: Int = 1,
+        deviceDimId: Int? = null,
+        streamProfileDimId: Int? = null,
+        mediaEntityId: Long? = null,
+    ) {
+        addRow(
+            serverId = record.serverId,
+            userId = record.userId,
+            mediaType = record.media.mediaType,
+            title = record.media.title,
+            grandparentTitle = record.media.grandparentTitle,
+            year = record.media.year,
+            librarySectionKey = record.media.librarySectionKey,
+            durationMs = record.media.durationMs,
+            watchedDurationSec = record.watchedDurationSec,
+            completionPercent = record.completionPercent,
+            isWatched = record.isWatched,
+            streamDecision = record.streamTech.streamDecision,
+            hwTranscode = record.streamTech.hwTranscode,
+            playerPlatform = record.player.playerPlatform,
+            playerProduct = record.player.playerProduct,
+            playerName = record.player.playerName,
+            stoppedAtMs = record.stoppedAtMs,
+            sign = sign,
+            videoDecision = record.streamTech.videoDecision,
+            audioDecision = record.streamTech.audioDecision,
+            deviceDimId = deviceDimId,
+            streamProfileDimId = streamProfileDimId,
+            mediaEntityId = mediaEntityId,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    fun addRow(
+        serverId: String,
+        userId: String,
+        mediaType: String,
+        title: String,
+        grandparentTitle: String?,
+        year: Int?,
+        librarySectionKey: String?,
+        durationMs: Long,
+        watchedDurationSec: Int,
+        completionPercent: Double,
+        isWatched: Boolean,
+        streamDecision: String,
+        hwTranscode: Boolean,
+        playerPlatform: String?,
+        playerProduct: String?,
+        playerName: String?,
+        stoppedAtMs: Long,
+        sign: Int = 1,
+        videoDecision: String? = null,
+        audioDecision: String? = null,
+        deviceDimId: Int? = null,
+        streamProfileDimId: Int? = null,
+        mediaEntityId: Long? = null,
+    ) {
+        val factor = sign.toLong()
+        val utcHour = rollupUtcHour(stoppedAtMs)
+        val utcDay = rollupUtcDay(stoppedAtMs)
+        val date = LocalDate.ofEpochDay(utcDay)
+        val utcYear = date.year
+        val utcMonth = utcYear * MONTHS_PER_YEAR + (date.monthValue - 1)
+        val duration = watchedDurationSec.toLong() * factor
+        val normalizedMediaType = mediaType.lowercase()
+        val effectiveDecision =
+            classifyStreamDecision(streamDecision, videoDecision, audioDecision, hwTranscode, normalizedMediaType)
+        val completedDelta = if (isWatched) factor else 0L
+        val completionBpDelta = effectiveCompletionPercentBp(normalizedMediaType, completionPercent) * factor
+
+        val playbackDelta = dailyPlayback.getOrPut(DailyPlaybackKey(utcDay, serverId, userId)) { CountDurationDelta() }
+        playbackDelta.playCount += factor
+        playbackDelta.watchDurationSec += duration
+
+        val hourlyDelta = hourlyPlayback.getOrPut(HourlyPlaybackKey(utcHour, serverId, userId)) { CountDurationDelta() }
+        hourlyDelta.playCount += factor
+        hourlyDelta.watchDurationSec += duration
+
+        val serverHourlyDelta = serverHourlyPlayback.getOrPut(ServerHourlyPlaybackKey(utcHour, serverId)) { CountDurationDelta() }
+        serverHourlyDelta.playCount += factor
+        serverHourlyDelta.watchDurationSec += duration
+
+        if (deviceDimId != null && streamProfileDimId != null) {
+            val techKey = MonthlyStreamTechKey(utcMonth, serverId, userId, deviceDimId, streamProfileDimId)
+            val techDelta = monthlyStreamTech.getOrPut(techKey) { CountDurationDelta() }
+            techDelta.playCount += factor
+            techDelta.watchDurationSec += duration
+        }
+
+        val decisionKey =
+            MonthlyDecisionKey(
+                utcMonth = utcMonth,
+                serverId = serverId,
+                userId = userId,
+                streamDecision = effectiveDecision.rollupKey,
+                hwTranscode = effectiveDecision == EffectiveStreamDecision.HW_TRANSCODE,
+            )
+        val decisionDelta = monthlyDecision.getOrPut(decisionKey) { DecisionDelta() }
+        decisionDelta.playCount += factor
+        decisionDelta.watchDurationSec += duration
+        decisionDelta.completedPlays += completedDelta
+        decisionDelta.completionPercentBp += completionBpDelta
+
+        addDimensionsForRow(
+            utcMonth = utcMonth,
+            serverId = serverId,
+            userId = userId,
+            mediaType = normalizedMediaType,
+            playerPlatform = playerPlatform,
+            playerProduct = playerProduct,
+            playerName = playerName,
+            librarySectionKey = librarySectionKey,
+            factor = factor,
+            duration = duration,
+        )
+
+        val mediaKey = MediaPlaybackSemantics.rollupGroupKey(normalizedMediaType, title, grandparentTitle, year)
+        if (mediaKey != null) {
+            val isNonVod = !MediaPlaybackSemantics.isVodForPatternsAndRewatches(normalizedMediaType)
+            val mediaDuration = if (isNonVod) watchedDurationSec.coerceAtLeast(0).toLong() * factor else duration
+            val mediaCompletedDelta = if (isNonVod) 0L else completedDelta
+            val watchRatioBpDelta = if (isNonVod) 0L else watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
+            addMediaRollupDeltas(
+                utcMonth = utcMonth,
+                utcYear = utcYear,
+                serverId = serverId,
+                userId = userId,
+                mediaType = normalizedMediaType,
+                mediaKey = mediaKey,
+                factor = factor,
+                duration = mediaDuration,
+                completedDelta = mediaCompletedDelta,
+                watchRatioBpDelta = watchRatioBpDelta,
+                mediaEntityId = mediaEntityId,
+            )
+        }
+    }
+
+    private fun addDimensionsForRow(
+        utcMonth: Int,
+        serverId: String,
+        userId: String,
+        mediaType: String,
+        playerPlatform: String?,
+        playerProduct: String?,
+        playerName: String?,
+        librarySectionKey: String?,
+        factor: Long,
+        duration: Long,
+    ) {
+        val resolvedPlatform =
+            PlayerPlatformNormalizer.resolvePlatform(platform = playerPlatform, product = playerProduct, title = playerName)
+        val clientKey = normalizeClientKey(playerProduct, playerName)
+        val platformKey = formatPlatformKey(resolvedPlatform, playerProduct)
+        val playerPlatformKey = formatPlayerPlatformKey(clientKey, resolvedPlatform)
+        val libraryKey = normalizeLibrarySectionKey(librarySectionKey)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLATFORM, platformKey, factor, duration)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_CLIENT, clientKey, factor, duration)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLAYER_PLATFORM, playerPlatformKey, factor, duration)
+        if (!(MediaPlaybackSemantics.isLiveTv(mediaType) && libraryKey.isEmpty())) {
+            addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_LIBRARY, libraryKey, factor, duration)
+        }
+        if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+            val normalizedType = mediaType.trim().lowercase(Locale.ROOT)
+            addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_COMPLETION_EXCLUDED, normalizedType, factor, duration)
+        }
+    }
+
+    private fun addMediaRollupDeltas(
+        utcMonth: Int,
+        utcYear: Int,
+        serverId: String,
+        userId: String,
+        mediaType: String,
+        mediaKey: String,
+        factor: Long,
+        duration: Long,
+        completedDelta: Long,
+        watchRatioBpDelta: Long,
+        mediaEntityId: Long?,
+    ) {
+        val monthlyDelta = monthlyMedia.getOrPut(MonthlyMediaKey(utcMonth, serverId, userId, mediaType, mediaKey)) { MediaRollupDelta() }
+        monthlyDelta.playCount += factor
+        monthlyDelta.watchDurationSec += duration
+        monthlyDelta.completedPlays += completedDelta
+        monthlyDelta.watchRatioBp += watchRatioBpDelta
+        if (factor > 0L && mediaEntityId != null) monthlyDelta.mediaEntityId = mediaEntityId
+
+        val serverMonthlyDelta =
+            serverMonthlyMedia.getOrPut(ServerMonthlyMediaKey(utcMonth, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
+        serverMonthlyDelta.playCount += factor
+        serverMonthlyDelta.watchDurationSec += duration
+        serverMonthlyDelta.completedPlays += completedDelta
+        serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
+        if (factor > 0L && mediaEntityId != null) serverMonthlyDelta.mediaEntityId = mediaEntityId
+
+        val yearlyDelta = yearlyMedia.getOrPut(YearlyMediaKey(utcYear, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
+        yearlyDelta.playCount += factor
+        yearlyDelta.watchDurationSec += duration
+        yearlyDelta.completedPlays += completedDelta
+        yearlyDelta.watchRatioBp += watchRatioBpDelta
+        if (factor > 0L && mediaEntityId != null) yearlyDelta.mediaEntityId = mediaEntityId
+    }
+
+    private fun addDimensionDelta(
+        utcMonth: Int,
+        serverId: String,
+        userId: String,
+        dimensionType: String,
+        dimensionKey: String,
+        factor: Long,
+        duration: Long,
+    ) {
+        val key =
+            MonthlyDimensionKey(
+                utcMonth = utcMonth,
+                serverId = serverId,
+                userId = userId,
+                dimensionType = dimensionType,
+                dimensionKey = dimensionKey,
+            )
+        val delta = monthlyDimension.getOrPut(key) { CountDurationDelta() }
+        delta.playCount += factor
+        delta.watchDurationSec += duration
+    }
+
+    fun clear() {
+        dailyPlayback.clear()
+        hourlyPlayback.clear()
+        serverHourlyPlayback.clear()
+        monthlyStreamTech.clear()
+        monthlyDecision.clear()
+        monthlyDimension.clear()
+        monthlyMedia.clear()
+        serverMonthlyMedia.clear()
+        yearlyMedia.clear()
+    }
+
+    /**
+     * Applies accumulated deltas in strict composite-PK order, deleting any row whose `play_count <= 0`.
+     *
+     * When [insertOnly] is `true` (e.g. the first flush of a full rebuild after clearing all rollup tables),
+     * positive deltas are written via Exposed `batchInsert` without `ON CONFLICT` overhead.
+     */
+    fun applyToDatabase(insertOnly: Boolean = false) {
+        applyRollupDeltas(DAILY_PLAYBACK_DELTA_SPEC, dailyPlayback, insertOnly)
+        applyRollupDeltas(HOURLY_PLAYBACK_DELTA_SPEC, hourlyPlayback, insertOnly)
+        applyRollupDeltas(SERVER_HOURLY_PLAYBACK_DELTA_SPEC, serverHourlyPlayback, insertOnly)
+        applyRollupDeltas(MONTHLY_STREAM_TECH_DELTA_SPEC, monthlyStreamTech, insertOnly)
+        applyRollupDeltas(MONTHLY_DECISION_DELTA_SPEC, monthlyDecision, insertOnly)
+        applyRollupDeltas(MONTHLY_DIMENSION_DELTA_SPEC, monthlyDimension, insertOnly)
+        applyRollupDeltas(MONTHLY_MEDIA_DELTA_SPEC, monthlyMedia, insertOnly)
+        applyRollupDeltas(SERVER_MONTHLY_MEDIA_DELTA_SPEC, serverMonthlyMedia, insertOnly)
+        applyRollupDeltas(YEARLY_MEDIA_DELTA_SPEC, yearlyMedia, insertOnly)
+    }
+}
+
+/**
+ * Declarative descriptor for applying batched positive upserts and non-positive decrements/cleanup
+ * against a single stats rollup table in strict composite-PK order across both SQLite and PostgreSQL.
+ */
+@Suppress("LongParameterList")
+internal class RollupTableDeltaSpec<T : Table, K : Comparable<K>, V>(
+    val table: T,
+    val keys: Array<Column<*>>,
+    val playCountColumn: Column<Long>,
+    val isZero: (V) -> Boolean,
+    val playCountDelta: (V) -> Long,
+    val populate: UpdateBuilder<*>.(K, V) -> Unit,
+    val onConflictUpdate: UpsertBuilder.(UpdateStatement) -> Unit,
+    val pkCondition: (K) -> Op<Boolean>,
+    val applyNonPositiveUpdate: UpdateStatement.(V) -> Unit,
+)
+
+internal fun <T : Table, K : Comparable<K>, V> applyRollupDeltas(
+    spec: RollupTableDeltaSpec<T, K, V>,
+    source: Map<K, V>,
+    insertOnly: Boolean,
+) {
+    if (source.isEmpty()) return
+    val (positive, nonPositive) = partitionSortedDeltas(source, spec.isZero) { spec.playCountDelta(it) > 0L }
+    for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        if (insertOnly) {
+            spec.table.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                spec.populate(this, key, delta)
+            }
+        } else {
+            spec.table.batchUpsert(
+                data = chunk,
+                keys = spec.keys,
+                onUpdate = { stmt -> spec.onConflictUpdate(this, stmt) },
+                shouldReturnGeneratedValues = false,
+            ) { (key, delta) ->
+                spec.populate(this, key, delta)
+            }
+        }
+    }
+    for ((key, delta) in nonPositive) {
+        val pkCond = spec.pkCondition(key)
+        spec.table.update({ pkCond }) { stmt ->
+            spec.applyNonPositiveUpdate(stmt, delta)
+        }
+        if (spec.playCountDelta(delta) < 0L) {
+            spec.table.deleteWhere { pkCond and (spec.playCountColumn lessEq 0L) }
+        }
+    }
+}
+
+private fun <K : Comparable<K>, V> partitionSortedDeltas(
+    source: Map<K, V>,
+    isZero: (V) -> Boolean,
+    isPositive: (V) -> Boolean,
+): Pair<ArrayList<Pair<K, V>>, ArrayList<Pair<K, V>>> {
+    val positive = ArrayList<Pair<K, V>>(source.size)
+    val nonPositive = ArrayList<Pair<K, V>>()
+    for ((key, delta) in source) {
+        if (isZero(delta)) continue
+        if (isPositive(delta)) positive += key to delta else nonPositive += key to delta
+    }
+    if (positive.size > 1) positive.sortBy { it.first }
+    if (nonPositive.size > 1) nonPositive.sortBy { it.first }
+    return positive to nonPositive
+}
+
+private fun <T : Table, K : Comparable<K>> countDurationDeltaSpec(
+    table: T,
+    keys: Array<Column<*>>,
+    playCountColumn: Column<Long>,
+    watchDurationSecColumn: Column<Long>,
+    populateKey: UpdateBuilder<*>.(K) -> Unit,
+    pkCondition: (K) -> Op<Boolean>,
+): RollupTableDeltaSpec<T, K, CountDurationDelta> =
+    RollupTableDeltaSpec(
+        table = table,
+        keys = keys,
+        playCountColumn = playCountColumn,
+        isZero = CountDurationDelta::isZero,
+        playCountDelta = { it.playCount },
+        populate = { key, delta ->
+            populateKey(key)
+            this[playCountColumn] = delta.playCount
+            this[watchDurationSecColumn] = delta.watchDurationSec
+        },
+        onConflictUpdate = { stmt ->
+            stmt[playCountColumn] = playCountColumn + insertValue(playCountColumn)
+            stmt[watchDurationSecColumn] = watchDurationSecColumn + insertValue(watchDurationSecColumn)
+        },
+        pkCondition = pkCondition,
+        applyNonPositiveUpdate = { delta ->
+            this[playCountColumn] = playCountColumn + delta.playCount
+            this[watchDurationSecColumn] = watchDurationSecColumn + delta.watchDurationSec
+        },
+    )
+
+@Suppress("LongParameterList")
+private fun <T : Table, K : Comparable<K>> mediaRollupDeltaSpec(
+    table: T,
+    keys: Array<Column<*>>,
+    playCountColumn: Column<Long>,
+    watchDurationSecColumn: Column<Long>,
+    completedPlaysColumn: Column<Long>,
+    watchRatioBpColumn: Column<Long>,
+    mediaEntityIdColumn: Column<Long?>,
+    populateKey: UpdateBuilder<*>.(K) -> Unit,
+    pkCondition: (K) -> Op<Boolean>,
+): RollupTableDeltaSpec<T, K, MediaRollupDelta> =
+    RollupTableDeltaSpec(
+        table = table,
+        keys = keys,
+        playCountColumn = playCountColumn,
+        isZero = MediaRollupDelta::isZero,
+        playCountDelta = { it.playCount },
+        populate = { key, delta ->
+            populateKey(key)
+            this[playCountColumn] = delta.playCount
+            this[watchDurationSecColumn] = delta.watchDurationSec
+            this[completedPlaysColumn] = delta.completedPlays
+            this[watchRatioBpColumn] = delta.watchRatioBp
+            this[mediaEntityIdColumn] = delta.mediaEntityId
+        },
+        onConflictUpdate = { stmt ->
+            stmt[playCountColumn] = playCountColumn + insertValue(playCountColumn)
+            stmt[watchDurationSecColumn] = watchDurationSecColumn + insertValue(watchDurationSecColumn)
+            stmt[completedPlaysColumn] = completedPlaysColumn + insertValue(completedPlaysColumn)
+            stmt[watchRatioBpColumn] = watchRatioBpColumn + insertValue(watchRatioBpColumn)
+            stmt[mediaEntityIdColumn] = coalesce(insertValue(mediaEntityIdColumn), mediaEntityIdColumn)
+        },
+        pkCondition = pkCondition,
+        applyNonPositiveUpdate = { delta ->
+            this[playCountColumn] = playCountColumn + delta.playCount
+            this[watchDurationSecColumn] = watchDurationSecColumn + delta.watchDurationSec
+            this[completedPlaysColumn] = completedPlaysColumn + delta.completedPlays
+            this[watchRatioBpColumn] = watchRatioBpColumn + delta.watchRatioBp
+            if (delta.mediaEntityId != null) {
+                this[mediaEntityIdColumn] = delta.mediaEntityId
+            }
+        },
+    )
+
+private val DAILY_PLAYBACK_DELTA_SPEC =
+    countDurationDeltaSpec<DailyPlaybackRollupsTable, DailyPlaybackKey>(
+        table = DailyPlaybackRollupsTable,
+        keys = arrayOf(DailyPlaybackRollupsTable.utcDay, DailyPlaybackRollupsTable.serverId, DailyPlaybackRollupsTable.userId),
+        playCountColumn = DailyPlaybackRollupsTable.playCount,
+        watchDurationSecColumn = DailyPlaybackRollupsTable.watchDurationSec,
+        populateKey = { key ->
+            this[DailyPlaybackRollupsTable.utcDay] = key.utcDay
+            this[DailyPlaybackRollupsTable.serverId] = key.serverId
+            this[DailyPlaybackRollupsTable.userId] = key.userId
+        },
+        pkCondition = { key ->
+            (DailyPlaybackRollupsTable.utcDay eq key.utcDay) and
+                (DailyPlaybackRollupsTable.serverId eq key.serverId) and
+                (DailyPlaybackRollupsTable.userId eq key.userId)
+        },
+    )
+
+private val HOURLY_PLAYBACK_DELTA_SPEC =
+    countDurationDeltaSpec<HourlyPlaybackRollupsTable, HourlyPlaybackKey>(
+        table = HourlyPlaybackRollupsTable,
+        keys = arrayOf(HourlyPlaybackRollupsTable.utcHour, HourlyPlaybackRollupsTable.serverId, HourlyPlaybackRollupsTable.userId),
+        playCountColumn = HourlyPlaybackRollupsTable.playCount,
+        watchDurationSecColumn = HourlyPlaybackRollupsTable.watchDurationSec,
+        populateKey = { key ->
+            this[HourlyPlaybackRollupsTable.utcHour] = key.utcHour
+            this[HourlyPlaybackRollupsTable.serverId] = key.serverId
+            this[HourlyPlaybackRollupsTable.userId] = key.userId
+        },
+        pkCondition = { key ->
+            (HourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
+                (HourlyPlaybackRollupsTable.serverId eq key.serverId) and
+                (HourlyPlaybackRollupsTable.userId eq key.userId)
+        },
+    )
+
+private val SERVER_HOURLY_PLAYBACK_DELTA_SPEC =
+    countDurationDeltaSpec<ServerHourlyPlaybackRollupsTable, ServerHourlyPlaybackKey>(
+        table = ServerHourlyPlaybackRollupsTable,
+        keys = arrayOf(ServerHourlyPlaybackRollupsTable.utcHour, ServerHourlyPlaybackRollupsTable.serverId),
+        playCountColumn = ServerHourlyPlaybackRollupsTable.playCount,
+        watchDurationSecColumn = ServerHourlyPlaybackRollupsTable.watchDurationSec,
+        populateKey = { key ->
+            this[ServerHourlyPlaybackRollupsTable.utcHour] = key.utcHour
+            this[ServerHourlyPlaybackRollupsTable.serverId] = key.serverId
+        },
+        pkCondition = { key ->
+            (ServerHourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
+                (ServerHourlyPlaybackRollupsTable.serverId eq key.serverId)
+        },
+    )
+
+private val MONTHLY_STREAM_TECH_DELTA_SPEC =
+    countDurationDeltaSpec<MonthlyStreamTechRollupsTable, MonthlyStreamTechKey>(
+        table = MonthlyStreamTechRollupsTable,
+        keys =
+            arrayOf(
+                MonthlyStreamTechRollupsTable.utcMonth,
+                MonthlyStreamTechRollupsTable.serverId,
+                MonthlyStreamTechRollupsTable.userId,
+                MonthlyStreamTechRollupsTable.deviceDimId,
+                MonthlyStreamTechRollupsTable.streamProfileDimId,
+            ),
+        playCountColumn = MonthlyStreamTechRollupsTable.playCount,
+        watchDurationSecColumn = MonthlyStreamTechRollupsTable.watchDurationSec,
+        populateKey = { key ->
+            this[MonthlyStreamTechRollupsTable.utcMonth] = key.utcMonth
+            this[MonthlyStreamTechRollupsTable.serverId] = key.serverId
+            this[MonthlyStreamTechRollupsTable.userId] = key.userId
+            this[MonthlyStreamTechRollupsTable.deviceDimId] = key.deviceDimId
+            this[MonthlyStreamTechRollupsTable.streamProfileDimId] = key.streamProfileDimId
+        },
+        pkCondition = { key ->
+            (MonthlyStreamTechRollupsTable.utcMonth eq key.utcMonth) and
+                (MonthlyStreamTechRollupsTable.serverId eq key.serverId) and
+                (MonthlyStreamTechRollupsTable.userId eq key.userId) and
+                (MonthlyStreamTechRollupsTable.deviceDimId eq key.deviceDimId) and
+                (MonthlyStreamTechRollupsTable.streamProfileDimId eq key.streamProfileDimId)
+        },
+    )
+
+private val MONTHLY_DECISION_DELTA_SPEC =
+    RollupTableDeltaSpec<MonthlyDecisionRollupsTable, MonthlyDecisionKey, DecisionDelta>(
+        table = MonthlyDecisionRollupsTable,
+        keys =
+            arrayOf(
+                MonthlyDecisionRollupsTable.utcMonth,
+                MonthlyDecisionRollupsTable.serverId,
+                MonthlyDecisionRollupsTable.userId,
+                MonthlyDecisionRollupsTable.streamDecision,
+                MonthlyDecisionRollupsTable.hwTranscode,
+            ),
+        playCountColumn = MonthlyDecisionRollupsTable.playCount,
+        isZero = DecisionDelta::isZero,
+        playCountDelta = { it.playCount },
+        populate = { key, delta ->
+            this[MonthlyDecisionRollupsTable.utcMonth] = key.utcMonth
+            this[MonthlyDecisionRollupsTable.serverId] = key.serverId
+            this[MonthlyDecisionRollupsTable.userId] = key.userId
+            this[MonthlyDecisionRollupsTable.streamDecision] = key.streamDecision
+            this[MonthlyDecisionRollupsTable.hwTranscode] = key.hwTranscode
+            this[MonthlyDecisionRollupsTable.playCount] = delta.playCount
+            this[MonthlyDecisionRollupsTable.watchDurationSec] = delta.watchDurationSec
+            this[MonthlyDecisionRollupsTable.completedPlays] = delta.completedPlays
+            this[MonthlyDecisionRollupsTable.completionPercentBp] = delta.completionPercentBp
+        },
+        onConflictUpdate = { stmt ->
+            stmt[MonthlyDecisionRollupsTable.playCount] =
+                MonthlyDecisionRollupsTable.playCount + insertValue(MonthlyDecisionRollupsTable.playCount)
+            stmt[MonthlyDecisionRollupsTable.watchDurationSec] =
+                MonthlyDecisionRollupsTable.watchDurationSec + insertValue(MonthlyDecisionRollupsTable.watchDurationSec)
+            stmt[MonthlyDecisionRollupsTable.completedPlays] =
+                MonthlyDecisionRollupsTable.completedPlays + insertValue(MonthlyDecisionRollupsTable.completedPlays)
+            stmt[MonthlyDecisionRollupsTable.completionPercentBp] =
+                MonthlyDecisionRollupsTable.completionPercentBp + insertValue(MonthlyDecisionRollupsTable.completionPercentBp)
+        },
+        pkCondition = { key ->
+            (MonthlyDecisionRollupsTable.utcMonth eq key.utcMonth) and
+                (MonthlyDecisionRollupsTable.serverId eq key.serverId) and
+                (MonthlyDecisionRollupsTable.userId eq key.userId) and
+                (MonthlyDecisionRollupsTable.streamDecision eq key.streamDecision) and
+                (MonthlyDecisionRollupsTable.hwTranscode eq key.hwTranscode)
+        },
+        applyNonPositiveUpdate = { delta ->
+            this[MonthlyDecisionRollupsTable.playCount] = MonthlyDecisionRollupsTable.playCount + delta.playCount
+            this[MonthlyDecisionRollupsTable.watchDurationSec] =
+                MonthlyDecisionRollupsTable.watchDurationSec + delta.watchDurationSec
+            this[MonthlyDecisionRollupsTable.completedPlays] =
+                MonthlyDecisionRollupsTable.completedPlays + delta.completedPlays
+            this[MonthlyDecisionRollupsTable.completionPercentBp] =
+                MonthlyDecisionRollupsTable.completionPercentBp + delta.completionPercentBp
+        },
+    )
+
+private val MONTHLY_DIMENSION_DELTA_SPEC =
+    countDurationDeltaSpec<MonthlyDimensionRollupsTable, MonthlyDimensionKey>(
+        table = MonthlyDimensionRollupsTable,
+        keys =
+            arrayOf(
+                MonthlyDimensionRollupsTable.utcMonth,
+                MonthlyDimensionRollupsTable.serverId,
+                MonthlyDimensionRollupsTable.userId,
+                MonthlyDimensionRollupsTable.dimensionType,
+                MonthlyDimensionRollupsTable.dimensionKey,
+            ),
+        playCountColumn = MonthlyDimensionRollupsTable.playCount,
+        watchDurationSecColumn = MonthlyDimensionRollupsTable.watchDurationSec,
+        populateKey = { key ->
+            this[MonthlyDimensionRollupsTable.utcMonth] = key.utcMonth
+            this[MonthlyDimensionRollupsTable.serverId] = key.serverId
+            this[MonthlyDimensionRollupsTable.userId] = key.userId
+            this[MonthlyDimensionRollupsTable.dimensionType] = key.dimensionType
+            this[MonthlyDimensionRollupsTable.dimensionKey] = key.dimensionKey
+        },
+        pkCondition = { key ->
+            (MonthlyDimensionRollupsTable.utcMonth eq key.utcMonth) and
+                (MonthlyDimensionRollupsTable.serverId eq key.serverId) and
+                (MonthlyDimensionRollupsTable.userId eq key.userId) and
+                (MonthlyDimensionRollupsTable.dimensionType eq key.dimensionType) and
+                (MonthlyDimensionRollupsTable.dimensionKey eq key.dimensionKey)
+        },
+    )
+
+private val MONTHLY_MEDIA_DELTA_SPEC =
+    mediaRollupDeltaSpec<MonthlyMediaRollupsTable, MonthlyMediaKey>(
+        table = MonthlyMediaRollupsTable,
+        keys =
+            arrayOf(
+                MonthlyMediaRollupsTable.utcMonth,
+                MonthlyMediaRollupsTable.serverId,
+                MonthlyMediaRollupsTable.userId,
+                MonthlyMediaRollupsTable.mediaType,
+                MonthlyMediaRollupsTable.mediaKey,
+            ),
+        playCountColumn = MonthlyMediaRollupsTable.playCount,
+        watchDurationSecColumn = MonthlyMediaRollupsTable.watchDurationSec,
+        completedPlaysColumn = MonthlyMediaRollupsTable.completedPlays,
+        watchRatioBpColumn = MonthlyMediaRollupsTable.watchRatioBp,
+        mediaEntityIdColumn = MonthlyMediaRollupsTable.mediaEntityId,
+        populateKey = { key ->
+            this[MonthlyMediaRollupsTable.utcMonth] = key.utcMonth
+            this[MonthlyMediaRollupsTable.serverId] = key.serverId
+            this[MonthlyMediaRollupsTable.userId] = key.userId
+            this[MonthlyMediaRollupsTable.mediaType] = key.mediaType
+            this[MonthlyMediaRollupsTable.mediaKey] = key.mediaKey
+        },
+        pkCondition = { key ->
+            (MonthlyMediaRollupsTable.utcMonth eq key.utcMonth) and
+                (MonthlyMediaRollupsTable.serverId eq key.serverId) and
+                (MonthlyMediaRollupsTable.userId eq key.userId) and
+                (MonthlyMediaRollupsTable.mediaType eq key.mediaType) and
+                (MonthlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        },
+    )
+
+private val SERVER_MONTHLY_MEDIA_DELTA_SPEC =
+    mediaRollupDeltaSpec<ServerMonthlyMediaRollupsTable, ServerMonthlyMediaKey>(
+        table = ServerMonthlyMediaRollupsTable,
+        keys =
+            arrayOf(
+                ServerMonthlyMediaRollupsTable.utcMonth,
+                ServerMonthlyMediaRollupsTable.serverId,
+                ServerMonthlyMediaRollupsTable.mediaType,
+                ServerMonthlyMediaRollupsTable.mediaKey,
+            ),
+        playCountColumn = ServerMonthlyMediaRollupsTable.playCount,
+        watchDurationSecColumn = ServerMonthlyMediaRollupsTable.watchDurationSec,
+        completedPlaysColumn = ServerMonthlyMediaRollupsTable.completedPlays,
+        watchRatioBpColumn = ServerMonthlyMediaRollupsTable.watchRatioBp,
+        mediaEntityIdColumn = ServerMonthlyMediaRollupsTable.mediaEntityId,
+        populateKey = { key ->
+            this[ServerMonthlyMediaRollupsTable.utcMonth] = key.utcMonth
+            this[ServerMonthlyMediaRollupsTable.serverId] = key.serverId
+            this[ServerMonthlyMediaRollupsTable.mediaType] = key.mediaType
+            this[ServerMonthlyMediaRollupsTable.mediaKey] = key.mediaKey
+        },
+        pkCondition = { key ->
+            (ServerMonthlyMediaRollupsTable.utcMonth eq key.utcMonth) and
+                (ServerMonthlyMediaRollupsTable.serverId eq key.serverId) and
+                (ServerMonthlyMediaRollupsTable.mediaType eq key.mediaType) and
+                (ServerMonthlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        },
+    )
+
+private val YEARLY_MEDIA_DELTA_SPEC =
+    mediaRollupDeltaSpec<YearlyMediaRollupsTable, YearlyMediaKey>(
+        table = YearlyMediaRollupsTable,
+        keys =
+            arrayOf(
+                YearlyMediaRollupsTable.utcYear,
+                YearlyMediaRollupsTable.serverId,
+                YearlyMediaRollupsTable.mediaType,
+                YearlyMediaRollupsTable.mediaKey,
+            ),
+        playCountColumn = YearlyMediaRollupsTable.playCount,
+        watchDurationSecColumn = YearlyMediaRollupsTable.watchDurationSec,
+        completedPlaysColumn = YearlyMediaRollupsTable.completedPlays,
+        watchRatioBpColumn = YearlyMediaRollupsTable.watchRatioBp,
+        mediaEntityIdColumn = YearlyMediaRollupsTable.mediaEntityId,
+        populateKey = { key ->
+            this[YearlyMediaRollupsTable.utcYear] = key.utcYear
+            this[YearlyMediaRollupsTable.serverId] = key.serverId
+            this[YearlyMediaRollupsTable.mediaType] = key.mediaType
+            this[YearlyMediaRollupsTable.mediaKey] = key.mediaKey
+        },
+        pkCondition = { key ->
+            (YearlyMediaRollupsTable.utcYear eq key.utcYear) and
+                (YearlyMediaRollupsTable.serverId eq key.serverId) and
+                (YearlyMediaRollupsTable.mediaType eq key.mediaType) and
+                (YearlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        },
+    )

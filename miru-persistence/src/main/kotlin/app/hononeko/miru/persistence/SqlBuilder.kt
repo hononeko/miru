@@ -48,6 +48,10 @@ internal sealed interface SqlParam {
         val values: List<Long>,
     ) : SqlParam
 
+    data class IntArray(
+        val values: List<Int>,
+    ) : SqlParam
+
     companion object {
         fun of(value: Any?): SqlParam =
             when (value) {
@@ -76,6 +80,15 @@ internal data class PreparedQuery(
         dialect: SqlDialectOps,
         startIndex: Int = 1,
     ) {
+        bindToInternal(stmt, dialect, startIndex, allocatedArrays = null)
+    }
+
+    private fun bindToInternal(
+        stmt: PreparedStatement,
+        dialect: SqlDialectOps,
+        startIndex: Int,
+        allocatedArrays: MutableList<java.sql.Array>?,
+    ) {
         var idx = startIndex
         for (param in params) {
             when (param) {
@@ -87,11 +100,19 @@ internal data class PreparedQuery(
                 is SqlParam.NullVal -> stmt.setNull(idx, param.sqlType)
                 is SqlParam.TextArray -> {
                     val arr = stmt.connection.createArrayOf("text", param.values.toTypedArray())
+                    allocatedArrays?.let { it += arr }
                     stmt.setArray(idx, arr)
                 }
 
                 is SqlParam.BigIntArray -> {
                     val arr = stmt.connection.createArrayOf("bigint", param.values.toTypedArray())
+                    allocatedArrays?.let { it += arr }
+                    stmt.setArray(idx, arr)
+                }
+
+                is SqlParam.IntArray -> {
+                    val arr = stmt.connection.createArrayOf("int4", param.values.toTypedArray())
+                    allocatedArrays?.let { it += arr }
                     stmt.setArray(idx, arr)
                 }
             }
@@ -104,14 +125,20 @@ internal data class PreparedQuery(
         dialect: SqlDialectOps = SqlDialectOps.forConnection(jdbc),
         fetchSize: Int? = null,
         read: (ResultSet) -> T,
-    ): T =
-        jdbc.prepareStatement(sql).use { stmt ->
-            if (fetchSize != null) {
-                stmt.fetchSize = fetchSize
+    ): T {
+        val arrays = ArrayList<java.sql.Array>(0)
+        return try {
+            jdbc.prepareStatement(sql).use { stmt ->
+                if (fetchSize != null) {
+                    stmt.fetchSize = fetchSize
+                }
+                bindToInternal(stmt, dialect, startIndex = 1, allocatedArrays = arrays)
+                stmt.executeQuery().use(read)
             }
-            bindTo(stmt, dialect)
-            stmt.executeQuery().use(read)
+        } finally {
+            arrays.forEach { it.free() }
         }
+    }
 
     fun forEachRow(
         jdbc: Connection,
@@ -129,11 +156,17 @@ internal data class PreparedQuery(
     fun executeUpdate(
         jdbc: Connection,
         dialect: SqlDialectOps = SqlDialectOps.forConnection(jdbc),
-    ): Int =
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindTo(stmt, dialect)
-            stmt.executeUpdate()
+    ): Int {
+        val arrays = ArrayList<java.sql.Array>(0)
+        return try {
+            jdbc.prepareStatement(sql).use { stmt ->
+                bindToInternal(stmt, dialect, startIndex = 1, allocatedArrays = arrays)
+                stmt.executeUpdate()
+            }
+        } finally {
+            arrays.forEach { it.free() }
         }
+    }
 
     /** Converts typed parameters to Exposed `exec(sql, args = ...)` column-type pairs. */
     fun toExposedArgs(): List<Pair<IColumnType<*>, Any?>> =
@@ -145,7 +178,7 @@ internal data class PreparedQuery(
                 is SqlParam.DoubleVal -> DoubleColumnType() to param.value
                 is SqlParam.BoolVal -> BooleanColumnType() to param.value
                 is SqlParam.NullVal -> TextColumnType() to null
-                is SqlParam.TextArray, is SqlParam.BigIntArray ->
+                is SqlParam.TextArray, is SqlParam.BigIntArray, is SqlParam.IntArray ->
                     error("Array parameters require direct JDBC binding via PreparedQuery.bindTo()")
             }
         }
@@ -195,6 +228,8 @@ internal class SqlBuilder(
     fun textArrayParam(values: List<String>): SqlBuilder = appendParam(SqlParam.TextArray(values))
 
     fun bigIntArrayParam(values: List<Long>): SqlBuilder = appendParam(SqlParam.BigIntArray(values))
+
+    fun intArrayParam(values: List<Int>): SqlBuilder = appendParam(SqlParam.IntArray(values))
 
     /** Appends `columnExpr IN (?, ?, ...)` (or `1 = 0` when [values] is empty) and binds every string parameter. */
     fun inStrings(
@@ -340,6 +375,14 @@ internal class SqlWhereBuilder(
             clauses += PreparedQuery(clauseSql, emptyList())
         }
     }
+
+    fun andQuery(fragment: PreparedQuery) {
+        if (fragment.sql.isNotBlank()) {
+            clauses += fragment
+        }
+    }
+
+    fun isEmpty(): Boolean = clauses.isEmpty()
 
     fun build(prefix: String = "WHERE "): PreparedQuery {
         if (clauses.isEmpty()) return PreparedQuery("", emptyList())

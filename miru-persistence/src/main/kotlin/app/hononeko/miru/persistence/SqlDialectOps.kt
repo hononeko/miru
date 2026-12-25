@@ -1,9 +1,11 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.persistence.port.DatabaseDialect
+import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.Query
 import java.sql.Connection
 import java.sql.PreparedStatement
 
@@ -21,6 +23,21 @@ internal class SqlDialectOps private constructor(
 ) {
     val isPostgres: Boolean = dialect == DatabaseDialect.POSTGRES
     val isSqlite: Boolean = dialect == DatabaseDialect.SQLITE
+
+    /**
+     * `true` when the JDBC driver permits toggling `Connection.setReadOnly(true)` on an open connection
+     * (PostgreSQL). `sqlite-jdbc` forbids it after open, relying on `PRAGMA query_only = ON` instead.
+     */
+    val supportsJdbcReadOnly: Boolean = isPostgres
+
+    /** `true` when single-writer lock contention (`SQLITE_BUSY` / `SQLITE_LOCKED`) warrants bounded retry. */
+    val retriesTransientBusyErrors: Boolean = isSqlite
+
+    /** `true` when FTS5 trigram tables accelerate history substring searches (SQLite vs PG `pg_trgm`). */
+    val supportsFts5TrigramSearch: Boolean = isSqlite
+
+    /** `true` when array parameters (`ANY(?::text[])`, `UNNEST`, `CROSS JOIN LATERAL`) are supported natively. */
+    val supportsArrayUnnest: Boolean = isPostgres
 
     /** Suffix appended to integer aggregate expressions (e.g. `COUNT(*)$bigintCastSuffix`) for PG bigint typing. */
     val bigintCastSuffix: String = if (isPostgres) "::bigint" else ""
@@ -97,6 +114,63 @@ internal class SqlDialectOps private constructor(
         }
     }
 
+    /**
+     * Renders an idempotent insert-or-ignore statement (`INSERT INTO ... ON CONFLICT ... DO NOTHING` on
+     * PostgreSQL vs `INSERT OR IGNORE INTO ...` on SQLite).
+     */
+    fun insertOrIgnore(
+        table: String,
+        columns: String,
+        valuesSql: String,
+        conflictColumns: List<String> = emptyList(),
+    ): String =
+        if (isPostgres) {
+            "INSERT INTO $table ($columns) VALUES ($valuesSql) ${upsertConflict(conflictColumns, null)}"
+        } else {
+            "INSERT OR IGNORE INTO $table ($columns) VALUES ($valuesSql)"
+        }
+
+    /**
+     * Index-friendly case-sensitive prefix predicate (`GLOB 'prefix*'` on SQLite, `LIKE 'prefix%'` on PostgreSQL)
+     * for validated literal prefixes without SQL or wildcard metacharacters.
+     */
+    fun caseSensitivePrefixMatch(
+        columnExpr: String,
+        literalPrefix: String,
+    ): String {
+        require(literalPrefix.isNotEmpty() && literalPrefix.none { it in PREFIX_DISALLOWED_CHARS }) {
+            "Invalid SQL literal prefix: '$literalPrefix'"
+        }
+        return if (isSqlite) {
+            "$columnExpr GLOB '$literalPrefix*'"
+        } else {
+            "$columnExpr LIKE '$literalPrefix%'"
+        }
+    }
+
+    /** Applies `FOR UPDATE` row locking on PostgreSQL; returns [query] unchanged on SQLite. */
+    fun applyForUpdate(query: Query): Query =
+        if (isPostgres) {
+            query.forUpdate(ForUpdateOption.ForUpdate)
+        } else {
+            query
+        }
+
+    /** Acquires a row-level `FOR UPDATE` lock via [selectSql] on PostgreSQL; no-op on SQLite. */
+    fun lockRowForUpdate(
+        conn: Connection,
+        selectSql: String,
+    ) {
+        if (!isPostgres) return
+        conn.prepareStatement("$selectSql FOR UPDATE").use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    // Drain row to keep JDBC statement/result lifecycle clean.
+                }
+            }
+        }
+    }
+
     fun caseInsensitiveLike(
         columnExpr: String,
         patternPlaceholder: String = "?",
@@ -163,6 +237,7 @@ internal class SqlDialectOps private constructor(
     }
 
     companion object {
+        private val PREFIX_DISALLOWED_CHARS = setOf('\'', '\\', '%', '_', '*', '?', '[', ']')
         val SQLITE: SqlDialectOps = SqlDialectOps(DatabaseDialect.SQLITE)
         val POSTGRES: SqlDialectOps = SqlDialectOps(DatabaseDialect.POSTGRES)
 

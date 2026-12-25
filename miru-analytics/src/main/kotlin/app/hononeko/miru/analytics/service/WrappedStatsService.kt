@@ -23,7 +23,7 @@ import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -55,7 +55,7 @@ class WrappedStatsService(
     clock: () -> Long = System::currentTimeMillis,
     private val authAccountRepository: AuthAccountRepository? = null,
     statsCache: StatsResultCache? = null,
-    private val libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: MediaGraphReadRepository? = null,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
@@ -82,7 +82,7 @@ class WrappedStatsService(
             userRepository = userRepository,
             authAccountRepository = authAccountRepository,
             statsCache = statsCache,
-            libraryRepository = libraryRepository,
+            mediaGraphReadRepository = libraryRepository,
             clock = clock,
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,

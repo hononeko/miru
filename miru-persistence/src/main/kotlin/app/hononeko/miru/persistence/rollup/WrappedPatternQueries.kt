@@ -76,101 +76,92 @@ internal fun queryPersonalPlaysForPatterns(
     if (userIds.isEmpty() || fromMs > toMs) return emptyList()
     if (maxRows != null && maxRows <= 0) return emptyList()
     val jdbc = tx.connection.connection as Connection
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(
-        clauses = clauses,
-        params = params,
-        scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = fromMs, toMs = toMs),
-        prefix = SqlColumnPrefix.PH,
-    )
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = fromMs, toMs = toMs)
     val bounded = maxRows != null
-    val orderAndLimitSql =
-        if (bounded) {
-            params += maxRows
-            "ORDER BY ph.stopped_at_ms DESC, ph.id DESC\nLIMIT ?"
-        } else {
-            "ORDER BY ph.stopped_at_ms ASC, ph.id ASC"
-        }
-    val sql =
-        """
-        SELECT ph.server_id,
-               m.rating_key,
-               m.media_type,
-               m.title,
-               m.parent_title,
-               m.grandparent_title,
-               m.parent_index,
-               m.media_index,
-               m.year,
-               m.thumb_path,
-               m.duration_ms,
-               ph.watched_duration_sec,
-               ph.paused_duration_sec,
-               ph.completion_percent,
-               ph.is_watched,
-               ph.bandwidth_kbps,
-               ph.started_at_ms,
-               ph.stopped_at_ms,
-               mic.added_at_ms,
-               mic.section_key,
-               mic.file_size_bytes,
-               mic.grandparent_rating_key,
-               s.video_resolution,
-               d.player_platform,
-               d.player_name,
-               ph.location,
-               d.player_product,
-               ph.id
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        JOIN history_device_dim d ON d.id = ph.device_dim_id
-        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
-        LEFT JOIN media_items_cache mic
-               ON mic.server_id = ph.server_id
-              AND mic.rating_key = ph.rating_key
-        $whereSql
-        $orderAndLimitSql
-        """.trimIndent()
-    val rows = ArrayList<PersonalPatternPlayRow>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                rows +=
-                    PersonalPatternPlayRow(
-                        serverId = rs.getString(PAT_COL_SERVER_ID),
-                        ratingKey = rs.getString(PAT_COL_RATING_KEY),
-                        mediaType = rs.getString(PAT_COL_MEDIA_TYPE),
-                        title = rs.getString(PAT_COL_TITLE),
-                        parentTitle = rs.getString(PAT_COL_PARENT_TITLE),
-                        grandparentTitle = rs.getString(PAT_COL_GRANDPARENT_TITLE),
-                        parentIndex = rs.getObject(PAT_COL_PARENT_INDEX)?.let { (it as Number).toInt() },
-                        mediaIndex = rs.getObject(PAT_COL_MEDIA_INDEX)?.let { (it as Number).toInt() },
-                        year = rs.getObject(PAT_COL_YEAR)?.let { (it as Number).toInt() },
-                        thumbPath = rs.getString(PAT_COL_THUMB_PATH),
-                        durationMs = rs.getLong(PAT_COL_DURATION_MS),
-                        watchedDurationSec = rs.getInt(PAT_COL_WATCHED_DURATION_SEC),
-                        pausedDurationSec = rs.getInt(PAT_COL_PAUSED_DURATION_SEC),
-                        completionPercent = rs.getDouble(PAT_COL_COMPLETION_PERCENT),
-                        isWatched = rs.getBoolean(PAT_COL_IS_WATCHED),
-                        bandwidthKbps = rs.getObject(PAT_COL_BANDWIDTH_KBPS)?.let { (it as Number).toInt() },
-                        startedAtMs = rs.getLong(PAT_COL_STARTED_AT_MS),
-                        stoppedAtMs = rs.getLong(PAT_COL_STOPPED_AT_MS),
-                        addedAtMs = rs.getObject(PAT_COL_ADDED_AT_MS)?.let { (it as Number).toLong() },
-                        cachedSectionKey = rs.getString(PAT_COL_CACHED_SECTION_KEY),
-                        fileSizeBytes = rs.getObject(PAT_COL_FILE_SIZE_BYTES)?.let { (it as Number).toLong() },
-                        grandparentRatingKey = rs.getString(PAT_COL_GRANDPARENT_RATING_KEY),
-                        videoResolution = rs.getString(PAT_COL_VIDEO_RESOLUTION),
-                        playerPlatform = rs.getString(PAT_COL_PLAYER_PLATFORM),
-                        playerName = rs.getString(PAT_COL_PLAYER_NAME),
-                        location = rs.getString(PAT_COL_LOCATION),
-                        playerProduct = rs.getString(PAT_COL_PLAYER_PRODUCT),
-                        playId = rs.getString(PAT_COL_PLAY_ID),
-                    )
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT ph.server_id,
+                       m.rating_key,
+                       m.media_type,
+                       m.title,
+                       m.parent_title,
+                       m.grandparent_title,
+                       m.parent_index,
+                       m.media_index,
+                       m.year,
+                       m.thumb_path,
+                       m.duration_ms,
+                       ph.watched_duration_sec,
+                       ph.paused_duration_sec,
+                       ph.completion_percent,
+                       ph.is_watched,
+                       ph.bandwidth_kbps,
+                       ph.started_at_ms,
+                       ph.stopped_at_ms,
+                       mic.added_at_ms,
+                       mic.section_key,
+                       mic.file_size_bytes,
+                       mic.grandparent_rating_key,
+                       s.video_resolution,
+                       d.player_platform,
+                       d.player_name,
+                       ph.location,
+                       d.player_product,
+                       ph.id
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                JOIN history_device_dim d ON d.id = ph.device_dim_id
+                JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+                LEFT JOIN media_items_cache mic
+                       ON mic.server_id = ph.server_id
+                      AND mic.rating_key = ph.rating_key
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(buildHistoryWhereQuery(scope, prefix = SqlColumnPrefix.PH, dialect = dialect))
+            if (bounded) {
+                append("\nORDER BY ph.stopped_at_ms DESC, ph.id DESC\nLIMIT ")
+                param(maxRows)
+            } else {
+                append("\nORDER BY ph.stopped_at_ms ASC, ph.id ASC")
             }
         }
+    val rows = ArrayList<PersonalPatternPlayRow>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        rows +=
+            PersonalPatternPlayRow(
+                serverId = rs.getString(PAT_COL_SERVER_ID),
+                ratingKey = rs.getString(PAT_COL_RATING_KEY),
+                mediaType = rs.getString(PAT_COL_MEDIA_TYPE),
+                title = rs.getString(PAT_COL_TITLE),
+                parentTitle = rs.getString(PAT_COL_PARENT_TITLE),
+                grandparentTitle = rs.getString(PAT_COL_GRANDPARENT_TITLE),
+                parentIndex = rs.getObject(PAT_COL_PARENT_INDEX)?.let { (it as Number).toInt() },
+                mediaIndex = rs.getObject(PAT_COL_MEDIA_INDEX)?.let { (it as Number).toInt() },
+                year = rs.getObject(PAT_COL_YEAR)?.let { (it as Number).toInt() },
+                thumbPath = rs.getString(PAT_COL_THUMB_PATH),
+                durationMs = rs.getLong(PAT_COL_DURATION_MS),
+                watchedDurationSec = rs.getInt(PAT_COL_WATCHED_DURATION_SEC),
+                pausedDurationSec = rs.getInt(PAT_COL_PAUSED_DURATION_SEC),
+                completionPercent = rs.getDouble(PAT_COL_COMPLETION_PERCENT),
+                isWatched = rs.getBoolean(PAT_COL_IS_WATCHED),
+                bandwidthKbps = rs.getObject(PAT_COL_BANDWIDTH_KBPS)?.let { (it as Number).toInt() },
+                startedAtMs = rs.getLong(PAT_COL_STARTED_AT_MS),
+                stoppedAtMs = rs.getLong(PAT_COL_STOPPED_AT_MS),
+                addedAtMs = rs.getObject(PAT_COL_ADDED_AT_MS)?.let { (it as Number).toLong() },
+                cachedSectionKey = rs.getString(PAT_COL_CACHED_SECTION_KEY),
+                fileSizeBytes = rs.getObject(PAT_COL_FILE_SIZE_BYTES)?.let { (it as Number).toLong() },
+                grandparentRatingKey = rs.getString(PAT_COL_GRANDPARENT_RATING_KEY),
+                videoResolution = rs.getString(PAT_COL_VIDEO_RESOLUTION),
+                playerPlatform = rs.getString(PAT_COL_PLAYER_PLATFORM),
+                playerName = rs.getString(PAT_COL_PLAYER_NAME),
+                location = rs.getString(PAT_COL_LOCATION),
+                playerProduct = rs.getString(PAT_COL_PLAYER_PRODUCT),
+                playId = rs.getString(PAT_COL_PLAY_ID),
+            )
     }
     if (bounded) {
         rows.reverse()
@@ -190,61 +181,54 @@ internal fun queryPersonalPriorHistoryForPatterns(
 ): List<PriorMediaPlayRow> {
     if (userIds.isEmpty()) return emptyList()
     val jdbc = tx.connection.connection as Connection
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(
-        clauses = clauses,
-        params = params,
-        scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L),
-        prefix = SqlColumnPrefix.PH,
-    )
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        """
-        SELECT m.media_type,
-               m.title,
-               m.grandparent_title,
-               m.year,
-               m.parent_index,
-               m.media_index,
-               m.duration_ms,
-               ph.watched_duration_sec,
-               ph.is_watched,
-               ph.stopped_at_ms,
-               ph.server_id,
-               m.rating_key,
-               mic.grandparent_rating_key
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        LEFT JOIN media_items_cache mic
-               ON mic.server_id = ph.server_id
-              AND mic.rating_key = ph.rating_key
-        $whereSql
-        ORDER BY ph.stopped_at_ms ASC, ph.id ASC
-        """.trimIndent()
-    val rows = ArrayList<PriorMediaPlayRow>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                rows +=
-                    PriorMediaPlayRow(
-                        mediaType = rs.getString(PRIOR_COL_MEDIA_TYPE),
-                        title = rs.getString(PRIOR_COL_TITLE),
-                        grandparentTitle = rs.getString(PRIOR_COL_GRANDPARENT_TITLE),
-                        year = rs.getObject(PRIOR_COL_YEAR)?.let { (it as Number).toInt() },
-                        parentIndex = rs.getObject(PRIOR_COL_PARENT_INDEX)?.let { (it as Number).toInt() },
-                        mediaIndex = rs.getObject(PRIOR_COL_MEDIA_INDEX)?.let { (it as Number).toInt() },
-                        durationMs = rs.getLong(PRIOR_COL_DURATION_MS),
-                        watchedDurationSec = rs.getInt(PRIOR_COL_WATCHED_DURATION_SEC),
-                        isWatched = rs.getBoolean(PRIOR_COL_IS_WATCHED),
-                        stoppedAtMs = rs.getLong(PRIOR_COL_STOPPED_AT_MS),
-                        serverId = rs.getString(PRIOR_COL_SERVER_ID),
-                        ratingKey = rs.getString(PRIOR_COL_RATING_KEY),
-                        grandparentRatingKey = rs.getString(PRIOR_COL_GRANDPARENT_RATING_KEY),
-                    )
-            }
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L)
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT m.media_type,
+                       m.title,
+                       m.grandparent_title,
+                       m.year,
+                       m.parent_index,
+                       m.media_index,
+                       m.duration_ms,
+                       ph.watched_duration_sec,
+                       ph.is_watched,
+                       ph.stopped_at_ms,
+                       ph.server_id,
+                       m.rating_key,
+                       mic.grandparent_rating_key
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN media_items_cache mic
+                       ON mic.server_id = ph.server_id
+                      AND mic.rating_key = ph.rating_key
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(buildHistoryWhereQuery(scope, prefix = SqlColumnPrefix.PH, dialect = dialect))
+            append("\nORDER BY ph.stopped_at_ms ASC, ph.id ASC")
         }
+    val rows = ArrayList<PriorMediaPlayRow>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        rows +=
+            PriorMediaPlayRow(
+                mediaType = rs.getString(PRIOR_COL_MEDIA_TYPE),
+                title = rs.getString(PRIOR_COL_TITLE),
+                grandparentTitle = rs.getString(PRIOR_COL_GRANDPARENT_TITLE),
+                year = rs.getObject(PRIOR_COL_YEAR)?.let { (it as Number).toInt() },
+                parentIndex = rs.getObject(PRIOR_COL_PARENT_INDEX)?.let { (it as Number).toInt() },
+                mediaIndex = rs.getObject(PRIOR_COL_MEDIA_INDEX)?.let { (it as Number).toInt() },
+                durationMs = rs.getLong(PRIOR_COL_DURATION_MS),
+                watchedDurationSec = rs.getInt(PRIOR_COL_WATCHED_DURATION_SEC),
+                isWatched = rs.getBoolean(PRIOR_COL_IS_WATCHED),
+                stoppedAtMs = rs.getLong(PRIOR_COL_STOPPED_AT_MS),
+                serverId = rs.getString(PRIOR_COL_SERVER_ID),
+                ratingKey = rs.getString(PRIOR_COL_RATING_KEY),
+                grandparentRatingKey = rs.getString(PRIOR_COL_GRANDPARENT_RATING_KEY),
+            )
     }
     return rows
 }
@@ -637,7 +621,7 @@ private fun resolveCandidateMovieDimIds(
     val dimIdToKey = HashMap<Long, String>()
     if (asciiKeys.isNotEmpty()) {
         val foundKeys =
-            if (dialect.isPostgres) {
+            if (dialect.supportsArrayUnnest) {
                 collectCandidateMovieDimIdsPg(jdbc, asciiKeys, dimIdToKey)
             } else {
                 collectCandidateMovieDimIdsSqlite(jdbc, asciiKeys, dimIdToKey)
@@ -809,7 +793,7 @@ private fun resolveCandidateShowDimIds(
     val dimIdToShow = HashMap<Long, ShowDimEpisodeInfo>()
     if (asciiKeys.isNotEmpty()) {
         val foundKeys =
-            if (dialect.isPostgres) {
+            if (dialect.supportsArrayUnnest) {
                 collectCandidateShowDimIdsPg(jdbc, asciiKeys, dimIdToShow)
             } else {
                 collectCandidateShowDimIdsSqlite(jdbc, asciiKeys, dimIdToShow)

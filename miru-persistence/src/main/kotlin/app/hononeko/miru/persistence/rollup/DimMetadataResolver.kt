@@ -6,7 +6,10 @@ import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowKey
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.domain.parseMovieKey
+import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import java.sql.Connection
 import java.sql.PreparedStatement
 
@@ -75,33 +78,43 @@ internal fun lookupLatestScopedRatingKeyMetadata(
     excludeMovie: Boolean = false,
 ): Map<String, LatestPlayMeta> {
     if (scopedKeys.isEmpty()) return emptyMap()
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val decoded = scopedKeys.map { it to decodeServerRatingKey(it) }
-    val clauses = mutableListOf("p.server_id = ?", "p.rating_key = ?")
-    val baseParams = mutableListOf<Any>()
-    if (mediaTypeLower != null) {
-        clauses += "LOWER(m.media_type) = ?"
-        baseParams += mediaTypeLower
-    } else if (excludeMovie) {
-        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track', 'live_tv')"
-    }
-    appendHistoryScopeClauses(clauses, baseParams, scope, prefix = SqlColumnPrefix.P)
-    val baseWhere = clauses.joinToString(" AND ")
+    val extraWhere =
+        buildWhere(dialect, prefix = "") {
+            if (mediaTypeLower != null) {
+                and {
+                    append("LOWER(m.media_type) = ")
+                    param(mediaTypeLower)
+                }
+            } else if (excludeMovie) {
+                andRaw("LOWER(m.media_type) NOT IN ('movie', 'track', 'live_tv')")
+            }
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
+        }
+    val baseWhere =
+        if (extraWhere.sql.isBlank()) {
+            "p.server_id = ? AND p.rating_key = ?"
+        } else {
+            "p.server_id = ? AND p.rating_key = ? AND ${extraWhere.sql}"
+        }
 
     val result = HashMap<String, LatestPlayMeta>(scopedKeys.size)
-    if (SqlDialectOps.forConnection(jdbc).isPostgres) {
-        lookupLatestScopedRatingKeysLateralPg(jdbc, decoded, mediaTypeLower, excludeMovie, scope, result)
+    if (dialect.supportsArrayUnnest) {
+        lookupLatestScopedRatingKeysLateralPg(jdbc, dialect, decoded, extraWhere, result)
     } else {
-        lookupLatestScopedRatingKeysPerKey(jdbc, baseWhere, baseParams, decoded, result)
+        lookupLatestScopedRatingKeysPerKey(jdbc, dialect, baseWhere, extraWhere, decoded, result)
     }
     val missing = decoded.filter { (key, _) -> result[key]?.thumbPath == null && key in result }
-    fillMissingScopedThumbs(jdbc, baseWhere, baseParams, missing, result)
+    fillMissingScopedThumbs(jdbc, dialect, baseWhere, extraWhere, missing, result)
     return result
 }
 
 private fun lookupLatestScopedRatingKeysPerKey(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     baseWhere: String,
-    baseParams: List<Any>,
+    extraWhere: PreparedQuery,
     decodedKeys: List<Pair<String, Pair<String, String>>>,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
@@ -114,7 +127,7 @@ private fun lookupLatestScopedRatingKeysPerKey(
         for ((key, pair) in decodedKeys) {
             latestStmt.setString(1, pair.first)
             latestStmt.setString(2, pair.second)
-            bindParams(latestStmt, baseParams, startIndex = 3)
+            extraWhere.bindTo(latestStmt, dialect, startIndex = 3)
             latestStmt.executeQuery().use { rs ->
                 if (rs.next()) {
                     val sid = rs.getString(1)
@@ -139,8 +152,9 @@ private fun lookupLatestScopedRatingKeysPerKey(
 
 private fun fillMissingScopedThumbs(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     baseWhere: String,
-    baseParams: List<Any>,
+    extraWhere: PreparedQuery,
     missingKeys: List<Pair<String, Pair<String, String>>>,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
@@ -155,7 +169,7 @@ private fun fillMissingScopedThumbs(
         for ((key, pair) in missingKeys) {
             thumbStmt.setString(1, pair.first)
             thumbStmt.setString(2, pair.second)
-            bindParams(thumbStmt, baseParams, startIndex = 3)
+            extraWhere.bindTo(thumbStmt, dialect, startIndex = 3)
             val foundThumb = findFirstNonBlankThumb(thumbStmt)
             if (foundThumb != null) {
                 val existing = result.getValue(key)
@@ -172,70 +186,70 @@ private fun fillMissingScopedThumbs(
 
 private fun lookupLatestScopedRatingKeysLateralPg(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     decodedKeys: List<Pair<String, Pair<String, String>>>,
-    mediaTypeLower: String?,
-    excludeMovie: Boolean,
-    scope: StatsQueryScope,
+    extraWhere: PreparedQuery,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
-    val clauses = mutableListOf("p.server_id = k.sid", "p.rating_key = k.rk")
-    val params = mutableListOf<Any>()
-    if (mediaTypeLower != null) {
-        clauses += "LOWER(m.media_type) = ?"
-        params += mediaTypeLower
-    } else if (excludeMovie) {
-        clauses += "LOWER(m.media_type) NOT IN ('movie', 'track', 'live_tv')"
-    }
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val sql =
-        """
-        SELECT k.sid, k.rk, latest.server_id, latest.rating_key, latest.media_type,
-               latest.title, latest.grandparent_title, latest.thumb_path
-        FROM UNNEST(?::text[], ?::text[]) AS k(sid, rk)
-        CROSS JOIN LATERAL (
-            SELECT p.server_id,
-                   p.rating_key,
-                   m.media_type,
-                   m.title,
-                   m.grandparent_title,
-                   m.thumb_path
-            FROM playback_history p
-            JOIN history_media_dim m ON m.id = p.media_dim_id
-            WHERE ${clauses.joinToString(" AND ")}
-            ORDER BY p.stopped_at_ms DESC, p.id DESC
-            LIMIT 1
-        ) latest
-        """.trimIndent()
-    val sidsArr = jdbc.createArrayOf("text", decodedKeys.map { it.second.first }.toTypedArray())
-    val rksArr = jdbc.createArrayOf("text", decodedKeys.map { it.second.second }.toTypedArray())
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, sidsArr)
-            stmt.setArray(2, rksArr)
-            bindParams(stmt, params, startIndex = 3)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val key = encodeServerRatingKey(rs.getString(1), rs.getString(2))
-                    val sid = rs.getString(3)
-                    val rk = rs.getString(4)
-                    val thumb = rs.getString(8)?.takeIf { it.isNotBlank() }
-                    result[key] =
-                        LatestPlayMeta(
-                            serverId = sid,
-                            ratingKey = rk,
-                            mediaType = rs.getString(5),
-                            title = rs.getString(6),
-                            grandparentTitle = rs.getString(7),
-                            thumbServerId = if (thumb != null) sid else null,
-                            thumbRatingKey = if (thumb != null) rk else null,
-                            thumbPath = thumb,
-                        )
-                }
-            }
+    val lateralWhere =
+        buildWhere(dialect) {
+            andRaw("p.server_id = k.sid")
+            andRaw("p.rating_key = k.rk")
+            andQuery(extraWhere)
         }
-    } finally {
-        sidsArr.free()
-        rksArr.free()
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT k.sid, k.rk, latest.server_id, latest.rating_key, latest.media_type,
+                       latest.title, latest.grandparent_title, latest.thumb_path
+                FROM UNNEST(
+                """.trimIndent(),
+            )
+            textArrayParam(decodedKeys.map { it.second.first })
+            append("::text[], ")
+            textArrayParam(decodedKeys.map { it.second.second })
+            append(
+                """
+                ::text[]) AS k(sid, rk)
+                CROSS JOIN LATERAL (
+                    SELECT p.server_id,
+                           p.rating_key,
+                           m.media_type,
+                           m.title,
+                           m.grandparent_title,
+                           m.thumb_path
+                    FROM playback_history p
+                    JOIN history_media_dim m ON m.id = p.media_dim_id
+                """.trimIndent(),
+            )
+            append("\n    ")
+            appendQuery(lateralWhere)
+            append(
+                """
+
+                    ORDER BY p.stopped_at_ms DESC, p.id DESC
+                    LIMIT 1
+                ) latest
+                """.trimIndent(),
+            )
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val key = encodeServerRatingKey(rs.getString(1), rs.getString(2))
+        val sid = rs.getString(3)
+        val rk = rs.getString(4)
+        val thumb = rs.getString(8)?.takeIf { it.isNotBlank() }
+        result[key] =
+            LatestPlayMeta(
+                serverId = sid,
+                ratingKey = rk,
+                mediaType = rs.getString(5),
+                title = rs.getString(6),
+                grandparentTitle = rs.getString(7),
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+            )
     }
 }
 
@@ -302,30 +316,29 @@ private fun scanRecentMediaMetadataFromDims(
     scanLimit: Int,
 ) {
     if (scanLimit <= 0 || remainingLatest.isEmpty()) return
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")} "
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val where = buildHistoryWhereQuery(scope, SqlColumnPrefix.P, dialect)
     // ORDER BY stopped_at_ms DESC (no id tie-break in SQL) streams directly off idx_playback_history_stopped_at,
     // idx_playback_history_user_stopped, or idx_playback_history_server_stopped with zero sort; exact id DESC
     // tie-breaking on identical timestamps is resolved while streaming.
-    val sql =
-        "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
-            "m.title, m.grandparent_title, m.thumb_path, m.year " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            "${whereSql}ORDER BY p.stopped_at_ms DESC LIMIT ?"
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
+                    "m.title, m.grandparent_title, m.thumb_path, m.year " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+            )
+            appendQuery(where)
+            append(" ORDER BY p.stopped_at_ms DESC LIMIT ")
+            param(scanLimit)
+        }
     val tracker = RecentScanTracker(targetKeys = HashSet(remainingLatest), result = result)
-    jdbc.prepareStatement(sql).use { stmt ->
-        stmt.fetchSize = RECENT_META_FETCH_SIZE
-        val nextIdx = bindParams(stmt, params, startIndex = 1)
-        stmt.setInt(nextIdx, scanLimit)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val stoppedAtMs = rs.getLong(1)
-                if (tracker.canStopEarly(stoppedAtMs)) break
-                applyRecentDimMetaRow(rs, stoppedAtMs, isShow, tracker)
-            }
+    query.query(jdbc, dialect, fetchSize = RECENT_META_FETCH_SIZE) { rs ->
+        while (rs.next()) {
+            val stoppedAtMs = rs.getLong(1)
+            if (tracker.canStopEarly(stoppedAtMs)) break
+            applyRecentDimMetaRow(rs, stoppedAtMs, isShow, tracker)
         }
     }
     remainingLatest.removeAll(tracker.bestPlay.keys)
@@ -392,7 +405,7 @@ private fun resolveUnresolvedWithThumbFallback(
     remainingLatest: Set<String>,
     remainingThumb: Set<String>,
 ) {
-    if (SqlDialectOps.forConnection(jdbc).isPostgres) {
+    if (SqlDialectOps.forConnection(jdbc).supportsArrayUnnest) {
         resolveUnresolvedBatchPg(jdbc, scope, bucketsByKey, isShow, result, remainingLatest, remainingThumb)
         return
     }
@@ -465,42 +478,49 @@ private fun queryLatestPlayMetaBatchPg(
     keyDimPairs: List<Pair<String, Long>>,
     isShow: Boolean,
 ): Map<String, LatestPlayMeta> {
-    val clauses = mutableListOf("p.media_dim_id = d.id")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val sql =
-        """
-        SELECT DISTINCT ON (d.k)
-               d.k, latest.stopped_at_ms, latest.id, latest.server_id,
-               m.rating_key, m.media_type, m.title, m.grandparent_title, m.thumb_path, m.year
-        FROM UNNEST(?::text[], ?::bigint[]) AS d(k, id)
-        CROSS JOIN LATERAL (
-            SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
-            FROM playback_history p
-            WHERE ${clauses.joinToString(" AND ")}
-            ORDER BY p.stopped_at_ms DESC, p.id DESC
-            LIMIT 1
-        ) latest
-        JOIN history_media_dim m ON m.id = latest.media_dim_id
-        ORDER BY d.k, latest.stopped_at_ms DESC, latest.id DESC
-        """.trimIndent()
-    val keysArr = jdbc.createArrayOf("text", keyDimPairs.map { it.first }.toTypedArray())
-    val idsArr = jdbc.createArrayOf("bigint", keyDimPairs.map { it.second }.toTypedArray())
-    val out = HashMap<String, LatestPlayMeta>()
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, keysArr)
-            stmt.setArray(2, idsArr)
-            bindParams(stmt, params, startIndex = 3)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    out[rs.getString(1)] = readDatedLatestPlayMeta(rs, isShow, startCol = 2).meta
-                }
-            }
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val where =
+        buildWhere(dialect) {
+            andRaw("p.media_dim_id = d.id")
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
         }
-    } finally {
-        keysArr.free()
-        idsArr.free()
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT DISTINCT ON (d.k)
+                       d.k, latest.stopped_at_ms, latest.id, latest.server_id,
+                       m.rating_key, m.media_type, m.title, m.grandparent_title, m.thumb_path, m.year
+                FROM UNNEST(
+                """.trimIndent(),
+            )
+            textArrayParam(keyDimPairs.map { it.first })
+            append("::text[], ")
+            bigIntArrayParam(keyDimPairs.map { it.second })
+            append(
+                """
+                ::bigint[]) AS d(k, id)
+                CROSS JOIN LATERAL (
+                    SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
+                    FROM playback_history p
+                """.trimIndent(),
+            )
+            append("\n    ")
+            appendQuery(where)
+            append(
+                """
+
+                    ORDER BY p.stopped_at_ms DESC, p.id DESC
+                    LIMIT 1
+                ) latest
+                JOIN history_media_dim m ON m.id = latest.media_dim_id
+                ORDER BY d.k, latest.stopped_at_ms DESC, latest.id DESC
+                """.trimIndent(),
+            )
+        }
+    val out = HashMap<String, LatestPlayMeta>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        out[rs.getString(1)] = readDatedLatestPlayMeta(rs, isShow, startCol = 2).meta
     }
     return out
 }
@@ -684,24 +704,25 @@ private fun queryChunkLatestPlayMeta(
     chunk: List<Long>,
     isShow: Boolean,
 ): DatedLatestPlayMeta? {
-    val placeholders = chunk.joinToString(",") { "?" }
-    val clauses = mutableListOf("p.media_dim_id IN ($placeholders)")
-    val params = ArrayList<Any>(chunk.size + 4)
-    params.addAll(chunk)
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val sql =
-        "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
-            "m.title, m.grandparent_title, m.thumb_path, m.year " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            "WHERE ${clauses.joinToString(" AND ")} " +
-            "ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            if (!rs.next()) return null
-            return readDatedLatestPlayMeta(rs, isShow)
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val where =
+        buildWhere(dialect) {
+            and { inLongs("p.media_dim_id", chunk) }
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
         }
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
+                    "m.title, m.grandparent_title, m.thumb_path, m.year " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+            )
+            appendQuery(where)
+            append(" ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1")
+        }
+    return query.query(jdbc, dialect) { rs ->
+        if (!rs.next()) null else readDatedLatestPlayMeta(rs, isShow)
     }
 }
 
@@ -744,7 +765,7 @@ fun lookupLatestMovieMetadataFromDims(
     val remainingLatest = LinkedHashSet(movieKeys)
     val remainingThumb = LinkedHashSet(movieKeys)
     // Movies have 1..2 media_dim rows per entity, so batched graph lookup on PostgreSQL avoids scanning recent plays.
-    if (!SqlDialectOps.forConnection(jdbc).isPostgres) {
+    if (!SqlDialectOps.forConnection(jdbc).supportsArrayUnnest) {
         scanRecentMediaMetadataFromDims(jdbc, scope, isShow = false, remainingLatest, remainingThumb, result, recentScanLimit)
     }
     val unresolved = remainingLatest + remainingThumb

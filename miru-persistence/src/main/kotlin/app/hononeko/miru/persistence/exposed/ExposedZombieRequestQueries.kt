@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.SeerrDeepLinkUrl
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestItemRecord
@@ -34,7 +35,7 @@ internal class ExposedZombieRequestQueries(
     suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
         readDatabase.exposedReadQuery("seerr_find_zombie_requests") {
             val jdbc = TransactionManager.current().connection.connection as Connection
-            val isPostgres = isPostgresJdbc(jdbc)
+            val dialect = SqlDialectOps.forConnection(jdbc)
             val candidates = loadCandidateRequests(filter)
             if (candidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
@@ -52,7 +53,7 @@ internal class ExposedZombieRequestQueries(
                     .map { it.mediaEntityId }
                     .distinct()
                     .toList()
-            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, filter.serverId, isPostgres)
+            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, filter.serverId, dialect)
             val resolvedCandidates = resolveAvailableCandidates(candidates, footprintsByEntity, filter.unwatchedCutoffMs)
             if (resolvedCandidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 

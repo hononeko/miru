@@ -10,7 +10,7 @@ Domain map: `domains/media-servers-and-realtime.md`. Reference implementations:
 
 | Step | Files | Notes |
 |---|---|---|
-| Provider catalog | `miru-core/src/main/kotlin/app/hononeko/miru/adapter/MediaServerProvider.kt` | Add the lowercase `serverType` constant to `MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES` (used by `MediaServersConfig.kt` and verified against registered providers) |
+| Provider catalog | `miru-core/src/main/kotlin/app/hononeko/miru/adapter/MediaServerProviderDescriptor.kt`, `miru-core/src/main/kotlin/app/hononeko/miru/adapter/MediaServerProvider.kt` | Add a `MediaServerProviderDescriptor` entry to `MediaServerProviderCatalog.DESCRIPTORS` (which derives `BUILT_IN_SERVER_TYPES`, `ALL_SERVER_TYPES`, and `enabledServerTypes(...)` for optional `MiruFeature`-gated providers; used by `MediaServersConfig.kt` and verified against registered providers) |
 | OpenAPI & web types | `miru-api/src/main/resources/openapi/openapi.yaml`, `web/src/lib/api/schema.d.ts` | Add `serverType` to `ConnectMediaServerRequest`/`ConnectMediaServerResponse` enums if manual connect is supported, then run `cd web && bun run api:gen` |
 | Docs & env example | `docs/environment-variables.md`, `.env.example` | Document `MEDIA_SERVER_<KEY>_TYPE=<type>` and any provider-specific notes |
 | Helm chart | `charts/miru/values.schema.json`, `charts/miru/values.yaml` | Add `<type>` to `mediaServers.servers[].type` enum |
@@ -24,9 +24,9 @@ reconciliation, and capability-gated sync workers for every provider.
 | Component | Contract / Reference |
 |---|---|
 | `<Type>Dtos.kt` & `<Type>Mapper.kt` | Map upstream payloads into canonical `MediaServerModels.kt` types (`ActiveStreamSnapshot`, `StreamTechnicalInfo`, `MediaUser`, `LibrarySectionInfo`, `MediaItemDetails`) |
-| `<Type>MediaServerAdapter.kt` | Implement `MediaServerAdapter` (`serverType`, `capabilities`, explicit `mediaArtworkPath(...)`, `Either<MiruError, T>` with `UpstreamAuthError` on 401/403, `NotFound` on 404, `UpstreamUnavailable` on network/5xx); pin HTTP client with `SharedMediaServerHttpEngine` + `ServerOriginGuard`; never leak secrets in URLs, errors, or logs |
-| `<Type>NotificationListener.kt` & `Parser.kt` | Optional: implement `MediaServerNotificationSource` reusing `BackoffPolicy` and `ConnectionState` when `capabilities.supportsRealtime = true` (omit for polling-only providers) |
-| `<Type>MediaServerProvider.kt` | Implement `MediaServerProvider`: declare `serverType`, `displayName`, `sortOrder`, `capabilities: MediaServerCapabilities` (`supportsLibraries`, `supportsLibraryAccess`, `supportsUserRoster`, `supportsTermination`, `supportsRealtime`, `supportsDeepLinks`, `supportedMediaTypes`), `buildMediaItemUrl(...)`, `openConnection(...)`, and optional `revokeCredentials(...)` |
+| `<Type>MediaServerAdapter.kt` | Implement `MediaServerAdapter` (core health, active sessions, artwork) plus only the applicable optional facets from `MediaServerAdapterFacets.kt` (`LibraryCatalogCapability`, `UserRosterCapability`, `SessionControlCapability`, `MediaDetailsCapability`, `HistoryExportCapability`, `ImageScalingCapability`, `RealtimeEventSource`) — `capabilities` derives automatically from `declaredCapabilities` and live facets; return `Either<MiruError, T>` (`UpstreamAuthError` on 401/403, `NotFound` on 404, `UpstreamUnavailable` on network/5xx), pin HTTP client with `SharedMediaServerHttpEngine` + `ServerOriginGuard` + `MediaServerHttpClient`, and never leak secrets in URLs, errors, or logs |
+| `<Type>NotificationListener.kt` & `Parser.kt` | Optional: implement `MediaServerNotificationSource` (reusing `ReconnectingNotificationListener` / `BackoffPolicy` / `ConnectionState`) when `capabilities.supportsRealtime = true` (omit for polling-only providers) |
+| `<Type>MediaServerProvider.kt` | Implement `MediaServerProvider`: declare `serverType`, `displayName`, `sortOrder`, `category`, `requiredFeature`, `supportedAuthMethods`, `capabilities: MediaServerCapabilities` (`supportsLibraries`, `supportsLibraryAccess`, `supportsUserRoster`, `supportsTermination`, `supportsRealtime`, `supportsDeepLinks`, `supportedMediaTypes`), `buildMediaItemUrl(...)`, `openConnection(...)`, and optional `revokeCredentials(...)` |
 
 ## 3. Registry Wiring & Capability Gating
 
@@ -41,9 +41,7 @@ reconciliation, and capability-gated sync workers for every provider.
    - `supportsTermination = false` rejects manual termination cleanly (409), skips guardrail enforcement termination (while keeping `WARN` mode), and hides the UI Terminate button.
    - `supportsRealtime = false` forces polling-only mode, omits WebSocket status/metrics noise, and displays a healthy `Polling` indicator in the UI.
    - `supportsDeepLinks` + `buildMediaItemUrl(...)` control item deep links in `MediaDetailsService`.
-3. Update frontend UI if needed: add a server glyph in `web/src/lib/components/miru/ServerBadge.svelte`
-   and onboarding UI in `web/src/lib/components/miru/AddServerModal.svelte` (plus any interactive
-   onboarding routes/services like `PlexOAuth*` or `JellyfinQuickConnect*`).
+3. Update frontend provider catalog & UI: register metadata/copy/capabilities in `web/src/lib/providers/registry.ts` (enforced 1:1 against backend `MediaServerProviderCatalog` by `web/src/lib/providers/catalogParity.test.ts`), add a glyph in `web/src/lib/components/miru/ServerProviderGlyph.svelte` (`ServerBadge.svelte`), and wire onboarding UI in `web/src/lib/components/miru/AddServerModal.svelte` (+ `web/src/lib/components/miru/add-server/` and any interactive onboarding routes/services like `PlexOAuth*` or `JellyfinQuickConnect*`).
 
 ## 4. Contract & Integration Tests
 

@@ -103,11 +103,13 @@ export function formatStorageRoiWindowLabel(range: StorageRoiRange): string {
 
 export function formatWatchHoursPerTiB(value: number | null | undefined): string {
 	if (value == null || !Number.isFinite(value) || value < 0) return '—';
-	if (value === 0) return '0 hrs/TiB';
-	if (value < 0.1) return '<0.1 hrs/TiB';
-	if (value < 100) return `${value.toFixed(1)} hrs/TiB`;
-	return `${Math.round(value).toLocaleString('en-US')} hrs/TiB`;
+	if (value === 0) return '0 hrs/TB';
+	if (value < 0.1) return '<0.1 hrs/TB';
+	if (value < 100) return `${value.toFixed(1)} hrs/TB`;
+	return `${Math.round(value).toLocaleString('en-US')} hrs/TB`;
 }
+
+export const formatWatchHoursPerTB = formatWatchHoursPerTiB;
 
 export function formatRoiActivePercent(value: number | null | undefined): string {
 	if (value == null || !Number.isFinite(value) || value < 0) return '—';

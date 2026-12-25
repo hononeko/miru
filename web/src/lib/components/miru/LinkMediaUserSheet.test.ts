@@ -58,7 +58,7 @@ describe('LinkMediaUserSheet', () => {
 		});
 
 		expect(screen.getByRole('button', { name: 'Create Local Account' })).toBeTruthy();
-		const unclaimedBtn = screen.getByRole('button', { name: 'Create Unclaimed Profile' });
+		const unclaimedBtn = screen.getByRole('button', { name: 'Create Viewer Profile' });
 		expect(unclaimedBtn).toBeTruthy();
 
 		// Existing unclaimed row shows neutral Unclaimed tag, never Disabled, never synthetic username

@@ -113,4 +113,59 @@ describe('groupRecentMediaItems', () => {
 		expect(cards[1]).toMatchObject({ seriesTitle: null, episodeCount: 1, item: expect.objectContaining({ ratingKey: 'trk-2' }) });
 		expect(cards[2]).toMatchObject({ seriesTitle: 'Andor', episodeCount: 1, item: expect.objectContaining({ ratingKey: 'ep-1' }) });
 	});
+
+	it('deduplicates identical shows and movies mirrored across bundled servers when dedupeAcrossServers is true', () => {
+		const items = [
+			makeRecent({
+				ratingKey: 'plex-ep-1',
+				serverId: 'srv-plex',
+				sectionKey: '2',
+				mediaType: 'episode',
+				title: 'Pilot',
+				grandparentTitle: 'Severance',
+				thumbUrl: null,
+				addedAtMs: 2_000
+			}),
+			makeRecent({
+				ratingKey: 'jf-ep-1',
+				serverId: 'srv-jf',
+				sectionKey: 'jf-2',
+				mediaType: 'episode',
+				title: 'Pilot',
+				grandparentTitle: 'Severance',
+				thumbUrl: '/api/v1/media/jf-ep-1/thumb',
+				addedAtMs: 1_900
+			}),
+			makeRecent({
+				ratingKey: 'plex-m-1',
+				serverId: 'srv-plex',
+				sectionKey: '1',
+				mediaType: 'movie',
+				title: 'Arrival',
+				year: 2016,
+				addedAtMs: 3_000
+			}),
+			makeRecent({
+				ratingKey: 'jf-m-1',
+				serverId: 'srv-jf',
+				sectionKey: 'jf-1',
+				mediaType: 'movie',
+				title: 'Arrival',
+				year: 2016,
+				addedAtMs: 2_500
+			})
+		];
+
+		const cards = groupRecentMediaItems(items, { dedupeAcrossServers: true });
+		expect(cards).toHaveLength(2);
+		expect(cards[0]).toMatchObject({
+			seriesTitle: 'Severance',
+			episodeCount: 1,
+			item: expect.objectContaining({ ratingKey: 'jf-ep-1' })
+		});
+		expect(cards[1]).toMatchObject({
+			seriesTitle: null,
+			item: expect.objectContaining({ ratingKey: 'plex-m-1' })
+		});
+	});
 });

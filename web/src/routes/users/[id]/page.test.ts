@@ -1373,10 +1373,10 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		const connectBtn = await screen.findByRole('button', { name: 'Connect Account' });
 		await fireEvent.click(connectBtn);
 
-		const createUnclaimedBtn = await screen.findByRole('button', { name: 'Create Unclaimed Profile' });
+		const createUnclaimedBtn = await screen.findByRole('button', { name: 'Create Viewer Profile' });
 		await fireEvent.click(createUnclaimedBtn);
 		await waitFor(() =>
-			expect(screen.getByRole('heading', { name: 'Create Unclaimed Profile' })).toBeTruthy()
+			expect(screen.getByRole('heading', { name: 'Create Viewer Profile' })).toBeTruthy()
 		);
 	});
 

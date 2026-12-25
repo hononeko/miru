@@ -156,7 +156,7 @@
 													Group across servers without a login
 												</p>
 												<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-													Creates an unclaimed profile pre-linked to {viewerName} so you can unify their profiles across your media servers.
+													Creates a shared viewer profile pre-linked to {viewerName} so you can unify their profiles across your media servers.
 												</p>
 											</div>
 											<Button
@@ -170,7 +170,7 @@
 												class="min-h-11 w-full sm:min-h-8"
 											>
 												<Users class="h-3.5 w-3.5" />
-												Create Unclaimed Profile
+												Create Viewer Profile
 											</Button>
 										</div>
 									{/if}

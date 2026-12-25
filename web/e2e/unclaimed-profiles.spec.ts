@@ -49,9 +49,9 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 		await page.goto(`${miru.baseUrl}/users`);
 
-		// Open Create Unclaimed Profile sheet from /users header
-		await page.getByRole('button', { name: 'Create Unclaimed Profile' }).click();
-		await expect(page.getByRole('heading', { name: 'Create Unclaimed Profile' })).toBeVisible();
+		// Open Create Viewer Profile sheet from /users header
+		await page.getByRole('button', { name: 'Create Viewer Profile' }).click();
+		await expect(page.getByRole('heading', { name: 'Create Viewer Profile' })).toBeVisible();
 
 		await page.getByPlaceholder('e.g. Alex').fill('Unified Bob');
 		// Pick one Plex user and one Jellyfin user (first server group's first card, then second server group's first card)
@@ -60,7 +60,7 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		if ((await serverGroups.count()) > 1) {
 			await serverGroups.nth(1).locator('button[aria-pressed]').first().click();
 		}
-		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Unclaimed Profile' }).click();
+		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Viewer Profile' }).click();
 		await expect(page.getByRole('dialog')).toBeHidden();
 
 		// Unified viewer card renders with neutral Unclaimed tag, never Disabled or synthetic username
@@ -106,10 +106,10 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await expect(activatedCard.getByText('@unified_bob')).toBeVisible();
 
 		// Create a second Unclaimed profile and Merge it into unified_bob
-		await page.getByRole('button', { name: 'Create Unclaimed Profile' }).click();
+		await page.getByRole('button', { name: 'Create Viewer Profile' }).click();
 		await page.getByPlaceholder('e.g. Alex').fill('Merge Me');
 		await page.locator('[role="dialog"] button[aria-pressed="false"]:not(:disabled)').first().click();
-		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Unclaimed Profile' }).click();
+		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Viewer Profile' }).click();
 
 		const mergeCard = page.getByTestId('user-card').filter({ hasText: 'Merge Me' }).first();
 		await expect(mergeCard).toBeVisible();

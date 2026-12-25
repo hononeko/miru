@@ -101,7 +101,7 @@ describe('CreateUnclaimedProfileSheet', () => {
 		const nameInput = screen.getByPlaceholderText('e.g. Alex');
 		await fireEvent.input(nameInput, { target: { value: 'Alex Family' } });
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Create Unclaimed Profile' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Viewer Profile' }));
 
 		await waitFor(() =>
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/unclaimed', {
@@ -174,10 +174,10 @@ describe('CreateUnclaimedProfileSheet', () => {
 			}
 		});
 
-		const dialog = screen.getByRole('dialog', { name: 'Create Unclaimed Profile' });
+		const dialog = screen.getByRole('dialog', { name: 'Create Viewer Profile' });
 		expect(dialog.querySelector('[data-sheet-drag-handle]')).toBeTruthy();
 
-		const submitBtn = screen.getByRole('button', { name: 'Create Unclaimed Profile' }) as HTMLButtonElement;
+		const submitBtn = screen.getByRole('button', { name: 'Create Viewer Profile' }) as HTMLButtonElement;
 		expect(submitBtn.disabled).toBe(false);
 
 		// Clicking Submit with empty Display Name shows error and focuses Display Name input

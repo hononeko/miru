@@ -2,6 +2,7 @@ package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.persistence.port.DbWritePriorityContext
 import app.hononeko.miru.persistence.port.WritePriority
 import app.hononeko.miru.webhook.WebhookEmitter

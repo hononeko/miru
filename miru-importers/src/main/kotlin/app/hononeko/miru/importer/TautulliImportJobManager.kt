@@ -9,14 +9,27 @@ import app.hononeko.miru.importer.core.BackgroundJobSnapshot
 import app.hononeko.miru.importer.core.BackgroundJobSpec
 import app.hononeko.miru.importer.core.BackgroundJobStatus
 import app.hononeko.miru.importer.core.ImportJobLifecycle
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
+import app.hononeko.miru.importer.port.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.importer.port.FinalizeTautulliUploadResponse
+import app.hononeko.miru.importer.port.ImportChunkReader
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
+import app.hononeko.miru.importer.port.TAUTULLI_MAX_CHUNK_BYTES
+import app.hononeko.miru.importer.port.TautulliImportJobPort
+import app.hononeko.miru.importer.port.TautulliImportJobResponse
+import app.hononeko.miru.importer.port.TautulliImportJobStatus
+import app.hononeko.miru.importer.port.TautulliImportOptions
+import app.hononeko.miru.importer.port.TautulliImportPhase
+import app.hononeko.miru.importer.port.TautulliImportProgress
+import app.hononeko.miru.importer.port.TautulliImportReport
+import app.hononeko.miru.importer.port.TautulliUploadChunkResponse
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CoroutineScope
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
@@ -101,13 +114,13 @@ class TautulliImportJobManager(
     override suspend fun appendChunk(
         uploadId: String,
         chunkIndex: Int,
-        channel: ByteReadChannel,
+        reader: ImportChunkReader,
         declaredLength: Long?,
     ): Either<MiruError, TautulliUploadChunkResponse> =
         uploadStager.appendChunk(
             uploadId = uploadId,
             chunkIndex = chunkIndex,
-            channel = channel,
+            reader = reader,
             declaredLength = declaredLength,
         )
 

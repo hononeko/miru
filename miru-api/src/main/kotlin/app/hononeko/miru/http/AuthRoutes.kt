@@ -220,7 +220,7 @@ private fun Route.passwordChangeRoutes(
 
             val request = call.receive<ChangePasswordRequest>()
             val result =
-                authService.changeOwnPassword(
+                authService.localAuth.changeOwnPassword(
                     principal = principal,
                     currentPassword = request.currentPassword,
                     newPassword = request.newPassword,
@@ -277,14 +277,14 @@ private fun Route.publicAuthRoutes(
 ) {
     publicApi {
         get("/providers") {
-            val result = authService.getAuthProviders().map { it.toResponse(version = appVersion) }
+            val result = authService.localAuth.getAuthProviders().map { it.toResponse(version = appVersion) }
             call.respondEither(result)
         }
 
         followerSafe {
             post("/logout") {
                 val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
-                authService.logout(signedToken).fold(
+                authService.credentialAuth.logout(signedToken).fold(
                     ifLeft = { call.respondError(it) },
                     ifRight = {
                         val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
@@ -313,7 +313,7 @@ private fun Route.publicAuthRoutes(
 
                 val request = call.receive<SetupAdminRequest>()
                 val result =
-                    authService.setupInitialAdmin(
+                    authService.localAuth.setupInitialAdmin(
                         username = request.username,
                         password = request.password,
                         email = request.email,
@@ -348,7 +348,7 @@ private fun Route.publicAuthRoutes(
 
                 val result =
                     either {
-                        val loginResult = authService.login(username = request.username, password = request.password).bind()
+                        val loginResult = authService.localAuth.login(username = request.username, password = request.password).bind()
                         val response = authService.accountProfiles.resolvePrincipalProfile(loginResult.principal).bind().toResponse()
                         loginResult to response
                     }
@@ -479,7 +479,7 @@ private fun Route.oidcRoutes(
                 post("/logout") {
                     val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
                     val idTokenHint = call.request.cookies[OIDC_HINT_COOKIE_NAME]
-                    authService.logout(signedToken).fold(
+                    authService.credentialAuth.logout(signedToken).fold(
                         ifLeft = { call.respondError(it) },
                         ifRight = {
                             val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
@@ -505,7 +505,7 @@ private fun Route.adminAccountRoutes(
         requireAdmin {
             get {
                 val result =
-                    authService.listAccounts().map { accounts ->
+                    authService.accountManagement.listAccounts().map { accounts ->
                         AccountListResponse(
                             accounts = accounts.map { it.toAccountResponse() },
                             emailLinkingEnabled = authService.emailLinkingEnabled,
@@ -531,7 +531,7 @@ private fun Route.adminAccountRoutes(
                         either {
                             val acting = call.requireMiruPrincipal().bind()
                             val updated =
-                                authService
+                                authService.accountManagement
                                     .updateAccount(
                                         id = targetId,
                                         actingAccountId = acting.accountId,
@@ -559,7 +559,7 @@ private fun Route.adminAccountRoutes(
                                 val bytes = call.receiveBoundedAvatarBytes().bind()
                                 val declaredContentType = call.request.headers[HttpHeaders.ContentType]
                                 val updated =
-                                    authService
+                                    authService.accountProfiles
                                         .uploadAccountAvatar(
                                             id = targetId,
                                             bytes = bytes,
@@ -575,7 +575,7 @@ private fun Route.adminAccountRoutes(
                     val targetId = call.parameters["id"].orEmpty()
                     val result =
                         either {
-                            val updated = authService.deleteAccountAvatar(targetId).bind()
+                            val updated = authService.accountProfiles.deleteAccountAvatar(targetId).bind()
                             updated.toAccountResponse()
                         }
                     call.respondEither(result)
@@ -608,7 +608,7 @@ private fun Route.adminLocalAccountRoutes(
                     either {
                         val request = call.receive<CreateAccountRequest>()
                         val created =
-                            authService
+                            authService.accountManagement
                                 .createAccount(
                                     username = request.username,
                                     password = request.password,
@@ -629,7 +629,7 @@ private fun Route.adminLocalAccountRoutes(
                 val result =
                     either {
                         val activated =
-                            authService
+                            authService.accountManagement
                                 .activateUnclaimedProfile(
                                     id = targetId,
                                     username = request.username,
@@ -659,7 +659,7 @@ private fun Route.adminUnclaimedAccountRoutes(
             val result =
                 either {
                     val created =
-                        authService
+                        authService.accountManagement
                             .createUnclaimedProfile(
                                 displayName = request.displayName,
                                 linkedMediaUserIds = request.linkedMediaUserIds,
@@ -676,7 +676,7 @@ private fun Route.adminUnclaimedAccountRoutes(
             val result =
                 either {
                     val merged =
-                        authService
+                        authService.accountManagement
                             .mergeUnclaimedProfile(
                                 sourceId = sourceId,
                                 targetAccountId = request.targetAccountId,
@@ -699,7 +699,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
         val result: Either<MiruError, Unit> =
             either {
                 val acting = call.requireMiruPrincipal().bind()
-                authService.deleteAccount(id = targetId, actingAccountId = acting.accountId).bind()
+                authService.accountManagement.deleteAccount(id = targetId, actingAccountId = acting.accountId).bind()
             }
         result.fold(
             ifLeft = { call.respondError(it) },
@@ -713,7 +713,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
         val result =
             either {
                 val updated =
-                    authService
+                    authService.accountManagement
                         .setLinkedMediaUsers(
                             accountId = targetId,
                             mediaUserIds = request.linkedMediaUserIds,
@@ -730,7 +730,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
         val result =
             either {
                 val updated =
-                    authService
+                    authService.accountManagement
                         .setMediaUserLinkMode(
                             accountId = targetId,
                             mode = request.mode,
@@ -772,7 +772,7 @@ private fun Route.adminApiKeyRoutes(
         get {
             val accountId = call.request.queryParameters["accountId"]?.takeIf { it.isNotBlank() }
             val result =
-                authService.listApiKeys(accountId).map { keys ->
+                authService.apiKeys.listApiKeys(accountId).map { keys ->
                     ApiKeyListResponse(apiKeys = keys.map { it.toResponse() })
                 }
             call.respondEither(result)
@@ -790,7 +790,7 @@ private fun Route.adminApiKeyRoutes(
                         val targetAccountId =
                             request.accountId?.takeIf { it.isNotBlank() } ?: acting.accountId
                         val created =
-                            authService
+                            authService.apiKeys
                                 .createApiKey(
                                     accountId = targetAccountId,
                                     name = request.name,
@@ -810,7 +810,7 @@ private fun Route.adminApiKeyRoutes(
                 val targetId = call.parameters["id"].orEmpty()
                 val request = call.receiveOptionalRotateApiKeyRequest()
                 val result: Either<MiruError, CreateApiKeyResponse> =
-                    authService
+                    authService.apiKeys
                         .rotateApiKey(
                             id = targetId,
                             expiresAtMs = request.expiresAtMs,
@@ -826,7 +826,7 @@ private fun Route.adminApiKeyRoutes(
 
             delete("/{id}") {
                 val targetId = call.parameters["id"].orEmpty()
-                authService.revokeApiKey(targetId).fold(
+                authService.apiKeys.revokeApiKey(targetId).fold(
                     ifLeft = { call.respondError(it) },
                     ifRight = { call.respond(HttpStatusCode.NoContent) },
                 )

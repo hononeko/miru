@@ -8,6 +8,8 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.port.ServerHistoryImportJobStatus
+import app.hononeko.miru.importer.port.StartServerHistoryImportRequest
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository

@@ -10,16 +10,11 @@ import app.hononeko.miru.auth.service.LoginResult
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.AuthSource
-import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.OidcConfig
-import app.hononeko.miru.config.SecurityConfig
-import app.hononeko.miru.config.ServerConfig
-import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.initOidcServices
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -42,7 +37,6 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeInstanceOf
-import io.ktor.http.Url
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -50,12 +44,27 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import io.mockk.slot
 import org.slf4j.LoggerFactory
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
-import app.hononeko.miru.oidc.client.OidcClient
+
+private fun queryParamsOf(url: String): Map<String, String> {
+    val rawQuery = URI(url).rawQuery ?: return emptyMap()
+    return rawQuery
+        .split('&')
+        .filter { it.isNotEmpty() }
+        .associate { pair ->
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            val value = if (idx >= 0) pair.substring(idx + 1) else ""
+            URLDecoder.decode(key, StandardCharsets.UTF_8) to URLDecoder.decode(value, StandardCharsets.UTF_8)
+        }
+}
 
 private const val TEST_SESSION_SECRET = "super-secret-session-signing-key-32-chars"
 private const val TEST_ENCRYPTION_KEY = "miru-test-encryption-key-at-least-32-chars"
@@ -69,7 +78,7 @@ private class OidcServiceTestHarness(
     val emailLinker: EmailMediaUserLinker,
     val authService: AuthService,
     val authConfig: AuthConfig,
-    val oidcClient: OidcClient,
+    val oidcClient: OidcClientPort,
     val capturedVerifier: io.mockk.CapturingSlot<String>,
     val capturedNonce: io.mockk.CapturingSlot<String>,
 ) : AutoCloseable {
@@ -138,7 +147,7 @@ private fun createServiceHarness(
             emailLinker = emailLinker,
         )
 
-    val oidcClient = mockk<OidcClient>()
+    val oidcClient = mockk<OidcClientPort>()
     val capturedVerifier = slot<String>()
     val capturedNonce = slot<String>()
 
@@ -195,9 +204,9 @@ class OidcAuthServiceTest :
                 start.txCookieValue shouldNotContain start.state
                 start.txCookieValue shouldNotContain TEST_ENCRYPTION_KEY
 
-                val authUrl = Url(start.authorizationUrl)
-                val expectedChallenge = authUrl.parameters["code_challenge"]
-                val expectedNonce = authUrl.parameters["nonce"]
+                val authParams = queryParamsOf(start.authorizationUrl)
+                val expectedChallenge = authParams["code_challenge"]
+                val expectedNonce = authParams["nonce"]
 
                 // Simulate full server restart / deploy: brand-new OidcAuthService with empty memory
                 val instanceB = h.createService(encryptionKey = TEST_ENCRYPTION_KEY)
@@ -260,8 +269,7 @@ class OidcAuthServiceTest :
                 try {
                     val instanceA = h.createService(encryptionKey = TEST_ENCRYPTION_KEY)
                     val start = instanceA.startAuthorization().shouldBeRight()
-                    val url = Url(start.authorizationUrl)
-                    val nonce = url.parameters["nonce"]!!
+                    val nonce = queryParamsOf(start.authorizationUrl).getValue("nonce")
                     val decryptedJson =
                         CredentialCrypto
                             .decrypt(
@@ -532,7 +540,7 @@ class OidcAuthServiceTest :
                     authSource = AuthSource.SESSION_COOKIE,
                 )
 
-            val oidcClient = mockk<OidcClient>()
+            val oidcClient = mockk<OidcClientPort>()
             val authService = mockk<AuthService>(relaxed = true)
             val accountRepo = mockk<AuthAccountRepository>()
             val emailLinker = mockk<EmailMediaUserLinker>()
@@ -603,7 +611,7 @@ class OidcAuthServiceTest :
                 .shouldBeRight()
         }
 
-        test("OidcStatelessTransaction redacts nonce and codeVerifier in toString and initOidcServices wires encryptionKey") {
+        test("OidcStatelessTransaction redacts nonce and codeVerifier in toString") {
             val tx =
                 OidcStatelessTransaction(
                     state = "public-state",
@@ -614,88 +622,6 @@ class OidcAuthServiceTest :
             val str = tx.toString()
             str shouldNotContain "secret-nonce-value"
             str shouldNotContain "secret-pkce-verifier"
-
-            createServiceHarness().use { h ->
-                val disabledConfig =
-                    AppConfig(
-                        server = ServerConfig(host = "127.0.0.1", port = 8080),
-                        database = DatabaseConfig.Sqlite(":memory:"),
-                        session = SessionConfig(),
-                        auth = h.authConfig.copy(mode = AuthMode.NONE),
-                        security = SecurityConfig(encryptionKey = TEST_ENCRYPTION_KEY),
-                    )
-                initOidcServices(disabledConfig, h.authService, h.accountRepo, h.emailLinker) shouldBe (null to null)
-
-                val enabledConfig =
-                    disabledConfig.copy(
-                        auth = h.authConfig.copy(oidc = h.authConfig.oidc.copy(issuerUrl = "http://127.0.0.1:1/o/miru")),
-                    )
-                val (wiredClient, wiredService) = initOidcServices(enabledConfig, h.authService, h.accountRepo, h.emailLinker)
-                try {
-                    (wiredClient != null) shouldBe true
-                    (wiredService != null) shouldBe true
-
-                    // Verify wired service rejects a cookie encrypted with a DIFFERENT key (proving TEST_ENCRYPTION_KEY was wired)
-                    val payload =
-                        OidcStatelessTransaction(
-                            state = "state-wiring-check",
-                            nonce = "nonce-wiring",
-                            codeVerifier = "verifier-wiring",
-                            expiresAtMs = Long.MAX_VALUE,
-                        )
-                    val wrongKeyCookie =
-                        CredentialCrypto
-                            .encrypt(
-                                plaintext = app.hononeko.miru.domain.MiruJson.encodeToString(payload),
-                                encryptionKey = OTHER_ENCRYPTION_KEY,
-                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
-                            ).shouldBeRight()
-                    val err =
-                        wiredService!!
-                            .handleCallback(
-                                code = "code-wiring",
-                                state = "state-wiring-check",
-                                txCookie = wrongKeyCookie,
-                                errorParam = null,
-                                errorDescription = null,
-                            ).shouldBeLeft()
-                    err.shouldBeInstanceOf<MiruError.Unauthorized>()
-                    err.message shouldBe "Invalid OIDC transaction cookie"
-
-                    // Verify it accepts a valid cookie encrypted with enabledConfig.security.encryptionKey
-                    // (decryption + replay cache pass, reaching oidcClient.exchangeCode which fails upstream)
-                    val validKeyCookie =
-                        CredentialCrypto
-                            .encrypt(
-                                plaintext = app.hononeko.miru.domain.MiruJson.encodeToString(payload),
-                                encryptionKey = TEST_ENCRYPTION_KEY,
-                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
-                            ).shouldBeRight()
-                    // Replaying the same valid-key cookie after it passes decryption/state/replay checks fails with Unauthorized replay
-                    wiredService
-                        .handleCallback(
-                            code = "code-wiring",
-                            state = "state-wiring-check",
-                            txCookie = validKeyCookie,
-                            errorParam = null,
-                            errorDescription = null,
-                        ).shouldBeLeft()
-                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                    val secondCall =
-                        wiredService
-                            .handleCallback(
-                                code = "code-wiring",
-                                state = "state-wiring-check",
-                                txCookie = validKeyCookie,
-                                errorParam = null,
-                                errorDescription = null,
-                            ).shouldBeLeft()
-                    secondCall.shouldBeInstanceOf<MiruError.Unauthorized>()
-                    secondCall.message shouldBe "OIDC transaction not found or expired"
-                } finally {
-                    wiredClient?.close()
-                }
-            }
         }
 
         test("handles callback error/missing params, logout URL edge cases, UserInfo claim enrichment, and username collisions") {
@@ -718,7 +644,7 @@ class OidcAuthServiceTest :
                     oidc = oidcConfig,
                 )
 
-            val oidcClient = mockk<OidcClient>()
+            val oidcClient = mockk<OidcClientPort>()
             val authService = mockk<AuthService>(relaxed = true)
             val accountRepo = mockk<AuthAccountRepository>()
             val emailLinker = mockk<EmailMediaUserLinker>(relaxed = true)

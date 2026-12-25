@@ -17,11 +17,11 @@ import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.importer.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.TautulliImportJobManager
-import app.hononeko.miru.importer.TautulliImportReport
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
+import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle

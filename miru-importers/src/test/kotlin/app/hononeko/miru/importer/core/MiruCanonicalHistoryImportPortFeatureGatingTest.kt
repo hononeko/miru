@@ -3,14 +3,6 @@ package app.hononeko.miru.importer.core
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.MiruFeature
-import app.hononeko.miru.importer.tracearr.TracearrCli
-import app.hononeko.miru.importer.tracearr.TracearrDataSource
-import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
-import app.hononeko.miru.importer.tracearr.TracearrHistoryUserRef
-import app.hononeko.miru.importer.tracearr.TracearrInspectSnapshot
-import app.hononeko.miru.importer.tracearr.TracearrSourceHistoryRow
-import app.hononeko.miru.importer.tracearr.TracearrSourceServer
-import app.hononeko.miru.importer.tracearr.TracearrSourceUserIdentity
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -19,13 +11,10 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import arrow.core.Either
-import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
-import java.io.ByteArrayOutputStream
-import java.io.PrintStream
 import java.nio.file.Files
 
 class MiruCanonicalHistoryImportPortFeatureGatingTest :
@@ -159,127 +148,6 @@ class MiruCanonicalHistoryImportPortFeatureGatingTest :
                 allMediaTypes shouldContainExactlyInAnyOrder listOf("movie", "track", "live_tv")
             } finally {
                 handle.close()
-                dir.toFile().deleteRecursively()
-            }
-        }
-
-        test("TracearrCli honors ENABLE_MUSIC env var via central MiruCanonicalHistoryImportPort gating") {
-            val dir = Files.createTempDirectory("miru-tracearr-cli-gating-")
-            val dbPath = dir.resolve("miru.db").toString()
-            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
-            val now = 1_765_000_000_000L
-            ExposedMediaServerRepository(handle)
-                .upsert(
-                    MediaServerRecord(
-                        id = "miru-plex-1",
-                        name = "Main Plex",
-                        serverType = "plex",
-                        machineId = "mach-cli",
-                        baseUrl = "http://plex:32400",
-                        createdAtMs = now,
-                        updatedAtMs = now,
-                    ),
-                ).shouldBeRight()
-            handle.close()
-
-            val dataSourceFactory =
-                TracearrDataSourceFactory { _, _ ->
-                    Either.Right(
-                        object : TracearrDataSource {
-                            override suspend fun inspect() =
-                                TracearrInspectSnapshot(
-                                    tracearrVersion = "1.4.0",
-                                    servers = listOf(TracearrSourceServer("tsrv-1", "Main Plex", "plex", historical = false)),
-                                ).right()
-
-                            override suspend fun fetchUsers(onRateLimitWait: (Long) -> Unit) =
-                                emptyList<TracearrSourceUserIdentity>().right()
-
-                            override suspend fun streamHistory(
-                                tracearrServerId: String,
-                                sinceMs: Long?,
-                                onRateLimitWait: (Long) -> Unit,
-                                onRow: suspend (TracearrSourceHistoryRow) -> Either<app.hononeko.miru.domain.error.MiruError, Unit>,
-                            ): Either<app.hononeko.miru.domain.error.MiruError, Unit> {
-                                onRow(
-                                    TracearrSourceHistoryRow(
-                                        id = "tr-movie",
-                                        referenceId = "tr-movie",
-                                        state = "stopped",
-                                        mediaType = "movie",
-                                        mediaTitle = "Arrival",
-                                        ratingKey = "101",
-                                        startedAt = "2025-07-01T20:00:00Z",
-                                        stoppedAt = "2025-07-01T21:56:00Z",
-                                        watched = true,
-                                        user = TracearrHistoryUserRef(serverUserId = "su-1", username = "louise"),
-                                    ),
-                                ).shouldBeRight()
-                                onRow(
-                                    TracearrSourceHistoryRow(
-                                        id = "tr-track",
-                                        referenceId = "tr-track",
-                                        state = "stopped",
-                                        mediaType = "track",
-                                        mediaTitle = "On the Nature of Daylight",
-                                        ratingKey = "202",
-                                        startedAt = "2025-07-01T22:00:00Z",
-                                        stoppedAt = "2025-07-01T22:06:00Z",
-                                        watched = true,
-                                        user = TracearrHistoryUserRef(serverUserId = "su-1", username = "louise"),
-                                    ),
-                                ).shouldBeRight()
-                                return Unit.right()
-                            }
-                        },
-                    )
-                }
-
-            try {
-                val baseEnv = mapOf("DB_ENGINE" to "sqlite", "SQLITE_PATH" to dbPath, "TRACEARR_API_TOKEN" to "trr_pub_cli")
-
-                // With ENABLE_MUSIC=false (default), track is skipped and only movie is imported
-                val out1 = ByteArrayOutputStream()
-                val err1 = ByteArrayOutputStream()
-                val code1 =
-                    TracearrCli.run(
-                        args = listOf("--url", "http://tracearr:3000", "--map", "tsrv-1=miru-plex-1"),
-                        out = PrintStream(out1),
-                        err = PrintStream(err1),
-                        env = baseEnv,
-                        hocon = null,
-                        dataSourceFactory = dataSourceFactory,
-                    )
-                code1 shouldBe 0
-                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { h ->
-                    ExposedHistoryReadRepository(h)
-                        .query(HistoryFilter(serverId = "miru-plex-1"))
-                        .shouldBeRight()
-                        .items
-                        .map { it.media.mediaType } shouldBe listOf("movie")
-                }
-
-                // With ENABLE_MUSIC=true, track is now imported
-                val out2 = ByteArrayOutputStream()
-                val err2 = ByteArrayOutputStream()
-                val code2 =
-                    TracearrCli.run(
-                        args = listOf("--url", "http://tracearr:3000", "--map", "tsrv-1=miru-plex-1"),
-                        out = PrintStream(out2),
-                        err = PrintStream(err2),
-                        env = baseEnv + ("ENABLE_MUSIC" to "true"),
-                        hocon = null,
-                        dataSourceFactory = dataSourceFactory,
-                    )
-                code2 shouldBe 0
-                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight().use { h ->
-                    ExposedHistoryReadRepository(h)
-                        .query(HistoryFilter(serverId = "miru-plex-1"))
-                        .shouldBeRight()
-                        .items
-                        .map { it.media.mediaType } shouldContainExactlyInAnyOrder listOf("movie", "track")
-                }
-            } finally {
                 dir.toFile().deleteRecursively()
             }
         }

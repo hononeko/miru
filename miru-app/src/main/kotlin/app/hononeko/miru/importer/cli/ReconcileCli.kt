@@ -1,16 +1,22 @@
-package app.hononeko.miru.importer.reconcile
+package app.hononeko.miru.importer.cli
 
-import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.config.ConfigSource
-import app.hononeko.miru.importer.core.CliArgScanner
-import app.hononeko.miru.importer.core.ImportCliBootstrap
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.port.DEFAULT_RECONCILE_TOLERANCE_SECONDS
+import app.hononeko.miru.importer.port.MAX_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.port.MAX_RECONCILE_TOLERANCE_SECONDS
+import app.hononeko.miru.importer.port.MIN_RECONCILE_TOLERANCE_SECONDS
+import app.hononeko.miru.importer.port.ReconcilePairsPageResponse
+import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
+import app.hononeko.miru.importer.reconcile.DuplicateReconciliationService
+import app.hononeko.miru.importer.reconcile.ReconcilePreviewSnapshot
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.util.UUID
@@ -62,7 +68,9 @@ object ReconcileCli {
                 createPostImportInvalidator(
                     wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle),
                     personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle),
-                    onHistoryOptimized = { handle.optimizeQueryPlanner() },
+                    onHistoryOptimized = {
+                        handle.optimizeQueryPlanner().fold(ifLeft = {}, ifRight = {})
+                    },
                 )
             val service =
                 DuplicateReconciliationService(

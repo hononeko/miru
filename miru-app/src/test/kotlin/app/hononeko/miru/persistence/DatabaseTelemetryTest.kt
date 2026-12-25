@@ -197,7 +197,7 @@ class DatabaseTelemetryTest :
                     .createAndMigrate(DatabaseConfig.Sqlite(path = dir.resolve("tel.db").toString(), slowQueryMs = 5_000L))
                     .shouldBeRight()
             val metrics = MiruMetricsService()
-            handle.attachTelemetryListener(metrics.databaseTelemetryListener())
+            handle.attachTelemetryListener(metrics.telemetry.databaseTelemetryListener())
             try {
                 // Contended write gate records wait duration for both high and background priorities
                 val holderStarted = CompletableDeferred<Unit>()

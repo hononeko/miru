@@ -1,7 +1,12 @@
-package app.hononeko.miru.auth
+package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.MediaUserLinkMode
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.RoleMode
+import app.hononeko.miru.auth.TokenCrypto
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.oidc.client.OidcClient
+import app.hononeko.miru.auth.oidc.OidcClientPort
 import app.hononeko.miru.auth.oidc.OidcDiscoveryDocument
 import app.hononeko.miru.auth.oidc.OidcIdTokenClaims
 import app.hononeko.miru.auth.oidc.OidcTokenResponse
@@ -50,15 +55,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import app.hononeko.miru.auth.service.Argon2Params
-import app.hononeko.miru.auth.service.Argon2idPasswordHasher
-import app.hononeko.miru.auth.service.AuthService
-import app.hononeko.miru.auth.service.BoundedPrincipalCache
-import app.hononeko.miru.auth.service.CachedAuthEntry
-import app.hononeko.miru.auth.service.CachedCredentialKind
-import app.hononeko.miru.auth.service.EmailMediaUserLinker
-import app.hononeko.miru.auth.service.PrincipalCacheLookup
-import app.hononeko.miru.auth.service.SessionCleanupService
 
 private class CountingAuthAccountRepository(
     private val delegate: AuthAccountRepository,
@@ -665,7 +661,7 @@ class AuthHotPathOptimizationTest :
                     h.authService.authenticateCookie(login1.signedToken).shouldBeRight().linkedMediaUserIds shouldBe setOf("mu-1")
 
                     // OidcAuthService.handleCallback updating groups/role immediately invalidates existing cached session
-                    val oidcClient = mockk<OidcClient>()
+                    val oidcClient = mockk<OidcClientPort>()
                     coEvery { oidcClient.getDiscovery() } returns
                         OidcDiscoveryDocument(
                             issuer = "https://idp.miru.local",

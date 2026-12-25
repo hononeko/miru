@@ -20,6 +20,15 @@ import kotlinx.coroutines.CoroutineScope
 import java.util.UUID
 
 /**
+ * Result of composing [AuthService] together with its wired [EmailMediaUserLinker] (when created
+ * via [AuthService.compose]).
+ */
+data class ComposedAuthCore<L : EmailMediaUserLinker?>(
+    val authService: AuthService,
+    val emailLinker: L,
+)
+
+/**
  * Facade composing the cohesive authentication domain services:
  * [credentialAuth], [localAuth], [accountProfiles], [accountManagement], [apiKeys], and [preferences].
  */
@@ -70,7 +79,13 @@ class AuthService private constructor(
                 clock = clock,
                 idGenerator = idGenerator,
                 preferencesRepository = preferencesRepository,
-                emailLinker = emailLinker,
+                emailLinkerFactory = { credentialAuth, _ ->
+                    emailLinker?.also { linker ->
+                        linker.addOnLinksChangedListener { accountId ->
+                            credentialAuth.invalidateAccount(accountId)
+                        }
+                    }
+                },
                 maxConcurrentPasswordHashes = maxConcurrentPasswordHashes,
                 lastSeenTouchThresholdMs = lastSeenTouchThresholdMs,
                 principalCacheTtlMs = principalCacheTtlMs,
@@ -83,7 +98,7 @@ class AuthService private constructor(
             ),
     )
 
-    private constructor(components: AuthServiceComponents) : this(
+    private constructor(components: AuthServiceComponents<*>) : this(
         authConfig = components.authConfig,
         emailLinker = components.emailLinker,
         clock = components.clock,
@@ -95,9 +110,9 @@ class AuthService private constructor(
         preferences = components.preferences,
     )
 
-    private data class AuthServiceComponents(
+    private data class AuthServiceComponents<L : EmailMediaUserLinker?>(
         val authConfig: AuthConfig,
-        val emailLinker: EmailMediaUserLinker?,
+        val emailLinker: L,
         val clock: () -> Long,
         val credentialAuth: CredentialAuthService,
         val localAuth: LocalAuthService,
@@ -295,31 +310,68 @@ class AuthService private constructor(
     ): Either<MiruError, CreatedApiKey> = apiKeys.rotateApiKey(id, expiresAtMs, expiresIn)
 
     companion object {
-        fun fromServices(
+        /**
+         * Single authoritative composition path for all auth domain services, supporting custom
+         * [emailLinkerFactory] wiring (such as [AccountProfileAutoImporter] in `AuthRuntime`)
+         * without duplicating service construction.
+         */
+        @Suppress("LongParameterList")
+        fun <L : EmailMediaUserLinker?> compose(
+            accountRepository: AuthAccountRepository,
+            sessionRepository: AuthSessionRepository,
+            apiKeyRepository: ApiKeyRepository,
+            userRepository: UserRepository,
+            passwordHasher: PasswordHasher,
             authConfig: AuthConfig,
-            emailLinker: EmailMediaUserLinker?,
-            credentialAuth: CredentialAuthService,
-            localAuth: LocalAuthService,
-            accountProfiles: AccountProfileService,
-            accountManagement: AccountManagementService,
-            apiKeys: ApiKeyService,
-            preferences: UserPreferencesService,
+            sessionTtlMs: Long = DEFAULT_SESSION_TTL_MS,
             clock: () -> Long = { System.currentTimeMillis() },
-        ): AuthService =
-            AuthService(
-                authConfig = authConfig,
-                emailLinker = emailLinker,
-                clock = clock,
-                credentialAuth = credentialAuth,
-                localAuth = localAuth,
-                accountProfiles = accountProfiles,
-                accountManagement = accountManagement,
-                apiKeys = apiKeys,
-                preferences = preferences,
+            idGenerator: () -> String = { UUID.randomUUID().toString() },
+            preferencesRepository: UserPreferencesRepository? = null,
+            maxConcurrentPasswordHashes: Int = DEFAULT_MAX_CONCURRENT_PASSWORD_HASHES,
+            lastSeenTouchThresholdMs: Long = DEFAULT_LAST_SEEN_TOUCH_THRESHOLD_MS,
+            principalCacheTtlMs: Long = DEFAULT_PRINCIPAL_CACHE_TTL_MS,
+            principalCacheMaxEntries: Int = DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES,
+            principalCacheActive: () -> Boolean = { true },
+            transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+            activityTouchScope: CoroutineScope? = null,
+            supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
+            invalidationBus: AuthInvalidationBus = AuthInvalidationBus(),
+            emailLinkerFactory: (
+                credentialAuth: CredentialAuthService,
+                accountProfiles: AccountProfileService,
+            ) -> L,
+        ): ComposedAuthCore<L> {
+            val components =
+                buildComponents(
+                    accountRepository = accountRepository,
+                    sessionRepository = sessionRepository,
+                    apiKeyRepository = apiKeyRepository,
+                    userRepository = userRepository,
+                    passwordHasher = passwordHasher,
+                    authConfig = authConfig,
+                    sessionTtlMs = sessionTtlMs,
+                    clock = clock,
+                    idGenerator = idGenerator,
+                    preferencesRepository = preferencesRepository,
+                    emailLinkerFactory = emailLinkerFactory,
+                    maxConcurrentPasswordHashes = maxConcurrentPasswordHashes,
+                    lastSeenTouchThresholdMs = lastSeenTouchThresholdMs,
+                    principalCacheTtlMs = principalCacheTtlMs,
+                    principalCacheMaxEntries = principalCacheMaxEntries,
+                    principalCacheActive = principalCacheActive,
+                    transactionRunner = transactionRunner,
+                    activityTouchScope = activityTouchScope,
+                    supportsUserIdentityProvider = supportsUserIdentityProvider,
+                    invalidationBus = invalidationBus,
+                )
+            return ComposedAuthCore(
+                authService = AuthService(components),
+                emailLinker = components.emailLinker,
             )
+        }
 
         @Suppress("LongParameterList")
-        private fun buildComponents(
+        private fun <L : EmailMediaUserLinker?> buildComponents(
             accountRepository: AuthAccountRepository,
             sessionRepository: AuthSessionRepository,
             apiKeyRepository: ApiKeyRepository,
@@ -330,7 +382,10 @@ class AuthService private constructor(
             clock: () -> Long,
             idGenerator: () -> String,
             preferencesRepository: UserPreferencesRepository?,
-            emailLinker: EmailMediaUserLinker?,
+            emailLinkerFactory: (
+                credentialAuth: CredentialAuthService,
+                accountProfiles: AccountProfileService,
+            ) -> L,
             maxConcurrentPasswordHashes: Int,
             lastSeenTouchThresholdMs: Long,
             principalCacheTtlMs: Long,
@@ -340,7 +395,7 @@ class AuthService private constructor(
             activityTouchScope: CoroutineScope?,
             supportsUserIdentityProvider: suspend (serverId: String) -> Boolean,
             invalidationBus: AuthInvalidationBus,
-        ): AuthServiceComponents {
+        ): AuthServiceComponents<L> {
             val passwordExecutor = PasswordHashExecutor(passwordHasher, maxConcurrentPasswordHashes)
             val sessionIssuer =
                 SessionIssuer(
@@ -368,9 +423,14 @@ class AuthService private constructor(
                     clock = clock,
                     activityTouchScope = activityTouchScope,
                 )
-            emailLinker?.addOnLinksChangedListener { accountId ->
-                credentialAuth.invalidateAccount(accountId)
-            }
+            val accountProfiles =
+                AccountProfileService(
+                    accountRepository = accountRepository,
+                    userRepository = userRepository,
+                    credentialAuthService = credentialAuth,
+                    clock = clock,
+                )
+            val emailLinker = emailLinkerFactory(credentialAuth, accountProfiles)
             val localAuth =
                 LocalAuthService(
                     accountRepository = accountRepository,
@@ -382,13 +442,6 @@ class AuthService private constructor(
                     transactionRunner = transactionRunner,
                     clock = clock,
                     idGenerator = idGenerator,
-                )
-            val accountProfiles =
-                AccountProfileService(
-                    accountRepository = accountRepository,
-                    userRepository = userRepository,
-                    credentialAuthService = credentialAuth,
-                    clock = clock,
                 )
             val accountManagement =
                 AccountManagementService(
@@ -449,23 +502,5 @@ class AuthService private constructor(
         const val DEFAULT_LAST_SEEN_TOUCH_THRESHOLD_MS = 60_000L
         const val DEFAULT_PRINCIPAL_CACHE_TTL_MS = 15_000L
         const val DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES = 1_024
-        const val DEFAULT_THEME = "system"
-        const val DEFAULT_PALETTE = "hononeko"
-        const val DEFAULT_TIME_FORMAT = "24h"
-        const val DEFAULT_DATE_FORMAT = "iso"
-        const val DEFAULT_STATS_RANGE = "30d"
-        const val DEFAULT_RELATIVE_TIMESTAMPS = true
-        const val DEFAULT_ANALYTICS_METRIC = "plays"
-        const val DEFAULT_MOTION_PREFERENCE = "system"
-        const val DEFAULT_SMOOTH_LIVE_PROGRESS = true
-        const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
-        val ALLOWED_THEMES = listOf("system", "dark", "light")
-        val ALLOWED_PALETTES =
-            listOf("hononeko", "monochrome", "oled-cobalt", "kintsugi", "catppuccin", "nord", "gruvbox", "rose-pine")
-        val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
-        val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")
-        val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")
-        val ALLOWED_ANALYTICS_METRICS = listOf("plays", "duration")
-        val ALLOWED_MOTION_PREFERENCES = listOf("system", "full", "reduced")
     }
 }

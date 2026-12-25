@@ -3,11 +3,15 @@ package app.hononeko.miru.importer
 import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.formatBinarySize
+import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
+import app.hononeko.miru.importer.port.FinalizeTautulliUploadResponse
+import app.hononeko.miru.importer.port.ImportChunkReader
+import app.hononeko.miru.importer.port.TAUTULLI_MAX_CHUNK_BYTES
+import app.hononeko.miru.importer.port.TautulliUploadChunkResponse
+import app.hononeko.miru.importer.port.tautulliUploadTooLarge
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -183,7 +187,7 @@ class TautulliUploadStager(
     suspend fun appendChunk(
         uploadId: String,
         chunkIndex: Int,
-        channel: ByteReadChannel,
+        reader: ImportChunkReader,
         declaredLength: Long?,
     ): Either<MiruError, TautulliUploadChunkResponse> =
         either {
@@ -213,7 +217,7 @@ class TautulliUploadStager(
                         ?: raise(MiruError.NotFound("TautulliUpload", uploadId))
 
                 val previousBytes = entry.receivedBytes
-                when (val outcome = streamChunkToFile(entry, targetPath, previousBytes, channel)) {
+                when (val outcome = streamChunkToFile(entry, targetPath, previousBytes, reader)) {
                     is ChunkWriteOutcome.Success -> {
                         entry.receivedBytes = previousBytes + outcome.bytesWritten
                         entry.expectedChunkIndex += 1
@@ -515,7 +519,7 @@ class TautulliUploadStager(
         entry: StagedUploadEntry,
         targetPath: Path,
         previousBytes: Long,
-        channel: ByteReadChannel,
+        reader: ImportChunkReader,
     ): ChunkWriteOutcome =
         withContext(Dispatchers.IO) {
             var chunkBytes = 0L
@@ -525,7 +529,7 @@ class TautulliUploadStager(
                     .open(targetPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
                     .use { fileChannel ->
                         fileChannel.position(previousBytes)
-                        while (!channel.isClosedForRead) {
+                        while (!reader.isClosedForRead) {
                             currentCoroutineContext().ensureActive()
                             if (entry.deleted) {
                                 return@withContext ChunkWriteOutcome.Error(
@@ -533,7 +537,7 @@ class TautulliUploadStager(
                                     deleteUpload = true,
                                 )
                             }
-                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            val read = reader.readAvailable(buffer, 0, buffer.size)
                             if (read < 0) break
                             if (read == 0) continue
 

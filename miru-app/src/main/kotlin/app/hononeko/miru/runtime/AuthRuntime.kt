@@ -4,23 +4,14 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.artwork.ArtworkProxy
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.oidc.OidcAuthService
-import app.hononeko.miru.auth.service.AccountManagementService
 import app.hononeko.miru.auth.service.AccountProfileAutoImporter
-import app.hononeko.miru.auth.service.AccountProfileService
-import app.hononeko.miru.auth.service.ApiKeyService
 import app.hononeko.miru.auth.service.Argon2idPasswordHasher
-import app.hononeko.miru.auth.service.AuthInvalidationBus
 import app.hononeko.miru.auth.service.AuthRateLimiter
 import app.hononeko.miru.auth.service.AuthService
-import app.hononeko.miru.auth.service.CredentialAuthService
-import app.hononeko.miru.auth.service.CredentialCacheConfig
+import app.hononeko.miru.auth.service.ComposedAuthCore
 import app.hononeko.miru.auth.service.EmailMediaUserLinker
-import app.hononeko.miru.auth.service.LocalAuthService
-import app.hononeko.miru.auth.service.PasswordHashExecutor
 import app.hononeko.miru.auth.service.ProfileImportSources
 import app.hononeko.miru.auth.service.SessionCleanupService
-import app.hononeko.miru.auth.service.SessionIssuer
-import app.hononeko.miru.auth.service.UserPreferencesService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.installMiruAuth
@@ -37,7 +28,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
-import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
 private val authRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.AuthRuntime")
@@ -92,11 +82,6 @@ class AuthRuntime internal constructor(
     }
 }
 
-private data class ComposedAuthCore(
-    val emailLinker: EmailMediaUserLinker,
-    val authService: AuthService,
-)
-
 private fun composeAuthCore(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
@@ -105,116 +90,47 @@ private fun composeAuthCore(
     adapterResolver: ServerAdapterResolver?,
     artworkProxyService: ArtworkProxy?,
     profileImportScope: CoroutineScope?,
-): ComposedAuthCore {
+): ComposedAuthCore<EmailMediaUserLinker> {
     val clock: () -> Long = { System.currentTimeMillis() }
-    val idGenerator: () -> String = { UUID.randomUUID().toString() }
-    val invalidationBus = AuthInvalidationBus()
-    val passwordExecutor = PasswordHashExecutor(Argon2idPasswordHasher())
-    val sessionIssuer =
-        SessionIssuer(
-            sessionRepository = persistenceRuntime.sessionRepository,
-            authConfig = appConfig.auth,
-            clock = clock,
-            idGenerator = idGenerator,
-        )
-    val credentialAuth =
-        CredentialAuthService(
-            accountRepository = persistenceRuntime.accountRepository,
-            sessionRepository = persistenceRuntime.sessionRepository,
-            apiKeyRepository = persistenceRuntime.apiKeyRepository,
-            authConfig = appConfig.auth,
-            sessionIssuer = sessionIssuer,
-            invalidationBus = invalidationBus,
-            cacheConfig = CredentialCacheConfig(principalCacheActive = principalCacheActive),
-            clock = clock,
-            activityTouchScope = authActivityScope,
-        )
-    val accountProfiles =
-        AccountProfileService(
-            accountRepository = persistenceRuntime.accountRepository,
-            userRepository = persistenceRuntime.userRepository,
-            credentialAuthService = credentialAuth,
-            clock = clock,
-        )
-    val profileAutoImporter =
-        if (artworkProxyService != null && profileImportScope != null) {
-            AccountProfileAutoImporter(
-                accountProfileService = accountProfiles,
+    return AuthService.compose(
+        accountRepository = persistenceRuntime.accountRepository,
+        sessionRepository = persistenceRuntime.sessionRepository,
+        apiKeyRepository = persistenceRuntime.apiKeyRepository,
+        userRepository = persistenceRuntime.userRepository,
+        passwordHasher = Argon2idPasswordHasher(),
+        authConfig = appConfig.auth,
+        clock = clock,
+        preferencesRepository = persistenceRuntime.userPreferencesRepository,
+        principalCacheActive = principalCacheActive,
+        transactionRunner = persistenceRuntime.transactionRunner,
+        activityTouchScope = authActivityScope,
+        supportsUserIdentityProvider = { serverId ->
+            adapterResolver?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
+        },
+        emailLinkerFactory = { credentialAuth, accountProfiles ->
+            val profileAutoImporter =
+                if (artworkProxyService != null && profileImportScope != null) {
+                    AccountProfileAutoImporter(
+                        accountProfileService = accountProfiles,
+                        accountRepository = persistenceRuntime.accountRepository,
+                        userRepository = persistenceRuntime.userRepository,
+                        mediaServerRepository = persistenceRuntime.mediaServerRepository,
+                        profileImport = ProfileImportSources(artworkProxyService = artworkProxyService),
+                        scope = profileImportScope,
+                    )
+                } else {
+                    null
+                }
+            EmailMediaUserLinker(
                 accountRepository = persistenceRuntime.accountRepository,
                 userRepository = persistenceRuntime.userRepository,
-                mediaServerRepository = persistenceRuntime.mediaServerRepository,
-                profileImport = ProfileImportSources(artworkProxyService = artworkProxyService),
-                scope = profileImportScope,
+                authConfig = appConfig.auth,
+                clock = clock,
+                onAccountLinksChanged = { accountId -> credentialAuth.invalidateAccount(accountId) },
+                onInitialLinks = profileAutoImporter?.let { importer -> importer::onInitialLinks },
             )
-        } else {
-            null
-        }
-    val emailLinker =
-        EmailMediaUserLinker(
-            accountRepository = persistenceRuntime.accountRepository,
-            userRepository = persistenceRuntime.userRepository,
-            authConfig = appConfig.auth,
-            clock = clock,
-            onAccountLinksChanged = { accountId -> credentialAuth.invalidateAccount(accountId) },
-            onInitialLinks = profileAutoImporter?.let { importer -> importer::onInitialLinks },
-        )
-    val localAuth =
-        LocalAuthService(
-            accountRepository = persistenceRuntime.accountRepository,
-            sessionRepository = persistenceRuntime.sessionRepository,
-            passwordExecutor = passwordExecutor,
-            sessionIssuer = sessionIssuer,
-            credentialAuthService = credentialAuth,
-            authConfig = appConfig.auth,
-            transactionRunner = persistenceRuntime.transactionRunner,
-            clock = clock,
-            idGenerator = idGenerator,
-        )
-    val accountManagement =
-        AccountManagementService(
-            accountRepository = persistenceRuntime.accountRepository,
-            sessionRepository = persistenceRuntime.sessionRepository,
-            userRepository = persistenceRuntime.userRepository,
-            passwordExecutor = passwordExecutor,
-            credentialAuthService = credentialAuth,
-            accountProfileService = accountProfiles,
-            authConfig = appConfig.auth,
-            emailLinker = emailLinker,
-            transactionRunner = persistenceRuntime.transactionRunner,
-            clock = clock,
-            idGenerator = idGenerator,
-            supportsUserIdentityProvider = { serverId ->
-                adapterResolver?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
-            },
-        )
-    val apiKeys =
-        ApiKeyService(
-            accountRepository = persistenceRuntime.accountRepository,
-            apiKeyRepository = persistenceRuntime.apiKeyRepository,
-            credentialAuthService = credentialAuth,
-            transactionRunner = persistenceRuntime.transactionRunner,
-            clock = clock,
-            idGenerator = idGenerator,
-        )
-    val preferences =
-        UserPreferencesService(
-            accountRepository = persistenceRuntime.accountRepository,
-            preferencesRepository = persistenceRuntime.userPreferencesRepository,
-            clock = clock,
-        )
-    val authService =
-        AuthService.fromServices(
-            authConfig = appConfig.auth,
-            emailLinker = emailLinker,
-            credentialAuth = credentialAuth,
-            localAuth = localAuth,
-            accountProfiles = accountProfiles,
-            accountManagement = accountManagement,
-            apiKeys = apiKeys,
-            preferences = preferences,
-            clock = clock,
-        )
-    return ComposedAuthCore(emailLinker = emailLinker, authService = authService)
+        },
+    )
 }
 
 /**

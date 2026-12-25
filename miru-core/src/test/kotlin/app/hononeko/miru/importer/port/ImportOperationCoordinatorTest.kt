@@ -1,4 +1,4 @@
-package app.hononeko.miru.importer.core
+package app.hononeko.miru.importer.port
 
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

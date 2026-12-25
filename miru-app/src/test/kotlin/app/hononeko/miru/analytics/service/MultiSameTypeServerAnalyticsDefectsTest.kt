@@ -5,8 +5,8 @@ import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.port.TautulliImportOptions
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord

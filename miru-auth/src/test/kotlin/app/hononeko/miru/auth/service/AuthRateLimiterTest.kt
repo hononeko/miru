@@ -199,4 +199,39 @@ class AuthRateLimiterTest :
             limiter.checkAndConsumeSetupAttempt("::ffff:203.0.113.10").shouldBeRight()
             limiter.checkAndConsumeSetupAttempt("203.0.113.10").shouldBeLeft().retryAfterSeconds shouldBe 60L
         }
+
+        test("stripIpBracketsAndPort normalizes IPv4 host:port and bracketed/bare IPv6 and shares IPv4 buckets") {
+            val nowMs = AtomicLong(200_000L)
+            val limiter =
+                AuthRateLimiter(
+                    config =
+                        AuthRateLimitConfig(
+                            enabled = true,
+                            windowSeconds = 60,
+                            loginMaxPerIp = 2,
+                            loginMaxFailuresPerAccount = 2,
+                            setupMaxPerIp = 1,
+                        ),
+                    clock = { nowMs.get() },
+                )
+
+            limiter.stripIpBracketsAndPort("192.0.2.1:54321") shouldBe "192.0.2.1"
+            limiter.stripIpBracketsAndPort("192.0.2.1:1") shouldBe "192.0.2.1"
+            limiter.stripIpBracketsAndPort("192.0.2.1:65535") shouldBe "192.0.2.1"
+            limiter.stripIpBracketsAndPort("192.0.2.1") shouldBe "192.0.2.1"
+            // Out-of-range or non-numeric ports are left untouched so malformed strings do not falsely collapse
+            limiter.stripIpBracketsAndPort("192.0.2.1:0") shouldBe "192.0.2.1:0"
+            limiter.stripIpBracketsAndPort("192.0.2.1:65536") shouldBe "192.0.2.1:65536"
+            limiter.stripIpBracketsAndPort("192.0.2.1:abc") shouldBe "192.0.2.1:abc"
+            limiter.stripIpBracketsAndPort("[2001:db8::1]:54321") shouldBe "2001:db8::1"
+            limiter.stripIpBracketsAndPort("[2001:db8::1]") shouldBe "2001:db8::1"
+            limiter.stripIpBracketsAndPort("2001:db8::1") shouldBe "2001:db8::1"
+
+            // Rotating ephemeral source ports on the same IPv4 client share one rate-limit bucket
+            limiter.checkAndConsumeLoginIpAttempt("192.0.2.1:50001").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("192.0.2.1:50002").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("192.0.2.1:50003").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.checkAndConsumeLoginIpAttempt("192.0.2.1").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.checkAndConsumeLoginIpAttempt("192.0.2.2:50001").shouldBeRight()
+        }
     })

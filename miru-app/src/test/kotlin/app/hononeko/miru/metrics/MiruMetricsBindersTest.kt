@@ -7,6 +7,8 @@ import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.ImageTranscodeFailureReason
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -14,6 +16,7 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
@@ -131,6 +134,71 @@ class MiruMetricsBindersTest :
                     shouldContain("""miru_backup_s3_uploads_total{status="success",trigger="scheduled"} 1.0""")
                     shouldContain("""miru_backup_s3_pruned_total 1.0""")
                 }
+            } finally {
+                registry.close()
+            }
+        }
+
+        test("MetricTagNormalizer bounds every label dimension and MiruMetricNames exposes canonical series names") {
+            assertSoftly {
+                MetricTagNormalizer.normalizeDecision("DIRECT_PLAY") shouldBe "direct_play"
+                MetricTagNormalizer.normalizeDecision("direct_stream") shouldBe "direct_stream"
+                MetricTagNormalizer.normalizeDecision("transcode") shouldBe "transcode"
+                MetricTagNormalizer.normalizeDecision("unmapped") shouldBe "unknown"
+
+                MetricTagNormalizer.normalizeLocation("LAN") shouldBe "lan"
+                MetricTagNormalizer.normalizeLocation("wan") shouldBe "wan"
+                MetricTagNormalizer.normalizeLocation("cellular") shouldBe "unknown"
+
+                MetricTagNormalizer.normalizeMediaType("EPISODE") shouldBe "episode"
+                MetricTagNormalizer.normalizeMediaType("track") shouldBe "track"
+                MetricTagNormalizer.normalizeMediaType("podcast") shouldBe "unknown"
+
+                MetricTagNormalizer.normalizeSectionType("MOVIE") shouldBe "movie"
+                MetricTagNormalizer.normalizeSectionType("show") shouldBe "show"
+                MetricTagNormalizer.normalizeSectionType("comics") shouldBe "other"
+
+                MetricTagNormalizer.normalizeLibraryLabel("  Movies ", "1") shouldBe "Movies"
+                MetricTagNormalizer.normalizeLibraryLabel("", " 2 ") shouldBe "2"
+                MetricTagNormalizer.normalizeLibraryLabel("   ", "   ") shouldBe "unknown"
+
+                MetricTagNormalizer.normalizeCoreWriteOperation("MEDIA_GRAPH_UPSERT") shouldBe "media_graph_upsert"
+                MetricTagNormalizer.normalizeCoreWriteOperation("arbitrary_sql") shouldBe "other"
+
+                MetricTagNormalizer.normalizeWritePriority("BACKGROUND") shouldBe "background"
+                MetricTagNormalizer.normalizeWritePriority("high") shouldBe "high"
+                MetricTagNormalizer.normalizeWritePriority("urgent") shouldBe "high"
+
+                MetricTagNormalizer.normalizeReconcileTrigger("NOTIFICATION") shouldBe "notification"
+                MetricTagNormalizer.normalizeReconcileTrigger("manual") shouldBe "other"
+
+                MetricTagNormalizer.normalizeStatsEndpoint("bundle_storage_roi") shouldBe "bundle_storage_roi"
+                MetricTagNormalizer.normalizeStatsEndpoint("overview") shouldBe "overview"
+                MetricTagNormalizer.normalizeStatsEndpoint("/api/v1/secret") shouldBe "other"
+
+                MetricTagNormalizer.normalizeBackupTrigger("MANUAL") shouldBe "manual"
+                MetricTagNormalizer.normalizeBackupTrigger("scheduled") shouldBe "scheduled"
+                MetricTagNormalizer.normalizeBackupTrigger("cron") shouldBe "manual"
+
+                MetricTagNormalizer.disambiguateServerLabels(
+                    mapOf("srv-aaaa" to "Plex", "srv-bbbb" to "Plex", "srv-cccc" to "Jellyfin"),
+                ) shouldBe
+                    mapOf("srv-aaaa" to "Plex (srv-aaaa)", "srv-bbbb" to "Plex (srv-bbbb)", "srv-cccc" to "Jellyfin")
+
+                MiruMetricNames.METRIC_ACTIVE_STREAMS shouldBe "miru_active_streams"
+                MiruMetricNames.METRIC_ARTWORK_TRANSCODES_TOTAL shouldBe "miru_artwork_transcodes_total"
+                MiruMetricNames.TAG_SERVER shouldBe "server"
+            }
+
+            val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+            try {
+                val binder = CacheAndAnalyticsMetricsBinder(registry)
+                binder.recordArtworkTranscodeSuccess(ImageOutputFormat.WEBP, 5_000_000L)
+                binder.recordArtworkTranscodeFailure(ImageOutputFormat.JPEG, ImageTranscodeFailureReason.DECODE_FAILED, 2_000_000L)
+                val out = registry.scrape()
+                out shouldContain """${MiruMetricNames.METRIC_ARTWORK_TRANSCODES_TOTAL}{format="webp",outcome="success"} 1.0"""
+                out shouldContain
+                    """${MiruMetricNames.METRIC_ARTWORK_TRANSCODE_FAILURES_TOTAL}{format="jpeg",reason="decode_failed"} 1.0"""
             } finally {
                 registry.close()
             }

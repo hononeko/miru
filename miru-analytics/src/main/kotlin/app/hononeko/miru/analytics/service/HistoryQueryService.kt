@@ -26,6 +26,7 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import app.hononeko.miru.domain.MediaRatingKey
 import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import java.time.OffsetDateTime
@@ -816,7 +817,7 @@ class HistoryQueryService(
         fieldErrors: MutableMap<String, String>,
     ): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrElse {
+        return Either.catch { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrElse {
             fieldErrors[field] = "Must be a valid ISO-8601 timestamp"
             null
         }

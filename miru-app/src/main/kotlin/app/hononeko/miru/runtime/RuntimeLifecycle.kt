@@ -1,6 +1,7 @@
 package app.hononeko.miru.runtime
 
 import app.hononeko.miru.NamedShutdownTask
+import arrow.core.Either
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -129,15 +130,15 @@ internal fun buildAllShutdownTasks(bundles: List<RuntimeBundle>): List<NamedShut
 internal fun runRuntimeScopeShutdownHooks(bundles: List<RuntimeBundle>) {
     bundles.forEach { bundle ->
         bundle.scopeShutdownHooks.forEach { hook ->
-            runCatching { hook() }.fold(
-                onSuccess = {},
-                onFailure = { err ->
+            Either.catch { hook() }.fold(
+                ifLeft = { err ->
                     runtimeLifecycleLogger.warn(
                         "Failed running scope shutdown hook for bundle '{}': {}",
                         bundle.name,
                         err.message,
                     )
                 },
+                ifRight = {},
             )
         }
     }
@@ -149,9 +150,8 @@ internal fun closeRuntimeResources(
 ) {
     bundles.forEach { bundle ->
         bundle.closeables.forEach { resource ->
-            runCatching { resource.close() }.fold(
-                onSuccess = {},
-                onFailure = { err ->
+            Either.catch { resource.close() }.fold(
+                ifLeft = { err ->
                     runtimeLifecycleLogger.warn(
                         "Failed to close resource in bundle '{}' during {}: {}",
                         bundle.name,
@@ -159,6 +159,7 @@ internal fun closeRuntimeResources(
                         err.message,
                     )
                 },
+                ifRight = {},
             )
         }
     }
@@ -170,16 +171,16 @@ internal fun drainCoroutineScope(
     label: String,
 ) {
     val job = scope?.coroutineContext?.get(Job) ?: return
-    runCatching {
+    Either.catch {
         runBlocking {
             withTimeoutOrNull(budget) {
                 job.cancelAndJoin()
             }
         }
     }.fold(
-        onSuccess = {},
-        onFailure = { err ->
+        ifLeft = { err ->
             runtimeLifecycleLogger.warn("Failed to drain {} scope on shutdown: {}", label, err.message)
         },
+        ifRight = {},
     )
 }

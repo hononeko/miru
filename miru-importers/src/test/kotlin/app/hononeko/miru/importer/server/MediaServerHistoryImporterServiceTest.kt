@@ -26,6 +26,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.CanonicalImportMedia
 import app.hononeko.miru.importer.core.CanonicalImportRecord
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.ServerHistoryImportPhase
+import app.hononeko.miru.importer.port.ServerHistoryImportProgress
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ActiveSessionRecord

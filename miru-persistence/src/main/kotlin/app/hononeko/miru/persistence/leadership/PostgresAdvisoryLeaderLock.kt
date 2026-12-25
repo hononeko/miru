@@ -158,9 +158,12 @@ class PostgresAdvisoryLeaderLock(
         val current = connection
         connection = null
         if (current != null) {
-            runCatching { current.close() }.onFailure { ex ->
-                logger.debug("Ignoring error closing PostgreSQL leader lock connection: {}", redact(ex.message))
-            }
+            Either.catch { current.close() }.fold(
+                ifLeft = { ex ->
+                    logger.debug("Ignoring error closing PostgreSQL leader lock connection: {}", redact(ex.message))
+                },
+                ifRight = {},
+            )
         }
     }
 

@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.table.WebhookDeliveriesTable
 import app.hononeko.miru.persistence.table.WebhookTargetServersTable
 import app.hononeko.miru.persistence.table.WebhookTargetsTable
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -299,7 +300,7 @@ private fun encodeSubscribedEvents(events: List<WebhookEventType>): String =
 
 private fun decodeSubscribedEvents(raw: String): List<WebhookEventType> {
     val keys =
-        runCatching { MiruJson.decodeFromString<List<String>>(raw) }
+        Either.catch { MiruJson.decodeFromString<List<String>>(raw) }
             .getOrElse { raw.split(',').map { part -> part.trim() }.filter { part -> part.isNotEmpty() } }
     return keys.mapNotNull { WebhookEventType.fromKey(it) }.distinct()
 }

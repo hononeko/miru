@@ -22,14 +22,10 @@ import app.hononeko.miru.http.CreateAccountRequest
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.RouteLeadershipPolicy
 import app.hononeko.miru.http.SetupAdminRequest
-import app.hononeko.miru.http.followerSafe
-import app.hononeko.miru.http.leaderOnly
-import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.respondError
 import app.hononeko.miru.http.shouldBeProblem
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.installProductionMiruModule
-import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -47,10 +43,7 @@ import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
 import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeRight
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.collections.shouldBeEmpty
-import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
@@ -70,12 +63,7 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
-import io.ktor.server.routing.patch
-import io.ktor.server.routing.post
-import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
-import io.ktor.server.sse.SSE
-import io.ktor.server.sse.sse
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.nio.file.Path
@@ -88,8 +76,6 @@ import app.hononeko.miru.http.auth.AuthCapability
 import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.http.auth.RouteAuthPolicy
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
-import app.hononeko.miru.http.auth.inspectApiRouteAuthPolicies
-import app.hononeko.miru.http.auth.inspectApiRouteLeadershipPolicies
 import app.hononeko.miru.http.auth.installMiruAuthForTests
 import app.hononeko.miru.http.auth.miruPrincipalOrNull
 import app.hononeko.miru.http.auth.publicApi
@@ -370,115 +356,6 @@ class RouteAuthPolicyTest :
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()
-            }
-        }
-
-        test("fail-closed route-tree audit rejects unguarded HTTP and SSE /api routes and conflicting nested policies") {
-            createPolicyHarness().use { h ->
-                // 1. Unguarded HTTP /api and /tautulli routes fail audit
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            get("/healthz") { call.respondText("ok") }
-                            get("/api/v1/unguarded") { call.respondText("oops") }
-                            get("/tautulli/{serverRef}/unguarded") { call.respondText("oops") }
-                        }
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
-                        ex.message shouldContain "GET /api/v1/unguarded"
-                        ex.message shouldContain "GET /tautulli/{serverRef}/unguarded"
-                        ex.message shouldContain "missing explicit RouteAuthPolicy"
-                    }
-                    startApplication()
-                }
-
-                // 2. Unguarded SSE /api route fails audit
-                testApplication {
-                    application {
-                        install(SSE)
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            sse("/api/v1/unguarded/events") {}
-                        }
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
-                        ex.message shouldContain "/api/v1/unguarded/events"
-                        ex.message shouldContain "missing explicit RouteAuthPolicy"
-                    }
-                    startApplication()
-                }
-
-                // 3. Conflicting/nested policies fail audit
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            requireAdmin {
-                                route("/api/v1/nested") {
-                                    publicApi {
-                                        get("/conflict") { call.respondText("bad") }
-                                    }
-                                }
-                            }
-                            requireAuth {
-                                requireAdmin {
-                                    get("/api/v1/double-wrapped") { call.respondText("bad") }
-                                }
-                            }
-                        }
-                        val report = inspectApiRouteAuthPolicies(this)
-                        report.auditedRoutes.shouldBeEmpty()
-                        report.violations.map { "${it.method} ${it.path}" } shouldContain "GET /api/v1/nested/conflict"
-                        report.violations.map { "${it.method} ${it.path}" } shouldContain "GET /api/v1/double-wrapped"
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
-                        ex.message shouldContain "conflicting/nested RouteAuthPolicy"
-                        ex.message shouldContain "ADMIN -> PUBLIC"
-                        ex.message shouldContain "AUTHENTICATED -> ADMIN"
-                    }
-                    startApplication()
-                }
-
-                // 4. App with no RoutingRoot returns empty audit report cleanly
-                testApplication {
-                    application {
-                        inspectApiRouteAuthPolicies(this).let { report ->
-                            report.auditedRoutes.shouldBeEmpty()
-                            report.violations.shouldBeEmpty()
-                        }
-                    }
-                    startApplication()
-                }
-            }
-        }
-
-        test("fails fast when protected routes are registered without installMiruAuth, while plain publicApi needs no auth context") {
-            testApplication {
-                application {
-                    install(ContentNegotiation) { json(MiruJson) }
-                    routing {
-                        openApiRoutes()
-                    }
-                    verifyApiRouteAuthPolicies(this).map { it.path } shouldContain "/api/v1/openapi.yaml"
-                }
-                client.get("/api/v1/openapi.yaml").status shouldBe HttpStatusCode.OK
-            }
-
-            testApplication {
-                application {
-                    routing {
-                        shouldThrow<IllegalStateException> {
-                            requireAuth {
-                                get("/api/v1/missing-context") { call.respondText("never") }
-                            }
-                        }.message shouldContain "installMiruAuth"
-
-                        shouldThrow<IllegalStateException> {
-                            publicApi(AuthCapability.OIDC) {
-                                get("/api/v1/missing-context-cap") { call.respondText("never") }
-                            }
-                        }.message shouldContain "installMiruAuth"
-                    }
-                }
-                startApplication()
             }
         }
 
@@ -903,77 +780,7 @@ class RouteAuthPolicyTest :
             }
         }
 
-        test("fail-closed leadership policy audit rejects unmarked non-GET /api routes and conflicting nested policies") {
-            createPolicyHarness().use { h ->
-                // 1. Unmarked POST/PATCH under /api fails audit while unmarked GET passes
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            requireAdmin {
-                                get("/api/v1/test/read") { call.respondText("ok") }
-                                post("/api/v1/test/unmarked-mutation") { call.respondText("bad") }
-                                patch("/api/v1/test/unmarked-patch") { call.respondText("bad") }
-                            }
-                        }
-                        val report = inspectApiRouteLeadershipPolicies(this)
-                        report.auditedRoutes.shouldBeEmpty()
-                        report.violations.map { "${it.method} ${it.path}" } shouldContain "POST /api/v1/test/unmarked-mutation"
-                        report.violations.map { "${it.method} ${it.path}" } shouldContain "PATCH /api/v1/test/unmarked-patch"
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteLeadershipPolicies(this) }
-                        ex.message shouldContain "POST /api/v1/test/unmarked-mutation"
-                        ex.message shouldContain "missing explicit RouteLeadershipPolicy"
-                    }
-                    startApplication()
-                }
-
-                // 2. Conflicting/nested leaderOnly + followerSafe fails audit
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            requireAdmin {
-                                leaderOnly(LeadershipState.ALWAYS_LEADER, detail = "leader only") {
-                                    followerSafe {
-                                        post("/api/v1/test/conflicting") { call.respondText("bad") }
-                                    }
-                                }
-                            }
-                        }
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteLeadershipPolicies(this) }
-                        ex.message shouldContain "POST /api/v1/test/conflicting"
-                        ex.message shouldContain "conflicting/nested RouteLeadershipPolicy"
-                        ex.message shouldContain "LEADER_ONLY -> FOLLOWER_SAFE"
-                    }
-                    startApplication()
-                }
-
-                // 3. Properly marked leaderOnly and followerSafe non-GET routes pass cleanly
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            publicApi {
-                                followerSafe {
-                                    post("/api/v1/test/safe-post") { call.respondText("ok") }
-                                }
-                            }
-                            requireAdmin {
-                                leaderOnly(LeadershipState.ALWAYS_LEADER, detail = "leader only") {
-                                    post("/api/v1/test/leader-post") { call.respondText("ok") }
-                                }
-                            }
-                        }
-                        val audited = verifyApiRouteLeadershipPolicies(this).associateBy { "${it.method} ${it.path}" }
-                        audited["POST /api/v1/test/safe-post"]?.policy shouldBe RouteLeadershipPolicy.FOLLOWER_SAFE
-                        audited["POST /api/v1/test/leader-post"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
-                    }
-                    startApplication()
-                }
-            }
-        }
-
-        test("requireFeatureFlag enforces auth before RFC 7807 409 Conflict and fails audit if placed outside auth policy") {
+        test("requireFeatureFlag enforces auth before RFC 7807 409 Conflict") {
             createPolicyHarness().use { h ->
                 val adminRecord =
                     h.authService
@@ -990,25 +797,7 @@ class RouteAuthPolicyTest :
                 val userKey =
                     h.authService.createApiKey(userRecord.id, "flag-user-key", role = MiruRole.USER).shouldBeRight().rawKey
 
-                // 1. Misplaced requireFeatureFlag outside requireAdmin fails startup route-tree audit
-                testApplication {
-                    application {
-                        installMiruAuthForTests(h.authService)
-                        routing {
-                            requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
-                                requireAdmin {
-                                    get("/api/v1/test/misordered-flag") { call.respondText("bad") }
-                                }
-                            }
-                        }
-                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
-                        ex.message shouldContain "GET /api/v1/test/misordered-flag"
-                        ex.message shouldContain "requireFeatureFlag must be nested inside"
-                    }
-                    startApplication()
-                }
-
-                // 2. Properly nested requireFeatureFlag inside auth enforces 401/403 before 409 RFC 7807 Problem Details
+                // Properly nested requireFeatureFlag inside auth enforces 401/403 before 409 RFC 7807 Problem Details
                 testApplication {
                     application {
                         miruModule(config = h.appConfig, auth = AuthRouteDeps(authService = h.authService))

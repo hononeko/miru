@@ -18,6 +18,16 @@ import app.hononeko.miru.importer.core.CanonicalImportRecord
 import app.hononeko.miru.importer.core.CanonicalImportResult
 import app.hononeko.miru.importer.core.CanonicalImportStreamTech
 import app.hononeko.miru.importer.core.ImportPlayNormalizer
+import app.hononeko.miru.importer.port.DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS
+import app.hononeko.miru.importer.port.DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.importer.port.ServerHistoryImportPhase
+import app.hononeko.miru.importer.port.ServerHistoryImportProgress
+import app.hononeko.miru.importer.port.ServerHistoryImportReport
+import app.hononeko.miru.importer.port.ServerHistoryImportUserReport
+import app.hononeko.miru.importer.port.ServerHistoryPreflightResponse
+import app.hononeko.miru.importer.port.ServerHistoryPreflightUnlinkedUserDto
+import app.hononeko.miru.importer.port.ServerHistoryPreflightUserDto
+import app.hononeko.miru.importer.port.SparseNativePlayCountResponse
 import app.hononeko.miru.persistence.model.MediaItemHistoryHydrationRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord

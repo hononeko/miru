@@ -76,27 +76,27 @@ class UserPreferencesService(
             val motionPreference = command.motionPreference?.trim() ?: current.motionPreference
             val errors = linkedMapOf<String, String>()
 
-            if (theme !in AuthService.ALLOWED_THEMES) {
-                errors["theme"] = "must be one of: ${AuthService.ALLOWED_THEMES.joinToString(", ")}"
+            if (theme !in ALLOWED_THEMES) {
+                errors["theme"] = "must be one of: ${ALLOWED_THEMES.joinToString(", ")}"
             }
-            if (palette !in AuthService.ALLOWED_PALETTES) {
-                errors["palette"] = "must be one of: ${AuthService.ALLOWED_PALETTES.joinToString(", ")}"
+            if (palette !in ALLOWED_PALETTES) {
+                errors["palette"] = "must be one of: ${ALLOWED_PALETTES.joinToString(", ")}"
             }
-            if (timeFormat !in AuthService.ALLOWED_TIME_FORMATS) {
-                errors["timeFormat"] = "must be one of: ${AuthService.ALLOWED_TIME_FORMATS.joinToString(", ")}"
+            if (timeFormat !in ALLOWED_TIME_FORMATS) {
+                errors["timeFormat"] = "must be one of: ${ALLOWED_TIME_FORMATS.joinToString(", ")}"
             }
-            if (dateFormat !in AuthService.ALLOWED_DATE_FORMATS) {
-                errors["dateFormat"] = "must be one of: ${AuthService.ALLOWED_DATE_FORMATS.joinToString(", ")}"
+            if (dateFormat !in ALLOWED_DATE_FORMATS) {
+                errors["dateFormat"] = "must be one of: ${ALLOWED_DATE_FORMATS.joinToString(", ")}"
             }
-            if (defaultStatsRange !in AuthService.ALLOWED_STATS_RANGES) {
-                errors["defaultStatsRange"] = "must be one of: ${AuthService.ALLOWED_STATS_RANGES.joinToString(", ")}"
+            if (defaultStatsRange !in ALLOWED_STATS_RANGES) {
+                errors["defaultStatsRange"] = "must be one of: ${ALLOWED_STATS_RANGES.joinToString(", ")}"
             }
-            if (analyticsMetric !in AuthService.ALLOWED_ANALYTICS_METRICS) {
-                errors["analyticsMetric"] = "must be one of: ${AuthService.ALLOWED_ANALYTICS_METRICS.joinToString(", ")}"
+            if (analyticsMetric !in ALLOWED_ANALYTICS_METRICS) {
+                errors["analyticsMetric"] = "must be one of: ${ALLOWED_ANALYTICS_METRICS.joinToString(", ")}"
             }
-            if (motionPreference !in AuthService.ALLOWED_MOTION_PREFERENCES) {
+            if (motionPreference !in ALLOWED_MOTION_PREFERENCES) {
                 errors["motionPreference"] =
-                    "must be one of: ${AuthService.ALLOWED_MOTION_PREFERENCES.joinToString(", ")}"
+                    "must be one of: ${ALLOWED_MOTION_PREFERENCES.joinToString(", ")}"
             }
             val timeZone = validateTimeZone(command.timeZone, current.timeZone, errors)
 
@@ -148,21 +148,41 @@ class UserPreferencesService(
 
     private fun defaultPreferences(): UserPreferences =
         UserPreferences(
-            theme = AuthService.DEFAULT_THEME,
-            palette = AuthService.DEFAULT_PALETTE,
-            timeFormat = AuthService.DEFAULT_TIME_FORMAT,
-            dateFormat = AuthService.DEFAULT_DATE_FORMAT,
-            defaultStatsRange = AuthService.DEFAULT_STATS_RANGE,
-            relativeTimestamps = AuthService.DEFAULT_RELATIVE_TIMESTAMPS,
-            analyticsMetric = AuthService.DEFAULT_ANALYTICS_METRIC,
-            motionPreference = AuthService.DEFAULT_MOTION_PREFERENCE,
-            smoothLiveProgress = AuthService.DEFAULT_SMOOTH_LIVE_PROGRESS,
-            showDashboardHighlights = AuthService.DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS,
+            theme = DEFAULT_THEME,
+            palette = DEFAULT_PALETTE,
+            timeFormat = DEFAULT_TIME_FORMAT,
+            dateFormat = DEFAULT_DATE_FORMAT,
+            defaultStatsRange = DEFAULT_STATS_RANGE,
+            relativeTimestamps = DEFAULT_RELATIVE_TIMESTAMPS,
+            analyticsMetric = DEFAULT_ANALYTICS_METRIC,
+            motionPreference = DEFAULT_MOTION_PREFERENCE,
+            smoothLiveProgress = DEFAULT_SMOOTH_LIVE_PROGRESS,
+            showDashboardHighlights = DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS,
             timeZone = null,
             updatedAtMs = null,
         )
 
     companion object {
+        const val DEFAULT_THEME = "system"
+        const val DEFAULT_PALETTE = "hononeko"
+        const val DEFAULT_TIME_FORMAT = "24h"
+        const val DEFAULT_DATE_FORMAT = "iso"
+        const val DEFAULT_STATS_RANGE = "30d"
+        const val DEFAULT_RELATIVE_TIMESTAMPS = true
+        const val DEFAULT_ANALYTICS_METRIC = "plays"
+        const val DEFAULT_MOTION_PREFERENCE = "system"
+        const val DEFAULT_SMOOTH_LIVE_PROGRESS = true
+        const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
+
+        val ALLOWED_THEMES = listOf("system", "dark", "light")
+        val ALLOWED_PALETTES =
+            listOf("hononeko", "monochrome", "oled-cobalt", "kintsugi", "catppuccin", "nord", "gruvbox", "rose-pine")
+        val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
+        val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")
+        val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")
+        val ALLOWED_ANALYTICS_METRICS = listOf("plays", "duration")
+        val ALLOWED_MOTION_PREFERENCES = listOf("system", "full", "reduced")
+
         private val AVAILABLE_IANA_ZONE_IDS: Set<String> = ZoneId.getAvailableZoneIds()
     }
 }

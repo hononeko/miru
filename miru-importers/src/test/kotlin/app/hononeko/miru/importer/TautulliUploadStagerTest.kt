@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.port.ImportChunkReader
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -10,7 +11,6 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
-import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import java.io.ByteArrayOutputStream
@@ -73,7 +73,7 @@ class TautulliUploadStagerTest :
                 val sqliteBytes = createMinimalSqliteBytes(dir)
                 val gzBytes = gzip(sqliteBytes)
                 val u1 = stager.createUpload("tautulli.db.gz", contentEncoding = "gzip").shouldBeRight()
-                stager.appendChunk(u1.uploadId, 0, ByteReadChannel(gzBytes), gzBytes.size.toLong()).shouldBeRight()
+                stager.appendChunk(u1.uploadId, 0, ImportChunkReader.fromBytes(gzBytes), gzBytes.size.toLong()).shouldBeRight()
                 val finalized = stager.finalizeUpload(u1.uploadId).shouldBeRight()
                 finalized.ready shouldBe true
                 finalized.uncompressedBytes shouldBe sqliteBytes.size.toLong()
@@ -102,10 +102,10 @@ class TautulliUploadStagerTest :
                 // Declared overflow across chunks deletes staged file
                 val uOverflow = stager.createUpload("big.db", contentEncoding = "identity").shouldBeRight()
                 val chunk = ByteArray(32 * 1024) { 7 }
-                stager.appendChunk(uOverflow.uploadId, 0, ByteReadChannel(chunk), chunk.size.toLong()).shouldBeRight()
-                stager.appendChunk(uOverflow.uploadId, 1, ByteReadChannel(chunk), chunk.size.toLong()).shouldBeRight()
+                stager.appendChunk(uOverflow.uploadId, 0, ImportChunkReader.fromBytes(chunk), chunk.size.toLong()).shouldBeRight()
+                stager.appendChunk(uOverflow.uploadId, 1, ImportChunkReader.fromBytes(chunk), chunk.size.toLong()).shouldBeRight()
                 stager
-                    .appendChunk(uOverflow.uploadId, 2, ByteReadChannel(ByteArray(1)), 1L)
+                    .appendChunk(uOverflow.uploadId, 2, ImportChunkReader.fromBytes(ByteArray(1)), 1L)
                     .shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
                 listFiles(stagingDir).shouldBeEmpty()
@@ -138,7 +138,7 @@ class TautulliUploadStagerTest :
 
                 val sqliteBytes = createMinimalSqliteBytes(dir)
                 val u1 = stager.createUpload("one.db", "identity").shouldBeRight()
-                stager.appendChunk(u1.uploadId, 0, ByteReadChannel(sqliteBytes), sqliteBytes.size.toLong()).shouldBeRight()
+                stager.appendChunk(u1.uploadId, 0, ImportChunkReader.fromBytes(sqliteBytes), sqliteBytes.size.toLong()).shouldBeRight()
                 stager.finalizeUpload(u1.uploadId).shouldBeRight()
                 stager.bindActiveJob(u1.uploadId, "job-stuck-1")
 
@@ -151,7 +151,7 @@ class TautulliUploadStagerTest :
 
                 // Orphan sweep cleans orphaned files while preserving active uploads & unrelated files
                 val u2 = stager.createUpload("two.db", "identity").shouldBeRight()
-                stager.appendChunk(u2.uploadId, 0, ByteReadChannel(sqliteBytes), sqliteBytes.size.toLong()).shouldBeRight()
+                stager.appendChunk(u2.uploadId, 0, ImportChunkReader.fromBytes(sqliteBytes), sqliteBytes.size.toLong()).shouldBeRight()
                 stager.finalizeUpload(u2.uploadId).shouldBeRight()
                 stager.bindActiveJob(u2.uploadId, "job-stuck-2")
 
@@ -175,7 +175,7 @@ class TautulliUploadStagerTest :
                 // Invalid gzip upload error message check
                 stopped.set(false)
                 val bad = stager.createUpload("bad.db.gz", "gzip").shouldBeRight()
-                stager.appendChunk(bad.uploadId, 0, ByteReadChannel(byteArrayOf(1, 2, 3)), 3L).shouldBeRight()
+                stager.appendChunk(bad.uploadId, 0, ImportChunkReader.fromBytes(byteArrayOf(1, 2, 3)), 3L).shouldBeRight()
                 stager
                     .finalizeUpload(bad.uploadId)
                     .shouldBeLeft()

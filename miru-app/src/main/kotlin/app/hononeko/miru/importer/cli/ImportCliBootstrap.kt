@@ -1,4 +1,4 @@
-package app.hononeko.miru.importer.core
+package app.hononeko.miru.importer.cli
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.AppConfigLoader
@@ -6,11 +6,53 @@ import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseAndSessionConfig
 import app.hononeko.miru.config.loadEnabledMediaFeatures
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWrappedSnapshotRepository
 import arrow.core.Either
+import org.slf4j.Logger
 import java.io.PrintStream
 import java.time.Instant
+
+/**
+ * Convenience factory wiring a [MiruCanonicalHistoryImportPort] directly from a [DatabaseHandle]
+ * for standalone CLI subcommands so `:miru-importers` stays completely decoupled from `:miru-persistence`.
+ */
+fun createCanonicalHistoryImportPort(
+    handle: DatabaseHandle,
+    includeAuthAccounts: Boolean = false,
+    logger: Logger? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+): CanonicalHistoryImportPort {
+    val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
+    val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
+    return MiruCanonicalHistoryImportPort(
+        mediaServerRepository = ExposedMediaServerRepository(handle),
+        userRepository = ExposedUserRepository(handle),
+        playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
+        authAccountRepository = if (includeAuthAccounts) ExposedAuthAccountRepository(handle) else null,
+        onHistoryImported =
+            createPostImportInvalidator(
+                wrappedSnapshotRepository = wrappedSnapshotRepository,
+                personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+                onHistoryOptimized = {
+                    handle.optimizeQueryPlanner().fold(ifLeft = {}, ifRight = {})
+                },
+                logger = logger,
+            ),
+        historyReadRepository = ExposedHistoryReadRepository(handle),
+        featurePolicy = featurePolicy,
+    )
+}
 
 /**
  * Bootstrapped runtime resources for an offline `miru import <source>` CLI invocation.

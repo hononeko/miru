@@ -36,6 +36,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 
@@ -304,11 +305,6 @@ class MediaDetailsDecomposedServicesTest :
             resolved.matches.first().title shouldBe "Interstellar"
 
             val historyRepo = mockk<HistoryReadRepository>()
-            coEvery { historyRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns
-                MediaPlaySummaryWithRecent(
-                    MediaPlaySummary.EMPTY.copy(totalPlays = 3L, totalWatchDurationSec = 9_000L),
-                    emptyList(),
-                ).right()
             coEvery { historyRepo.summarizeMediaDetailedStats(any(), any(), any(), any(), any()) } returns
                 MediaItemDetailedStatsRecord(
                     windows = listOf(MediaWatchWindowStatRecord(days = 7, totalPlays = 2L, totalWatchDurationSec = 6_000L)),
@@ -349,5 +345,103 @@ class MediaDetailsDecomposedServicesTest :
                 windows.first().totalPlays shouldBe 2L
                 users.shouldHaveSize(1)
             }
+        }
+
+        test("MediaItemStatsService resolves live and archived targets without invoking recentPlays, seriesPlaySummary, or seerr") {
+            val adapter = mockk<FullMediaServerAdapter>()
+            every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            every { adapter.mediaDetails } returns adapter
+            coEvery { adapter.fetchMediaDetails("ep-live") } returns
+                MediaItemDetails(
+                    ratingKey = "ep-live",
+                    mediaType = MediaType.EPISODE,
+                    title = "Pilot",
+                    grandparentTitle = "Andor",
+                    parentIndex = 1,
+                    index = 1,
+                    librarySectionId = "sec-tv",
+                ).right()
+            coEvery { adapter.fetchMediaDetails("mov-archived") } returns
+                MiruError.NotFound(resource = "Media item", id = "mov-archived").left()
+
+            val historyRepo = mockk<HistoryReadRepository>()
+            coEvery { historyRepo.findLatestByRatingKey("mov-archived", any(), any()) } returns
+                PlaybackHistoryRecord(
+                    id = "h-arch",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "mov-archived",
+                            mediaType = "movie",
+                            title = "Archived Movie",
+                            year = 2005,
+                            durationMs = 5_000_000L,
+                        ),
+                    viewOffsetMs = 5_000_000L,
+                    watchedDurationSec = 5_000,
+                    completionPercent = 100.0,
+                    isWatched = true,
+                    streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                    player = PlayerRecord(playerName = "Web"),
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 6_000L,
+                ).right()
+            coEvery { historyRepo.summarizeMediaDetailedStats(any(), any(), any(), any(), any()) } returns
+                MediaItemDetailedStatsRecord(
+                    windows = listOf(MediaWatchWindowStatRecord(days = 30, totalPlays = 4L, totalWatchDurationSec = 12_000L)),
+                    users = emptyList(),
+                ).right()
+
+            var findSectionCalls = 0
+            val libRepo =
+                object : StubLibraryRepository() {
+                    override suspend fun findSection(
+                        serverId: String,
+                        sectionKey: String,
+                    ): Either<MiruError.PersistenceError, LibrarySectionRecord?> {
+                        findSectionCalls += 1
+                        return null.right()
+                    }
+                }
+            val seerrResolver = mockk<MediaSeerrContextResolver>()
+            val resolver = ServerAdapterResolver.single(adapter)
+            val accessChecker =
+                MediaSectionAccessChecker(
+                    libraryAccessRepository = libRepo,
+                    libraryCatalogRepository = libRepo,
+                    adapterResolver = resolver,
+                )
+            val queryService =
+                MediaDetailsQueryService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = historyRepo,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                    seerrContextResolver = seerrResolver,
+                )
+            val statsService =
+                MediaItemStatsService(
+                    mediaDetailsQueryService = queryService,
+                    playbackHistoryRepository = historyRepo,
+                )
+
+            val liveStats = statsService.getMediaStats(admin, "ep-live", daysRaw = "30").shouldBeRight()
+            liveStats.title shouldBe "Pilot"
+            liveStats.mediaType shouldBe "episode"
+            liveStats.removedFromServer shouldBe false
+
+            val archivedStats = statsService.getMediaStats(admin, "mov-archived", daysRaw = "30").shouldBeRight()
+            archivedStats.title shouldBe "Archived Movie"
+            archivedStats.mediaType shouldBe "movie"
+            archivedStats.removedFromServer shouldBe true
+
+            findSectionCalls shouldBe 0
+            coVerify(exactly = 0) { historyRepo.summarizeAndListRecent(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { historyRepo.summarizeSeriesByTitle(any(), any(), any()) }
+            coVerify(exactly = 0) { seerrResolver.resolveForLive(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { seerrResolver.resolveForArchived(any(), any(), any()) }
         }
     })

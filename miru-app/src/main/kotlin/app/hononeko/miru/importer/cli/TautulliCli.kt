@@ -1,8 +1,9 @@
-package app.hononeko.miru.importer
+package app.hononeko.miru.importer.cli
 
 import app.hononeko.miru.config.ConfigSource
-import app.hononeko.miru.importer.core.CliArgScanner
-import app.hononeko.miru.importer.core.ImportCliBootstrap
+import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.port.TautulliImportOptions
+import app.hononeko.miru.importer.port.TautulliImportReport
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.nio.file.Path

@@ -4,26 +4,27 @@ import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.CreateTautulliUploadRequest
-import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
-import app.hononeko.miru.importer.RunTautulliImportRequest
-import app.hononeko.miru.importer.StartTautulliApiImportRequest
-import app.hononeko.miru.importer.TAUTULLI_MAX_CHUNK_BYTES
-import app.hononeko.miru.importer.TautulliDirectImporter
-import app.hononeko.miru.importer.TautulliImportJobPort
-import app.hononeko.miru.importer.TautulliImportOptions
-import app.hononeko.miru.importer.tautulliUploadTooLarge
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
-import app.hononeko.miru.importer.reconcile.DEFAULT_RECONCILE_PAIRS_LIMIT
-import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobPort
-import app.hononeko.miru.importer.reconcile.MAX_RECONCILE_PAIRS_LIMIT
-import app.hononeko.miru.importer.reconcile.StartReconcileApplyRequest
-import app.hononeko.miru.importer.reconcile.StartReconcilePreviewRequest
-import app.hononeko.miru.importer.server.ServerHistoryImportJobPort
-import app.hononeko.miru.importer.server.StartServerHistoryImportRequest
-import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
-import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
-import app.hononeko.miru.importer.tracearr.TracearrImportJobPort
+import app.hononeko.miru.importer.port.CreateTautulliUploadRequest
+import app.hononeko.miru.importer.port.DEFAULT_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.port.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.importer.port.DuplicateReconciliationJobPort
+import app.hononeko.miru.importer.port.ImportChunkReader
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.InspectTracearrRequest
+import app.hononeko.miru.importer.port.MAX_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.port.RunTautulliImportRequest
+import app.hononeko.miru.importer.port.ServerHistoryImportJobPort
+import app.hononeko.miru.importer.port.StartReconcileApplyRequest
+import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
+import app.hononeko.miru.importer.port.StartServerHistoryImportRequest
+import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
+import app.hononeko.miru.importer.port.StartTracearrImportRequest
+import app.hononeko.miru.importer.port.TAUTULLI_MAX_CHUNK_BYTES
+import app.hononeko.miru.importer.port.TautulliDirectImporter
+import app.hononeko.miru.importer.port.TautulliImportJobPort
+import app.hononeko.miru.importer.port.TautulliImportOptions
+import app.hononeko.miru.importer.port.TracearrImportJobPort
+import app.hononeko.miru.importer.port.tautulliUploadTooLarge
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
@@ -46,6 +47,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import java.io.IOException
 import java.nio.file.Files
@@ -574,7 +576,7 @@ private fun Route.tautulliChunkedImportRoutes(
                     jobManager.appendChunk(
                         uploadId = uploadId,
                         chunkIndex = chunkIndex,
-                        channel = call.receiveChannel(),
+                        reader = call.receiveChannel().asImportChunkReader(),
                         declaredLength = call.request.contentLength(),
                     )
                 call.respondEither(result)
@@ -841,3 +843,18 @@ private fun parseBooleanString(
                 ),
             )
     }
+
+internal fun ByteReadChannel.asImportChunkReader(): ImportChunkReader = KtorByteReadChannelChunkReader(this)
+
+private class KtorByteReadChannelChunkReader(
+    private val channel: ByteReadChannel,
+) : ImportChunkReader {
+    override val isClosedForRead: Boolean
+        get() = channel.isClosedForRead
+
+    override suspend fun readAvailable(
+        dst: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int = channel.readAvailable(dst, offset, length)
+}

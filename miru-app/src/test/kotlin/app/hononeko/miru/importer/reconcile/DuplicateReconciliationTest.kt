@@ -11,7 +11,13 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.adminImportRoutes
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.ReconcileApplyJobResponse
+import app.hononeko.miru.importer.port.ReconcileApplyJobStatus
+import app.hononeko.miru.importer.port.ReconcilePairsPageResponse
+import app.hononeko.miru.importer.port.ReconcilePreviewResponse
+import app.hononeko.miru.importer.port.ReconcilePreviewStatus
+import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle

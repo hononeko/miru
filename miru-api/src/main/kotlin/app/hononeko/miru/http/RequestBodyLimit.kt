@@ -10,16 +10,13 @@ import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
-import io.ktor.server.routing.HttpMethodRouteSelector
 import io.ktor.server.routing.PathSegmentConstantRouteSelector
 import io.ktor.server.routing.PathSegmentParameterRouteSelector
 import io.ktor.server.routing.PathSegmentWildcardRouteSelector
-import io.ktor.server.routing.RootRouteSelector
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutePathComponent
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
-import io.ktor.server.routing.RoutingNode
 import io.ktor.server.routing.RoutingResolveContext
 import io.ktor.server.routing.RoutingRoot
 import io.ktor.util.AttributeKey
@@ -175,45 +172,22 @@ private fun Application.compiledBodyLimitRoutes(): List<CompiledBodyLimitRoute> 
 
 private fun collectBodyLimitRoutes(routingRoot: RoutingRoot): List<CompiledBodyLimitRoute> {
     val collected = mutableListOf<CompiledBodyLimitRoute>()
-
-    fun walk(
-        node: RoutingNode,
-        pathSegments: List<RoutePathComponent>,
-        method: HttpMethod?,
-        activePolicy: RouteBodyLimitPolicy?,
-    ) {
-        val selector = node.selector
-        val nextSegments =
-            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
-                pathSegments + selector
-            } else {
-                pathSegments
-            }
-        val nextMethod = (selector as? HttpMethodRouteSelector)?.method ?: method
-        val nodePolicy =
-            (selector as? RouteBodyLimitSelector)?.policy ?: node.attributes.getOrNull(RouteBodyLimitPolicyKey)
-        val nextPolicy = nodePolicy ?: activePolicy
-
-        if (node.hasHandler() && nextPolicy != null) {
-            collected +=
-                CompiledBodyLimitRoute(
-                    method = nextMethod,
-                    segments = nextSegments,
-                    policy = nextPolicy,
-                )
-        }
-
-        for (child in node.children) {
-            walk(child, nextSegments, nextMethod, nextPolicy)
-        }
+    routingRoot.walkLeafRoutes<RouteBodyLimitPolicy?>(
+        initialState = null,
+        advanceState = { activePolicy, node ->
+            (node.selector as? RouteBodyLimitSelector)?.policy
+                ?: node.attributes.getOrNull(RouteBodyLimitPolicyKey)
+                ?: activePolicy
+        },
+    ) { leaf ->
+        val policy = leaf.state ?: return@walkLeafRoutes
+        collected +=
+            CompiledBodyLimitRoute(
+                method = leaf.method,
+                segments = leaf.segments,
+                policy = policy,
+            )
     }
-
-    walk(
-        node = routingRoot,
-        pathSegments = emptyList(),
-        method = null,
-        activePolicy = null,
-    )
     return collected.toList()
 }
 

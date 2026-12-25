@@ -4,6 +4,8 @@ import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.TracearrServerMappingRequest
+import app.hononeko.miru.importer.port.TracearrServerTargetMode
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.HistoryFilter

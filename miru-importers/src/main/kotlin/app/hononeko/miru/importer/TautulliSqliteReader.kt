@@ -438,7 +438,7 @@ internal class TautulliSqliteSession(
                                     parseHistoryRow(rs, cols)
                                 } catch (ex: Exception) {
                                     malformed++
-                                    val idHint = runCatching { rs.readOptionalString(cols.id) }.getOrNull() ?: "#$totalRead"
+                                    val idHint = Either.catch { rs.readOptionalString(cols.id) }.getOrNull() ?: "#$totalRead"
                                     warnings.addBoundedWarning(
                                         "Malformed Tautulli history row $idHint: ${ex.message ?: "parse error"}",
                                     )
@@ -463,7 +463,7 @@ internal class TautulliSqliteSession(
         }
 
     override fun close() {
-        runCatching { conn.close() }.fold(onSuccess = {}, onFailure = {})
+        Either.catch { conn.close() }.fold(ifLeft = {}, ifRight = {})
     }
 
     private inline fun <T> runSqlite(block: () -> T): Either<MiruError.ValidationError, T> =
@@ -509,24 +509,24 @@ object TautulliSqliteReader : TautulliDataSource {
             try {
                 conn = DriverManager.getConnection(jdbcUrl, config.toProperties())
                 applyDefensivePragmas(conn)
-                runCatching {
+                Either.catch {
                     conn.createStatement().use { stmt ->
                         stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
                         stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
                     }
-                }.fold(onSuccess = {}, onFailure = {})
+                }.fold(ifLeft = {}, ifRight = {})
                 val tableColumns = inspectRequiredTables(conn).bind()
                 validateUniqueHistoryJoinIds(conn, tableColumns).bind()
                 TautulliSqliteSession(conn = conn, tableColumns = tableColumns)
             } catch (ex: SQLException) {
-                runCatching { conn?.close() }.fold(onSuccess = {}, onFailure = {})
+                Either.catch { conn?.close() }.fold(ifLeft = {}, ifRight = {})
                 raise(
                     MiruError.ValidationError(
                         message = "Failed to read Tautulli SQLite database: ${ex.message ?: "SQLite error"}",
                     ),
                 )
             } catch (ex: Throwable) {
-                runCatching { conn?.close() }.fold(onSuccess = {}, onFailure = {})
+                Either.catch { conn?.close() }.fold(ifLeft = {}, ifRight = {})
                 throw ex
             }
         }

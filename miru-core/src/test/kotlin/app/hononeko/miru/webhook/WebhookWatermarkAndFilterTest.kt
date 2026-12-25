@@ -69,6 +69,10 @@ class WebhookWatermarkAndFilterTest :
                 target.eventFilterOrNull(WebhookEventType.STREAM_DECISION_CHANGED).shouldBeNull()
                 target.eventFilterFor<WebhookEventFilter.Transcode>(WebhookEventType.STREAM_DECISION_CHANGED).shouldBeNull()
                 target.eventFilterFor<WebhookEventFilter.Bandwidth>(WebhookEventType.TRANSCODE_STARTED).shouldBeNull()
+
+                for (eventType in WebhookEventType.entries) {
+                    target.eventFilterOrNull(eventType) shouldBe filters[eventType]
+                }
             }
         }
 

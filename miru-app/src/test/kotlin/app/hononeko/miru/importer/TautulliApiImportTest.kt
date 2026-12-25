@@ -17,8 +17,14 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.shouldBeProblem
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
+import app.hononeko.miru.importer.port.TautulliImportJobResponse
+import app.hononeko.miru.importer.port.TautulliImportJobStatus
+import app.hononeko.miru.importer.port.TautulliImportOptions
+import app.hononeko.miru.importer.port.TautulliImportPhase
+import app.hononeko.miru.importer.port.TautulliImportProgress
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory

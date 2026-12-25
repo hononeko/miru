@@ -72,7 +72,7 @@ class PlexMediaServerProvider(
     ): String? {
         val trimmedMachineId = machineId.trim()
         if (trimmedMachineId.isEmpty()) return null
-        val host = runCatching { URI(externalUrl).host }.getOrNull()
+        val host = Either.catch { URI(externalUrl).host }.getOrNull()
         val encodedMachineId = MediaServerExternalUrl.encodeComponent(trimmedMachineId)
         val encodedRatingKey = MediaServerExternalUrl.encodeComponent(ratingKey)
         val detailsSuffix = "server/$encodedMachineId/details?key=%2Flibrary%2Fmetadata%2F$encodedRatingKey"

@@ -264,13 +264,31 @@ class AuthRateLimiter(
         return (canonical ?: trimmed).lowercase()
     }
 
-    private fun stripIpBracketsAndPort(value: String): String =
+    internal fun stripIpBracketsAndPort(value: String): String {
         if (value.startsWith("[")) {
             val closing = value.indexOf(']')
-            if (closing > 1) value.substring(1, closing) else value
-        } else {
-            value
+            if (closing <= 1) return value
+            val remainder = value.substring(closing + 1)
+            val validSuffix =
+                remainder.isEmpty() ||
+                    (remainder.startsWith(':') && isValidPort(remainder.substring(1)))
+            return if (validSuffix) value.substring(1, closing) else value
         }
+        val firstColon = value.indexOf(':')
+        if (firstColon > 0 && firstColon == value.lastIndexOf(':')) {
+            val portPart = value.substring(firstColon + 1)
+            if (isValidPort(portPart)) {
+                return value.substring(0, firstColon)
+            }
+        }
+        return value
+    }
+
+    private fun isValidPort(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > MAX_PORT_DIGITS || !raw.all(Char::isDigit)) return false
+        val port = raw.toIntOrNull() ?: return false
+        return port in MIN_PORT..MAX_PORT
+    }
 
     companion object {
         const val DEFAULT_MAX_TRACKED_KEYS = 10_000
@@ -278,5 +296,8 @@ class AuthRateLimiter(
         private const val LOAD_FACTOR = 0.75f
         private const val MILLIS_PER_SECOND = 1_000L
         private const val UNKNOWN_CLIENT_IP = "unknown"
+        private const val MIN_PORT = 1
+        private const val MAX_PORT = 65_535
+        private const val MAX_PORT_DIGITS = 5
     }
 }

@@ -1,5 +1,7 @@
 package app.hononeko.miru.http
 
+import arrow.core.Either
+import arrow.core.getOrElse
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.Application
 import io.ktor.server.application.createApplicationPlugin
@@ -83,7 +85,7 @@ fun resolveWebContentSecurityPolicy(staticWebDir: String?): String {
     if (!Files.isRegularFile(indexPath) || !Files.isReadable(indexPath)) {
         return buildWebContentSecurityPolicy()
     }
-    return runCatching {
+    return Either.catch {
         val html = Files.readString(indexPath, Charsets.UTF_8)
         val hashes = extractInlineScriptSha256Hashes(html)
         buildWebContentSecurityPolicy(hashes)

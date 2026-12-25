@@ -34,7 +34,7 @@ import app.hononeko.miru.http.UpdateMediaServerRequest
 import app.hononeko.miru.http.UpdateWebhookTargetRequest
 import app.hononeko.miru.http.WebhookTargetDto
 import app.hononeko.miru.http.WebhookTargetsResponse
-import app.hononeko.miru.importer.CreateTautulliUploadRequest
+import app.hononeko.miru.importer.port.CreateTautulliUploadRequest
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SharedPostgresContainer

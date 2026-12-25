@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.service.AccountManagementService
 import app.hononeko.miru.auth.service.AccountProfileService
 import app.hononeko.miru.auth.service.AccountWithLinks
 import app.hononeko.miru.auth.service.AuthService
@@ -67,10 +68,12 @@ class AuthRoutesUnitTest :
                             ),
                         ),
                 )
+            val accountManagement = mockk<AccountManagementService>()
             val accountProfiles = mockk<AccountProfileService>()
             val preferences = mockk<UserPreferencesService>()
             val authService = mockk<AuthService>()
 
+            every { authService.accountManagement } returns accountManagement
             every { authService.accountProfiles } returns accountProfiles
             every { authService.preferences } returns preferences
             every { authService.emailLinkingEnabled } returns false
@@ -112,7 +115,7 @@ class AuthRoutesUnitTest :
                         updatedAtMs = 1_760_000_000_000L,
                     ),
                 )
-            coEvery { authService.listAccounts() } returns
+            coEvery { accountManagement.listAccounts() } returns
                 Either.Right(
                     listOf(
                         AccountWithLinks(

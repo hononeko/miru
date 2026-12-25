@@ -40,7 +40,7 @@ import app.hononeko.miru.createServerRuntime
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
-import app.hononeko.miru.importer.core.ImportOperationCoordinator
+import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager

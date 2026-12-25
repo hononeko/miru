@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ClientStatsGroup
@@ -286,6 +287,10 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
 
             test("maintains SQLite/PostgreSQL and fallback parity for section-less and blank-title live_tv plays") {
                 assertLiveTvBlankTitleAndSectionlessLibraryParity(handleProvider())
+            }
+
+            test("partitions tied stopped_at_ms plays without drops or duplicates via composite beforePlayId cursor") {
+                assertPriorHistoryTieBoundaryCursorParity(handleProvider())
             }
         }
     }
@@ -2512,4 +2517,98 @@ private suspend fun assertLiveTvBlankTitleAndSectionlessLibraryParity(handle: Da
     partialMediaSql.topChannels.map { it.title } shouldBe listOf("ESPN HD")
     partialMediaRaw.uniqueChannelsCount shouldBe partialMediaSql.uniqueChannelsCount
     partialMediaRaw.topChannels.map { it.title } shouldBe partialMediaSql.topChannels.map { it.title }
+}
+
+private suspend fun assertPriorHistoryTieBoundaryCursorParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+
+    servers
+        .upsert(
+            MediaServerRecord(
+                id = "srv-1",
+                name = "Plex",
+                serverType = "PLEX",
+                machineId = "m-1",
+                baseUrl = "http://plex:32400",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+    users
+        .upsert(
+            UserRecord(
+                id = "u-1",
+                serverId = "srv-1",
+                externalUserId = "ext-1",
+                username = "alice",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+
+    val earlierMs = Instant.parse("2026-01-10T12:00:00Z").toEpochMilli()
+    val tiedMs = Instant.parse("2026-04-01T12:00:00Z").toEpochMilli()
+    val newerMs = Instant.parse("2026-05-15T12:00:00Z").toEpochMilli()
+    fun moviePlay(
+        id: String,
+        rk: String,
+        title: String,
+        stoppedMs: Long,
+        watchedSec: Int = 3_600,
+    ) = PlaybackHistoryRecord(
+        id = id,
+        serverId = "srv-1",
+        userId = "u-1",
+        media = MediaMetadataRecord(rk, "movie", title, year = 2020, durationMs = 7_200_000L),
+        viewOffsetMs = watchedSec * 1_000L,
+        watchedDurationSec = watchedSec,
+        completionPercent = 100.0,
+        isWatched = true,
+        streamTech = StreamTechRecord("direct_play"),
+        player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+        startedAtMs = stoppedMs - watchedSec * 1_000L,
+        stoppedAtMs = stoppedMs,
+    )
+
+    listOf(
+        moviePlay("p-01", "rk-1", "Movie 1", earlierMs, 1_000),
+        moviePlay("p-02", "rk-2", "Movie 2", tiedMs, 2_000),
+        moviePlay("p-03", "rk-3", "Movie 3", tiedMs, 3_000),
+        moviePlay("p-04", "rk-4", "Movie 4", tiedMs, 4_000),
+        moviePlay("p-05", "rk-5", "Movie 5", tiedMs, 5_000),
+        moviePlay("p-06", "rk-6", "Movie 6", newerMs, 6_000),
+    ).forEach { history.insert(it).shouldBeRight() }
+
+    val bounded =
+        history
+            .listPersonalPlaysForPatterns(
+                userIds = setOf("u-1"),
+                fromMs = 0L,
+                toMs = newerMs,
+                maxRows = 3,
+            ).shouldBeRight()
+    bounded.map { it.playId } shouldBe listOf("p-04", "p-05", "p-06")
+
+    val movie2Key = normalizeMovieKey("Movie 2", 2020)
+    val movie4Key = normalizeMovieKey("Movie 4", 2020)
+    val prior =
+        history
+            .summarizePersonalPriorHistoryForPatterns(
+                userIds = setOf("u-1"),
+                beforeMs = bounded.first().stoppedAtMs,
+                timeZone = ZoneOffset.UTC,
+                candidateMovieKeys = setOf(movie2Key, movie4Key),
+                includePriorGenresFromCache = false,
+                beforePlayId = bounded.first().playId,
+            ).shouldBeRight()
+            .shouldNotBeNull()
+
+    // Prior must contain exactly p-01 (1000s), p-02 (2000s), p-03 (3000s) -> 3 movies, 6000s total; p-04 is in bounded!
+    prior.completedMovieCount shouldBe 3
+    prior.totalWatchedDurationSec shouldBe 6_000L
+    prior.titlesByKey.containsKey("movie:$movie2Key") shouldBe true
+    prior.titlesByKey.containsKey("movie:$movie4Key") shouldBe false
+    (prior.completedMovieCount + bounded.size) shouldBe 6
 }

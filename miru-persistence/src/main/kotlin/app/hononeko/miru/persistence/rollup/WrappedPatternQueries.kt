@@ -45,6 +45,7 @@ private const val PAT_COL_PLAYER_PLATFORM = 24
 private const val PAT_COL_PLAYER_NAME = 25
 private const val PAT_COL_LOCATION = 26
 private const val PAT_COL_PLAYER_PRODUCT = 27
+private const val PAT_COL_PLAY_ID = 28
 
 private const val PRIOR_COL_MEDIA_TYPE = 1
 private const val PRIOR_COL_TITLE = 2
@@ -120,7 +121,8 @@ internal fun queryPersonalPlaysForPatterns(
                d.player_platform,
                d.player_name,
                ph.location,
-               d.player_product
+               d.player_product,
+               ph.id
         FROM playback_history ph
         JOIN history_media_dim m ON m.id = ph.media_dim_id
         JOIN history_device_dim d ON d.id = ph.device_dim_id
@@ -165,6 +167,7 @@ internal fun queryPersonalPlaysForPatterns(
                         playerName = rs.getString(PAT_COL_PLAYER_NAME),
                         location = rs.getString(PAT_COL_LOCATION),
                         playerProduct = rs.getString(PAT_COL_PLAYER_PRODUCT),
+                        playId = rs.getString(PAT_COL_PLAY_ID),
                     )
             }
         }
@@ -375,11 +378,24 @@ internal fun queryPersonalPriorHistorySummaryForPatterns(
     candidateMovieKeys: Set<String>,
     candidateShowKeys: Set<String>,
     includePriorGenresFromCache: Boolean,
+    beforePlayId: String? = null,
 ): PriorHistoryPatternSummary {
     if (userIds.isEmpty()) return PriorHistoryPatternSummary.EMPTY
     val jdbc = tx.connection.connection as Connection
     val dialect = SqlDialectOps.forConnection(jdbc)
-    val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L)
+    val effectiveBeforePlayId = beforePlayId?.takeIf { it.isNotEmpty() }
+    val scope =
+        if (effectiveBeforePlayId != null) {
+            StatsQueryScope(
+                serverId = null,
+                userIds = userIds,
+                fromMs = null,
+                toMs = beforeMs,
+                toPlayIdExclusive = effectiveBeforePlayId,
+            )
+        } else {
+            StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L)
+        }
 
     val scalars = queryPriorScalarStats(jdbc, dialect, scope)
     if (scalars.totalPlayCount <= 0L) return PriorHistoryPatternSummary.EMPTY

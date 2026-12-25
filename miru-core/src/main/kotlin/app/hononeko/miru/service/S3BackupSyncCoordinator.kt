@@ -26,6 +26,7 @@ import java.nio.file.Path
 private const val CONTENT_TYPE_GZIP = "application/gzip"
 private const val CONTENT_TYPE_OCTET_STREAM = "application/octet-stream"
 private const val CONTENT_TYPE_JSON = "application/json"
+private const val HTTP_FORBIDDEN = 403
 
 data class S3InventoryMergeResult(
     val backups: List<BackupRecord>,
@@ -226,23 +227,45 @@ class S3BackupSyncCoordinator(
 
     /**
      * Resolves an S3 backup object directly via deterministic archive keys (`HEAD` requests)
-     * without scanning the bucket via `ListObjectsV2`. Checks any valid recorded sidecar `s3Key`
-     * first, then probes `<prefix><id>.db.gz.enc` and `<prefix><id>.db.gz` in preference order of
-     * `target.clientEncryption`.
+     * without scanning the bucket via `ListObjectsV2`. Enforces strict Miru backup filename
+     * scoping, checks any valid recorded sidecar `s3Key` first, then probes `<prefix><id>.db.gz.enc`
+     * and `<prefix><id>.db.gz` in preference order of `target.clientEncryption`.
+     *
+     * When S3 IAM lacks `s3:ListBucket`, missing keys return HTTP 403 rather than 404; this method
+     * continues probing remaining deterministic candidates on 403 and only surfaces the 403 error
+     * if no candidate succeeds. Non-403 failures (network/5xx) still abort immediately.
      */
     suspend fun resolveS3ObjectDirect(
         target: S3TargetSettings,
         id: String,
         dir: Path? = null,
+        recordedS3Key: String? = null,
     ): Either<MiruError, S3BackupObject?> =
         either {
             val client = s3Client ?: return@either null
-            val candidateKeys = buildDeterministicCandidateKeys(target, id, dir)
+            val candidateKeys = buildDeterministicCandidateKeys(target, id, dir, recordedS3Key)
+            var firstForbiddenError: MiruError? = null
             for (candidateKey in candidateKeys) {
-                val found = client.headBackup(target, candidateKey).bind()
-                if (found != null) {
-                    return@either found
+                when (val result = client.headBackup(target, candidateKey)) {
+                    is Either.Right -> {
+                        val found = result.value
+                        if (found != null) {
+                            return@either found
+                        }
+                    }
+                    is Either.Left -> {
+                        if (isHeadForbiddenError(result.value)) {
+                            if (firstForbiddenError == null) {
+                                firstForbiddenError = result.value
+                            }
+                        } else {
+                            raise(result.value)
+                        }
+                    }
                 }
+            }
+            if (firstForbiddenError != null) {
+                raise(firstForbiddenError)
             }
             null
         }
@@ -275,6 +298,7 @@ class S3BackupSyncCoordinator(
         dir: Path,
         hasLocal: Boolean,
         scope: BackupDeleteScope,
+        recordedS3Key: String? = null,
     ): Either<MiruError, Boolean> =
         either {
             val target = s3ConfigService.resolveActiveS3Target().bind()
@@ -285,7 +309,26 @@ class S3BackupSyncCoordinator(
                 }
                 return@either false
             }
-            val s3Obj = resolveS3ObjectDirect(target, id, dir).bind()
+            val effectiveRecordedS3Key = recordedS3Key ?: localStore.readSidecarForIdOrNull(dir, id)?.s3Key
+            val s3Obj =
+                resolveS3ObjectDirect(target, id, dir, effectiveRecordedS3Key).fold(
+                    ifLeft = { err ->
+                        val isUnrecordedLocalAllDelete =
+                            scope == BackupDeleteScope.ALL && hasLocal && effectiveRecordedS3Key.isNullOrBlank()
+                        if (isUnrecordedLocalAllDelete && isHeadForbiddenError(err)) {
+                            logger.warn(
+                                "S3 HEAD returned HTTP 403 while probing local-only backup '{}' during ALL delete; " +
+                                    "treating as absent from S3: {}",
+                                id,
+                                WebhookUrlSafety.sanitizeErrorMessage(err.message),
+                            )
+                            null
+                        } else {
+                            raise(err)
+                        }
+                    },
+                    ifRight = { it },
+                )
             if (s3Obj == null) {
                 if (scope == BackupDeleteScope.S3) {
                     raise(MiruError.NotFound(resource = "Backup", id = id))
@@ -303,16 +346,25 @@ class S3BackupSyncCoordinator(
         target: S3TargetSettings,
         id: String,
         dir: Path?,
+        recordedS3Key: String? = null,
     ): List<String> {
+        if (!BackupS3Support.isValidMiruS3BackupId(id)) {
+            return emptyList()
+        }
         val candidates = linkedSetOf<String>()
+        val rawSidecarKey = recordedS3Key ?: dir?.let { localStore.readSidecarForIdOrNull(it, id)?.s3Key }
         val sidecarKey =
-            dir
-                ?.let { localStore.readSidecarForIdOrNull(it, id)?.s3Key }
+            rawSidecarKey
                 ?.trim()
                 ?.takeIf { key ->
+                    val filename = key.substringAfterLast('/')
                     key.isNotEmpty() &&
+                        !key.startsWith('/') &&
+                        !key.endsWith('/') &&
+                        key.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
                         (target.prefix.isEmpty() || key.startsWith(target.prefix)) &&
-                        BackupS3Support.backupIdFromS3Filename(key.substringAfterLast('/')) == id
+                        BackupS3Support.isMiruS3ArchiveFilename(filename) &&
+                        BackupS3Support.backupIdFromS3Filename(filename) == id
                 }
         if (sidecarKey != null) {
             candidates += sidecarKey
@@ -321,4 +373,8 @@ class S3BackupSyncCoordinator(
         candidates += BackupS3Support.archiveKeyForBackup(target.prefix, id, encrypted = !target.clientEncryption)
         return candidates.toList()
     }
+
+    private fun isHeadForbiddenError(error: MiruError): Boolean =
+        error is MiruError.Forbidden ||
+            (error is MiruError.UpstreamUnavailable && error.httpStatusCode == HTTP_FORBIDDEN)
 }

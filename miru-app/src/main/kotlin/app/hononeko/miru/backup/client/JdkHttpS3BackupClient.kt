@@ -3,6 +3,7 @@ package app.hononeko.miru.backup.client
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
@@ -18,11 +19,13 @@ import org.w3c.dom.Element
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -55,6 +58,8 @@ private const val HTTP_MULTIPLE_CHOICES = 300
 private const val HTTP_BAD_REQUEST = 400
 private const val HTTP_FORBIDDEN = 403
 private const val HTTP_NOT_FOUND = 404
+private const val HTTP_TOO_MANY_REQUESTS = 429
+private const val HTTP_INTERNAL_SERVER_ERROR = 500
 private const val HTTP_DEFAULT_PORT = 80
 private const val HTTPS_DEFAULT_PORT = 443
 private const val NANOS_PER_MILLI = 1_000_000L
@@ -269,6 +274,7 @@ class JdkHttpS3BackupClient(
     ): Either<MiruError, S3BackupObject?> =
         either {
             validateEndpointBeforeRequest(target).bind()
+            val filename = extractMiruBackupFilenameForHead(key, target.prefix) ?: return@either null
             val resp =
                 sendBytesRequest(
                     target = target,
@@ -283,7 +289,6 @@ class JdkHttpS3BackupClient(
                 return@either null
             }
             ensureSuccessStatus(resp, "HeadObject", key).bind()
-            val filename = extractMiruBackupFilename(key, target.prefix) ?: key.substringAfterLast('/')
             val sizeBytes = resp.firstHeader("content-length")?.trim()?.toLongOrNull() ?: 0L
             val lastModifiedMs =
                 resp
@@ -800,9 +805,18 @@ class JdkHttpS3BackupClient(
                 .joinToString(": ")
                 .ifBlank { "HTTP $status" }
                 .let { WebhookUrlSafety.sanitizeErrorMessage(it) }
+        val reason =
+            when {
+                status == HTTP_TOO_MANY_REQUESTS -> UpstreamFailureReason.RATE_LIMITED
+                status >= HTTP_INTERNAL_SERVER_ERROR -> UpstreamFailureReason.SERVER_ERROR
+                status in HTTP_BAD_REQUEST until HTTP_INTERNAL_SERVER_ERROR -> UpstreamFailureReason.CLIENT_ERROR
+                else -> UpstreamFailureReason.UNSPECIFIED
+            }
         return MiruError.UpstreamUnavailable(
             provider = "s3",
             message = "S3 $operation failed for '$key' (HTTP $status - $detail)",
+            reason = reason,
+            httpStatusCode = status,
         )
     }
 
@@ -814,6 +828,12 @@ class JdkHttpS3BackupClient(
             provider = "s3",
             message = "S3 $operation request failed: ${WebhookUrlSafety.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName)}",
             cause = ex,
+            reason =
+                if (ex is HttpTimeoutException || ex is SocketTimeoutException) {
+                    UpstreamFailureReason.TIMEOUT
+                } else {
+                    UpstreamFailureReason.NETWORK_ERROR
+                },
         )
 
     private fun failureTestResult(
@@ -936,7 +956,18 @@ class JdkHttpS3BackupClient(
             if (prefix.isNotEmpty() && !key.startsWith(prefix)) return null
             val relative = if (prefix.isNotEmpty()) key.removePrefix(prefix) else key
             if ('/' in relative) return null
-            return relative.takeIf { MIRU_S3_ARCHIVE_FILENAME_REGEX.matches(it) }
+            return relative.takeIf { !it.contains("..") && MIRU_S3_ARCHIVE_FILENAME_REGEX.matches(it) }
+        }
+
+        fun extractMiruBackupFilenameForHead(
+            key: String,
+            prefix: String,
+        ): String? {
+            if (key.isEmpty() || key.startsWith('/') || key.endsWith('/')) return null
+            if (prefix.isNotEmpty() && !key.startsWith(prefix)) return null
+            if (key.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+            val filename = key.substringAfterLast('/')
+            return filename.takeIf { !it.contains("..") && MIRU_S3_ARCHIVE_FILENAME_REGEX.matches(it) }
         }
 
         fun sidecarKeyForArchiveKey(key: String): String? =

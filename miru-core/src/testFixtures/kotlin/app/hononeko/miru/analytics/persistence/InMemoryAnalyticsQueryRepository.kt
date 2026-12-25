@@ -758,6 +758,7 @@ open class InMemoryAnalyticsQueryRepository(
         candidateMovieKeys: Set<String>,
         candidateShowKeys: Set<String>,
         includePriorGenresFromCache: Boolean,
+        beforePlayId: String?,
     ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> = Either.Right(null)
 
     override suspend fun findActiveUserIdsInWindow(

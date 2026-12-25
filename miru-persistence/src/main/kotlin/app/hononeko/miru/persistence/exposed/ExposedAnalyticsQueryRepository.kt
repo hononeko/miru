@@ -752,6 +752,7 @@ class ExposedAnalyticsQueryRepository(
         candidateMovieKeys: Set<String>,
         candidateShowKeys: Set<String>,
         includePriorGenresFromCache: Boolean,
+        beforePlayId: String?,
     ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> {
         if (userIds.isEmpty()) return Either.Right(PriorHistoryPatternSummary.EMPTY)
         return readDatabase.exposedReadQuery("playback_history_summarize_personal_prior_history_for_patterns") {
@@ -763,6 +764,7 @@ class ExposedAnalyticsQueryRepository(
                 candidateMovieKeys = candidateMovieKeys,
                 candidateShowKeys = candidateShowKeys,
                 includePriorGenresFromCache = includePriorGenresFromCache,
+                beforePlayId = beforePlayId,
             )
         }
     }

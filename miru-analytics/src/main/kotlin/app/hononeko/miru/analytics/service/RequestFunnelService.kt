@@ -212,7 +212,7 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateFunnelParams(rangeRaw, mediaTypeRaw).bind()
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             measureFunnel("request_funnel", params.range.wireValue) {
@@ -235,7 +235,7 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateFunnelParams(rangeRaw, mediaTypeRaw).bind()
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             measureFunnel("request_funnel", params.range.wireValue) {
@@ -262,7 +262,7 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateRequestersParams(rangeRaw, mediaTypeRaw, sortRaw, limit, offset).bind()
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             measureFunnel("request_funnel_requesters", params.range.wireValue) {
@@ -288,7 +288,7 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateRequestersParams(rangeRaw, mediaTypeRaw, sortRaw, limit, offset).bind()
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             measureFunnel("request_funnel_requesters", params.range.wireValue) {
@@ -315,7 +315,7 @@ class RequestFunnelService(
                 return@either PersonalRequestFunnelResult.empty(range = params.range)
             }
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             measureFunnel("personal_request_funnel", params.range.wireValue) {
                 if (cache == null || generation == null) {
@@ -342,7 +342,7 @@ class RequestFunnelService(
                 return@either StatsHttpResponse.Direct(PersonalRequestFunnelResult.empty(range = params.range))
             }
             val nowMs = clock()
-            val cache = statsCache?.takeIf { it.enabled }
+            val cache = statsCache
             val generation = cache?.currentGeneration()
             measureFunnel("personal_request_funnel", params.range.wireValue) {
                 if (cache == null || generation == null) {

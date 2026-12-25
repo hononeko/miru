@@ -252,6 +252,7 @@ interface AnalyticsQueryRepository {
         candidateMovieKeys: Set<String> = emptySet(),
         candidateShowKeys: Set<String> = emptySet(),
         includePriorGenresFromCache: Boolean = true,
+        beforePlayId: String? = null,
     ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?>
 
     /** Distinct `user_id` values with at least one play in `[fromMs, toMs]`. */

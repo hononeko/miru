@@ -36,7 +36,6 @@ import kotlinx.coroutines.sync.Mutex
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 private const val NANOS_PER_MILLI = 1_000_000L
 private const val MILLIS_PER_SECOND = 1_000L
@@ -59,14 +58,13 @@ class DatabaseBackupService(
     private val s3Client: S3BackupClient? = null,
     encryptionKey: String? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
-    metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
+    private val metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
     private val clock: () -> Long = System::currentTimeMillis,
     private val nanoClock: () -> Long = System::nanoTime,
     usableSpaceProvider: (Path) -> Long = { dir -> Files.getFileStore(dir).usableSpace },
     idGenerator: () -> String = { UUID.randomUUID().toString().replace("-", "").take(SHORT_ID_LENGTH) },
 ) {
     private val backupMutex = Mutex()
-    private val metricsListenerRef = AtomicReference(metricsListener)
 
     internal val localStore =
         LocalBackupArchiveStore(
@@ -102,11 +100,6 @@ class DatabaseBackupService(
 
     val effectiveUnsupportedReason: String
         get() = localStore.effectiveUnsupportedReason
-
-    fun attachMetricsListener(listener: BackupMetricsListener) {
-        metricsListenerRef.set(listener)
-        refreshStoredInventoryMetrics()
-    }
 
     /**
      * Removes orphaned `.tmp-*` artifacts left behind by an abrupt crash or restart and seeds
@@ -144,7 +137,7 @@ class DatabaseBackupService(
             val usableSpace = localStore.readUsableSpace(dir).getOrNull()
             val localTotalBytes = localBackups.sumOf { it.compressedSizeBytes }
             val retention = resolveEffectiveRetentionPolicy().bind()
-            metricsListenerRef.get().onStoredInventoryUpdated(localBackups.size, localTotalBytes)
+            metricsListener.onStoredInventoryUpdated(localBackups.size, localTotalBytes)
 
             val merged = s3SyncCoordinator.listAndMergeWithLocal(localBackups)
 
@@ -213,7 +206,7 @@ class DatabaseBackupService(
                             record = localRecord,
                             target = target,
                             trigger = BackupTrigger.MANUAL,
-                            metricsListener = metricsListenerRef.get(),
+                            metricsListener = metricsListener,
                         ).bind()
                 refreshStoredInventoryMetrics()
                 uploaded
@@ -395,6 +388,7 @@ class DatabaseBackupService(
         either {
             val dir = localStore.requireSupportedDir().bind()
             val hasLocal = localStore.hasLocalArchive(dir, id).bind()
+            val recordedS3Key = localStore.readSidecarForIdOrNull(dir, id)?.s3Key
 
             var deletedLocal = false
             if (scope == BackupDeleteScope.LOCAL || scope == BackupDeleteScope.ALL) {
@@ -406,7 +400,7 @@ class DatabaseBackupService(
 
             var deletedS3 = false
             if (scope == BackupDeleteScope.S3 || scope == BackupDeleteScope.ALL) {
-                deletedS3 = s3SyncCoordinator.deleteS3Backup(id, dir, hasLocal, scope).bind()
+                deletedS3 = s3SyncCoordinator.deleteS3Backup(id, dir, hasLocal, scope, recordedS3Key).bind()
             }
 
             ensure(deletedLocal || deletedS3) {
@@ -436,7 +430,7 @@ class DatabaseBackupService(
                 val localElapsedMs = localElapsedNanos / NANOS_PER_MILLI
                 outcome.fold(
                     ifLeft = { error ->
-                        metricsListenerRef.get().onBackupFailed(trigger, localElapsedNanos)
+                        metricsListener.onBackupFailed(trigger, localElapsedNanos)
                         emitBackupFailed(trigger, error.message, localElapsedMs)
                         raise(error)
                     },
@@ -479,7 +473,7 @@ class DatabaseBackupService(
             s3ConfigService.resolveActiveS3Target().fold(
                 ifLeft = { err ->
                     val sanitized = WebhookUrlSafety.sanitizeErrorMessage(err.message)
-                    metricsListenerRef.get().onS3UploadFailed(trigger, 0L)
+                    metricsListener.onS3UploadFailed(trigger, 0L)
                     finalRecord = localStore.recordS3ErrorOnSidecar(dir, localRecord, sanitized)
                     emitBackupFailed(trigger, "S3 upload skipped: $sanitized", localElapsedMs)
                 },
@@ -493,7 +487,7 @@ class DatabaseBackupService(
                                 record = localRecord,
                                 target = target,
                                 trigger = trigger,
-                                metricsListener = metricsListenerRef.get(),
+                                metricsListener = metricsListener,
                             ).fold(
                                 ifLeft = { s3Err ->
                                     val sanitized = WebhookUrlSafety.sanitizeErrorMessage(s3Err.message)
@@ -505,7 +499,7 @@ class DatabaseBackupService(
                                         totalMs,
                                     )
                                     if (target.storageMode == BackupS3StorageMode.UPLOAD_ONLY) {
-                                        metricsListenerRef.get().onBackupFailed(
+                                        metricsListener.onBackupFailed(
                                             trigger,
                                             (nanoClock() - startNanos).coerceAtLeast(0L),
                                         )
@@ -542,7 +536,7 @@ class DatabaseBackupService(
                 0
             }
         if (localPrunedCount > 0) {
-            metricsListenerRef.get().onBackupsPruned(localPrunedCount)
+            metricsListener.onBackupsPruned(localPrunedCount)
         }
 
         val s3PrunedCount =
@@ -556,11 +550,11 @@ class DatabaseBackupService(
                 0
             }
         if (s3PrunedCount > 0) {
-            metricsListenerRef.get().onS3BackupsPruned(s3PrunedCount)
+            metricsListener.onS3BackupsPruned(s3PrunedCount)
         }
 
         val completedAtSec = finalRecord.createdAtMs / MILLIS_PER_SECOND
-        metricsListenerRef.get().onBackupCompleted(
+        metricsListener.onBackupCompleted(
             trigger = trigger,
             durationNanos = totalElapsedNanos,
             compressedSizeBytes = finalRecord.compressedSizeBytes,
@@ -582,7 +576,7 @@ class DatabaseBackupService(
 
     private fun refreshStoredInventoryMetrics() {
         val (count, totalBytes) = localStore.measureStoredInventory() ?: return
-        metricsListenerRef.get().onStoredInventoryUpdated(count, totalBytes)
+        metricsListener.onStoredInventoryUpdated(count, totalBytes)
     }
 
     private fun validateNote(rawNote: String?): Either<MiruError.ValidationError, String?> =

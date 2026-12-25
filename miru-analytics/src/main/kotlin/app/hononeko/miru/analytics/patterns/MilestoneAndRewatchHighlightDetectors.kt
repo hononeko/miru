@@ -78,7 +78,7 @@ internal fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternC
 
     val signatureGenre90d =
         SignatureGenreDetector.detect(
-            ctx90d.copy(priorPlays = emptyList()),
+            ctx90d.copy(priorPlays = emptyList(), priorSummary = null),
         )
     if (signatureGenre90d.isNotEmpty()) {
         candidates += signatureGenre90d

@@ -296,13 +296,7 @@ internal class SqlBuilder(
         value: SqlParam,
     ): SqlBuilder = bindParam(name, value)
 
-    fun build(): PreparedQuery {
-        val raw = sql.toString()
-        if (namedParams.isEmpty()) {
-            return PreparedQuery(sql = raw, params = inlineParams.toList())
-        }
-        return compileNamedAndInlineParams(raw, inlineParams, namedParams)
-    }
+    fun build(): PreparedQuery = compileNamedAndInlineParams(sql.toString(), inlineParams, namedParams)
 
     private fun appendParam(param: SqlParam): SqlBuilder =
         apply {
@@ -372,7 +366,8 @@ private fun isValidParamName(name: String): Boolean =
 /**
  * Resolves `:name` placeholders into positional `?` while interleaving any existing inline `?`
  * parameters in exact source order. Safely ignores single-quoted SQL literals (`'...'`),
- * double-quoted identifiers (`"..."`), and PostgreSQL type casts (`::type`).
+ * double-quoted identifiers (`"..."`), SQL line/block comments (`-- ...`, `/* ... */`), and
+ * PostgreSQL type casts (`::type`).
  */
 @Suppress("CyclomaticComplexMethod")
 private fun compileNamedAndInlineParams(
@@ -382,24 +377,37 @@ private fun compileNamedAndInlineParams(
 ): PreparedQuery {
     val out = StringBuilder(rawSql.length)
     val resolved = ArrayList<SqlParam>(inlineParams.size + namedParams.size)
+    val usedNamedParams = HashSet<String>(namedParams.size)
     var inlineIdx = 0
     var i = 0
     val len = rawSql.length
     var inSingleQuote = false
     var inDoubleQuote = false
+    var inLineComment = false
+    var blockCommentDepth = 0
 
     while (i < len) {
         val ch = rawSql[i]
         when {
+            inLineComment -> {
+                out.append(ch)
+                if (ch == '\n') inLineComment = false
+                i++
+            }
+
+            blockCommentDepth > 0 -> {
+                i = consumeBlockCommentChar(rawSql, i, out) { delta -> blockCommentDepth += delta }
+            }
+
             inSingleQuote -> {
                 out.append(ch)
                 if (ch == '\'' && i + 1 < len && rawSql[i + 1] == '\'') {
                     out.append(rawSql[i + 1])
                     i += 2
-                    continue
+                } else {
+                    if (ch == '\'') inSingleQuote = false
+                    i++
                 }
-                if (ch == '\'') inSingleQuote = false
-                i++
             }
 
             inDoubleQuote -> {
@@ -407,10 +415,22 @@ private fun compileNamedAndInlineParams(
                 if (ch == '"' && i + 1 < len && rawSql[i + 1] == '"') {
                     out.append(rawSql[i + 1])
                     i += 2
-                    continue
+                } else {
+                    if (ch == '"') inDoubleQuote = false
+                    i++
                 }
-                if (ch == '"') inDoubleQuote = false
-                i++
+            }
+
+            ch == '-' && i + 1 < len && rawSql[i + 1] == '-' -> {
+                inLineComment = true
+                out.append("--")
+                i += 2
+            }
+
+            ch == '/' && i + 1 < len && rawSql[i + 1] == '*' -> {
+                blockCommentDepth = 1
+                out.append("/*")
+                i += 2
             }
 
             ch == '\'' -> {
@@ -433,28 +453,7 @@ private fun compileNamedAndInlineParams(
             }
 
             ch == ':' -> {
-                val prevIsColon = i > 0 && rawSql[i - 1] == ':'
-                val nextIsColon = i + 1 < len && rawSql[i + 1] == ':'
-                if (prevIsColon || nextIsColon) {
-                    // PostgreSQL type cast (::bigint, ::text[], etc.)
-                    out.append(ch)
-                    i++
-                } else if (i + 1 < len && (rawSql[i + 1].isLetter() || rawSql[i + 1] == '_')) {
-                    var end = i + 2
-                    while (end < len && (rawSql[end].isLetterOrDigit() || rawSql[end] == '_')) {
-                        end++
-                    }
-                    val name = rawSql.substring(i + 1, end)
-                    val value =
-                        namedParams[name]
-                            ?: throw IllegalArgumentException("Unbound named SQL parameter ':$name'")
-                    out.append('?')
-                    resolved += value
-                    i = end
-                } else {
-                    out.append(ch)
-                    i++
-                }
+                i = compileColonToken(rawSql, i, out, namedParams, resolved, usedNamedParams)
             }
 
             else -> {
@@ -467,5 +466,69 @@ private fun compileNamedAndInlineParams(
     require(inlineIdx == inlineParams.size) {
         "Unused inline SQL parameters: consumed $inlineIdx of ${inlineParams.size}"
     }
+    if (usedNamedParams.size != namedParams.size) {
+        val unused = namedParams.keys.filterNot { it in usedNamedParams }
+        throw IllegalArgumentException("Unused named SQL parameters: ${unused.joinToString(", ") { ":$it" }}")
+    }
     return PreparedQuery(sql = out.toString(), params = resolved)
+}
+
+private inline fun consumeBlockCommentChar(
+    rawSql: String,
+    index: Int,
+    out: StringBuilder,
+    adjustDepth: (Int) -> Unit,
+): Int {
+    val ch = rawSql[index]
+    val next = if (index + 1 < rawSql.length) rawSql[index + 1] else '\u0000'
+    return when {
+        ch == '/' && next == '*' -> {
+            out.append("/*")
+            adjustDepth(1)
+            index + 2
+        }
+        ch == '*' && next == '/' -> {
+            out.append("*/")
+            adjustDepth(-1)
+            index + 2
+        }
+        else -> {
+            out.append(ch)
+            index + 1
+        }
+    }
+}
+
+private fun compileColonToken(
+    rawSql: String,
+    index: Int,
+    out: StringBuilder,
+    namedParams: Map<String, SqlParam>,
+    resolved: MutableList<SqlParam>,
+    usedNamedParams: MutableSet<String>,
+): Int {
+    val len = rawSql.length
+    val prevIsColon = index > 0 && rawSql[index - 1] == ':'
+    val nextIsColon = index + 1 < len && rawSql[index + 1] == ':'
+    if (prevIsColon || nextIsColon) {
+        // PostgreSQL type cast (::bigint, ::text[], etc.)
+        out.append(':')
+        return index + 1
+    }
+    if (index + 1 < len && (rawSql[index + 1].isLetter() || rawSql[index + 1] == '_')) {
+        var end = index + 2
+        while (end < len && (rawSql[end].isLetterOrDigit() || rawSql[end] == '_')) {
+            end++
+        }
+        val name = rawSql.substring(index + 1, end)
+        val value =
+            namedParams[name]
+                ?: throw IllegalArgumentException("Unbound named SQL parameter ':$name'")
+        usedNamedParams += name
+        out.append('?')
+        resolved += value
+        return end
+    }
+    out.append(':')
+    return index + 1
 }

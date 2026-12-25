@@ -63,7 +63,7 @@ class WrappedStatsService(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     mediaServerRepository: MediaServerRepository? = null,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     private val wrappedPatternsService: WrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = analyticsQueryRepository,

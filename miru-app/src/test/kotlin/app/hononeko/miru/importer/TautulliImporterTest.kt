@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -67,6 +68,7 @@ private fun createImporterHarness(): ImporterTestHarness {
                     playbackHistoryRepository = historyRepo,
                     authAccountRepository = accountRepo,
                     onAccountProfileChanged = { renamedAccounts += it },
+                    featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                 ),
         )
     return ImporterTestHarness(

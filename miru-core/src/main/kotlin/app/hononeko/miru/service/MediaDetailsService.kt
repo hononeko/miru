@@ -163,7 +163,7 @@ class MediaDetailsService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val seerrContextResolver: MediaSeerrContextResolver? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     @Suppress("LongParameterList")
     constructor(
@@ -177,7 +177,7 @@ class MediaDetailsService(
         authAccountRepository: AuthAccountRepository? = null,
         seerrContextResolver: MediaSeerrContextResolver? = null,
         clock: () -> Long = System::currentTimeMillis,
-        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     ) : this(
         adapterResolver = ServerAdapterResolver.single(mediaServerAdapter),
         playbackHistoryRepository = playbackHistoryRepository,

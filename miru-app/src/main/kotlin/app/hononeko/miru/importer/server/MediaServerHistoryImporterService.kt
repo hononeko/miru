@@ -56,7 +56,7 @@ class MediaServerHistoryImporterService(
     private val defaultWatchedThresholdPercent: Int = DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT,
     private val defaultMinPlayDurationSeconds: Int = DEFAULT_SERVER_HISTORY_MIN_PLAY_DURATION_SECONDS,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     internal data class ResolvedImportServer(
         val record: MediaServerRecord,
@@ -413,7 +413,7 @@ class MediaServerHistoryImporterService(
             playsSkippedMissingTimestamp = canonicalResult.playsSkippedMissingTimestamp,
             playsSkippedExcludedLibrary = totalExcluded,
             playsSkippedActiveSession = stats.skippedActiveSession,
-            playsSkippedUnsupportedMedia = stats.adapterSkippedUnsupported,
+            playsSkippedUnsupportedMedia = stats.adapterSkippedUnsupported + canonicalResult.playsSkippedUnsupportedMedia,
             playsSkippedShort = canonicalResult.playsSkippedShort,
             malformedPlays = canonicalResult.malformedPlays,
             users =

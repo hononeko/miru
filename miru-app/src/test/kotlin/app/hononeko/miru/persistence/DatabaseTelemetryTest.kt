@@ -124,6 +124,12 @@ class DatabaseTelemetryTest :
                 )
 
                 telemetry.record("overview", "365d", durationNanos = 20_000_000L)
+                telemetry.record("overview", "1d", durationNanos = 10_000_000L)
+                telemetry.record("top", "0d", durationNanos = 10_000_000L)
+                telemetry.record("bundle_storage_roi", "30d", durationNanos = 10_000_000L)
+                telemetry.record("request_funnel", "90d", durationNanos = 10_000_000L)
+                telemetry.record("request_funnel_requesters", "365d", durationNanos = 10_000_000L)
+                telemetry.record("personal_request_funnel", "all", durationNanos = 10_000_000L)
                 telemetry.record("wrapped", "1999", durationNanos = 180_000_000L)
                 telemetry.record("library_storage_roi", "90d", durationNanos = 15_000_000L)
                 telemetry.record("history", "secret-user-query", durationNanos = 150_000_000L)
@@ -132,6 +138,12 @@ class DatabaseTelemetryTest :
                 recorded.map { it.first to it.second } shouldBe
                     listOf(
                         "overview" to "365d",
+                        "overview" to "1d",
+                        "top" to "0d",
+                        "storage_roi" to "30d",
+                        "request_funnel" to "90d",
+                        "request_funnel_requesters" to "365d",
+                        "personal_request_funnel" to "all",
                         "wrapped" to "year",
                         "storage_roi" to "90d",
                         "history" to "page",

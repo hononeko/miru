@@ -461,22 +461,22 @@ private fun Route.tracearrImportRoutes(
     leadershipState: LeadershipState,
 ) {
     route("/tracearr") {
-        post("/inspect") {
-            val request = call.receive<InspectTracearrRequest>()
-            val result =
-                either {
-                    val principal = call.requireMiruPrincipal().bind()
-                    probeRateLimiter.checkAndRecord("tracearr-inspect", principal.accountId).bind()
-                    jobManager.inspect(request).bind()
-                }
-            call.respondEither(result)
-        }
-
         leaderOnly(
             leadershipState = leadershipState,
-            detail = "Tracearr import jobs are temporarily unavailable while this instance is standing by " +
+            detail = "Tracearr import inspection and jobs are temporarily unavailable while this instance is standing by " +
                 "during a rolling update; please retry shortly.",
         ) {
+            post("/inspect") {
+                val request = call.receive<InspectTracearrRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("tracearr-inspect", principal.accountId).bind()
+                        jobManager.inspect(request).bind()
+                    }
+                call.respondEither(result)
+            }
+
             post("/jobs") {
                 val request = call.receive<StartTracearrImportRequest>()
                 val result =

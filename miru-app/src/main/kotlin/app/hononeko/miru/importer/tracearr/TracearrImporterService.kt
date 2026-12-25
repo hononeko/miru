@@ -489,10 +489,12 @@ class TracearrImporterService(
             for (portWarning in portResult.warnings) {
                 warnings.addTracearrWarning(portWarning)
             }
-            if (state.skippedUnsupportedMedia > 0) {
+            val totalSkippedUnsupportedMedia = state.skippedUnsupportedMedia + portResult.playsSkippedUnsupportedMedia
+            tracker.historySkippedUnsupportedMedia += portResult.playsSkippedUnsupportedMedia
+            if (totalSkippedUnsupportedMedia > 0) {
                 warnings.addTracearrWarning(
-                    "Skipped ${state.skippedUnsupportedMedia} unsupported media play(s) (live TV, photos, trailers, etc.) " +
-                        "on '${plan.tracearrServer.name}'.",
+                    "Skipped $totalSkippedUnsupportedMedia unsupported or disabled media play(s) " +
+                        "(live TV, music, photos, trailers, etc.) on '${plan.tracearrServer.name}'.",
                 )
             }
 
@@ -507,7 +509,7 @@ class TracearrImporterService(
                 historyRowsRead = state.rowsRead,
                 historyImported = portResult.playsImported,
                 historySkippedDuplicate = portResult.playsSkippedDuplicate,
-                historySkippedUnsupportedMedia = state.skippedUnsupportedMedia,
+                historySkippedUnsupportedMedia = totalSkippedUnsupportedMedia,
                 historySkippedActive = state.skippedActive,
                 malformedRows = state.malformedRows + portResult.malformedPlays,
                 historyUpgraded = portResult.playsUpgraded,

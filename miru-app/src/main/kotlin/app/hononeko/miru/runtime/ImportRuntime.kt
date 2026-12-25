@@ -145,6 +145,7 @@ internal fun createImportRuntime(
             onHistoryOptimized = onHistoryOptimized,
             logger = importRuntimeLogger,
         )
+    val featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures())
     val importPort =
         MiruCanonicalHistoryImportPort(
             mediaServerRepository = mediaServerRepository,
@@ -154,6 +155,7 @@ internal fun createImportRuntime(
             onAccountProfileChanged = onAccountProfileChanged,
             onHistoryImported = onHistoryImported,
             historyReadRepository = historyReadRepository,
+            featurePolicy = featurePolicy,
         )
     val importOperationCoordinator = ImportOperationCoordinator()
     val tautulliImporterService =

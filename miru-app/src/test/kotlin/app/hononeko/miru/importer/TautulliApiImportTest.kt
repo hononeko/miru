@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -96,6 +97,7 @@ private class TautulliApiTestHarness(
                     userRepository = userRepo,
                     playbackHistoryRepository = historyRepo,
                     historyReadRepository = historyRepo,
+                    featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                 ),
             apiDataSourceFactory = apiFactory,
         )

@@ -77,7 +77,7 @@ class SessionStateEngine(
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
     private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
     private val serverType: String? = null,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }

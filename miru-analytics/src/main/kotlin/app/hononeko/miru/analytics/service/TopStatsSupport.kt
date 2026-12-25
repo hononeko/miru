@@ -143,7 +143,7 @@ internal suspend fun executeTopStatsEncoded(
     libraryRepository: LibraryRepository?,
     transactionRunner: DatabaseTransactionRunner,
     clock: () -> Long,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
     mediaServerRepository: MediaServerRepository? = null,
 ): Either<MiruError, StatsHttpResponse<TopStatsResult>> =

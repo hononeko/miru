@@ -14,6 +14,7 @@ import app.hononeko.miru.http.UserPreferencesResponse
 import app.hononeko.miru.http.toResponse
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.isUniqueConstraintError
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
@@ -793,7 +794,7 @@ class AuthService(
         if (!activeActivityTouches.add(touchKey)) return
         scope.launch {
             try {
-                when (val result = block()) {
+                when (val result = withBackgroundWritePriority { block() }) {
                     is Either.Left -> {
                         principalCache.invalidateByKey(kind, hash)
                         logger.debug("Async auth activity touch failed for {}: {}", kind, result.value.message)

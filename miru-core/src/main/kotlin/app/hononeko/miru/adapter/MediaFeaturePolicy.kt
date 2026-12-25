@@ -70,6 +70,7 @@ data class MediaFeaturePolicy(
     }
 
     companion object {
+        val NONE: MediaFeaturePolicy = MediaFeaturePolicy(emptySet())
         val ALL_ENABLED: MediaFeaturePolicy = MediaFeaturePolicy(MiruFeature.entries.toSet())
 
         fun requiredFeatureFor(mediaType: MediaType): MiruFeature? =

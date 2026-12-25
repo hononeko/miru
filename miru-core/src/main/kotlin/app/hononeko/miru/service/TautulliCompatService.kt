@@ -235,7 +235,7 @@ class TautulliCompatService(
     private val activeSessionRepository: ActiveSessionRepository? = null,
     private val liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
     private val serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     private data class CachedServerIdentity(
         val identity: ServerIdentity,

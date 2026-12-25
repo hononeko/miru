@@ -1035,7 +1035,9 @@ class MediaServerRegistry(
             ?: runtimes.firstOrNull { matchesRuntimeRecord(it, record) }
 
     override suspend fun capabilitiesForServer(serverId: String?): MediaServerCapabilities {
-        val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return MediaServerCapabilities.FULL
+        val normalizedId =
+            serverId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return featurePolicy.effectiveCapabilities(MediaServerCapabilities.FULL)
         runtimeForServerId(normalizedId)?.let { return featurePolicy.effectiveCapabilities(it.capabilities) }
         val record = mediaServerRepository.findById(normalizedId).getOrNull()
         if (record != null) {

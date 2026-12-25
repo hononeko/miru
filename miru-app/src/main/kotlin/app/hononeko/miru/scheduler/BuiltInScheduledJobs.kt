@@ -261,7 +261,7 @@ private fun createLibraryHygieneAlertsJobDefinition(
     libraryRepository: LibraryRepository,
     webhookTargetRepository: WebhookTargetRepository,
     webhookEmitter: WebhookEmitter,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): ScheduledJobDefinition =
     ScheduledJobDefinition(
         id = BuiltInScheduledJobs.LIBRARY_HYGIENE_ALERTS,
@@ -288,7 +288,7 @@ internal suspend fun runLibraryHygieneAlerts(
     webhookTargetRepository: WebhookTargetRepository,
     webhookEmitter: WebhookEmitter,
     clock: () -> Long = System::currentTimeMillis,
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): Either<MiruError, String> =
     either {
         val subscribedTargets =

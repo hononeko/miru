@@ -81,15 +81,21 @@ fun Route.streamControlRoutes(
                 call.respondEither(result)
             }
 
-            put("/{ruleType}") {
-                val ruleType = call.parameters["ruleType"].orEmpty()
-                val request = call.receive<UpdateGuardrailRuleRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        streamControlService.updateGuardrail(principal, ruleType, request.toCommand()).bind().toDto()
-                    }
-                call.respondEither(result)
+            leaderOnly(
+                leadershipState = leadershipState,
+                detail = "Updating stream guardrails is temporarily unavailable while this instance is standing by " +
+                    "during a rolling update; please retry shortly.",
+            ) {
+                put("/{ruleType}") {
+                    val ruleType = call.parameters["ruleType"].orEmpty()
+                    val request = call.receive<UpdateGuardrailRuleRequest>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            streamControlService.updateGuardrail(principal, ruleType, request.toCommand()).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
             }
         }
     }

@@ -36,12 +36,15 @@ import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import kotlin.time.Duration.Companion.seconds
 
 private val coreRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.CoreRuntime")
 private const val CORE_METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val CORE_METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
+private const val QUICK_CONNECT_CLEANUP_TIMEOUT_MS = 3_000L
 private val USER_SYNC_SCOPE_DRAIN_BUDGET = 2.seconds
 
 /**
@@ -131,6 +134,7 @@ internal class CoreRuntime(
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(
             CacheInvalidatable { wiring.webhookBundle.targetRepository.invalidateCache() },
+            CacheInvalidatable { wiring.guardrailRuleRepository.invalidateCache() },
             CacheInvalidatable { wiring.liveActiveSessionRepository.invalidateCache() },
             CacheInvalidatable { wiring.sectionAccessChecker.invalidateCache() },
         )
@@ -200,6 +204,15 @@ internal class CoreRuntime(
         buildList {
             add(wiring.mediaServerStatusService)
             add(wiring.plexOAuthHttpClient)
+            add(
+                AutoCloseable {
+                    runBlocking {
+                        withTimeoutOrNull(QUICK_CONNECT_CLEANUP_TIMEOUT_MS) {
+                            wiring.jellyfinQuickConnectService.cleanupPendingAttempts()
+                        }
+                    }
+                },
+            )
             add(wiring.jellyfinQuickConnectHttpClient)
             add(wiring.mediaServerHttpEngine)
             add(wiring.releaseCheckHttpClient)

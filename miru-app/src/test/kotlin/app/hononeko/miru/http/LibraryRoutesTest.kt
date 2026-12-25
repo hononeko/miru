@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
@@ -1193,6 +1194,7 @@ class LibraryRoutesTest :
                         clock = { nowMs },
                         mediaServerRepository = harness.serverRepo,
                         statsCache = statsCache,
+                        featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
                     )
 
                 harness.serverRepo.upsert(

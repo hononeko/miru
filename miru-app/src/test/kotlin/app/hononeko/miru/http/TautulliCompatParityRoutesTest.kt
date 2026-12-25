@@ -4,6 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -174,6 +175,7 @@ private class ParityHarness(
             activeSessionRepository = activeSessions,
             liveTechnicalProvider = { liveTechnical.toMap() },
             serverInfoCacheTtlMs = 60_000L,
+            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
         )
 
     @Suppress("LongParameterList")

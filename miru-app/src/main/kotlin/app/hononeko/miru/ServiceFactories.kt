@@ -125,7 +125,7 @@ internal fun createAnalyticsServices(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     adapterResolverProvider: () -> ServerAdapterResolver? = { null },
-    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): AnalyticsServices =
     AnalyticsServices(
         history =
@@ -220,6 +220,7 @@ internal fun createAnalyticsServices(
     identityCache: MediaUserIdentityCache? = null,
     clock: () -> Long = System::currentTimeMillis,
     adapterResolverProvider: () -> ServerAdapterResolver? = { null },
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): AnalyticsServices =
     createAnalyticsServices(
         historyReadRepository = playbackHistoryRepository,
@@ -239,6 +240,7 @@ internal fun createAnalyticsServices(
         identityCache = identityCache,
         clock = clock,
         adapterResolverProvider = adapterResolverProvider,
+        featurePolicy = featurePolicy,
     )
 
 @Suppress("LongParameterList")
@@ -270,6 +272,7 @@ internal fun createTautulliImporterService(
                         logger = serviceFactoryLogger,
                     ),
                 historyReadRepository = historyReadRepository,
+                featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
             ),
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
     )

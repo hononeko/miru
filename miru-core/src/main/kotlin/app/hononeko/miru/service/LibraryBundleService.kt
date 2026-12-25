@@ -87,7 +87,7 @@ class LibraryBundleService(
     private val mediaServerRepository: MediaServerRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryBundleService::class.java)
 

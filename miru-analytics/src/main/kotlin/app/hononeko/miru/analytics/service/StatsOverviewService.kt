@@ -65,7 +65,7 @@ class StatsOverviewService(
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val mediaServerRepository: MediaServerRepository? = null,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     private val capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
 ) {
     private val scopeSupport =

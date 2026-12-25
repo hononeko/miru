@@ -52,7 +52,17 @@ import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
+import arrow.core.Either
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
+import java.util.concurrent.atomic.AtomicReference
 
 private val persistenceRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.PersistenceRuntime")
 
@@ -93,14 +103,65 @@ internal class PersistenceRuntime(
     private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
     private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
+    private val reconcileOnLeaderTakeover: Boolean = false,
+    private val onRollupsRebuilt: () -> Unit = {},
 ) : RuntimeBundle,
     AutoCloseable {
     override val name: String = "persistence"
 
+    private val rollupReconcileScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("rollup-reconcile"))
+    private val activeRollupReconcileJob = AtomicReference<Job?>(null)
+
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(CacheInvalidatable(::invalidateCaches))
 
+    override val leaderLifecycles: List<LeaderManagedLifecycle> =
+        if (reconcileOnLeaderTakeover) {
+            listOf(
+                leaderManagedLifecycle(
+                    name = "rollup-reconciliation",
+                    start = { launchRollupReconciliation("leader takeover") },
+                    stop = { stopRollupReconciliation() },
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
+    override val scopeShutdownHooks: List<() -> Unit> =
+        listOf { rollupReconcileScope.cancel() }
+
     override val closeables: List<AutoCloseable> = listOf(this)
+
+    /**
+     * Launches asynchronous playback rollup reconciliation on a supervised background scope so
+     * HA leader promotion completes immediately without stalling SSE or leader-only HTTP routes.
+     */
+    fun launchRollupReconciliation(phase: String) {
+        val job =
+            rollupReconcileScope.launch(CoroutineName("rollup-reconcile-$phase")) {
+                Either.catch { reconcileRollups(phase) }.onLeft { error ->
+                    persistenceRuntimeLogger.warn(
+                        "Unexpected error during asynchronous playback stats rollup reconciliation ({}): {}",
+                        phase,
+                        error.message,
+                    )
+                }
+            }
+        val previous = activeRollupReconcileJob.getAndSet(job)
+        if (previous != null && previous !== job) {
+            previous.cancel()
+        }
+        job.invokeOnCompletion {
+            activeRollupReconcileJob.compareAndSet(job, null)
+        }
+    }
+
+    suspend fun stopRollupReconciliation() {
+        val current = activeRollupReconcileJob.getAndSet(null)
+        current?.cancelAndJoin()
+    }
 
     suspend fun reconcileRollups(phase: String) {
         playbackWriteRepository.reconcileStatsRollupsChunked().fold(
@@ -109,6 +170,7 @@ internal class PersistenceRuntime(
             },
             ifRight = { summary ->
                 if (summary.rebuilt) {
+                    onRollupsRebuilt()
                     persistenceRuntimeLogger.info(
                         "Rebuilt playback stats rollups from playback_history during {} (rows={}, chunks={}, resumed={})",
                         phase,
@@ -147,6 +209,7 @@ internal fun createPersistenceRuntime(
     statsCache: StatsResultCache,
     isLeader: () -> Boolean,
     singleReplicaCacheActive: () -> Boolean,
+    reconcileOnLeaderTakeover: Boolean = false,
 ): PersistenceRuntime {
     val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val identityCache = MediaUserIdentityCache(isCacheActive = singleReplicaCacheActive)
@@ -255,5 +318,7 @@ internal fun createPersistenceRuntime(
         cachingLibraryBundleRepository = cachingLibraryBundleRepository,
         cachingAccountLinksRepository = cachingAccountLinksRepository,
         cachingUserPreferencesRepository = cachingUserPreferencesRepository,
+        reconcileOnLeaderTakeover = reconcileOnLeaderTakeover,
+        onRollupsRebuilt = { statsCache.invalidateAll() },
     )
 }

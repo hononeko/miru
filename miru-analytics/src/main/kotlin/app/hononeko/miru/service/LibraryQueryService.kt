@@ -91,7 +91,7 @@ class LibraryQueryService(
     private val libraryBundleRepository: LibraryBundleRepository? = null,
     private val historyReadRepository: HistoryReadRepository? = null,
     private val sectionAccessChecker: MediaSectionAccessChecker? = null,
-    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
 

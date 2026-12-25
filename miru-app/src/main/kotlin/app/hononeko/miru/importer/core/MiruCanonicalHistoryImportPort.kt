@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer.core
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.domain.MediaPlaybackSemantics
@@ -54,6 +55,7 @@ class MiruCanonicalHistoryImportPort(
     onAccountProfileChanged: (accountId: String) -> Unit = {},
     private val onHistoryImported: suspend () -> Unit = {},
     private val historyReadRepository: HistoryReadRepository? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : CanonicalHistoryImportPort {
     private val userWriter =
         ImportedUserWriter(
@@ -200,6 +202,7 @@ class MiruCanonicalHistoryImportPort(
             var playsSkippedMissingTimestamp = 0
             var playsSkippedExcludedLibrary = 0
             var playsSkippedShort = 0
+            var playsSkippedUnsupportedMedia = 0
             var malformedPlays = 0
 
             val writer =
@@ -223,6 +226,12 @@ class MiruCanonicalHistoryImportPort(
                             if (normalizedExcludedSections.isNotEmpty() && sectionKey in normalizedExcludedSections) {
                                 playsSkippedExcludedLibrary++
                                 summary.playsSkippedExcludedLibrary++
+                                return@either
+                            }
+
+                            if (!featurePolicy.isSessionMediaTypeAllowed(play.media.mediaType)) {
+                                playsSkippedUnsupportedMedia++
+                                summary.playsSkippedUnsupportedMedia++
                                 return@either
                             }
 
@@ -337,6 +346,7 @@ class MiruCanonicalHistoryImportPort(
                 playsSkippedMissingTimestamp = playsSkippedMissingTimestamp,
                 playsSkippedExcludedLibrary = playsSkippedExcludedLibrary,
                 playsSkippedShort = playsSkippedShort,
+                playsSkippedUnsupportedMedia = playsSkippedUnsupportedMedia,
                 userSummaries = userSummaries,
             )
         }
@@ -582,6 +592,7 @@ class MiruCanonicalHistoryImportPort(
         var playsSkippedMissingTimestamp: Int = 0
         var playsSkippedExcludedLibrary: Int = 0
         var playsSkippedShort: Int = 0
+        var playsSkippedUnsupportedMedia: Int = 0
         var malformedPlays: Int = 0
     }
 
@@ -653,6 +664,7 @@ class MiruCanonicalHistoryImportPort(
                     playsSkippedMissingTimestamp = entry.playsSkippedMissingTimestamp,
                     playsSkippedExcludedLibrary = entry.playsSkippedExcludedLibrary,
                     playsSkippedShort = entry.playsSkippedShort,
+                    playsSkippedUnsupportedMedia = entry.playsSkippedUnsupportedMedia,
                     malformedPlays = entry.malformedPlays,
                 )
             }
@@ -667,6 +679,7 @@ fun createCanonicalHistoryImportPort(
     handle: DatabaseHandle,
     includeAuthAccounts: Boolean = false,
     logger: Logger? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): CanonicalHistoryImportPort {
     val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
     val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
@@ -683,6 +696,7 @@ fun createCanonicalHistoryImportPort(
                 logger = logger,
             ),
         historyReadRepository = ExposedHistoryReadRepository(handle),
+        featurePolicy = featurePolicy,
     )
 }
 

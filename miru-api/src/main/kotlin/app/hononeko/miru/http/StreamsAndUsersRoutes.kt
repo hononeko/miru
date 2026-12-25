@@ -116,16 +116,22 @@ fun Route.streamsAndUsersRoutes(
                 call.respondEither(result)
             }
 
-            patch("/{id}") {
-                val userId = call.parameters["id"].orEmpty()
-                val body = call.receive<JsonObject>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        val displayName = body.requiredDisplayName().bind()
-                        streamsAndUsersService.updateUserDisplayName(principal, userId, displayName).bind().toResponse()
-                    }
-                call.respondEither(result)
+            leaderOnly(
+                leadershipState = leadershipState,
+                detail = "Updating user profiles is temporarily unavailable while this instance is standing by " +
+                    "during a rolling update; please retry shortly.",
+            ) {
+                patch("/{id}") {
+                    val userId = call.parameters["id"].orEmpty()
+                    val body = call.receive<JsonObject>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            val displayName = body.requiredDisplayName().bind()
+                            streamsAndUsersService.updateUserDisplayName(principal, userId, displayName).bind().toResponse()
+                        }
+                    call.respondEither(result)
+                }
             }
         }
     }

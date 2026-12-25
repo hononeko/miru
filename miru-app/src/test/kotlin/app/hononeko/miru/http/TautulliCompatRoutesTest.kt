@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
@@ -121,6 +122,7 @@ private class TautulliHarness(
                 ),
             clock = { NOW_MS },
             authAccountRepository = accounts,
+            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
         )
 
     @Suppress("LongParameterList")

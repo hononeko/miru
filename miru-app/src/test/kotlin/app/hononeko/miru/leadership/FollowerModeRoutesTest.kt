@@ -42,6 +42,9 @@ import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.GuardrailMode
+import app.hononeko.miru.persistence.model.GuardrailRuleRecord
+import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
@@ -49,12 +52,14 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
+import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -296,7 +301,24 @@ class FollowerModeRoutesTest :
                 cachingTargets.findById("wh-1").shouldBeRight()?.name shouldBe "Updated"
                 cachingTargets.findAll().shouldBeRight().single().name shouldBe "Updated"
 
-                // 5. LiveActiveSessionRepository
+                // 5. CachingGuardrailRuleRepository
+                val rawGuardrailRepo = ExposedGuardrailRuleRepository(handle)
+                val cachingGuardrails = CachingGuardrailRuleRepository(rawGuardrailRepo, isCacheActive = isCacheActive)
+                val initialRule =
+                    GuardrailRuleRecord(
+                        ruleType = GuardrailRuleType.TRANSCODE_4K,
+                        mode = GuardrailMode.WARN,
+                        thresholdInt = null,
+                        message = "Initial",
+                        updatedAtMs = now,
+                        updatedBy = "admin",
+                    )
+                rawGuardrailRepo.upsert(initialRule).shouldBeRight()
+                cachingGuardrails.findByRuleType(GuardrailRuleType.TRANSCODE_4K).shouldBeRight()?.mode shouldBe GuardrailMode.WARN
+                rawGuardrailRepo.upsert(initialRule.copy(mode = GuardrailMode.ENFORCE, updatedAtMs = now + 5)).shouldBeRight()
+                cachingGuardrails.findByRuleType(GuardrailRuleType.TRANSCODE_4K).shouldBeRight()?.mode shouldBe GuardrailMode.ENFORCE
+
+                // 6. LiveActiveSessionRepository
                 val rawSessionRepo = ExposedActiveSessionRepository(handle)
                 val emptyEngine =
                     SessionStateEngine(
@@ -435,6 +457,7 @@ class FollowerModeRoutesTest :
                             authService = authService,
                             streamsAndUsersService = wiring.streamsAndUsersService,
                             streamControlService = wiring.streamControlService,
+                            webhookService = wiring.webhookBundle.service,
                             sessionEvents = wiring.mediaServerRegistry.sessionEvents,
                             analyticsServices =
                                 createAnalyticsServices(
@@ -556,6 +579,107 @@ class FollowerModeRoutesTest :
                     client.post("/api/v1/admin/imports/tautulli") {
                         cookie(SESSION_COOKIE_NAME, adminCookie)
                     }.shouldBeStandby503()
+
+                    // Webhook mutations & test probes return 503 on follower, while reads stay open
+                    client.get("/api/v1/admin/webhooks") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
+                    client.get("/api/v1/admin/webhooks/deliveries") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                    }.status shouldBe HttpStatusCode.OK
+                    client.post("/api/v1/admin/webhooks") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"name":"test","url":"https://hooks.example.com","subscribedEvents":["playback.watched"]}""")
+                    }.shouldBeStandby503()
+                    client.post("/api/v1/admin/webhooks/test") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"url":"https://hooks.example.com"}""")
+                    }.shouldBeStandby503()
+                    client.patch("/api/v1/admin/webhooks/wh-1") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"name":"renamed"}""")
+                    }.shouldBeStandby503()
+                    client.delete("/api/v1/admin/webhooks/wh-1") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.post("/api/v1/admin/webhooks/wh-1/test") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+
+                    // Guardrail updates and user display-name patches return 503 on follower
+                    client.put("/api/v1/admin/guardrails/TRANSCODE_4K") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"mode":"WARN"}""")
+                    }.shouldBeStandby503()
+                    client.patch("/api/v1/users/u-1") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"displayName":"Alias"}""")
+                    }.shouldBeStandby503()
+
+                    // Auth account, profile, avatar, preferences, password, and API-key mutations return 503 on follower
+                    client.patch("/api/v1/auth/me/profile") {
+                        cookie(SESSION_COOKIE_NAME, userCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"displayName":"New Name"}""")
+                    }.shouldBeStandby503()
+                    client.put("/api/v1/auth/me/avatar") {
+                        cookie(SESSION_COOKIE_NAME, userCookie)
+                        setBody(byteArrayOf(1, 2, 3))
+                    }.shouldBeStandby503()
+                    client.delete("/api/v1/auth/me/avatar") { cookie(SESSION_COOKIE_NAME, userCookie) }.shouldBeStandby503()
+                    client.put("/api/v1/auth/me/preferences") {
+                        cookie(SESSION_COOKIE_NAME, userCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"theme":"dark"}""")
+                    }.shouldBeStandby503()
+                    client.post("/api/v1/auth/me/password") {
+                        cookie(SESSION_COOKIE_NAME, userCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"currentPassword":"old","newPassword":"New-strong-password-1"}""")
+                    }.shouldBeStandby503()
+                    client.post("/api/v1/admin/accounts") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"username":"bob","password":"Very-strong-password-123","role":"USER"}""")
+                    }.shouldBeStandby503()
+                    client.patch("/api/v1/admin/accounts/acc-1") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"disabled":true}""")
+                    }.shouldBeStandby503()
+                    client.put("/api/v1/admin/accounts/acc-1/avatar") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        setBody(byteArrayOf(1, 2, 3))
+                    }.shouldBeStandby503()
+                    client.delete("/api/v1/admin/accounts/acc-1/avatar") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.delete("/api/v1/admin/accounts/acc-1") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.put("/api/v1/admin/accounts/acc-1/media-users") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"linkedMediaUserIds":[]}""")
+                    }.shouldBeStandby503()
+                    client.put("/api/v1/admin/accounts/acc-1/media-user-link-mode") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"mode":"MANUAL"}""")
+                    }.shouldBeStandby503()
+                    client.post("/api/v1/admin/api-keys") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"name":"cli","role":"USER"}""")
+                    }.shouldBeStandby503()
+                    client.post("/api/v1/admin/api-keys/key-1/rotate") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                    }.shouldBeStandby503()
+                    client.delete("/api/v1/admin/api-keys/key-1") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+
+                    // Follower-safe auth routes (login/logout) still operate on follower without returning 503
+                    val followerLogin =
+                        client.post("/api/v1/auth/login") {
+                            header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                            setBody("""{"username":"viewer","password":"Very-strong-password-123"}""")
+                        }
+                    followerLogin.status shouldBe HttpStatusCode.OK
+                    client.post("/api/v1/auth/logout").status shouldBe HttpStatusCode.NoContent
 
                     // 3. Non-leader-only endpoints remain open on follower
                     client.get("/healthz").status shouldBe HttpStatusCode.OK

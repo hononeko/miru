@@ -72,6 +72,7 @@
 	type Props = {
 		active: boolean;
 		animateTabPanel: boolean;
+		mobilePicker?: boolean;
 		servers: ReadonlyArray<AdminServerStatusDto>;
 		importDefaultResolved: boolean;
 		importSource: AdminImportSource;
@@ -85,6 +86,7 @@
 	let {
 		active,
 		animateTabPanel,
+		mobilePicker = false,
 		servers,
 		importDefaultResolved,
 		importSource = $bindable<AdminImportSource>('server'),
@@ -220,9 +222,9 @@
 </script>
 
 <div
-	role="tabpanel"
+	role={mobilePicker ? undefined : 'tabpanel'}
 	id="admin-panel-import"
-	aria-labelledby="admin-tab-import"
+	aria-labelledby={mobilePicker ? undefined : 'admin-tab-import'}
 	hidden={!active}
 	class={active
 		? animateTabPanel

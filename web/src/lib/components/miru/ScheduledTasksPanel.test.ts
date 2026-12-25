@@ -230,10 +230,12 @@ describe('ScheduledTasksPanel', () => {
 		render(ScheduledTasksPanel);
 
 		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Edit schedule for Auth Session Cleanup' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Auth Session Cleanup' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit schedule' }));
 
 		const input = await screen.findByLabelText('Cron expression (UTC)');
-		await fireEvent.input(input, { target: { value: '*/15 * * * *' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Every 15m/i }));
+		expect((input as HTMLInputElement).value).toBe('*/15 * * * *');
 		expect(screen.getByText('Every 15 minutes (UTC)')).toBeTruthy();
 
 		const startupSwitch = screen.getByRole('switch', { name: 'Run at startup' });
@@ -271,7 +273,8 @@ describe('ScheduledTasksPanel', () => {
 		render(ScheduledTasksPanel);
 
 		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Auth Session Cleanup' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'View run history' }));
 
 		await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
 		expect(getSpy).toHaveBeenCalledWith(
@@ -386,7 +389,8 @@ describe('ScheduledTasksPanel', () => {
 			render(ScheduledTasksPanel);
 
 			await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
-			await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'More actions for Auth Session Cleanup' }));
+			await fireEvent.click(await screen.findByRole('menuitem', { name: 'View run history' }));
 
 			await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
 			const historyDialog = screen.getByRole('dialog');
@@ -495,5 +499,39 @@ describe('ScheduledTasksPanel', () => {
 		expect(screen.getByText('2026-11-21 08:00')).toBeTruthy();
 		expect(screen.getByText(/^(JST|GMT\+9)$/)).toBeTruthy();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+	});
+
+	it('filters tasks by category and marks no-op succeeded runs as Skipped', async () => {
+		const jobs = [
+			...makeJobs(),
+			{
+				...makeJobs()[0],
+				id: 'noop_sync',
+				name: 'Library Metadata Sync',
+				category: 'library',
+				lastStatus: 'SUCCEEDED' as const,
+				lastSummary: 'No configured media servers with libraries to sync'
+			}
+		];
+		getSpy.mockResolvedValue({
+			data: { jobs },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Library Metadata Sync')).toBeTruthy());
+		expect(screen.getByText('Skipped')).toBeTruthy();
+
+		const filterBar = screen.getByTestId('tasks-category-filter');
+		await fireEvent.click(within(filterBar).getByRole('button', { name: /Library/i }));
+
+		expect(screen.queryByText('Auth Session Cleanup')).toBeNull();
+		expect(screen.getByText('Library Deep Scan')).toBeTruthy();
+		expect(screen.getByText('Library Metadata Sync')).toBeTruthy();
+
+		await fireEvent.click(within(filterBar).getByRole('button', { name: /All/i }));
+		expect(screen.getByText('Auth Session Cleanup')).toBeTruthy();
 	});
 });

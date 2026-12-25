@@ -67,3 +67,15 @@ export function formatBackupDurationMs(ms: number | null | undefined): string {
 	const sec = ms / 1000;
 	return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
+
+const IEC_UNIT_MAP: Record<string, string> = {
+	KiB: 'KB',
+	MiB: 'MB',
+	GiB: 'GB',
+	TiB: 'TB'
+};
+
+/** Normalizes binary IEC unit suffixes (e.g. `2.0 MiB`) in backend job summaries to match `formatBytes` (`2.0 MB`). */
+export function normalizeBackupUnitLabels(text: string): string {
+	return text.replace(/\b(KiB|MiB|GiB|TiB)\b/g, (unit) => IEC_UNIT_MAP[unit] ?? unit);
+}

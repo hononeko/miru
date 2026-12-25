@@ -226,8 +226,8 @@ describe('ServerHistoryImportPanel', () => {
 		// Multi-server tip and Silo sub-profile email guidance
 		expect(screen.getByText(/Migrating servers\?/i)).toBeTruthy();
 		expect(screen.getByText(/Silo sub-profiles don’t carry an email address/i)).toBeTruthy();
-		const peopleLink = screen.getByRole('link', { name: /Open People/i });
-		expect(peopleLink.getAttribute('href')).toBe('/users');
+		const usersLink = screen.getByRole('link', { name: /Open Users/i });
+		expect(usersLink.getAttribute('href')).toBe('/users');
 	});
 
 	it('renders actionable Silo 403 scope error with Retry button', async () => {

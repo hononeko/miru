@@ -12,7 +12,11 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
-	import { formatBackupDurationMs, scheduleStatusTone } from './backupsHelpers';
+	import {
+		formatBackupDurationMs,
+		normalizeBackupUnitLabels,
+		scheduleStatusTone
+	} from './backupsHelpers';
 
 	const DATABASE_BACKUP_JOB_ID = 'database_backup';
 	const RUN_HISTORY_PAGE_SIZE = 25;
@@ -144,7 +148,7 @@
 							<Timestamp at={run.startedAtMs} />
 						</div>
 						{#if run.summary}
-							<p class="mt-1 break-words text-fg-primary">{run.summary}</p>
+							<p class="mt-1 break-words text-fg-primary">{normalizeBackupUnitLabels(run.summary)}</p>
 						{/if}
 						{#if run.errorDetail}
 							<p class="mt-1 break-words text-danger">{run.errorDetail}</p>

@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
+import app.hononeko.miru.webhook.WebhookDeliverySink
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.client.HttpClient

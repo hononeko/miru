@@ -65,27 +65,30 @@ class AuthDomainServicesTest :
                     val txRunner = ExposedTransactionRunner(handle)
                     val bus = AuthInvalidationBus()
                     val events = CopyOnWriteArrayList<AuthInvalidationEvent>()
-                    bus.addListener { events += it }
-
-                    val authConfig =
-                        AuthConfig(
-                            mode = mode,
-                            sessionSecret = TestCredentials.sessionSecret(seed = "auth-domain-services-test"),
-                        )
-                    val service =
-                        AuthService(
-                            accountRepository = accounts,
-                            sessionRepository = sessions,
-                            apiKeyRepository = apiKeys,
-                            userRepository = users,
-                            passwordHasher = FAST_TEST_HASHER,
-                            authConfig = authConfig,
-                            clock = { nowMs.get() },
-                            preferencesRepository = prefs,
-                            transactionRunner = txRunner,
-                            invalidationBus = bus,
-                        )
-                    block(service, apiKeys, accounts, txRunner, nowMs, events)
+                    val unsubscribe = bus.addListener { events += it }
+                    try {
+                        val authConfig =
+                            AuthConfig(
+                                mode = mode,
+                                sessionSecret = TestCredentials.sessionSecret(seed = "auth-domain-services-test"),
+                            )
+                        val service =
+                            AuthService(
+                                accountRepository = accounts,
+                                sessionRepository = sessions,
+                                apiKeyRepository = apiKeys,
+                                userRepository = users,
+                                passwordHasher = FAST_TEST_HASHER,
+                                authConfig = authConfig,
+                                clock = { nowMs.get() },
+                                preferencesRepository = prefs,
+                                transactionRunner = txRunner,
+                                invalidationBus = bus,
+                            )
+                        block(service, apiKeys, accounts, txRunner, nowMs, events)
+                    } finally {
+                        unsubscribe()
+                    }
                 }
             } finally {
                 dir.toFile().deleteRecursively()

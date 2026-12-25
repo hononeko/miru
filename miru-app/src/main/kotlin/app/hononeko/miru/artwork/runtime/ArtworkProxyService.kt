@@ -33,6 +33,7 @@ import kotlinx.coroutines.ensureActive
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import app.hononeko.miru.artwork.ArtworkKind
+import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.ArtworkProxy
 import app.hononeko.miru.artwork.BoundedArtworkCache
 import app.hononeko.miru.artwork.CachedArtwork

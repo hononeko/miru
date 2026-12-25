@@ -198,12 +198,18 @@ class SqliteWritePriorityGateTest :
                                             stoppedAtMs = 1_750_003_500_000L + i * 1_000L,
                                         )
                                     if (batch.size == 20) {
-                                        imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                        imported +=
+                                            withBackgroundWritePriority {
+                                                writer.insertBatchIfAbsentByImportKey(batch)
+                                            }.shouldBeRight()
                                         batch.clear()
                                     }
                                 }
                                 if (batch.isNotEmpty()) {
-                                    imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                    imported +=
+                                        withBackgroundWritePriority {
+                                            writer.insertBatchIfAbsentByImportKey(batch)
+                                        }.shouldBeRight()
                                 }
                                 imported
                             }
@@ -626,12 +632,18 @@ class SqliteWritePriorityGateTest :
                                             stoppedAtMs = 1_740_003_500_000L + i * 1_000L,
                                         )
                                     if (batch.size == 24) {
-                                        imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                        imported +=
+                                            withBackgroundWritePriority {
+                                                writer.insertBatchIfAbsentByImportKey(batch)
+                                            }.shouldBeRight()
                                         batch.clear()
                                     }
                                 }
                                 if (batch.isNotEmpty()) {
-                                    imported += withBackgroundWritePriority { writer.insertBatch(batch) }.shouldBeRight()
+                                    imported +=
+                                        withBackgroundWritePriority {
+                                            writer.insertBatchIfAbsentByImportKey(batch)
+                                        }.shouldBeRight()
                                 }
                                 imported
                             }

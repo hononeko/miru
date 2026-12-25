@@ -3,6 +3,7 @@ package app.hononeko.miru.artwork.runtime
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.resolveArtworkDiskCacheDir
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
+import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
 import app.hononeko.miru.artwork.ArtworkCacheStore
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats

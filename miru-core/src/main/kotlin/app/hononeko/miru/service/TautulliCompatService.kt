@@ -23,7 +23,10 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
@@ -226,7 +229,9 @@ data class TautulliItemUserStat(
 class TautulliCompatService(
     private val playbackHistoryRepository: HistoryReadRepository,
     private val userRepository: UserRepository,
-    private val libraryRepository: LibraryRepository,
+    private val libraryCatalogRepository: LibraryCatalogRepository,
+    private val libraryAccessRepository: LibraryAccessRepository,
+    private val mediaGraphReadRepository: MediaGraphReadRepository,
     private val mediaServerRepository: MediaServerRepository,
     private val adapterResolver: ServerAdapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
     private val clock: () -> Long = System::currentTimeMillis,
@@ -237,6 +242,33 @@ class TautulliCompatService(
     private val serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
+    constructor(
+        playbackHistoryRepository: HistoryReadRepository,
+        userRepository: UserRepository,
+        libraryRepository: LibraryRepository,
+        mediaServerRepository: MediaServerRepository,
+        adapterResolver: ServerAdapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
+        clock: () -> Long = System::currentTimeMillis,
+        authAccountRepository: AuthAccountRepository? = null,
+        activeSessionRepository: ActiveSessionRepository? = null,
+        liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
+        serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    ) : this(
+        playbackHistoryRepository = playbackHistoryRepository,
+        userRepository = userRepository,
+        libraryCatalogRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        mediaGraphReadRepository = libraryRepository,
+        mediaServerRepository = mediaServerRepository,
+        adapterResolver = adapterResolver,
+        clock = clock,
+        authAccountRepository = authAccountRepository,
+        activeSessionRepository = activeSessionRepository,
+        liveTechnicalProvider = liveTechnicalProvider,
+        serverInfoCacheTtlMs = serverInfoCacheTtlMs,
+        featurePolicy = featurePolicy,
+    )
     private data class CachedServerIdentity(
         val identity: ServerIdentity,
         val fetchedAtMs: Long,
@@ -299,7 +331,7 @@ class TautulliCompatService(
                     if (includeUsers) addAll(userWatchTimeMediaTypes)
                 }
             val mediaAccumulator =
-                if (includeMedia) MediaStatAccumulator(libraryRepository.findGrandparents(serverId).bind()) else null
+                if (includeMedia) MediaStatAccumulator(mediaGraphReadRepository.findGrandparents(serverId).bind()) else null
             val userAccumulator = if (includeUsers) UserStatAccumulator() else null
 
             playbackHistoryRepository
@@ -387,12 +419,12 @@ class TautulliCompatService(
         val liveTechByKey = liveTechnicalProvider()
         val users = namedUsers(sessions.map { it.userId }).bind()
         val sectionNames =
-            libraryRepository
+            libraryCatalogRepository
                 .findSectionsByServer(serverId)
                 .bind()
                 .associate { it.sectionKey to it.title }
         val grandparentKeys =
-            libraryRepository
+            mediaGraphReadRepository
                 .findGrandparentKeys(serverId, sessions.mapTo(HashSet()) { it.media.ratingKey })
                 .bind()
         return sessions.map { session ->
@@ -415,7 +447,7 @@ class TautulliCompatService(
             val requestedGrandparentKeys = query.grandparentRatingKeys
             val cachedGrandparentKeys =
                 if (requestedGrandparentKeys != null) {
-                    libraryRepository.findCachedGrandparentKeys(serverId, requestedGrandparentKeys).bind()
+                    mediaGraphReadRepository.findCachedGrandparentKeys(serverId, requestedGrandparentKeys).bind()
                 } else {
                     emptySet()
                 }
@@ -457,7 +489,7 @@ class TautulliCompatService(
             val total = playbackHistoryRepository.query(HistoryFilter(serverId = serverId, limit = 0)).bind().totalCount
             val users = namedUsers(page.items.map { it.userId }).bind()
             val grandparentKeys =
-                libraryRepository
+                mediaGraphReadRepository
                     .findGrandparentKeys(serverId, page.items.mapTo(HashSet()) { it.media.ratingKey })
                     .bind()
 
@@ -551,7 +583,7 @@ class TautulliCompatService(
             val activeUsers = userRepository.findByServer(serverId).bind().filterNot { it.isDeactivated }
             val named = namedUsers(activeUsers.map { it.id }).bind()
             val accessByExternalId =
-                libraryRepository
+                libraryAccessRepository
                     .findUserLibraryAccessByServer(serverId)
                     .bind()
                     .associateBy { it.externalUserId }
@@ -559,7 +591,7 @@ class TautulliCompatService(
                 if (featurePolicy.isMusicEnabled) {
                     emptySet()
                 } else {
-                    libraryRepository
+                    libraryCatalogRepository
                         .findSectionsByServerIncludingExcluded(serverId)
                         .bind()
                         .filterNot { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
@@ -567,7 +599,7 @@ class TautulliCompatService(
                 }
             val allSectionKeys =
                 if (accessByExternalId.values.any { it.allLibraries }) {
-                    libraryRepository
+                    libraryCatalogRepository
                         .findSectionsByServer(serverId)
                         .bind()
                         .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
@@ -613,7 +645,7 @@ class TautulliCompatService(
 
     suspend fun libraries(serverRef: String): Either<MiruError, List<LibrarySectionRecord>> =
         either {
-            libraryRepository
+            libraryCatalogRepository
                 .findSectionsByServer(resolvePlexServer(serverRef).bind().id)
                 .bind()
                 .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
@@ -626,7 +658,7 @@ class TautulliCompatService(
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
             val sections =
-                libraryRepository
+                libraryCatalogRepository
                     .findSectionsByServer(serverId)
                     .bind()
                     .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
@@ -809,7 +841,7 @@ class TautulliCompatService(
         ratingKey: String,
         onPlay: (MediaPlayRow) -> Unit,
     ) {
-        val grandparents = GrandparentResolver(libraryRepository.findGrandparentsForRatingKey(serverId, ratingKey).bind())
+        val grandparents = GrandparentResolver(mediaGraphReadRepository.findGrandparentsForRatingKey(serverId, ratingKey).bind())
         playbackHistoryRepository
             .forEachWatchTimePlay(
                 serverId = serverId,

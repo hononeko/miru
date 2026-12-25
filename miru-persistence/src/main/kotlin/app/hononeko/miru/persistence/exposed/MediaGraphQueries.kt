@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeShowTitle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
@@ -54,7 +55,7 @@ internal object MediaGraphQueries {
         ratingKeys: Set<String>,
     ): Set<String> {
         if (ratingKeys.isEmpty()) return emptySet()
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val found = HashSet<String>(ratingKeys.size)
         for (chunk in ratingKeys.chunked(QUERY_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
@@ -77,7 +78,7 @@ internal object MediaGraphQueries {
         ratingKeys: Set<String>,
     ): Set<String> {
         if (ratingKeys.isEmpty()) return emptySet()
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val found = HashSet<String>(ratingKeys.size)
         for (chunk in ratingKeys.chunked(QUERY_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
@@ -393,7 +394,7 @@ internal object MediaGraphQueries {
         scopeServerId: String?,
     ): Map<Long, Map<Pair<String, String>, Boolean>> {
         if (entityIds.isEmpty()) return emptyMap()
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val serverClause = if (scopeServerId != null) " AND server_id = ?" else ""
         val result = HashMap<Long, MutableMap<Pair<String, String>, Boolean>>(entityIds.size)
         for (chunk in entityIds.chunked(QUERY_CHUNK_SIZE)) {
@@ -425,7 +426,7 @@ internal object MediaGraphQueries {
         foldedTitles: Set<String>,
         scopeServerId: String?,
     ): Map<String, Map<Pair<String, String>, Boolean>> {
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
         val result = HashMap<String, MutableMap<Pair<String, String>, Boolean>>(foldedTitles.size)
         for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {
@@ -460,7 +461,7 @@ internal object MediaGraphQueries {
         foldedTitles: Set<String>,
         scopeServerId: String?,
     ): Map<String, List<LiveMovieCandidate>> {
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
         val grouped = HashMap<String, MutableList<LiveMovieCandidate>>(foldedTitles.size)
         for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {
@@ -499,7 +500,7 @@ internal object MediaGraphQueries {
         foldedTitles: Set<String>,
         scopeServerId: String?,
     ): Map<String, List<LiveTrackCandidate>> {
-        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val trueLiteral = SqlDialectOps.forConnection(conn).trueLiteral
         val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
         val grouped = HashMap<String, MutableList<LiveTrackCandidate>>(foldedTitles.size)
         for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {

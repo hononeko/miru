@@ -291,7 +291,7 @@ class ImporterPersistenceBugHuntTest :
                             )
                         val existingId =
                             MediaGraphStore
-                                .resolveOrCreateEntities(conn, isPostgres = false, specs = listOf(existingSpec), nowMs = 1_000L)
+                                .resolveOrCreateEntities(conn, dialect = SqlDialectOps.SQLITE, specs = listOf(existingSpec), nowMs = 1_000L)
                                 .getValue(existingSpec)
 
                         val specCanonical =
@@ -318,7 +318,7 @@ class ImporterPersistenceBugHuntTest :
                             )
                         val batch = if (canonicalFirst) listOf(specCanonical, specLocalized) else listOf(specLocalized, specCanonical)
                         val resolved =
-                            MediaGraphStore.resolveOrCreateEntities(conn, isPostgres = false, specs = batch, nowMs = 2_000L)
+                            MediaGraphStore.resolveOrCreateEntities(conn, dialect = SqlDialectOps.SQLITE, specs = batch, nowMs = 2_000L)
 
                         resolved[specCanonical] shouldBe existingId
                         resolved[specLocalized] shouldBe existingId
@@ -499,7 +499,7 @@ class ImporterPersistenceBugHuntTest :
                     transaction(handle.database) {
                         val conn = connection.connection as java.sql.Connection
                         MediaGraphStore
-                            .resolveOrCreateEntities(conn, isPostgres = false, listOf(existingSpec), nowMs = 1_000L)
+                            .resolveOrCreateEntities(conn, dialect = SqlDialectOps.SQLITE, listOf(existingSpec), nowMs = 1_000L)
                             .getValue(existingSpec)
                     }
 
@@ -527,7 +527,7 @@ class ImporterPersistenceBugHuntTest :
                     val resolved =
                         MediaGraphStore.resolveOrCreateEntities(
                             conn,
-                            isPostgres = false,
+                            dialect = SqlDialectOps.SQLITE,
                             listOf(specA, specB),
                             nowMs = 2_000L,
                         )

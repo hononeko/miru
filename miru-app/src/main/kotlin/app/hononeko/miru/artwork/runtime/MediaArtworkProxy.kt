@@ -13,7 +13,7 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MediaRatingKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.resolveOptionalServerId
@@ -38,7 +38,7 @@ private const val ARTWORK_TRANSCODE_QUALITY = 82
  */
 internal class MediaArtworkProxy(
     private val adapterResolver: ServerAdapterResolver,
-    private val libraryRepository: LibraryRepository?,
+    private val libraryRepository: LibraryAccessRepository?,
     private val sectionAccessChecker: MediaSectionAccessChecker,
     private val mediaServerRepository: MediaServerRepository?,
     private val imageTranscoder: ImageTranscoder,

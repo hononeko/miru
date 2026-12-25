@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
@@ -48,7 +49,7 @@ internal class ExposedRequestFunnelQueries(
     suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
         readDatabase.exposedReadQuery("seerr_analyze_request_funnel") {
             val jdbc = TransactionManager.current().connection.connection as Connection
-            val isPostgres = isPostgresJdbc(jdbc)
+            val dialect = SqlDialectOps.forConnection(jdbc)
             val normalizedServerId = filter.serverId?.trim()?.takeIf(String::isNotEmpty)
             val rawRequests = loadFunnelRequests(filter)
             if (rawRequests.isEmpty()) return@exposedReadQuery RequestFunnelReportRecord.EMPTY
@@ -68,7 +69,7 @@ internal class ExposedRequestFunnelQueries(
                     .mapNotNull { it.mediaEntityId }
                     .distinct()
                     .toList()
-            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, normalizedServerId, isPostgres)
+            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, normalizedServerId, dialect)
             val serverLinkedEntities =
                 if (normalizedServerId != null) {
                     loadServerLinkedEntityIds(entityRequests.mapNotNullTo(LinkedHashSet()) { it.mediaEntityId }, normalizedServerId)
@@ -79,7 +80,7 @@ internal class ExposedRequestFunnelQueries(
             val scopedRequests = scopeRequestsByServer(rawRequests, footprintsByEntity, serverLinkedEntities, normalizedServerId)
             if (scopedRequests.isEmpty()) return@exposedReadQuery RequestFunnelReportRecord.EMPTY
 
-            val evaluated = evaluateRequests(scopedRequests, footprintsByEntity, normalizedServerId, isPostgres)
+            val evaluated = evaluateRequests(scopedRequests, footprintsByEntity, normalizedServerId, dialect)
             aggregateFunnelReport(evaluated)
         }
 
@@ -96,7 +97,7 @@ internal class ExposedRequestFunnelQueries(
             }
 
             val jdbc = TransactionManager.current().connection.connection as Connection
-            val isPostgres = isPostgresJdbc(jdbc)
+            val dialect = SqlDialectOps.forConnection(jdbc)
             val allPersonalRequests = loadPersonalFunnelRequests(accountId, linkedUserIds)
             if (allPersonalRequests.isEmpty()) {
                 return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
@@ -124,7 +125,7 @@ internal class ExposedRequestFunnelQueries(
                     .mapNotNull { it.mediaEntityId }
                     .distinct()
                     .toList()
-            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, serverId = null, isPostgres = isPostgres)
+            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, serverId = null, dialect = dialect)
 
             val availableCandidates = ArrayList<PersonalAvailableRequestContext>()
             for (req in inRange) {
@@ -149,7 +150,7 @@ internal class ExposedRequestFunnelQueries(
                 if (linkedUserIds.isEmpty() || availableCandidates.isEmpty()) {
                     emptyMap()
                 } else {
-                    loadPersonalPlayOutcomes(availableCandidates, linkedUserIds, isPostgres)
+                    loadPersonalPlayOutcomes(availableCandidates, linkedUserIds, dialect)
                 }
 
             aggregatePersonalFunnelReport(
@@ -267,7 +268,7 @@ internal class ExposedRequestFunnelQueries(
         requests: List<FunnelRequestRow>,
         footprintsByEntity: Map<Long, List<SeerrLiveMediaFootprint>>,
         normalizedServerId: String?,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
     ): List<EvaluatedFunnelRequest> {
         val availableCandidates = ArrayList<AvailableRequestContext>()
         val selectedFootprints = HashMap<Long, SeerrLiveMediaFootprint?>(requests.size)
@@ -291,7 +292,7 @@ internal class ExposedRequestFunnelQueries(
             }
         }
 
-        val outcomesByRequestId = loadPlayOutcomes(availableCandidates, normalizedServerId, isPostgres)
+        val outcomesByRequestId = loadPlayOutcomes(availableCandidates, normalizedServerId, dialect)
         val availableByRequestId = availableCandidates.associateBy { it.request.requestId }
 
         return requests.map { req ->
@@ -336,7 +337,7 @@ internal class ExposedRequestFunnelQueries(
     private fun JdbcTransaction.loadPlayOutcomes(
         available: List<AvailableRequestContext>,
         normalizedServerId: String?,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
     ): Map<Long, RequestPlayOutcome> {
         val withEntity = available.filter { it.request.mediaEntityId != null }
         if (withEntity.isEmpty()) return emptyMap()
@@ -367,7 +368,7 @@ internal class ExposedRequestFunnelQueries(
                 childToRoot = childToRoot,
                 minFloorByRoot = minFloorByRoot,
                 normalizedServerId = normalizedServerId,
-                isPostgres = isPostgres,
+                dialect = dialect,
             )
         val exactCache = HashMap<Triple<Long, String, Long>, UserWindowPlaySummary?>()
 
@@ -396,7 +397,7 @@ internal class ExposedRequestFunnelQueries(
                         floorMs = ctx.playWindowFloorMs,
                         bucket = bucket,
                         normalizedServerId = normalizedServerId,
-                        isPostgres = isPostgres,
+                        dialect = dialect,
                         exactCache = exactCache,
                     ) ?: continue
                 firstAnyStart = if (firstAnyStart == null) summary.firstStartedAtMs else minOf(firstAnyStart, summary.firstStartedAtMs)
@@ -501,7 +502,7 @@ internal class ExposedRequestFunnelQueries(
     private fun JdbcTransaction.loadPersonalPlayOutcomes(
         available: List<PersonalAvailableRequestContext>,
         linkedUserIds: Set<String>,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
     ): Map<Long, PersonalPlayOutcome> {
         val withEntity = available.filter { it.request.mediaEntityId != null }
         if (withEntity.isEmpty() || linkedUserIds.isEmpty()) return emptyMap()
@@ -530,7 +531,7 @@ internal class ExposedRequestFunnelQueries(
                 childToRoot = childToRoot,
                 minFloorByRoot = minFloorByRoot,
                 normalizedServerId = null,
-                isPostgres = isPostgres,
+                dialect = dialect,
                 restrictedUserIds = linkedUserIds,
             )
         val exactCache = HashMap<Triple<Long, String, Long>, UserWindowPlaySummary?>()
@@ -552,7 +553,7 @@ internal class ExposedRequestFunnelQueries(
                         floorMs = ctx.playWindowFloorMs,
                         bucket = bucket,
                         normalizedServerId = null,
-                        isPostgres = isPostgres,
+                        dialect = dialect,
                         exactCache = exactCache,
                     ) ?: continue
                 firstStart = if (firstStart == null) summary.firstStartedAtMs else minOf(firstStart, summary.firstStartedAtMs)
@@ -625,11 +626,11 @@ internal class ExposedRequestFunnelQueries(
         childToRoot: Map<Long, Long>,
         minFloorByRoot: Map<Long, Long>,
         normalizedServerId: String?,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         restrictedUserIds: Set<String>? = null,
     ): Map<Long, Map<String, UserPlayOutcomeBucket>> {
         if (restrictedUserIds != null && restrictedUserIds.isEmpty()) return emptyMap()
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
+        val trueLiteral = dialect.trueLiteral
         val userChunks: List<List<String>?> =
             restrictedUserIds?.toList()?.chunked(SEERR_QUERY_CHUNK_SIZE) ?: listOf(null)
         val result = HashMap<Long, MutableMap<String, UserPlayOutcomeBucket>>()
@@ -711,7 +712,7 @@ internal class ExposedRequestFunnelQueries(
         floorMs: Long,
         bucket: UserPlayOutcomeBucket,
         normalizedServerId: String?,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         exactCache: MutableMap<Triple<Long, String, Long>, UserWindowPlaySummary?>,
     ): UserWindowPlaySummary? =
         when {
@@ -723,7 +724,7 @@ internal class ExposedRequestFunnelQueries(
             floorMs > bucket.maxStoppedAtMs -> null
             else ->
                 exactCache.getOrPut(Triple(rootId, userId, floorMs)) {
-                    loadExactPlaySummarySince(entityIds, userId, floorMs, normalizedServerId, isPostgres)
+                    loadExactPlaySummarySince(entityIds, userId, floorMs, normalizedServerId, dialect)
                 }
         }
 
@@ -732,10 +733,10 @@ internal class ExposedRequestFunnelQueries(
         userId: String,
         floorMs: Long,
         normalizedServerId: String?,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
     ): UserWindowPlaySummary? {
         if (entityIds.isEmpty()) return null
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
+        val trueLiteral = dialect.trueLiteral
         var minStarted: Long? = null
         var anyCompleted = false
         for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {

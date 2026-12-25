@@ -1,5 +1,7 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AuthSource
@@ -840,5 +842,96 @@ class RequestFunnelServiceTest :
                 followerCache.close()
                 disabledCache.close()
             }
+        }
+
+        test(
+            "coalesces concurrent requester leaderboard calls on follower cache " +
+                "and routes uncached calls through bulkhead and telemetry",
+        ) {
+            val nowMs = 1_750_000_000_000L
+            val followerCache = StatsResultCache(isCacheActive = { false })
+            try {
+                val requesterComputes = AtomicInteger(0)
+                val requesterStarted = CompletableDeferred<Unit>()
+                val requesterGate = CompletableDeferred<Unit>()
+                val gatedRepo =
+                    object : SeerrRequestRepository by FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()) {
+                        override suspend fun analyzeRequestFunnel(
+                            filter: RequestFunnelFilter,
+                        ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> {
+                            requesterComputes.incrementAndGet()
+                            requesterStarted.complete(Unit)
+                            requesterGate.await()
+                            return sampleReport().right()
+                        }
+                    }
+                val followerService =
+                    RequestFunnelService(
+                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                        seerrRequestRepository = gatedRepo,
+                        mediaServerRepository = serverRepo(),
+                        userRepository = userRepo(),
+                        authAccountRepository = accountRepo(),
+                        statsCache = followerCache,
+                        clock = { nowMs },
+                    )
+                val results =
+                    coroutineScope {
+                        val deferreds =
+                            (1..4).map { idx ->
+                                async(Dispatchers.Default) {
+                                    if (idx % 2 == 0) {
+                                        followerService.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d")
+                                    } else {
+                                        followerService
+                                            .getRequestFunnelRequesters(ADMIN, rangeRaw = "90d")
+                                            .map { StatsHttpResponse.Direct(it) }
+                                    }
+                                }
+                            }
+                        withTimeout(5_000L) { requesterStarted.await() }
+                        delay(50L)
+                        requesterGate.complete(Unit)
+                        deferreds.awaitAll()
+                    }
+                requesterComputes.get() shouldBe 1
+                followerCache.entryCount() shouldBe 0
+                results.forEach { res ->
+                    res.shouldBeRight().shouldBeInstanceOf<StatsHttpResponse.Direct<RequestFunnelRequestersResult>>()
+                }
+            } finally {
+                followerCache.close()
+            }
+
+            val observedMetrics = mutableListOf<Pair<String, String>>()
+            val bulkhead = AnalyticsReadBulkhead(maxConcurrent = 2, acquireTimeoutMs = 5_000L)
+            val telemetry =
+                AnalyticsQueryTelemetry(
+                    slowQueryThresholdMs = 60_000L,
+                    listener = { endpoint, range, _ -> observedMetrics += endpoint to range },
+                )
+            val uncachedService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    statsCache = null,
+                    readBulkhead = bulkhead,
+                    analyticsTelemetry = telemetry,
+                    clock = { nowMs },
+                )
+            uncachedService.getRequestFunnel(ADMIN, rangeRaw = "30d").shouldBeRight()
+            uncachedService.getRequestFunnelEncoded(ADMIN, rangeRaw = "30d").shouldBeRight()
+            uncachedService.getRequestFunnelRequesters(ADMIN, rangeRaw = "90d").shouldBeRight()
+            uncachedService.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            observedMetrics shouldContainExactly
+                listOf(
+                    "request_funnel" to "30d",
+                    "request_funnel" to "30d",
+                    "request_funnel_requesters" to "90d",
+                    "request_funnel_requesters" to "90d",
+                )
         }
     })

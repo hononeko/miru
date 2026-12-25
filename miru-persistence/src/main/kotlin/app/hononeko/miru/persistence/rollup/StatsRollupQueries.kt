@@ -4,7 +4,6 @@ import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.SqlWhereBuilder
 import app.hononeko.miru.persistence.buildWhere
-import java.sql.PreparedStatement
 
 internal const val MEDIA_DIM_LOOKUP_CHUNK_SIZE = 500
 internal const val PERSONAL_VIEWER_KEY = "__personal__"
@@ -15,11 +14,6 @@ data class StatsQueryScope(
     val fromMs: Long?,
     val toMs: Long?,
     val toPlayIdExclusive: String? = null,
-)
-
-internal data class SqlFilterClause(
-    val whereSql: String,
-    val params: List<Any>,
 )
 
 internal data class RankedMediaKey(
@@ -82,81 +76,6 @@ internal fun <T> selectTopKeysWithTies(
     return result
 }
 
-internal fun buildHourlyRollupSqlFilter(
-    serverId: String?,
-    userIds: Set<String>?,
-    fromHour: Long?,
-    toHour: Long?,
-): SqlFilterClause {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    serverId?.let {
-        clauses += "server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, userIds)
-    fromHour?.let {
-        clauses += "utc_hour >= ?"
-        params += it
-    }
-    toHour?.let {
-        clauses += "utc_hour <= ?"
-        params += it
-    }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return SqlFilterClause(whereSql, params)
-}
-
-internal fun buildDailyRollupSqlFilter(
-    serverId: String?,
-    userIds: Set<String>?,
-    fromDay: Long?,
-    toDay: Long?,
-): SqlFilterClause {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    serverId?.let {
-        clauses += "server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, userIds)
-    fromDay?.let {
-        clauses += "utc_day >= ?"
-        params += it
-    }
-    toDay?.let {
-        clauses += "utc_day <= ?"
-        params += it
-    }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return SqlFilterClause(whereSql, params)
-}
-
-internal fun buildMonthlyRollupSqlFilter(
-    serverId: String?,
-    userIds: Set<String>?,
-    fromMonth: Int?,
-    toMonth: Int?,
-): SqlFilterClause {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    serverId?.let {
-        clauses += "server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, userIds)
-    fromMonth?.let {
-        clauses += "utc_month >= ?"
-        params += it
-    }
-    toMonth?.let {
-        clauses += "utc_month <= ?"
-        params += it
-    }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return SqlFilterClause(whereSql, params)
-}
-
 internal enum class SqlColumnPrefix(
     val sql: String,
 ) {
@@ -164,84 +83,6 @@ internal enum class SqlColumnPrefix(
     P("p."),
     PH("ph."),
     R("r."),
-}
-
-internal fun buildHistorySqlFilter(
-    scope: StatsQueryScope,
-    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
-): SqlFilterClause {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = prefix)
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return SqlFilterClause(whereSql, params)
-}
-
-internal fun appendHistoryScopeClauses(
-    clauses: MutableList<String>,
-    params: MutableList<Any>,
-    scope: StatsQueryScope,
-    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
-) {
-    val colPrefix = prefix.sql
-    scope.serverId?.let {
-        clauses += "${colPrefix}server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, scope.userIds, prefix)
-    scope.fromMs?.let {
-        clauses += "${colPrefix}stopped_at_ms >= ?"
-        params += it
-    }
-    scope.toMs?.let { toMs ->
-        clauses += "${colPrefix}stopped_at_ms <= ?"
-        params += toMs
-        scope.toPlayIdExclusive?.let { toPlayIdExclusive ->
-            clauses += "(${colPrefix}stopped_at_ms < ? OR ${colPrefix}id < ?)"
-            params += toMs
-            params += toPlayIdExclusive
-        }
-    }
-}
-
-internal fun appendUserFilter(
-    clauses: MutableList<String>,
-    params: MutableList<Any>,
-    userIds: Set<String>?,
-    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
-) {
-    if (userIds == null) return
-    val colPrefix = prefix.sql
-    when (userIds.size) {
-        0 -> clauses += "1 = 0"
-        1 -> {
-            clauses += "${colPrefix}user_id = ?"
-            params += userIds.single()
-        }
-        else -> {
-            val sorted = userIds.sorted()
-            clauses += "${colPrefix}user_id IN (${sorted.joinToString(",") { "?" }})"
-            params.addAll(sorted)
-        }
-    }
-}
-
-internal fun bindParams(
-    stmt: PreparedStatement,
-    params: List<Any>,
-    startIndex: Int,
-): Int {
-    var idx = startIndex
-    for (param in params) {
-        when (param) {
-            is String -> stmt.setString(idx++, param)
-            is Long -> stmt.setLong(idx++, param)
-            is Int -> stmt.setInt(idx++, param)
-            is Boolean -> stmt.setBoolean(idx++, param)
-            else -> stmt.setObject(idx++, param)
-        }
-    }
-    return idx
 }
 
 internal fun addDecisionCounts(
@@ -298,6 +139,150 @@ internal fun <K> addMediaCounts4(
     arr[3] += ratioBp
 }
 
+internal fun SqlWhereBuilder.andUserFilter(
+    userIds: Set<String>?,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+) {
+    val colPrefix = prefix.sql
+    userIds?.let { ids ->
+        when (ids.size) {
+            0 -> andRaw("1 = 0")
+            1 ->
+                and {
+                    append("${colPrefix}user_id = ")
+                    param(ids.single())
+                }
+            else ->
+                and {
+                    inStrings("${colPrefix}user_id", ids.sorted())
+                }
+        }
+    }
+}
+
+internal fun SqlWhereBuilder.andHourlyRollupScope(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromHour: Long?,
+    toHour: Long?,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+) {
+    val colPrefix = prefix.sql
+    serverId?.let {
+        and {
+            append("${colPrefix}server_id = ")
+            param(it)
+        }
+    }
+    andUserFilter(userIds, prefix)
+    fromHour?.let {
+        and {
+            append("${colPrefix}utc_hour >= ")
+            param(it)
+        }
+    }
+    toHour?.let {
+        and {
+            append("${colPrefix}utc_hour <= ")
+            param(it)
+        }
+    }
+}
+
+internal fun SqlWhereBuilder.andDailyRollupScope(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromDay: Long?,
+    toDay: Long?,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+) {
+    val colPrefix = prefix.sql
+    serverId?.let {
+        and {
+            append("${colPrefix}server_id = ")
+            param(it)
+        }
+    }
+    andUserFilter(userIds, prefix)
+    fromDay?.let {
+        and {
+            append("${colPrefix}utc_day >= ")
+            param(it)
+        }
+    }
+    toDay?.let {
+        and {
+            append("${colPrefix}utc_day <= ")
+            param(it)
+        }
+    }
+}
+
+internal fun SqlWhereBuilder.andMonthlyRollupScope(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMonth: Int?,
+    toMonth: Int?,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+) {
+    val colPrefix = prefix.sql
+    serverId?.let {
+        and {
+            append("${colPrefix}server_id = ")
+            param(it)
+        }
+    }
+    andUserFilter(userIds, prefix)
+    fromMonth?.let {
+        and {
+            append("${colPrefix}utc_month >= ")
+            param(it)
+        }
+    }
+    toMonth?.let {
+        and {
+            append("${colPrefix}utc_month <= ")
+            param(it)
+        }
+    }
+}
+
+internal fun buildHourlyRollupWhereQuery(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromHour: Long?,
+    toHour: Long?,
+    dialect: SqlDialectOps = SqlDialectOps.SQLITE,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+): PreparedQuery =
+    buildWhere(dialect) {
+        andHourlyRollupScope(serverId, userIds, fromHour, toHour, prefix)
+    }
+
+internal fun buildDailyRollupWhereQuery(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromDay: Long?,
+    toDay: Long?,
+    dialect: SqlDialectOps = SqlDialectOps.SQLITE,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+): PreparedQuery =
+    buildWhere(dialect) {
+        andDailyRollupScope(serverId, userIds, fromDay, toDay, prefix)
+    }
+
+internal fun buildMonthlyRollupWhereQuery(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMonth: Int?,
+    toMonth: Int?,
+    dialect: SqlDialectOps = SqlDialectOps.SQLITE,
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
+): PreparedQuery =
+    buildWhere(dialect) {
+        andMonthlyRollupScope(serverId, userIds, fromMonth, toMonth, prefix)
+    }
+
 internal fun SqlWhereBuilder.andHistoryScope(
     scope: StatsQueryScope,
     prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
@@ -309,20 +294,7 @@ internal fun SqlWhereBuilder.andHistoryScope(
             param(serverId)
         }
     }
-    scope.userIds?.let { userIds ->
-        when (userIds.size) {
-            0 -> andRaw("1 = 0")
-            1 ->
-                and {
-                    append("${colPrefix}user_id = ")
-                    param(userIds.single())
-                }
-            else ->
-                and {
-                    inStrings("${colPrefix}user_id", userIds.sorted())
-                }
-        }
-    }
+    andUserFilter(scope.userIds, prefix)
     scope.fromMs?.let { fromMs ->
         and {
             append("${colPrefix}stopped_at_ms >= ")

@@ -38,7 +38,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         val conn = context.connection
         if (!hasMissingDimensions(conn)) return
 
-        val isPostgres = conn.metaData.databaseProductName.contains("postgresql", ignoreCase = true)
+        val dialect = SqlDialectOps.forConnection(conn)
         val deviceCache = HashMap<String, Int>()
         val profileCache = HashMap<String, Int>()
         val mediaCache = HashMap<String, Long>()
@@ -49,9 +49,9 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
             val batch = loadBatch(conn, lastId)
             if (batch.isEmpty()) break
 
-            resolveBatchDevices(conn, isPostgres, batch, deviceCache)
-            resolveBatchProfiles(conn, isPostgres, batch, profileCache)
-            resolveBatchMedia(conn, isPostgres, batch, mediaCache)
+            resolveBatchDevices(conn, dialect, batch, deviceCache)
+            resolveBatchProfiles(conn, dialect, batch, profileCache)
+            resolveBatchMedia(conn, dialect, batch, mediaCache)
             applyBatchUpdates(conn, batch, deviceCache, profileCache, mediaCache)
 
             totalBackfilled += batch.size
@@ -65,7 +65,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         logger.info(
             "V50 backfilled playback_history dimension FKs for {} plays (dialect={})",
             totalBackfilled,
-            if (isPostgres) "POSTGRES" else "SQLITE",
+            dialect.dialect.name,
         )
     }
 
@@ -188,7 +188,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
 
     private fun resolveBatchDevices(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         batch: List<PendingBackfillRow>,
         cache: MutableMap<String, Int>,
     ) {
@@ -202,15 +202,12 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         if (missing.isEmpty()) return
 
         val sql =
-            if (isPostgres) {
-                "INSERT INTO history_device_dim " +
-                    "(fingerprint, player_name, player_product, player_platform, normalized_platform, player_machine_id) " +
-                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (fingerprint) DO NOTHING"
-            } else {
-                "INSERT OR IGNORE INTO history_device_dim " +
-                    "(fingerprint, player_name, player_product, player_platform, normalized_platform, player_machine_id) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)"
-            }
+            dialect.insertOrIgnore(
+                table = "history_device_dim",
+                columns = "fingerprint, player_name, player_product, player_platform, normalized_platform, player_machine_id",
+                valuesSql = "?, ?, ?, ?, ?, ?",
+                conflictColumns = listOf("fingerprint"),
+            )
         conn.prepareStatement(sql).use { stmt ->
             for ((fp, key) in missing) {
                 stmt.setString(1, fp)
@@ -228,7 +225,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
 
     private fun resolveBatchProfiles(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         batch: List<PendingBackfillRow>,
         cache: MutableMap<String, Int>,
     ) {
@@ -242,21 +239,22 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         if (missing.isEmpty()) return
 
         val cols =
-            "(fingerprint, media_type, stream_decision, video_decision, audio_decision, hw_transcode, " +
+            "fingerprint, media_type, stream_decision, video_decision, audio_decision, hw_transcode, " +
                 "video_codec, audio_codec, video_resolution, transcode_video_codec, transcode_audio_codec, " +
                 "transcode_video_resolution, container, transcode_container, subtitle_decision, subtitle_codec, " +
                 "audio_channels, transcode_audio_channels, hdr_tone_mapped, server_transcode_reasons, " +
-                "primary_transcode_cause, transcode_causes)"
+                "primary_transcode_cause, transcode_causes"
         val placeholders = List(PROFILE_PARAM_COUNT) { "?" }.joinToString(", ")
         val sql =
-            if (isPostgres) {
-                "INSERT INTO history_stream_profile_dim $cols VALUES ($placeholders) ON CONFLICT (fingerprint) DO NOTHING"
-            } else {
-                "INSERT OR IGNORE INTO history_stream_profile_dim $cols VALUES ($placeholders)"
-            }
+            dialect.insertOrIgnore(
+                table = "history_stream_profile_dim",
+                columns = cols,
+                valuesSql = placeholders,
+                conflictColumns = listOf("fingerprint"),
+            )
         conn.prepareStatement(sql).use { stmt ->
             for ((fp, key) in missing) {
-                bindProfileParams(stmt, fp, key, isPostgres)
+                bindProfileParams(stmt, fp, key, dialect)
                 stmt.addBatch()
             }
             stmt.executeBatch()
@@ -268,7 +266,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         stmt: PreparedStatement,
         fingerprint: String,
         key: HistoryStreamProfileDimKey,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
     ) {
         var i = 1
         stmt.setString(i++, fingerprint)
@@ -276,7 +274,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         stmt.setString(i++, key.streamDecision)
         stmt.setNullableString(i++, key.videoDecision)
         stmt.setNullableString(i++, key.audioDecision)
-        stmt.setDialectBoolean(i++, key.hwTranscode, isPostgres)
+        dialect.bindBoolean(stmt, i++, key.hwTranscode)
         stmt.setNullableString(i++, key.videoCodec)
         stmt.setNullableString(i++, key.audioCodec)
         stmt.setNullableString(i++, key.videoResolution)
@@ -289,7 +287,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         stmt.setNullableString(i++, key.subtitleCodec)
         stmt.setNullableInt(i++, key.audioChannels)
         stmt.setNullableInt(i++, key.transcodeAudioChannels)
-        stmt.setDialectBoolean(i++, key.hdrToneMapped, isPostgres)
+        dialect.bindBoolean(stmt, i++, key.hdrToneMapped)
         stmt.setNullableString(i++, key.serverTranscodeReasons)
         stmt.setNullableString(i++, key.primaryTranscodeCause)
         stmt.setNullableString(i, key.transcodeCauses)
@@ -297,7 +295,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
 
     private fun resolveBatchMedia(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         batch: List<PendingBackfillRow>,
         cache: MutableMap<String, Long>,
     ) {
@@ -311,15 +309,16 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         if (missing.isEmpty()) return
 
         val cols =
-            "(server_id, fingerprint, rating_key, media_type, title, parent_title, grandparent_title, " +
-                "parent_index, media_index, year, thumb_path, library_section_key, duration_ms)"
+            "server_id, fingerprint, rating_key, media_type, title, parent_title, grandparent_title, " +
+                "parent_index, media_index, year, thumb_path, library_section_key, duration_ms"
         val placeholders = List(MEDIA_PARAM_COUNT) { "?" }.joinToString(", ")
         val sql =
-            if (isPostgres) {
-                "INSERT INTO history_media_dim $cols VALUES ($placeholders) ON CONFLICT (fingerprint) DO NOTHING"
-            } else {
-                "INSERT OR IGNORE INTO history_media_dim $cols VALUES ($placeholders)"
-            }
+            dialect.insertOrIgnore(
+                table = "history_media_dim",
+                columns = cols,
+                valuesSql = placeholders,
+                conflictColumns = listOf("fingerprint"),
+            )
         conn.prepareStatement(sql).use { stmt ->
             for ((fp, key) in missing) {
                 bindMediaParams(stmt, fp, key)
@@ -459,12 +458,4 @@ private fun PreparedStatement.setNullableInt(
     value: Int?,
 ) {
     if (value == null) setNull(index, Types.INTEGER) else setInt(index, value)
-}
-
-private fun PreparedStatement.setDialectBoolean(
-    index: Int,
-    value: Boolean,
-    isPostgres: Boolean,
-) {
-    if (isPostgres) setBoolean(index, value) else setInt(index, if (value) 1 else 0)
 }

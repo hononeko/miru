@@ -22,7 +22,10 @@ import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
@@ -57,11 +60,44 @@ class StreamsAndUsersService(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Called after a person's name was saved on their account, which signed-in sessions of that account cache. */
     private val onAccountProfileChanged: (accountId: String) -> Unit = {},
-    private val libraryRepository: LibraryRepository? = null,
+    private val mediaGraphReadRepository: MediaGraphReadRepository? = null,
+    private val libraryCatalogRepository: LibraryCatalogRepository? = null,
+    private val libraryAccessRepository: LibraryAccessRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val identityCache: MediaUserIdentityCache? = null,
     private val capabilitiesForServer: suspend (String) -> MediaServerCapabilities = { MediaServerCapabilities.FULL },
 ) {
+    constructor(
+        activeSessionRepository: ActiveSessionRepository,
+        userRepository: UserRepository,
+        playbackHistoryRepository: HistoryReadRepository,
+        liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
+        serverNameProvider: suspend () -> String? = { null },
+        mediaServerRepository: MediaServerRepository? = null,
+        authAccountRepository: AuthAccountRepository? = null,
+        clock: () -> Long = System::currentTimeMillis,
+        onAccountProfileChanged: (accountId: String) -> Unit = {},
+        libraryRepository: LibraryRepository?,
+        transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+        identityCache: MediaUserIdentityCache? = null,
+        capabilitiesForServer: suspend (String) -> MediaServerCapabilities = { MediaServerCapabilities.FULL },
+    ) : this(
+        activeSessionRepository = activeSessionRepository,
+        userRepository = userRepository,
+        playbackHistoryRepository = playbackHistoryRepository,
+        liveTechnicalProvider = liveTechnicalProvider,
+        serverNameProvider = serverNameProvider,
+        mediaServerRepository = mediaServerRepository,
+        authAccountRepository = authAccountRepository,
+        clock = clock,
+        onAccountProfileChanged = onAccountProfileChanged,
+        mediaGraphReadRepository = libraryRepository,
+        libraryCatalogRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        transactionRunner = transactionRunner,
+        identityCache = identityCache,
+        capabilitiesForServer = capabilitiesForServer,
+    )
     private data class ActiveStreamsDbSnapshot(
         val serversById: Map<String, MediaServerRecord>,
         val accessibleServerIds: Set<String>?,
@@ -642,7 +678,7 @@ class StreamsAndUsersService(
                 if (recentPlays.isEmpty()) {
                     emptyMap()
                 } else {
-                    libraryRepository
+                    mediaGraphReadRepository
                         ?.findMediaAvailability(
                             recentPlays.mapTo(HashSet(recentPlays.size)) { it.serverId to it.media.ratingKey },
                         )?.getOrNull()
@@ -740,18 +776,19 @@ class StreamsAndUsersService(
         serverIds: Set<String>,
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, List<String>>> =
         either {
-            val repo = libraryRepository ?: return@either emptyMap()
+            val accessRepo = libraryAccessRepository ?: return@either emptyMap()
             if (serverIds.isEmpty()) return@either emptyMap()
             val result = LinkedHashMap<Pair<String, String>, List<String>>()
             for (srvId in serverIds) {
                 if (!capabilitiesForServer(srvId).supportsLibraryAccess) continue
-                val accessRows = repo.findUserLibraryAccessByServer(srvId).bind()
+                val accessRows = accessRepo.findUserLibraryAccessByServer(srvId).bind()
                 if (accessRows.isEmpty()) continue
                 val allSectionKeys =
                     if (accessRows.any { it.allLibraries }) {
-                        repo
-                            .findSectionsByServer(srvId)
-                            .bind()
+                        libraryCatalogRepository
+                            ?.findSectionsByServer(srvId)
+                            ?.bind()
+                            .orEmpty()
                             .map { it.sectionKey }
                             .sortedWith(SHARED_LIBRARY_KEY_ORDER)
                     } else {
@@ -774,7 +811,7 @@ class StreamsAndUsersService(
         keys: Set<Pair<String, String>>,
     ): Map<Pair<String, String>, String> {
         if (keys.isEmpty()) return emptyMap()
-        return libraryRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
+        return mediaGraphReadRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
     }
 
     private suspend fun loadServersById(): Map<String, MediaServerRecord> =
@@ -900,7 +937,7 @@ class StreamsAndUsersService(
     }
 
     private suspend fun loadLibrarySectionTitlesByServerAndKey(serverIds: Set<String>): Map<Pair<String, String>, String> {
-        val repo = libraryRepository ?: return emptyMap()
+        val repo = libraryCatalogRepository ?: return emptyMap()
         if (serverIds.isEmpty()) return emptyMap()
         val sections =
             if (serverIds.size == 1) {

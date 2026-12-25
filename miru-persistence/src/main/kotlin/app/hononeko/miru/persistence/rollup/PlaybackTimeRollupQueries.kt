@@ -47,68 +47,69 @@ internal fun queryMonthlyStreamTechRollup(
     if (split.isEmpty) return emptyList()
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val cast = dialect.bigintCastSuffix
 
     if (split.isFullMonthsOnly) {
-        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
-        val sql =
-            "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                "FROM monthly_stream_tech_rollups ${filter.whereSql} " +
-                "GROUP BY device_dim_id, stream_profile_dim_id"
-        val results = ArrayList<StreamTechDimAggregate>()
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    results +=
-                        StreamTechDimAggregate(
-                            deviceDimId = rs.getInt(1),
-                            streamProfileDimId = rs.getInt(2),
-                            playCount = rs.getLong(3),
-                            watchDurationSec = rs.getLong(4),
-                        )
-                }
+        val where = buildMonthlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, dialect)
+        val query =
+            buildSql(dialect) {
+                append(
+                    "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                        "FROM monthly_stream_tech_rollups ",
+                )
+                appendQuery(where)
+                append(" GROUP BY device_dim_id, stream_profile_dim_id")
             }
+        val results = ArrayList<StreamTechDimAggregate>()
+        query.forEachRow(jdbc, dialect) { rs ->
+            results +=
+                StreamTechDimAggregate(
+                    deviceDimId = rs.getInt(1),
+                    streamProfileDimId = rs.getInt(2),
+                    playCount = rs.getLong(3),
+                    watchDurationSec = rs.getLong(4),
+                )
         }
         return results
     }
 
     val totals = HashMap<Long, LongArray>()
     if (split.hasFullMonths) {
-        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
-        val sql =
-            "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                "FROM monthly_stream_tech_rollups ${filter.whereSql} " +
-                "GROUP BY device_dim_id, stream_profile_dim_id"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val key = packDimPair(rs.getInt(1), rs.getInt(2))
-                    val arr = totals.getOrPut(key) { LongArray(2) }
-                    arr[0] += rs.getLong(3)
-                    arr[1] += rs.getLong(4)
-                }
+        val where = buildMonthlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, dialect)
+        val query =
+            buildSql(dialect) {
+                append(
+                    "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                        "FROM monthly_stream_tech_rollups ",
+                )
+                appendQuery(where)
+                append(" GROUP BY device_dim_id, stream_profile_dim_id")
             }
+        query.forEachRow(jdbc, dialect) { rs ->
+            val key = packDimPair(rs.getInt(1), rs.getInt(2))
+            val arr = totals.getOrPut(key) { LongArray(2) }
+            arr[0] += rs.getLong(3)
+            arr[1] += rs.getLong(4)
         }
     }
 
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
-        val sql =
-            "SELECT device_dim_id, stream_profile_dim_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) " +
-                "FROM playback_history ${filter.whereSql} " +
-                "GROUP BY device_dim_id, stream_profile_dim_id"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val key = packDimPair(rs.getInt(1), rs.getInt(2))
-                    val arr = totals.getOrPut(key) { LongArray(2) }
-                    arr[0] += rs.getLong(3)
-                    arr[1] += rs.getLong(4)
-                }
+        val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
+        val query =
+            buildSql(dialect) {
+                append(
+                    "SELECT device_dim_id, stream_profile_dim_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) " +
+                        "FROM playback_history ",
+                )
+                appendQuery(where)
+                append(" GROUP BY device_dim_id, stream_profile_dim_id")
             }
+        query.forEachRow(jdbc, dialect) { rs ->
+            val key = packDimPair(rs.getInt(1), rs.getInt(2))
+            val arr = totals.getOrPut(key) { LongArray(2) }
+            arr[0] += rs.getLong(3)
+            arr[1] += rs.getLong(4)
         }
     }
 
@@ -135,12 +136,12 @@ internal fun queryHourlyPlaybackRollup(
     if (split.isEmpty) return emptyList()
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val table = if (scope.userIds == null) HourlyRollupTable.SERVER else HourlyRollupTable.USER
 
     if (split.isFullHoursOnly) {
         val results = ArrayList<HourlyPlayBucket>()
-        forEachFullHourlyPlaybackSql(jdbc, cast, table, scope, split) { utcHour, plays, watchSec ->
+        forEachFullHourlyPlaybackSql(jdbc, dialect, table, scope, split) { utcHour, plays, watchSec ->
             results += HourlyPlayBucket(utcHour, playCount = plays, watchDurationSec = watchSec)
         }
         return results
@@ -148,12 +149,12 @@ internal fun queryHourlyPlaybackRollup(
 
     val totals = HashMap<Long, LongArray>()
     if (split.hasFullHours) {
-        forEachFullHourlyPlaybackSql(jdbc, cast, table, scope, split) { utcHour, plays, watchSec ->
+        forEachFullHourlyPlaybackSql(jdbc, dialect, table, scope, split) { utcHour, plays, watchSec ->
             addDimensionCounts(totals, utcHour, plays, watchSec)
         }
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialHourlyPlaybackSql(jdbc, cast, scope, partial, totals)
+        foldPartialHourlyPlaybackSql(jdbc, dialect, scope, partial, totals)
     }
 
     return totals.entries.map { (utcHour, vals) ->
@@ -170,50 +171,51 @@ private enum class HourlyRollupTable(
 
 private inline fun forEachFullHourlyPlaybackSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     table: HourlyRollupTable,
     scope: StatsQueryScope,
     split: HourlyRangeSplit,
-    onRow: (utcHour: Long, plays: Long, watchSec: Long) -> Unit,
+    crossinline onRow: (utcHour: Long, plays: Long, watchSec: Long) -> Unit,
 ) {
-    val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
+    val cast = dialect.bigintCastSuffix
+    val where = buildHourlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour, dialect)
     val canSkipGroupBy = scope.userIds == null && scope.serverId != null
-    val sql =
-        if (canSkipGroupBy) {
-            "SELECT utc_hour, play_count, watch_duration_sec FROM ${table.tableName} ${filter.whereSql}"
-        } else {
-            "SELECT utc_hour, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                "FROM ${table.tableName} ${filter.whereSql} GROUP BY utc_hour"
-        }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                onRow(rs.getLong(1), rs.getLong(2), rs.getLong(3))
+    val query =
+        buildSql(dialect) {
+            if (canSkipGroupBy) {
+                append("SELECT utc_hour, play_count, watch_duration_sec FROM ${table.tableName} ")
+                appendQuery(where)
+            } else {
+                append("SELECT utc_hour, SUM(play_count)$cast, SUM(watch_duration_sec)$cast FROM ${table.tableName} ")
+                appendQuery(where)
+                append(" GROUP BY utc_hour")
             }
         }
+    query.forEachRow(jdbc, dialect) { rs ->
+        onRow(rs.getLong(1), rs.getLong(2), rs.getLong(3))
     }
 }
 
 private fun foldPartialHourlyPlaybackSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     totals: MutableMap<Long, LongArray>,
 ) {
+    val cast = dialect.bigintCastSuffix
     val targetHour = rollupUtcHour(partial.fromMs)
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
-    val sql =
-        "SELECT COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ${filter.whereSql}"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            if (rs.next()) {
-                val plays = rs.getLong(1)
-                if (plays > 0L) {
-                    addDimensionCounts(totals, targetHour, plays, rs.getLong(2))
-                }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
+    val query =
+        buildSql(dialect) {
+            append("SELECT COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ")
+            appendQuery(where)
+        }
+    query.query(jdbc, dialect) { rs ->
+        if (rs.next()) {
+            val plays = rs.getLong(1)
+            if (plays > 0L) {
+                addDimensionCounts(totals, targetHour, plays, rs.getLong(2))
             }
         }
     }
@@ -231,68 +233,65 @@ internal fun queryHourlyUserPlaybackRollup(
     if (split.isEmpty) return emptyList()
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val cast = dialect.bigintCastSuffix
 
     if (split.isFullHoursOnly) {
-        val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
-        val sql =
-            if (scope.serverId != null) {
-                "SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ${filter.whereSql}"
-            } else {
-                "SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                    "FROM hourly_playback_rollups ${filter.whereSql} GROUP BY utc_hour, user_id"
-            }
-        val results = ArrayList<HourlyUserPlayBucket>()
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    results +=
-                        HourlyUserPlayBucket(
-                            utcHour = rs.getLong(1),
-                            userId = rs.getString(2),
-                            playCount = rs.getLong(3),
-                            watchDurationSec = rs.getLong(4),
-                        )
+        val where = buildHourlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour, dialect)
+        val query =
+            buildSql(dialect) {
+                if (scope.serverId != null) {
+                    append("SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ")
+                    appendQuery(where)
+                } else {
+                    append("SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast FROM hourly_playback_rollups ")
+                    appendQuery(where)
+                    append(" GROUP BY utc_hour, user_id")
                 }
             }
+        val results = ArrayList<HourlyUserPlayBucket>()
+        query.forEachRow(jdbc, dialect) { rs ->
+            results +=
+                HourlyUserPlayBucket(
+                    utcHour = rs.getLong(1),
+                    userId = rs.getString(2),
+                    playCount = rs.getLong(3),
+                    watchDurationSec = rs.getLong(4),
+                )
         }
         return results
     }
 
     val totals = HashMap<Pair<Long, String>, LongArray>()
     if (split.hasFullHours) {
-        val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
-        val sql =
-            if (scope.serverId != null) {
-                "SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ${filter.whereSql}"
-            } else {
-                "SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                    "FROM hourly_playback_rollups ${filter.whereSql} GROUP BY utc_hour, user_id"
-            }
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    addDimensionCounts(totals, rs.getLong(1) to rs.getString(2), rs.getLong(3), rs.getLong(4))
+        val where = buildHourlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour, dialect)
+        val query =
+            buildSql(dialect) {
+                if (scope.serverId != null) {
+                    append("SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ")
+                    appendQuery(where)
+                } else {
+                    append("SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast FROM hourly_playback_rollups ")
+                    appendQuery(where)
+                    append(" GROUP BY utc_hour, user_id")
                 }
             }
+        query.forEachRow(jdbc, dialect) { rs ->
+            addDimensionCounts(totals, rs.getLong(1) to rs.getString(2), rs.getLong(3), rs.getLong(4))
         }
     }
 
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
         val targetHour = rollupUtcHour(partial.fromMs)
-        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
-        val sql =
-            "SELECT user_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) " +
-                "FROM playback_history ${filter.whereSql} GROUP BY user_id"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    addDimensionCounts(totals, targetHour to rs.getString(1), rs.getLong(2), rs.getLong(3))
-                }
+        val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
+        val query =
+            buildSql(dialect) {
+                append("SELECT user_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ")
+                appendQuery(where)
+                append(" GROUP BY user_id")
             }
+        query.forEachRow(jdbc, dialect) { rs ->
+            addDimensionCounts(totals, targetHour to rs.getString(1), rs.getLong(2), rs.getLong(3))
         }
     }
 
@@ -317,18 +316,18 @@ internal fun queryDailyPlaybackRollup(
 
     val monthSplit = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
 
-    val (decisions, partialExcludedPlays) = queryDecisionsRollup(jdbc, cast, scope, monthSplit)
+    val (decisions, partialExcludedPlays) = queryDecisionsRollup(jdbc, dialect, scope, monthSplit)
     val fullMonthExcludedPlays =
         if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
-            queryFullMonthCompletionExcludedPlays(jdbc, cast, scope, monthSplit)
+            queryFullMonthCompletionExcludedPlays(jdbc, dialect, scope, monthSplit)
         } else {
             0L
         }
     val dailyBuckets =
         if (includeDailyBuckets) {
-            queryDailyBucketsRollup(jdbc, cast, scope, daySplit, includePerDayUsers)
+            queryDailyBucketsRollup(jdbc, dialect, scope, daySplit, includePerDayUsers)
         } else {
             emptyList()
         }
@@ -352,29 +351,24 @@ internal fun queryActiveUserIdsRollup(
     if (monthSplit.isEmpty) return emptySet()
 
     val jdbc = tx.connection.connection as Connection
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val activeUserIds = HashSet<String>()
     if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
-        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, monthSplit.fullFromMonth, monthSplit.fullToMonth)
-        val sql = "SELECT DISTINCT user_id FROM monthly_decision_rollups ${filter.whereSql}"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    activeUserIds += rs.getString(1)
-                }
-            }
+        val where = buildMonthlyRollupWhereQuery(scope.serverId, scope.userIds, monthSplit.fullFromMonth, monthSplit.fullToMonth, dialect)
+        buildSql(dialect) {
+            append("SELECT DISTINCT user_id FROM monthly_decision_rollups ")
+            appendQuery(where)
+        }.forEachRow(jdbc, dialect) { rs ->
+            activeUserIds += rs.getString(1)
         }
     }
     for (partial in listOfNotNull(monthSplit.partialStart, monthSplit.partialEnd)) {
-        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
-        val sql = "SELECT DISTINCT user_id FROM playback_history ${filter.whereSql}"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    activeUserIds += rs.getString(1)
-                }
-            }
+        val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
+        buildSql(dialect) {
+            append("SELECT DISTINCT user_id FROM playback_history ")
+            appendQuery(where)
+        }.forEachRow(jdbc, dialect) { rs ->
+            activeUserIds += rs.getString(1)
         }
     }
     return activeUserIds
@@ -382,86 +376,87 @@ internal fun queryActiveUserIdsRollup(
 
 private fun queryFullMonthCompletionExcludedPlays(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
 ): Long {
-    val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
-    val whereSql =
-        if (filter.whereSql.isBlank()) {
-            "WHERE dimension_type = '$ROLLUP_DIM_COMPLETION_EXCLUDED'"
-        } else {
-            "${filter.whereSql} AND dimension_type = '$ROLLUP_DIM_COMPLETION_EXCLUDED'"
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+            andRaw("dimension_type = '$ROLLUP_DIM_COMPLETION_EXCLUDED'")
         }
-    val sql = "SELECT COALESCE(SUM(play_count)$cast, 0) FROM monthly_dimension_rollups $whereSql"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            return if (rs.next()) rs.getLong(1) else 0L
-        }
+    return buildSql(dialect) {
+        append("SELECT COALESCE(SUM(play_count)$cast, 0) FROM monthly_dimension_rollups ")
+        appendQuery(where)
+    }.query(jdbc, dialect) { rs ->
+        if (rs.next()) rs.getLong(1) else 0L
     }
 }
 
 private fun queryDecisionsRollup(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
 ): Pair<List<DecisionRollupBucket>, Long> {
+    val cast = dialect.bigintCastSuffix
     if (split.isFullMonthsOnly) {
-        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
-        val sql =
-            "SELECT stream_decision, hw_transcode, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
-                "SUM(completed_plays)$cast, SUM(completion_percent_bp)$cast " +
-                "FROM monthly_decision_rollups ${filter.whereSql} GROUP BY stream_decision, hw_transcode"
-        val results = ArrayList<DecisionRollupBucket>(8)
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    results +=
-                        DecisionRollupBucket(
-                            streamDecision = rs.getString(1),
-                            hwTranscode = rs.getBoolean(2),
-                            playCount = rs.getLong(3),
-                            watchDurationSec = rs.getLong(4),
-                            completedPlays = rs.getLong(5),
-                            completionPercentBp = rs.getLong(6),
-                        )
-                }
+        val where = buildMonthlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, dialect)
+        val query =
+            buildSql(dialect) {
+                append(
+                    "SELECT stream_decision, hw_transcode, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
+                        "SUM(completed_plays)$cast, SUM(completion_percent_bp)$cast " +
+                        "FROM monthly_decision_rollups ",
+                )
+                appendQuery(where)
+                append(" GROUP BY stream_decision, hw_transcode")
             }
+        val results = ArrayList<DecisionRollupBucket>(8)
+        query.forEachRow(jdbc, dialect) { rs ->
+            results +=
+                DecisionRollupBucket(
+                    streamDecision = rs.getString(1),
+                    hwTranscode = rs.getBoolean(2),
+                    playCount = rs.getLong(3),
+                    watchDurationSec = rs.getLong(4),
+                    completedPlays = rs.getLong(5),
+                    completionPercentBp = rs.getLong(6),
+                )
         }
         return results to 0L
     }
 
     val decisions = HashMap<Pair<String, Boolean>, LongArray>()
     if (split.hasFullMonths) {
-        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
-        val sql =
-            "SELECT stream_decision, hw_transcode, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
-                "SUM(completed_plays)$cast, SUM(completion_percent_bp)$cast " +
-                "FROM monthly_decision_rollups ${filter.whereSql} GROUP BY stream_decision, hw_transcode"
-        jdbc.prepareStatement(sql).use { stmt ->
-            bindParams(stmt, filter.params, startIndex = 1)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    addDecisionCounts(
-                        target = decisions,
-                        decision = rs.getString(1),
-                        hwTranscode = rs.getBoolean(2),
-                        plays = rs.getLong(3),
-                        watchSec = rs.getLong(4),
-                        completed = rs.getLong(5),
-                        bp = rs.getLong(6),
-                    )
-                }
+        val where = buildMonthlyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, dialect)
+        val query =
+            buildSql(dialect) {
+                append(
+                    "SELECT stream_decision, hw_transcode, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
+                        "SUM(completed_plays)$cast, SUM(completion_percent_bp)$cast " +
+                        "FROM monthly_decision_rollups ",
+                )
+                appendQuery(where)
+                append(" GROUP BY stream_decision, hw_transcode")
             }
+        query.forEachRow(jdbc, dialect) { rs ->
+            addDecisionCounts(
+                target = decisions,
+                decision = rs.getString(1),
+                hwTranscode = rs.getBoolean(2),
+                plays = rs.getLong(3),
+                watchSec = rs.getLong(4),
+                completed = rs.getLong(5),
+                bp = rs.getLong(6),
+            )
         }
     }
 
     var partialExcludedPlays = 0L
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        partialExcludedPlays += foldPartialDecisionsSql(jdbc, scope, partial, decisions)
+        partialExcludedPlays += foldPartialDecisionsSql(jdbc, dialect, scope, partial, decisions)
     }
 
     return decisions.entries.map { (key, vals) ->
@@ -478,62 +473,62 @@ private fun queryDecisionsRollup(
 
 private fun foldPartialDecisionsSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
 ): Long {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val sql =
-        "SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type, " +
-            "p.watched_duration_sec, p.is_watched, p.completion_percent " +
-            "FROM playback_history p " +
-            "JOIN history_stream_profile_dim s ON s.id = p.stream_profile_dim_id " +
-            filter.whereSql
-    var excludedPlays = 0L
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val mediaType = rs.getString(5)
-                if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
-                    excludedPlays++
-                }
-                val effective =
-                    classifyStreamDecision(
-                        streamDecision = rs.getString(1),
-                        videoDecision = rs.getString(2),
-                        audioDecision = rs.getString(3),
-                        hwTranscode = rs.getBoolean(4),
-                        mediaType = mediaType,
-                    )
-                val watchSec = rs.getInt(6).toLong()
-                val completed = if (rs.getBoolean(7)) 1L else 0L
-                val bp = effectiveCompletionPercentBp(mediaType, rs.getDouble(8))
-                addDecisionCounts(
-                    target = decisions,
-                    decision = effective.rollupKey,
-                    hwTranscode = effective == EffectiveStreamDecision.HW_TRANSCODE,
-                    plays = 1L,
-                    watchSec = watchSec,
-                    completed = completed,
-                    bp = bp,
-                )
-            }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type, " +
+                    "p.watched_duration_sec, p.is_watched, p.completion_percent " +
+                    "FROM playback_history p " +
+                    "JOIN history_stream_profile_dim s ON s.id = p.stream_profile_dim_id ",
+            )
+            appendQuery(where)
         }
+    var excludedPlays = 0L
+    query.forEachRow(jdbc, dialect) { rs ->
+        val mediaType = rs.getString(5)
+        if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
+            excludedPlays++
+        }
+        val effective =
+            classifyStreamDecision(
+                streamDecision = rs.getString(1),
+                videoDecision = rs.getString(2),
+                audioDecision = rs.getString(3),
+                hwTranscode = rs.getBoolean(4),
+                mediaType = mediaType,
+            )
+        val watchSec = rs.getInt(6).toLong()
+        val completed = if (rs.getBoolean(7)) 1L else 0L
+        val bp = effectiveCompletionPercentBp(mediaType, rs.getDouble(8))
+        addDecisionCounts(
+            target = decisions,
+            decision = effective.rollupKey,
+            hwTranscode = effective == EffectiveStreamDecision.HW_TRANSCODE,
+            plays = 1L,
+            watchSec = watchSec,
+            completed = completed,
+            bp = bp,
+        )
     }
     return excludedPlays
 }
 
 private fun queryDailyBucketsRollup(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: DailyRangeSplit,
     includePerDayUsers: Boolean,
 ): List<DailyUserRollupBucket> {
     if (split.isFullDaysOnly) {
         val results = ArrayList<DailyUserRollupBucket>(if (includePerDayUsers) 1_024 else 384)
-        forEachFullDailyBucketSql(jdbc, cast, scope, split, includePerDayUsers) { utcDay, userId, plays, watchSec ->
+        forEachFullDailyBucketSql(jdbc, dialect, scope, split, includePerDayUsers) { utcDay, userId, plays, watchSec ->
             results += DailyUserRollupBucket(utcDay, userId, plays, watchSec)
         }
         return results
@@ -541,13 +536,13 @@ private fun queryDailyBucketsRollup(
 
     val daily = HashMap<Pair<Long, String?>, LongArray>()
     if (split.hasFullDays) {
-        forEachFullDailyBucketSql(jdbc, cast, scope, split, includePerDayUsers) { utcDay, userId, plays, watchSec ->
+        forEachFullDailyBucketSql(jdbc, dialect, scope, split, includePerDayUsers) { utcDay, userId, plays, watchSec ->
             addDailyCounts(daily, utcDay, userId, plays, watchSec)
         }
     }
 
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialDailyBucketsSql(jdbc, scope, partial, includePerDayUsers, daily)
+        foldPartialDailyBucketsSql(jdbc, dialect, scope, partial, includePerDayUsers, daily)
     }
 
     return daily.entries.map { (key, vals) ->
@@ -562,59 +557,58 @@ private fun queryDailyBucketsRollup(
 
 private inline fun forEachFullDailyBucketSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: DailyRangeSplit,
     includePerDayUsers: Boolean,
-    onRow: (utcDay: Long, userId: String?, plays: Long, watchSec: Long) -> Unit,
+    crossinline onRow: (utcDay: Long, userId: String?, plays: Long, watchSec: Long) -> Unit,
 ) {
-    val filter = buildDailyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromDay, split.fullToDay)
-    val sql =
-        if (includePerDayUsers) {
-            "SELECT utc_day, user_id, play_count, watch_duration_sec FROM daily_playback_rollups ${filter.whereSql}"
-        } else {
-            "SELECT utc_day, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                "FROM daily_playback_rollups ${filter.whereSql} GROUP BY utc_day"
-        }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                if (includePerDayUsers) {
-                    onRow(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getLong(4))
-                } else {
-                    onRow(rs.getLong(1), null, rs.getLong(2), rs.getLong(3))
-                }
+    val cast = dialect.bigintCastSuffix
+    val where = buildDailyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromDay, split.fullToDay, dialect)
+    val query =
+        buildSql(dialect) {
+            if (includePerDayUsers) {
+                append("SELECT utc_day, user_id, play_count, watch_duration_sec FROM daily_playback_rollups ")
+                appendQuery(where)
+            } else {
+                append("SELECT utc_day, SUM(play_count)$cast, SUM(watch_duration_sec)$cast FROM daily_playback_rollups ")
+                appendQuery(where)
+                append(" GROUP BY utc_day")
             }
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        if (includePerDayUsers) {
+            onRow(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getLong(4))
+        } else {
+            onRow(rs.getLong(1), null, rs.getLong(2), rs.getLong(3))
         }
     }
 }
 
 private fun foldPartialDailyBucketsSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     includePerDayUsers: Boolean,
     daily: MutableMap<Pair<Long, String?>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
-    val sql =
-        if (includePerDayUsers) {
-            "SELECT stopped_at_ms, user_id, watched_duration_sec FROM playback_history ${filter.whereSql}"
-        } else {
-            "SELECT stopped_at_ms, watched_duration_sec FROM playback_history ${filter.whereSql}"
-        }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val utcDay = rollupUtcDay(rs.getLong(1))
-                if (includePerDayUsers) {
-                    addDailyCounts(daily, utcDay, rs.getString(2), 1L, rs.getInt(3).toLong())
-                } else {
-                    addDailyCounts(daily, utcDay, null, 1L, rs.getInt(2).toLong())
-                }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
+    val query =
+        buildSql(dialect) {
+            if (includePerDayUsers) {
+                append("SELECT stopped_at_ms, user_id, watched_duration_sec FROM playback_history ")
+            } else {
+                append("SELECT stopped_at_ms, watched_duration_sec FROM playback_history ")
             }
+            appendQuery(where)
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val utcDay = rollupUtcDay(rs.getLong(1))
+        if (includePerDayUsers) {
+            addDailyCounts(daily, utcDay, rs.getString(2), 1L, rs.getInt(3).toLong())
+        } else {
+            addDailyCounts(daily, utcDay, null, 1L, rs.getInt(2).toLong())
         }
     }
 }
@@ -630,7 +624,7 @@ internal fun queryDailyDimensionRollup(
     if (split.isEmpty) return DailyDimensionStatsRollup.EMPTY
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val platforms = HashMap<String, LongArray>()
     val clients = HashMap<String, LongArray>()
     val libraries = HashMap<Pair<String, String?>, LongArray>()
@@ -646,7 +640,7 @@ internal fun queryDailyDimensionRollup(
             }
         queryMonthlyDimensionsSql(
             jdbc = jdbc,
-            cast = cast,
+            dialect = dialect,
             scope = scope,
             split = split,
             requestedTypes = requestedTypes,
@@ -660,6 +654,7 @@ internal fun queryDailyDimensionRollup(
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
         foldPartialMonthlyDimensionsSql(
             jdbc = jdbc,
+            dialect = dialect,
             scope = scope,
             partial = partial,
             includeLibraries = includeLibraries,
@@ -682,7 +677,7 @@ internal fun queryDailyDimensionRollup(
 
 private fun queryMonthlyDimensionsSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     requestedTypes: List<String>,
@@ -691,64 +686,60 @@ private fun queryMonthlyDimensionsSql(
     libraries: MutableMap<Pair<String, String?>, LongArray>,
     playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    scope.serverId?.let {
-        clauses += "server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, scope.userIds)
-    split.fullFromMonth?.let {
-        clauses += "utc_month >= ?"
-        params += it
-    }
-    split.fullToMonth?.let {
-        clauses += "utc_month <= ?"
-        params += it
-    }
-    if (requestedTypes.size == 1) {
-        clauses += "dimension_type = ?"
-        params += requestedTypes.single()
-    } else {
-        clauses += "dimension_type IN (${requestedTypes.joinToString(",") { "?" }})"
-        params.addAll(requestedTypes)
-    }
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        """
-        SELECT dimension_type,
-               CASE WHEN dimension_type = '$ROLLUP_DIM_LIBRARY' THEN server_id ELSE '' END,
-               dimension_key,
-               SUM(play_count)$cast,
-               SUM(watch_duration_sec)$cast
-        FROM monthly_dimension_rollups
-        $whereSql
-        GROUP BY dimension_type,
-                 CASE WHEN dimension_type = '$ROLLUP_DIM_LIBRARY' THEN server_id ELSE '' END,
-                 dimension_key
-        """.trimIndent()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val dimType = rs.getString(1)
-                val serverKey = rs.getString(2)
-                val dimKey = rs.getString(3)
-                val plays = rs.getLong(4)
-                val watchSec = rs.getLong(5)
-                when (dimType) {
-                    ROLLUP_DIM_PLATFORM -> addDimensionCounts(platforms, dimKey, plays, watchSec)
-                    ROLLUP_DIM_CLIENT -> addDimensionCounts(clients, dimKey, plays, watchSec)
-                    ROLLUP_DIM_LIBRARY -> addDimensionCounts(libraries, serverKey to dimKey.takeIf { it.isNotEmpty() }, plays, watchSec)
-                    ROLLUP_DIM_PLAYER_PLATFORM -> addDimensionCounts(playerPlatforms, parsePlayerPlatformKey(dimKey), plays, watchSec)
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+            and {
+                if (requestedTypes.size == 1) {
+                    append("dimension_type = ")
+                    param(requestedTypes.single())
+                } else {
+                    inStrings("dimension_type", requestedTypes)
                 }
             }
+        }
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT dimension_type,
+                       CASE WHEN dimension_type = '$ROLLUP_DIM_LIBRARY' THEN server_id ELSE '' END,
+                       dimension_key,
+                       SUM(play_count)$cast,
+                       SUM(watch_duration_sec)$cast
+                FROM monthly_dimension_rollups
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(where)
+            append(
+                """
+
+                GROUP BY dimension_type,
+                         CASE WHEN dimension_type = '$ROLLUP_DIM_LIBRARY' THEN server_id ELSE '' END,
+                         dimension_key
+                """.trimIndent(),
+            )
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val dimType = rs.getString(1)
+        val serverKey = rs.getString(2)
+        val dimKey = rs.getString(3)
+        val plays = rs.getLong(4)
+        val watchSec = rs.getLong(5)
+        when (dimType) {
+            ROLLUP_DIM_PLATFORM -> addDimensionCounts(platforms, dimKey, plays, watchSec)
+            ROLLUP_DIM_CLIENT -> addDimensionCounts(clients, dimKey, plays, watchSec)
+            ROLLUP_DIM_LIBRARY -> addDimensionCounts(libraries, serverKey to dimKey.takeIf { it.isNotEmpty() }, plays, watchSec)
+            ROLLUP_DIM_PLAYER_PLATFORM -> addDimensionCounts(playerPlatforms, parsePlayerPlatformKey(dimKey), plays, watchSec)
         }
     }
 }
 
 private fun foldPartialMonthlyDimensionsSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     includeLibraries: Boolean,
@@ -759,38 +750,37 @@ private fun foldPartialMonthlyDimensionsSql(
     libraries: MutableMap<Pair<String, String?>, LongArray>,
     playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val sql =
-        "SELECT p.server_id, m.library_section_key, m.media_type, d.player_platform, d.player_product, d.player_name, " +
-            "p.watched_duration_sec " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            "JOIN history_device_dim d ON d.id = p.device_dim_id " +
-            filter.whereSql
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, filter.params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val serverId = rs.getString(1)
-                val librarySectionKey = rs.getString(2)
-                val mediaType = rs.getString(3)
-                val playerPlatform = rs.getString(4)
-                val playerProduct = rs.getString(5)
-                val playerName = rs.getString(6)
-                val watchSec = rs.getInt(7).toLong()
-                addDimensionCounts(platforms, normalizePlatformKey(playerPlatform, playerProduct, playerName), 1L, watchSec)
-                if (includeClients) {
-                    addDimensionCounts(clients, normalizeClientKey(playerProduct, playerName), 1L, watchSec)
-                }
-                val sectionKey = if (includeLibraries) librarySectionKey?.takeIf { it.isNotBlank() } else null
-                if (includeLibraries && !(MediaPlaybackSemantics.isLiveTv(mediaType) && sectionKey == null)) {
-                    addDimensionCounts(libraries, serverId to sectionKey, 1L, watchSec)
-                }
-                if (includePlayerPlatforms) {
-                    val pairKey = parsePlayerPlatformKey(normalizePlayerPlatformKey(playerPlatform, playerProduct, playerName))
-                    addDimensionCounts(playerPlatforms, pairKey, 1L, watchSec)
-                }
-            }
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT p.server_id, m.library_section_key, m.media_type, d.player_platform, d.player_product, d.player_name, " +
+                    "p.watched_duration_sec " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+                    "JOIN history_device_dim d ON d.id = p.device_dim_id ",
+            )
+            appendQuery(where)
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val serverId = rs.getString(1)
+        val librarySectionKey = rs.getString(2)
+        val mediaType = rs.getString(3)
+        val playerPlatform = rs.getString(4)
+        val playerProduct = rs.getString(5)
+        val playerName = rs.getString(6)
+        val watchSec = rs.getInt(7).toLong()
+        addDimensionCounts(platforms, normalizePlatformKey(playerPlatform, playerProduct, playerName), 1L, watchSec)
+        if (includeClients) {
+            addDimensionCounts(clients, normalizeClientKey(playerProduct, playerName), 1L, watchSec)
+        }
+        val sectionKey = if (includeLibraries) librarySectionKey?.takeIf { it.isNotBlank() } else null
+        if (includeLibraries && !(MediaPlaybackSemantics.isLiveTv(mediaType) && sectionKey == null)) {
+            addDimensionCounts(libraries, serverId to sectionKey, 1L, watchSec)
+        }
+        if (includePlayerPlatforms) {
+            val pairKey = parsePlayerPlatformKey(normalizePlayerPlatformKey(playerPlatform, playerProduct, playerName))
+            addDimensionCounts(playerPlatforms, pairKey, 1L, watchSec)
         }
     }
 }

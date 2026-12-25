@@ -23,7 +23,9 @@ import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -58,7 +60,8 @@ class StatsOverviewService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val authAccountRepository: AuthAccountRepository? = null,
     statsCache: StatsResultCache? = null,
-    private val libraryRepository: LibraryRepository? = null,
+    private val mediaGraphReadRepository: MediaGraphReadRepository? = null,
+    private val libraryCatalogRepository: LibraryCatalogRepository? = null,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     userPreferencesRepository: UserPreferencesRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
@@ -68,12 +71,46 @@ class StatsOverviewService(
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     private val capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
 ) {
+    constructor(
+        analyticsQueryRepository: AnalyticsQueryRepository,
+        userRepository: UserRepository,
+        clock: () -> Long = System::currentTimeMillis,
+        authAccountRepository: AuthAccountRepository? = null,
+        statsCache: StatsResultCache? = null,
+        libraryRepository: LibraryRepository?,
+        watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+        userPreferencesRepository: UserPreferencesRepository? = null,
+        transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+        readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+        analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+        mediaServerRepository: MediaServerRepository? = null,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+        capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
+    ) : this(
+        analyticsQueryRepository = analyticsQueryRepository,
+        userRepository = userRepository,
+        clock = clock,
+        authAccountRepository = authAccountRepository,
+        statsCache = statsCache,
+        mediaGraphReadRepository = libraryRepository,
+        libraryCatalogRepository = libraryRepository,
+        watchedThresholdPercent = watchedThresholdPercent,
+        userPreferencesRepository = userPreferencesRepository,
+        transactionRunner = transactionRunner,
+        readBulkhead = readBulkhead,
+        analyticsTelemetry = analyticsTelemetry,
+        mediaServerRepository = mediaServerRepository,
+        featurePolicy = featurePolicy,
+        capabilitiesForServer = capabilitiesForServer,
+    )
+
     private val scopeSupport =
         AnalyticsScopeSupport(
             userRepository = userRepository,
             authAccountRepository = authAccountRepository,
             statsCache = statsCache,
-            libraryRepository = libraryRepository,
+            mediaGraphReadRepository = mediaGraphReadRepository,
+            libraryCatalogRepository = libraryCatalogRepository,
             userPreferencesRepository = userPreferencesRepository,
             clock = clock,
             readBulkhead = readBulkhead,
@@ -131,7 +168,7 @@ class StatsOverviewService(
             analyticsQueryRepository = analyticsQueryRepository,
             userRepository = userRepository,
             authAccountRepository = authAccountRepository,
-            libraryRepository = libraryRepository,
+            libraryRepository = mediaGraphReadRepository,
             transactionRunner = transactionRunner,
             clock = clock,
             featurePolicy = featurePolicy,

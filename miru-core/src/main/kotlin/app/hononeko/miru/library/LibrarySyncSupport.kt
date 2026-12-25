@@ -10,7 +10,7 @@ import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import org.slf4j.Logger
 
 private const val CACHE_MILLIS_PER_SECOND = 1_000L
@@ -404,7 +404,7 @@ internal suspend fun fetchSectionParentMetadata(
 }
 
 internal suspend fun loadInheritedShowMetadata(
-    libraryRepository: LibraryRepository,
+    mediaGraphReadRepository: MediaGraphReadRepository,
     serverId: String,
     sectionType: LibrarySectionType,
     items: List<LibraryItemInfo>,
@@ -419,7 +419,7 @@ internal suspend fun loadInheritedShowMetadata(
                 item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }?.let { serverId to it }
             }.toSet()
     if (missingShowKeys.isEmpty()) return emptyMap()
-    return libraryRepository.findShowEnrichedMetadata(missingShowKeys).getOrNull().orEmpty()
+    return mediaGraphReadRepository.findShowEnrichedMetadata(missingShowKeys).getOrNull().orEmpty()
 }
 
 internal fun buildIncrementalPageItems(

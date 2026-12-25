@@ -5,6 +5,8 @@ import app.hononeko.miru.domain.MOVIE_KEY_YEAR_SEPARATOR
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
@@ -80,15 +82,15 @@ internal fun queryTopMusicTracks(
     if (split.isEmpty) return TopMusicStatsRollup.EMPTY
 
     val jdbc = tx.connection.connection as Connection
-    val cast = SqlDialectOps.forConnection(jdbc).bigintCastSuffix
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val isPersonal = scope.userIds != null
     val safeLimit = limit.coerceAtLeast(0)
 
     val ranked =
         if (split.isFullMonthsOnly && safeLimit > 0) {
-            queryFullMonthlyTracksRankedSql(jdbc, cast, scope, split, isPersonal, metric, safeLimit)
+            queryFullMonthlyTracksRankedSql(jdbc, dialect, scope, split, isPersonal, metric, safeLimit)
         } else {
-            queryMixedMonthlyTracksRollup(jdbc, cast, scope, split, isPersonal, metric, safeLimit)
+            queryMixedMonthlyTracksRollup(jdbc, dialect, scope, split, isPersonal, metric, safeLimit)
         }
 
     if (ranked.uniqueTracksCount == 0) return TopMusicStatsRollup.EMPTY
@@ -132,108 +134,112 @@ internal fun queryTopMusicTracks(
 
 private fun queryFullMonthlyTracksRankedSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     isPersonal: Boolean,
     metric: TopMediaSortMetric,
     limit: Int,
 ): RankedTrackRollupResult {
-    val clauses = mutableListOf("r.media_type = 'track'")
-    val params = mutableListOf<Any>()
-    scope.serverId?.let {
-        clauses += "r.server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
-    split.fullFromMonth?.let {
-        clauses += "r.utc_month >= ?"
-        params += it
-    }
-    split.fullToMonth?.let {
-        clauses += "r.utc_month <= ?"
-        params += it
-    }
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'track'")
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
+        }
     val orderSql =
         when (metric) {
             TopMediaSortMetric.PLAYS -> "pc DESC, wd DESC"
             TopMediaSortMetric.DURATION -> "wd DESC, pc DESC"
         }
-    val sql =
-        if (isPersonal) {
-            """
-            WITH agg AS (
-                SELECT r.media_key,
-                       SUM(r.play_count)$cast AS pc,
-                       SUM(r.watch_duration_sec)$cast AS wd
-                FROM monthly_media_rollups r
-                $whereSql
-                GROUP BY r.media_key
-            ),
-            ranked AS (
-                SELECT media_key, pc, wd,
-                       COUNT(*) OVER () AS unique_count,
-                       SUM(pc) OVER ()$cast AS grand_plays,
-                       SUM(wd) OVER ()$cast AS grand_duration,
-                       RANK() OVER (ORDER BY $orderSql) AS rnk
-                FROM agg
-            )
-            SELECT media_key, pc, wd, unique_count, grand_plays, grand_duration
-            FROM ranked
-            WHERE rnk <= ?
-            """.trimIndent()
-        } else {
-            """
-            WITH agg AS (
-                SELECT r.media_key,
-                       SUM(r.play_count)$cast AS pc,
-                       SUM(r.watch_duration_sec)$cast AS wd,
-                       COUNT(DISTINCT COALESCE(amu.account_id, r.user_id)) AS ul
-                FROM monthly_media_rollups r
-                LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id
-                $whereSql
-                GROUP BY r.media_key
-            ),
-            ranked AS (
-                SELECT media_key, pc, wd, ul,
-                       COUNT(*) OVER () AS unique_count,
-                       SUM(pc) OVER ()$cast AS grand_plays,
-                       SUM(wd) OVER ()$cast AS grand_duration,
-                       RANK() OVER (ORDER BY $orderSql) AS rnk
-                FROM agg
-            )
-            SELECT media_key, pc, wd, ul, unique_count, grand_plays, grand_duration
-            FROM ranked
-            WHERE rnk <= ?
-            """.trimIndent()
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    """
+                    WITH agg AS (
+                        SELECT r.media_key,
+                               SUM(r.play_count)$cast AS pc,
+                               SUM(r.watch_duration_sec)$cast AS wd
+                        FROM monthly_media_rollups r
+                    """.trimIndent(),
+                )
+                append("\n")
+                appendQuery(where)
+                append(
+                    """
+
+                        GROUP BY r.media_key
+                    ),
+                    ranked AS (
+                        SELECT media_key, pc, wd,
+                               COUNT(*) OVER () AS unique_count,
+                               SUM(pc) OVER ()$cast AS grand_plays,
+                               SUM(wd) OVER ()$cast AS grand_duration,
+                               RANK() OVER (ORDER BY $orderSql) AS rnk
+                        FROM agg
+                    )
+                    SELECT media_key, pc, wd, unique_count, grand_plays, grand_duration
+                    FROM ranked
+                    WHERE rnk <= 
+                    """.trimIndent(),
+                )
+                param(limit)
+            } else {
+                append(
+                    """
+                    WITH agg AS (
+                        SELECT r.media_key,
+                               SUM(r.play_count)$cast AS pc,
+                               SUM(r.watch_duration_sec)$cast AS wd,
+                               COUNT(DISTINCT COALESCE(amu.account_id, r.user_id)) AS ul
+                        FROM monthly_media_rollups r
+                        LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id
+                    """.trimIndent(),
+                )
+                append("\n")
+                appendQuery(where)
+                append(
+                    """
+
+                        GROUP BY r.media_key
+                    ),
+                    ranked AS (
+                        SELECT media_key, pc, wd, ul,
+                               COUNT(*) OVER () AS unique_count,
+                               SUM(pc) OVER ()$cast AS grand_plays,
+                               SUM(wd) OVER ()$cast AS grand_duration,
+                               RANK() OVER (ORDER BY $orderSql) AS rnk
+                        FROM agg
+                    )
+                    SELECT media_key, pc, wd, ul, unique_count, grand_plays, grand_duration
+                    FROM ranked
+                    WHERE rnk <= 
+                    """.trimIndent(),
+                )
+                param(limit)
+            }
         }
 
     var totalPlays = 0L
     var totalDuration = 0L
     var uniqueCount = 0
     val candidates = ArrayList<RankedTrackKey>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        val nextIdx = bindParams(stmt, params, startIndex = 1)
-        stmt.setInt(nextIdx, limit)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val key = rs.getString(1)
-                val plays = rs.getLong(2)
-                val duration = rs.getLong(3)
-                if (isPersonal) {
-                    uniqueCount = rs.getInt(4)
-                    totalPlays = rs.getLong(5)
-                    totalDuration = rs.getLong(6)
-                    candidates += RankedTrackKey(key, plays, duration, uniqueListeners = null)
-                } else {
-                    val listeners = rs.getInt(4)
-                    uniqueCount = rs.getInt(5)
-                    totalPlays = rs.getLong(6)
-                    totalDuration = rs.getLong(7)
-                    candidates += RankedTrackKey(key, plays, duration, uniqueListeners = listeners)
-                }
-            }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val key = rs.getString(1)
+        val plays = rs.getLong(2)
+        val duration = rs.getLong(3)
+        if (isPersonal) {
+            uniqueCount = rs.getInt(4)
+            totalPlays = rs.getLong(5)
+            totalDuration = rs.getLong(6)
+            candidates += RankedTrackKey(key, plays, duration, uniqueListeners = null)
+        } else {
+            val listeners = rs.getInt(4)
+            uniqueCount = rs.getInt(5)
+            totalPlays = rs.getLong(6)
+            totalDuration = rs.getLong(7)
+            candidates += RankedTrackKey(key, plays, duration, uniqueListeners = listeners)
         }
     }
     return RankedTrackRollupResult(totalPlays, totalDuration, uniqueCount, candidates)
@@ -241,7 +247,7 @@ private fun queryFullMonthlyTracksRankedSql(
 
 private fun queryMixedMonthlyTracksRollup(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     isPersonal: Boolean,
@@ -252,10 +258,10 @@ private fun queryMixedMonthlyTracksRollup(
     val listenersByTrack = if (isPersonal) null else HashMap<String, MutableSet<String>>()
 
     if (split.hasFullMonths) {
-        foldFullMonthlyTracksSql(jdbc, cast, scope, split, isPersonal, totals, listenersByTrack)
+        foldFullMonthlyTracksSql(jdbc, dialect, scope, split, isPersonal, totals, listenersByTrack)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMonthlyTracksSql(jdbc, scope, partial, isPersonal, totals, listenersByTrack)
+        foldPartialMonthlyTracksSql(jdbc, dialect, scope, partial, isPersonal, totals, listenersByTrack)
     }
     if (totals.isEmpty()) {
         return RankedTrackRollupResult(0L, 0L, 0, emptyList())
@@ -283,93 +289,91 @@ private fun queryMixedMonthlyTracksRollup(
 
 private fun foldFullMonthlyTracksSql(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     split: MonthlyRangeSplit,
     isPersonal: Boolean,
     totals: MutableMap<String, LongArray>,
     listenersByTrack: MutableMap<String, MutableSet<String>>?,
 ) {
-    val clauses = mutableListOf("r.media_type = 'track'")
-    val params = mutableListOf<Any>()
-    scope.serverId?.let {
-        clauses += "r.server_id = ?"
-        params += it
-    }
-    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
-    split.fullFromMonth?.let {
-        clauses += "r.utc_month >= ?"
-        params += it
-    }
-    split.fullToMonth?.let {
-        clauses += "r.utc_month <= ?"
-        params += it
-    }
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        if (isPersonal) {
-            "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
-                "FROM monthly_media_rollups r $whereSql GROUP BY r.media_key"
-        } else {
-            "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
-                "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
-                "FROM monthly_media_rollups r " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id " +
-                "$whereSql GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)"
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'track'")
+            andMonthlyRollupScope(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth, prefix = SqlColumnPrefix.R)
         }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val key = rs.getString(1)
-                if (isPersonal) {
-                    addDimensionCounts(totals, key, rs.getLong(2), rs.getLong(3))
-                } else {
-                    val viewerId = rs.getString(2)
-                    addDimensionCounts(totals, key, rs.getLong(3), rs.getLong(4))
-                    listenersByTrack?.getOrPut(key) { HashSet() }?.add(viewerId)
-                }
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
+                        "FROM monthly_media_rollups r ",
+                )
+                appendQuery(where)
+                append(" GROUP BY r.media_key")
+            } else {
+                append(
+                    "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                        "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
+                        "FROM monthly_media_rollups r " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id ",
+                )
+                appendQuery(where)
+                append(" GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)")
             }
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val key = rs.getString(1)
+        if (isPersonal) {
+            addDimensionCounts(totals, key, rs.getLong(2), rs.getLong(3))
+        } else {
+            val viewerId = rs.getString(2)
+            addDimensionCounts(totals, key, rs.getLong(3), rs.getLong(4))
+            listenersByTrack?.getOrPut(key) { HashSet() }?.add(viewerId)
         }
     }
 }
 
 private fun foldPartialMonthlyTracksSql(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     partial: TimeRange,
     isPersonal: Boolean,
     totals: MutableMap<String, LongArray>,
     listenersByTrack: MutableMap<String, MutableSet<String>>?,
 ) {
-    val clauses = mutableListOf("LOWER(m.media_type) = 'track'")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        if (isPersonal) {
-            "SELECT m.title, m.grandparent_title, p.watched_duration_sec " +
-                "FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id $whereSql"
-        } else {
-            "SELECT m.title, m.grandparent_title, p.watched_duration_sec, COALESCE(amu.account_id, p.user_id) " +
-                "FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
+    val where =
+        buildWhere(dialect) {
+            andRaw("LOWER(m.media_type) = 'track'")
+            andHistoryScope(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
         }
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val title = rs.getString(1)
-                val artist = rs.getString(2)?.trim()?.takeIf { it.isNotEmpty() }
-                val listenSec = rs.getInt(3).coerceAtLeast(0).toLong()
-                val key = normalizeTrackKey(artist, title)
-                addDimensionCounts(totals, key, 1L, listenSec)
-                if (!isPersonal) {
-                    listenersByTrack?.getOrPut(key) { HashSet() }?.add(rs.getString(4))
-                }
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    "SELECT m.title, m.grandparent_title, p.watched_duration_sec " +
+                        "FROM playback_history p " +
+                        "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+                )
+            } else {
+                append(
+                    "SELECT m.title, m.grandparent_title, p.watched_duration_sec, COALESCE(amu.account_id, p.user_id) " +
+                        "FROM playback_history p " +
+                        "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
+                )
             }
+            appendQuery(where)
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val title = rs.getString(1)
+        val artist = rs.getString(2)?.trim()?.takeIf { it.isNotEmpty() }
+        val listenSec = rs.getInt(3).coerceAtLeast(0).toLong()
+        val key = normalizeTrackKey(artist, title)
+        addDimensionCounts(totals, key, 1L, listenSec)
+        if (!isPersonal) {
+            listenersByTrack?.getOrPut(key) { HashSet() }?.add(rs.getString(4))
         }
     }
 }
@@ -436,7 +440,7 @@ private fun resolveTrackMetaBuckets(
     bucketsByKey: Map<String, TrackDimIdBuckets>,
     result: MutableMap<String, LatestTrackMeta>,
 ) {
-    if (SqlDialectOps.forConnection(jdbc).isPostgres) {
+    if (SqlDialectOps.forConnection(jdbc).supportsArrayUnnest) {
         resolveTrackMetaBatchPg(jdbc, scope, bucketsByKey, result)
     } else {
         resolveTrackMetaPerKey(jdbc, scope, bucketsByKey, result)
@@ -663,42 +667,49 @@ private fun queryLatestTrackMetaBatchPg(
     scope: StatsQueryScope,
     keyDimPairs: List<Pair<String, Long>>,
 ): Map<String, LatestTrackMeta> {
-    val clauses = mutableListOf("p.media_dim_id = d.id")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val sql =
-        """
-        SELECT DISTINCT ON (d.k)
-               d.k, latest.stopped_at_ms, latest.id, latest.server_id,
-               m.rating_key, m.title, m.grandparent_title, m.parent_title, m.thumb_path
-        FROM UNNEST(?::text[], ?::bigint[]) AS d(k, id)
-        CROSS JOIN LATERAL (
-            SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
-            FROM playback_history p
-            WHERE ${clauses.joinToString(" AND ")}
-            ORDER BY p.stopped_at_ms DESC, p.id DESC
-            LIMIT 1
-        ) latest
-        JOIN history_media_dim m ON m.id = latest.media_dim_id
-        ORDER BY d.k, latest.stopped_at_ms DESC, latest.id DESC
-        """.trimIndent()
-    val keysArr = jdbc.createArrayOf("text", keyDimPairs.map { it.first }.toTypedArray())
-    val idsArr = jdbc.createArrayOf("bigint", keyDimPairs.map { it.second }.toTypedArray())
-    val out = HashMap<String, LatestTrackMeta>()
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, keysArr)
-            stmt.setArray(2, idsArr)
-            bindParams(stmt, params, startIndex = 3)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    out[rs.getString(1)] = readDatedLatestTrackMeta(rs, startCol = 2).meta
-                }
-            }
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val where =
+        buildWhere(dialect) {
+            andRaw("p.media_dim_id = d.id")
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
         }
-    } finally {
-        keysArr.free()
-        idsArr.free()
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT DISTINCT ON (d.k)
+                       d.k, latest.stopped_at_ms, latest.id, latest.server_id,
+                       m.rating_key, m.title, m.grandparent_title, m.parent_title, m.thumb_path
+                FROM UNNEST(
+                """.trimIndent(),
+            )
+            textArrayParam(keyDimPairs.map { it.first })
+            append("::text[], ")
+            bigIntArrayParam(keyDimPairs.map { it.second })
+            append(
+                """
+                ::bigint[]) AS d(k, id)
+                CROSS JOIN LATERAL (
+                    SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
+                    FROM playback_history p
+                """.trimIndent(),
+            )
+            append("\n    ")
+            appendQuery(where)
+            append(
+                """
+
+                    ORDER BY p.stopped_at_ms DESC, p.id DESC
+                    LIMIT 1
+                ) latest
+                JOIN history_media_dim m ON m.id = latest.media_dim_id
+                ORDER BY d.k, latest.stopped_at_ms DESC, latest.id DESC
+                """.trimIndent(),
+            )
+        }
+    val out = HashMap<String, LatestTrackMeta>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        out[rs.getString(1)] = readDatedLatestTrackMeta(rs, startCol = 2).meta
     }
     return out
 }
@@ -729,24 +740,25 @@ private fun queryChunkLatestTrackMeta(
     scope: StatsQueryScope,
     chunk: List<Long>,
 ): DatedLatestTrackMeta? {
-    val placeholders = chunk.joinToString(",") { "?" }
-    val clauses = mutableListOf("p.media_dim_id IN ($placeholders)")
-    val params = ArrayList<Any>(chunk.size + 4)
-    params.addAll(chunk)
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
-    val sql =
-        "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.title, " +
-            "m.grandparent_title, m.parent_title, m.thumb_path " +
-            "FROM playback_history p " +
-            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-            "WHERE ${clauses.joinToString(" AND ")} " +
-            "ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1"
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            if (!rs.next()) return null
-            return readDatedLatestTrackMeta(rs)
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val where =
+        buildWhere(dialect) {
+            and { inLongs("p.media_dim_id", chunk) }
+            andHistoryScope(scope, prefix = SqlColumnPrefix.P)
         }
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.title, " +
+                    "m.grandparent_title, m.parent_title, m.thumb_path " +
+                    "FROM playback_history p " +
+                    "JOIN history_media_dim m ON m.id = p.media_dim_id ",
+            )
+            appendQuery(where)
+            append(" ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1")
+        }
+    return query.query(jdbc, dialect) { rs ->
+        if (!rs.next()) null else readDatedLatestTrackMeta(rs)
     }
 }
 

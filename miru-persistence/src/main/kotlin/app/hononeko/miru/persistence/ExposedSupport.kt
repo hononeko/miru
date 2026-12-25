@@ -13,7 +13,6 @@ import org.jetbrains.exposed.v1.core.InternalApi
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.transactions.suspend.TransactionContextElement
-import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
@@ -315,7 +314,7 @@ class ExposedTransactionRunner(
             val tm = TransactionManager.managerFor(targetDb)
             // sqlite-jdbc forbids Connection.setReadOnly(true) after a connection is opened; SQLite read-only
             // enforcement comes from ActiveDbTransactionContext.isReadOnly plus PRAGMA query_only=ON on the WAL reader pool.
-            val jdbcReadOnly = isReadOnly && targetDb.dialect !is SQLiteDialect
+            val jdbcReadOnly = isReadOnly && SqlDialectOps.forDatabase(targetDb).supportsJdbcReadOnly
             Either.Right(
                 tm.newTransaction(
                     isolation = tm.defaultIsolationLevel,
@@ -419,7 +418,7 @@ private suspend fun <T> runStandaloneTransaction(
     block: JdbcTransaction.() -> T,
 ): Either<MiruError.PersistenceError, T> {
     val telemetry = DatabaseTelemetryRegistry.forDatabase(database)
-    val canRetryBusy = !isReadOnly && database.dialect is SQLiteDialect
+    val canRetryBusy = !isReadOnly && SqlDialectOps.forDatabase(database).retriesTransientBusyErrors
     var attempt = 0
     var totalExecNanos = 0L
     var executed = false

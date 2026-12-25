@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
+import app.hononeko.miru.analytics.cache.CachedEncodedStatsExecutor
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -196,12 +197,20 @@ class RequestFunnelService(
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository,
-    private val statsCache: StatsResultCache? = null,
-    private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
-    private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    statsCache: StatsResultCache? = null,
+    readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+    analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val statsExecutor =
+        CachedEncodedStatsExecutor(
+            statsCache = statsCache,
+            readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
+            clock = clock,
+        )
+
     suspend fun getRequestFunnel(
         principal: MiruPrincipal,
         rangeRaw: String? = null,
@@ -212,17 +221,15 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateFunnelParams(rangeRaw, mediaTypeRaw).bind()
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            measureFunnel("request_funnel", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("request_funnel") { computeFunnel(params, normalizedServerId, nowMs) }
-                } else {
-                    val key = funnelCacheKey(generation, normalizedServerId, params, nowMs)
-                    cache.getOrCompute(key, nowMs = nowMs) { computeFunnel(params, normalizedServerId, nowMs) }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirect(
+                    endpoint = "request_funnel",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> funnelCacheKey(generation, normalizedServerId, params, nowMs) },
+                    compute = { computeFunnel(params, normalizedServerId, nowMs) },
+                ).bind()
         }
 
     suspend fun getRequestFunnelEncoded(
@@ -235,18 +242,15 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateFunnelParams(rangeRaw, mediaTypeRaw).bind()
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            measureFunnel("request_funnel", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("request_funnel") { computeFunnel(params, normalizedServerId, nowMs) }
-                        .map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key = funnelCacheKey(generation, normalizedServerId, params, nowMs)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) { computeFunnel(params, normalizedServerId, nowMs) }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "request_funnel",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> funnelCacheKey(generation, normalizedServerId, params, nowMs) },
+                    compute = { computeFunnel(params, normalizedServerId, nowMs) },
+                ).bind()
         }
 
     suspend fun getRequestFunnelRequesters(
@@ -262,17 +266,15 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateRequestersParams(rangeRaw, mediaTypeRaw, sortRaw, limit, offset).bind()
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            measureFunnel("request_funnel_requesters", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("request_funnel_requesters") { computeRequesters(params, normalizedServerId, nowMs) }
-                } else {
-                    val key = requestersCacheKey(generation, normalizedServerId, params, nowMs)
-                    cache.getOrCompute(key, nowMs = nowMs) { computeRequesters(params, normalizedServerId, nowMs) }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirect(
+                    endpoint = "request_funnel_requesters",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> requestersCacheKey(generation, normalizedServerId, params, nowMs) },
+                    compute = { computeRequesters(params, normalizedServerId, nowMs) },
+                ).bind()
         }
 
     suspend fun getRequestFunnelRequestersEncoded(
@@ -288,20 +290,15 @@ class RequestFunnelService(
             principal.requireAdmin().bind()
             val params = validateRequestersParams(rangeRaw, mediaTypeRaw, sortRaw, limit, offset).bind()
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            measureFunnel("request_funnel_requesters", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("request_funnel_requesters") { computeRequesters(params, normalizedServerId, nowMs) }
-                        .map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key = requestersCacheKey(generation, normalizedServerId, params, nowMs)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
-                        computeRequesters(params, normalizedServerId, nowMs)
-                    }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "request_funnel_requesters",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> requestersCacheKey(generation, normalizedServerId, params, nowMs) },
+                    compute = { computeRequesters(params, normalizedServerId, nowMs) },
+                ).bind()
         }
 
     suspend fun getPersonalRequestFunnel(
@@ -315,20 +312,14 @@ class RequestFunnelService(
                 return@either PersonalRequestFunnelResult.empty(range = params.range)
             }
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
-            measureFunnel("personal_request_funnel", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("personal_request_funnel") {
-                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
-                    }
-                } else {
-                    val key = personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs)
-                    cache.getOrCompute(key, nowMs = nowMs) {
-                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
-                    }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirect(
+                    endpoint = "personal_request_funnel",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs) },
+                    compute = { computePersonalFunnel(principal, params.range, params.limit, nowMs) },
+                ).bind()
         }
 
     suspend fun getPersonalRequestFunnelEncoded(
@@ -342,20 +333,14 @@ class RequestFunnelService(
                 return@either StatsHttpResponse.Direct(PersonalRequestFunnelResult.empty(range = params.range))
             }
             val nowMs = clock()
-            val cache = statsCache
-            val generation = cache?.currentGeneration()
-            measureFunnel("personal_request_funnel", params.range.wireValue) {
-                if (cache == null || generation == null) {
-                    runGuarded("personal_request_funnel") {
-                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
-                    }.map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key = personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
-                        computePersonalFunnel(principal, params.range, params.limit, nowMs)
-                    }
-                }
-            }.bind()
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "personal_request_funnel",
+                    rangeLabel = params.range.wireValue,
+                    nowMs = nowMs,
+                    buildKey = { generation -> personalFunnelCacheKey(generation, principal, params.range, params.limit, nowMs) },
+                    compute = { computePersonalFunnel(principal, params.range, params.limit, nowMs) },
+                ).bind()
         }
 
     private suspend fun computePersonalFunnel(
@@ -851,17 +836,6 @@ class RequestFunnelService(
             utcDay = if (params.range == RequestFunnelRange.ALL) null else nowMs / MILLIS_PER_DAY,
             variant = "${params.mediaType?.wireValue ?: "all"}:${params.sort.wireValue}:${params.limit}:${params.offset}",
         )
-
-    private suspend fun <T> runGuarded(
-        endpointLabel: String,
-        compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, T> = readBulkhead?.withPermit(endpointLabel, compute) ?: compute()
-
-    private suspend fun <T> measureFunnel(
-        endpointLabel: String,
-        rangeLabel: String,
-        block: suspend () -> T,
-    ): T = analyticsTelemetry?.measure(endpointLabel, rangeLabel, block) ?: block()
 
     private fun ratePercent(
         numerator: Int,

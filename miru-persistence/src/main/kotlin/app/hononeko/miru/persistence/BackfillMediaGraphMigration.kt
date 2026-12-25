@@ -36,12 +36,12 @@ class BackfillMediaGraphMigration : JavaMigration {
         val cacheCount = backfillFromMediaItemsCache(conn, nowMs)
         val dimCount = backfillFromHistoryMediaDim(conn, nowMs)
         if (cacheCount > 0 || dimCount > 0) {
-            val isPostgres = conn.metaData.databaseProductName.contains("postgresql", ignoreCase = true)
+            val dialect = SqlDialectOps.forConnection(conn)
             logger.info(
                 "V59 backfilled canonical media graph (cacheItems={}, historyMediaDims={}, dialect={})",
                 cacheCount,
                 dimCount,
-                if (isPostgres) "POSTGRES" else "SQLITE",
+                dialect.dialect.name,
             )
         }
     }

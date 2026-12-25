@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.persistence.rollup.applyRollupStateAfterServerDelete
 import app.hononeko.miru.persistence.rollup.snapshotServerRollupTotalsBeforeDelete
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlCountAll
 import app.hononeko.miru.persistence.exposedQuery
@@ -415,7 +416,7 @@ class ExposedMediaServerRepository(
             if (deleted) {
                 applyRollupStateAfterServerDelete(deletedTotals)
                 if (affectedEntityIds.isNotEmpty()) {
-                    MediaGraphStore.refreshEntitiesLiveState(jdbc, isPostgresJdbc(jdbc), affectedEntityIds)
+                    MediaGraphStore.refreshEntitiesLiveState(jdbc, SqlDialectOps.forConnection(jdbc), affectedEntityIds)
                 }
             }
             deleted

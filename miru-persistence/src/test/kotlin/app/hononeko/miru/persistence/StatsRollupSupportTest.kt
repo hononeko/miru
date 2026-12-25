@@ -41,7 +41,7 @@ import app.hononeko.miru.analytics.rollup.rollupUtcMonth
 import app.hononeko.miru.analytics.rollup.rollupUtcYear
 import app.hononeko.miru.persistence.rollup.SqlColumnPrefix
 import app.hononeko.miru.persistence.rollup.StatsQueryScope
-import app.hononeko.miru.persistence.rollup.appendHistoryScopeClauses
+import app.hononeko.miru.persistence.rollup.buildHistoryWhereQuery
 import app.hononeko.miru.persistence.rollup.splitRangeByUtcDay
 import app.hononeko.miru.persistence.rollup.splitRangeByUtcHour
 import app.hononeko.miru.persistence.rollup.splitRangeByUtcMonth
@@ -804,28 +804,22 @@ class StatsRollupSupportTest :
             }
         }
 
-        test("appendHistoryScopeClauses emits fail-closed 1 = 0 for empty userIds and applies enum column prefixes") {
-            val emptyClauses = mutableListOf<String>()
-            val emptyParams = mutableListOf<Any>()
-            appendHistoryScopeClauses(
-                clauses = emptyClauses,
-                params = emptyParams,
-                scope = StatsQueryScope(serverId = "srv-1", userIds = emptySet(), fromMs = 100L, toMs = 200L),
-                prefix = SqlColumnPrefix.PH,
-            )
-            emptyClauses shouldBe listOf("ph.server_id = ?", "1 = 0", "ph.stopped_at_ms >= ?", "ph.stopped_at_ms <= ?")
-            emptyParams shouldBe listOf("srv-1", 100L, 200L)
+        test("buildHistoryWhereQuery emits fail-closed 1 = 0 for empty userIds and applies enum column prefixes") {
+            val emptyQuery =
+                buildHistoryWhereQuery(
+                    scope = StatsQueryScope(serverId = "srv-1", userIds = emptySet(), fromMs = 100L, toMs = 200L),
+                    prefix = SqlColumnPrefix.PH,
+                )
+            emptyQuery.sql shouldBe "WHERE ph.server_id = ? AND 1 = 0 AND ph.stopped_at_ms >= ? AND ph.stopped_at_ms <= ?"
+            emptyQuery.params shouldBe listOf(SqlParam.Str("srv-1"), SqlParam.LongVal(100L), SqlParam.LongVal(200L))
 
-            val multiClauses = mutableListOf<String>()
-            val multiParams = mutableListOf<Any>()
-            appendHistoryScopeClauses(
-                clauses = multiClauses,
-                params = multiParams,
-                scope = StatsQueryScope(serverId = null, userIds = setOf("u2", "u1"), fromMs = null, toMs = null),
-                prefix = SqlColumnPrefix.R,
-            )
-            multiClauses shouldBe listOf("r.user_id IN (?,?)")
-            multiParams shouldBe listOf("u1", "u2")
+            val multiQuery =
+                buildHistoryWhereQuery(
+                    scope = StatsQueryScope(serverId = null, userIds = setOf("u2", "u1"), fromMs = null, toMs = null),
+                    prefix = SqlColumnPrefix.R,
+                )
+            multiQuery.sql shouldBe "WHERE r.user_id IN (?, ?)"
+            multiQuery.params shouldBe listOf(SqlParam.Str("u1"), SqlParam.Str("u2"))
         }
 
         test(

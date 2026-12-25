@@ -216,7 +216,7 @@ class MediaSectionAccessChecker(
      * Lightweight DB/cache-only section access check (zero upstream media-server HTTP calls).
      *
      * `ADMIN` principals always return `true`; `USER` principals fail closed when unlinked,
-     * when no [LibraryRepository] is available, or when their resolved library access does not
+     * when no [LibraryAccessRepository] is available, or when their resolved library access does not
      * permit `(serverId, sectionKey)`.
      */
     suspend fun canAccessKnownSection(

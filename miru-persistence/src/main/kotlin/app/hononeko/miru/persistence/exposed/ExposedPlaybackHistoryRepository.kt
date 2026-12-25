@@ -20,12 +20,20 @@ class ExposedPlaybackHistoryRepository private constructor(
     AnalyticsQueryRepository by analyticsQueries {
     private constructor(
         writeRepository: PlaybackWriteRepository,
-        exposedReadRepository: ExposedHistoryReadRepository,
+        readDatabase: Database,
+        dimensionStore: HistoryDimensionStore,
+        importReadRepository: ExposedImportHistoryQueryRepository,
         analyticsQueries: AnalyticsQueryRepository,
     ) : this(
         writeRepository = writeRepository,
-        readRepository = exposedReadRepository,
-        importReadRepository = exposedReadRepository,
+        readRepository =
+            ExposedHistoryReadRepository(
+                readDatabase = readDatabase,
+                dimensionStore = dimensionStore,
+                importQueryRepository = importReadRepository,
+                mediaQueries = ExposedHistoryMediaQueries(readDatabase, dimensionStore),
+            ),
+        importReadRepository = importReadRepository,
         analyticsQueries = analyticsQueries,
     )
 
@@ -36,7 +44,9 @@ class ExposedPlaybackHistoryRepository private constructor(
         checkpointWal: (suspend () -> Unit)? = null,
     ) : this(
         writeRepository = ExposedPlaybackWriteRepository(database, readDatabase, dimensionStore, checkpointWal),
-        exposedReadRepository = ExposedHistoryReadRepository(readDatabase, dimensionStore),
+        readDatabase = readDatabase,
+        dimensionStore = dimensionStore,
+        importReadRepository = ExposedImportHistoryQueryRepository(readDatabase),
         analyticsQueries = ExposedAnalyticsQueryRepository(readDatabase, dimensionStore),
     )
 

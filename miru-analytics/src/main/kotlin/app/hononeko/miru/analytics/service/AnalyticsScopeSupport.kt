@@ -20,7 +20,7 @@ import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
@@ -412,7 +412,8 @@ internal class AnalyticsScopeSupport(
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val statsCache: StatsResultCache? = null,
-    private val libraryRepository: LibraryRepository? = null,
+    private val mediaGraphReadRepository: MediaGraphReadRepository? = null,
+    private val libraryCatalogRepository: LibraryCatalogRepository? = null,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
@@ -542,7 +543,7 @@ internal class AnalyticsScopeSupport(
         keys: Set<Pair<String?, String>>,
     ): Map<Pair<String?, String>, Boolean> {
         if (keys.isEmpty()) return emptyMap()
-        return libraryRepository?.findMediaAvailability(keys)?.getOrNull().orEmpty()
+        return mediaGraphReadRepository?.findMediaAvailability(keys)?.getOrNull().orEmpty()
     }
 
     suspend fun resolveLiveShowTargets(
@@ -550,7 +551,7 @@ internal class AnalyticsScopeSupport(
         scopeServerId: String? = null,
     ): Map<ShowTargetLookup, ResolvedMediaTarget> {
         if (lookups.isEmpty()) return emptyMap()
-        return libraryRepository?.resolveLiveShowTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
+        return mediaGraphReadRepository?.resolveLiveShowTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
     }
 
     suspend fun resolveLiveMovieTargets(
@@ -558,14 +559,14 @@ internal class AnalyticsScopeSupport(
         scopeServerId: String? = null,
     ): Map<MovieTargetLookup, ResolvedMediaTarget> {
         if (lookups.isEmpty()) return emptyMap()
-        return libraryRepository?.resolveLiveMovieTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
+        return mediaGraphReadRepository?.resolveLiveMovieTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
     }
 
     suspend fun resolveTopShowCandidates(
         candidates: List<TopMediaRollupCandidate>,
         scopeServerId: String? = null,
     ): List<TopMediaRollupCandidate> {
-        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        if (candidates.isEmpty() || mediaGraphReadRepository == null) return candidates
         val lookups = candidates.map { showLookupFor(it, scopeServerId) }
         val targets = resolveLiveShowTargets(lookups, scopeServerId)
         return applyShowTargets(candidates, targets, scopeServerId)
@@ -601,7 +602,7 @@ internal class AnalyticsScopeSupport(
         candidates: List<TopMediaRollupCandidate>,
         scopeServerId: String? = null,
     ): List<TopMediaRollupCandidate> {
-        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        if (candidates.isEmpty() || mediaGraphReadRepository == null) return candidates
         val lookups = candidates.map { movieLookupFor(it, scopeServerId) }
         val targets = resolveLiveMovieTargets(lookups, scopeServerId)
         return applyMovieTargets(candidates, targets, scopeServerId)
@@ -638,7 +639,8 @@ internal class AnalyticsScopeSupport(
         candidates: List<TopTrackRollupCandidate>,
         scopeServerId: String? = null,
     ): List<TopTrackRollupCandidate> {
-        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        val repo = mediaGraphReadRepository
+        if (candidates.isEmpty() || repo == null) return candidates
         val lookups =
             candidates.map {
                 TrackTargetLookup(
@@ -649,7 +651,7 @@ internal class AnalyticsScopeSupport(
                 )
             }
         val targets =
-            libraryRepository
+            repo
                 .resolveLiveTrackTargets(lookups, scopeServerId)
                 .getOrNull()
                 .orEmpty()
@@ -668,7 +670,7 @@ internal class AnalyticsScopeSupport(
         candidates: List<RewatchedMediaRollupCandidate>,
         scopeServerId: String? = null,
     ): List<RewatchedMediaRollupCandidate> {
-        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        if (candidates.isEmpty() || mediaGraphReadRepository == null) return candidates
         val movieLookups = candidates.mapNotNull { rewatchedMovieLookupFor(it, scopeServerId) }
         if (movieLookups.isEmpty()) return candidates
         val targets = resolveLiveMovieTargets(movieLookups, scopeServerId)
@@ -708,7 +710,7 @@ internal class AnalyticsScopeSupport(
         highlights: WrappedHighlightsResult?,
         scopeServerId: String? = null,
     ): WrappedHighlightsResult? {
-        if (highlights == null || libraryRepository == null) return highlights
+        if (highlights == null || mediaGraphReadRepository == null) return highlights
         val lookups = LinkedHashSet<MovieTargetLookup>()
         highlights.standoutPick?.let {
             lookups += MovieTargetLookup(it.serverId.ifBlank { scopeServerId }, it.ratingKey, it.title, it.year)
@@ -776,9 +778,9 @@ internal class AnalyticsScopeSupport(
     suspend fun loadLibrarySectionTitleResolver(serverId: String?): (String, String) -> String? {
         val sections =
             if (serverId != null) {
-                libraryRepository?.findSectionsByServer(serverId)?.getOrNull()
+                libraryCatalogRepository?.findSectionsByServer(serverId)?.getOrNull()
             } else {
-                libraryRepository?.findAllSections()?.getOrNull()
+                libraryCatalogRepository?.findAllSections()?.getOrNull()
             }.orEmpty()
         if (sections.isEmpty()) return { _, _ -> null }
         val byServerAndKey = sections.associate { (it.serverId to it.sectionKey) to it.title }

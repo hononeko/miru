@@ -6,6 +6,7 @@ import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.domain.normalizeShowTitle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import java.sql.Connection
@@ -89,9 +90,6 @@ internal data class MediaEntityKeyRow(
     val thumbPath: String?,
 )
 
-internal fun isPostgresJdbc(conn: Connection): Boolean =
-    conn.metaData.databaseProductName.contains("postgresql", ignoreCase = true)
-
 internal fun buildFallbackCanonicalKey(
     mediaType: String,
     normTitle: String,
@@ -122,7 +120,7 @@ object MediaGraphStore {
         hasSeerrRequestsTable: Boolean = true,
     ) {
         if (items.isEmpty()) return
-        val isPostgres = isPostgresJdbc(conn)
+        val dialect = SqlDialectOps.forConnection(conn)
 
         // Pass 1: resolve/upsert grandparent entities referenced by episodes (show) or tracks (artist).
         val grandparentSpecByIndex = LinkedHashMap<Int, MediaEntitySpec>()
@@ -152,7 +150,7 @@ object MediaGraphStore {
             if (grandparentSpecByIndex.isNotEmpty()) {
                 resolveOrCreateEntities(
                     conn = conn,
-                    isPostgres = isPostgres,
+                    dialect = dialect,
                     specs = grandparentSpecByIndex.values.toList(),
                     nowMs = nowMs,
                     updateDisplayTitle = true,
@@ -173,7 +171,7 @@ object MediaGraphStore {
         val itemEntityIds =
             resolveOrCreateEntities(
                 conn = conn,
-                isPostgres = isPostgres,
+                dialect = dialect,
                 specs = itemSpecs.map { it.second },
                 nowMs = nowMs,
                 updateDisplayTitle = true,
@@ -221,12 +219,12 @@ object MediaGraphStore {
                 )
         }
 
-        syncLiveEntityKeys(conn, isPostgres, keyUpserts, nowMs)
+        syncLiveEntityKeys(conn, dialect, keyUpserts, nowMs)
     }
 
     private fun syncLiveEntityKeys(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         keyUpserts: Map<Pair<String, String>, MediaEntityKeyUpsert>,
         nowMs: Long,
     ) {
@@ -252,10 +250,10 @@ object MediaGraphStore {
             }
         }
         if (changedKeyUpserts.isNotEmpty()) {
-            upsertEntityKeys(conn, isPostgres, changedKeyUpserts, preserveLiveFlag = false)
+            upsertEntityKeys(conn, dialect, changedKeyUpserts, preserveLiveFlag = false)
         }
         if (affectedEntityIds.isNotEmpty()) {
-            refreshEntitiesLiveState(conn, isPostgres, affectedEntityIds, nowMs)
+            refreshEntitiesLiveState(conn, dialect, affectedEntityIds, nowMs)
         }
     }
 
@@ -267,7 +265,7 @@ object MediaGraphStore {
         nowMs: Long = System.currentTimeMillis(),
     ) {
         if (deletedRatingKeys.isEmpty() && deletedGrandparentKeys.isEmpty()) return
-        val isPostgres = isPostgresJdbc(conn)
+        val dialect = SqlDialectOps.forConnection(conn)
         val keysToMarkOffline = LinkedHashSet<String>(deletedRatingKeys.size + deletedGrandparentKeys.size)
         deletedRatingKeys.mapNotNullTo(keysToMarkOffline) { it.trim().takeIf(String::isNotEmpty) }
 
@@ -283,7 +281,7 @@ object MediaGraphStore {
         if (keysToMarkOffline.isEmpty()) return
 
         val affectedEntityIds = LinkedHashSet<Long>()
-        val falseLiteral = if (isPostgres) "FALSE" else "0"
+        val falseLiteral = dialect.falseLiteral
         for (chunk in keysToMarkOffline.chunked(GRAPH_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
             conn
@@ -307,7 +305,7 @@ object MediaGraphStore {
                 }
         }
         if (affectedEntityIds.isNotEmpty()) {
-            refreshEntitiesLiveState(conn, isPostgres, affectedEntityIds, nowMs)
+            refreshEntitiesLiveState(conn, dialect, affectedEntityIds, nowMs)
         }
     }
 
@@ -325,7 +323,7 @@ object MediaGraphStore {
         hasSeerrRequestsTable: Boolean = true,
     ): Map<String, Long> {
         if (items.isEmpty()) return emptyMap()
-        val isPostgres = isPostgresJdbc(conn)
+        val dialect = SqlDialectOps.forConnection(conn)
         val specByFingerprint = LinkedHashMap<String, MediaEntitySpec>(items.size)
         for (item in items) {
             if (item.fingerprint in specByFingerprint) continue
@@ -337,7 +335,7 @@ object MediaGraphStore {
         val entityIdsBySpec =
             resolveOrCreateEntities(
                 conn = conn,
-                isPostgres = isPostgres,
+                dialect = dialect,
                 specs = specByFingerprint.values.toList(),
                 nowMs = nowMs,
                 hasGuidsTable = hasGuidsTable,
@@ -371,7 +369,7 @@ object MediaGraphStore {
 
         if (keyUpserts.isNotEmpty()) {
             // Only insert keys that do not already exist (never overwrite a live episode/item mapping from library sync).
-            insertEntityKeysIfAbsent(conn, isPostgres, keyUpserts.values.toList())
+            insertEntityKeysIfAbsent(conn, dialect, keyUpserts.values.toList())
         }
         return result
     }
@@ -399,9 +397,9 @@ object MediaGraphStore {
         val thumbPath: String?,
     )
 
-    fun refreshEntitiesLiveState(
+    internal fun refreshEntitiesLiveState(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         entityIds: Collection<Long>,
         nowMs: Long = System.currentTimeMillis(),
     ) {
@@ -410,7 +408,7 @@ object MediaGraphStore {
         val primaryLiveByEntity = HashMap<Long, Triple<String, String, String?>>(uniqueIds.size)
         val currentLiveByEntity = HashMap<Long, ExistingEntityLiveState>(uniqueIds.size)
         for (chunk in uniqueIds.chunked(GRAPH_CHUNK_SIZE)) {
-            loadPrimaryLiveKeysChunk(conn, isPostgres, chunk, primaryLiveByEntity)
+            loadPrimaryLiveKeysChunk(conn, dialect, chunk, primaryLiveByEntity)
             loadCurrentEntitiesLiveStateChunk(conn, chunk, currentLiveByEntity)
         }
 
@@ -481,11 +479,11 @@ object MediaGraphStore {
 
     private fun loadPrimaryLiveKeysChunk(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         chunk: List<Long>,
         primaryLiveByEntity: MutableMap<Long, Triple<String, String, String?>>,
     ) {
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
+        val trueLiteral = dialect.trueLiteral
         val placeholders = chunk.joinToString(",") { "?" }
         val sql =
             "SELECT entity_id, server_id, rating_key, thumb_path FROM media_entity_keys " +
@@ -512,7 +510,7 @@ object MediaGraphStore {
 
     internal fun resolveOrCreateEntities(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         specs: List<MediaEntitySpec>,
         nowMs: Long,
         updateDisplayTitle: Boolean = false,
@@ -529,7 +527,7 @@ object MediaGraphStore {
 
         resolveByAnyProviderGuid(
             conn = conn,
-            isPostgres = isPostgres,
+            dialect = dialect,
             hasGuidsTable = hasGuidsTable,
             hasSeerrRequestsTable = hasSeerrRequestsTable,
             unresolved = unresolved,
@@ -571,7 +569,7 @@ object MediaGraphStore {
         if (unresolved.isNotEmpty()) {
             collapseAndInsertRemainingEntities(
                 conn = conn,
-                isPostgres = isPostgres,
+                dialect = dialect,
                 hasGuidsTable = hasGuidsTable,
                 toInsert = unresolved.toList(),
                 resolved = resolved,
@@ -580,14 +578,14 @@ object MediaGraphStore {
             )
         }
         if (hasGuidsTable && guidsToPersist.isNotEmpty()) {
-            insertEntityGuids(conn, isPostgres, guidsToPersist)
+            insertEntityGuids(conn, dialect, guidsToPersist)
         }
         return resolved
     }
 
     private fun resolveByAnyProviderGuid(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         hasGuidsTable: Boolean,
         hasSeerrRequestsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
@@ -619,7 +617,7 @@ object MediaGraphStore {
         if (mergeMap.isNotEmpty()) {
             mergeDuplicateEntities(
                 conn = conn,
-                isPostgres = isPostgres,
+                dialect = dialect,
                 hasGuidsTable = hasGuidsTable,
                 rawMergeMap = mergeMap,
                 nowMs = nowMs,
@@ -882,7 +880,7 @@ object MediaGraphStore {
 
     private fun collapseAndInsertRemainingEntities(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         hasGuidsTable: Boolean,
         toInsert: List<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
@@ -893,17 +891,13 @@ object MediaGraphStore {
         val reps = clusters.map { it.buildRepresentative() }
 
         val insertSql =
-            if (isPostgres) {
-                "INSERT INTO media_entities " +
-                    "(media_type, provider_guid, canonical_key, title, norm_title, parent_title, norm_parent_title, " +
-                    "year, parent_entity_id, is_available, thumb_path, last_synced_at_ms) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?) ON CONFLICT DO NOTHING"
-            } else {
-                "INSERT OR IGNORE INTO media_entities " +
-                    "(media_type, provider_guid, canonical_key, title, norm_title, parent_title, norm_parent_title, " +
-                    "year, parent_entity_id, is_available, thumb_path, last_synced_at_ms) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)"
-            }
+            dialect.insertOrIgnore(
+                table = "media_entities",
+                columns =
+                    "media_type, provider_guid, canonical_key, title, norm_title, parent_title, norm_parent_title, " +
+                        "year, parent_entity_id, is_available, thumb_path, last_synced_at_ms",
+                valuesSql = "?, ?, ?, ?, ?, ?, ?, ?, ?, ${dialect.falseLiteral}, ?, ?",
+            )
         conn.prepareStatement(insertSql).use { stmt ->
             for (rep in reps) {
                 stmt.setString(1, rep.mediaType)
@@ -1471,14 +1465,14 @@ object MediaGraphStore {
 
     private fun upsertEntityKeys(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         rows: List<MediaEntityKeyUpsert>,
         preserveLiveFlag: Boolean,
     ) {
         if (rows.isEmpty()) return
         val liveUpdateExpr =
             if (preserveLiveFlag) {
-                if (isPostgres) "(media_entity_keys.is_live OR EXCLUDED.is_live)" else "MAX(media_entity_keys.is_live, EXCLUDED.is_live)"
+                dialect.booleanOr("media_entity_keys.is_live", "EXCLUDED.is_live")
             } else {
                 "EXCLUDED.is_live"
             }
@@ -1508,20 +1502,17 @@ object MediaGraphStore {
 
     private fun insertEntityKeysIfAbsent(
         conn: Connection,
-        isPostgres: Boolean,
+        dialect: SqlDialectOps,
         rows: List<MediaEntityKeyUpsert>,
     ) {
         if (rows.isEmpty()) return
         val sql =
-            if (isPostgres) {
-                "INSERT INTO media_entity_keys " +
-                    "(server_id, rating_key, entity_id, media_type, is_live, thumb_path, last_seen_at_ms) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (server_id, rating_key) DO NOTHING"
-            } else {
-                "INSERT OR IGNORE INTO media_entity_keys " +
-                    "(server_id, rating_key, entity_id, media_type, is_live, thumb_path, last_seen_at_ms) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)"
-            }
+            dialect.insertOrIgnore(
+                table = "media_entity_keys",
+                columns = "server_id, rating_key, entity_id, media_type, is_live, thumb_path, last_seen_at_ms",
+                valuesSql = "?, ?, ?, ?, ?, ?, ?",
+                conflictColumns = listOf("server_id", "rating_key"),
+            )
         conn.prepareStatement(sql).use { stmt ->
             for (row in rows) {
                 stmt.setString(1, row.serverId)

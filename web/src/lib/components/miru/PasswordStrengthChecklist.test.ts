@@ -66,4 +66,21 @@ describe('PasswordStrengthChecklist', () => {
 		expect(metItems.every((li) => li.querySelector('svg.lucide-circle-check') !== null)).toBe(true);
 		expect(container).toBeTruthy();
 	});
+
+	it('supports alwaysShow and grid layout for setup and settings forms', () => {
+		render(PasswordStrengthChecklist, {
+			props: {
+				id: 'setup-pwd-rules',
+				password: '',
+				alwaysShow: true,
+				layout: 'grid'
+			}
+		});
+
+		const list = screen.getByRole('list', { name: 'Password requirements' });
+		expect(list.className).toContain('grid-cols-2');
+		const items = Array.from(list.querySelectorAll('li'));
+		expect(items).toHaveLength(4);
+		expect(items.every((li) => li.getAttribute('data-met') === 'false')).toBe(true);
+	});
 });

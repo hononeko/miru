@@ -372,7 +372,7 @@
 							</h3>
 							<p
 								class={cn(
-									'max-w-[68ch] text-sm leading-relaxed',
+									'max-w-[68ch] text-sm leading-relaxed text-pretty',
 									data.summary ? 'text-fg-secondary' : 'text-fg-muted italic'
 								)}
 							>

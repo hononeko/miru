@@ -552,3 +552,132 @@ export function quickScrollToElement(
 	rafId = requestAnimationFrame(step);
 	return stop;
 }
+
+export type ThemeTransitionOrigin =
+	| Element
+	| { clientX: number; clientY: number }
+	| { x: number; y: number }
+	| null
+	| undefined;
+
+export interface ThemeTransitionOptions {
+	origin?: ThemeTransitionOrigin;
+	duration?: number;
+}
+
+interface ViewTransitionLike {
+	ready: Promise<void>;
+	finished: Promise<void>;
+}
+
+let themeTransitionSeq = 0;
+
+function resolveThemeTransitionOrigin(origin: ThemeTransitionOrigin): { x: number; y: number } {
+	const fallbackX = typeof window !== 'undefined' ? window.innerWidth / 2 : 0;
+	const fallbackY = typeof window !== 'undefined' ? window.innerHeight / 2 : 0;
+
+	if (!origin) return { x: fallbackX, y: fallbackY };
+
+	if (typeof Element !== 'undefined' && origin instanceof Element) {
+		const rect = origin.getBoundingClientRect();
+		if (rect.width > 0 || rect.height > 0) {
+			return {
+				x: rect.left + rect.width / 2,
+				y: rect.top + rect.height / 2
+			};
+		}
+		return { x: fallbackX, y: fallbackY };
+	}
+
+	if ('clientX' in origin && 'clientY' in origin) {
+		if (
+			Number.isFinite(origin.clientX) &&
+			Number.isFinite(origin.clientY) &&
+			(origin.clientX !== 0 || origin.clientY !== 0)
+		) {
+			return { x: origin.clientX, y: origin.clientY };
+		}
+		return { x: fallbackX, y: fallbackY };
+	}
+
+	if ('x' in origin && 'y' in origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)) {
+		return { x: origin.x, y: origin.y };
+	}
+
+	return { x: fallbackX, y: fallbackY };
+}
+
+/**
+ * Runs a light/dark theme mutation inside a radial View Transition expanding from the
+ * clicked/focused toggle control's center. Falls back immediately and synchronously when
+ * reduced motion is active, the View Transitions API is unavailable, or WAAPI is absent.
+ */
+export function runThemeTransition(
+	apply: () => void,
+	options: ThemeTransitionOptions = {}
+): void {
+	if (typeof document === 'undefined' || typeof window === 'undefined' || prefersReducedMotion()) {
+		apply();
+		return;
+	}
+
+	const root = document.documentElement;
+	if (
+		typeof document.startViewTransition !== 'function' ||
+		typeof root?.animate !== 'function'
+	) {
+		apply();
+		return;
+	}
+
+	const { x, y } = resolveThemeTransitionOrigin(options.origin);
+	const endRadius = Math.hypot(
+		Math.max(x, window.innerWidth - x),
+		Math.max(y, window.innerHeight - y)
+	);
+	const duration = Math.max(1, options.duration ?? 360);
+	const seq = ++themeTransitionSeq;
+
+	root.dataset.themeTransition = 'true';
+
+	let transition: ViewTransitionLike;
+	try {
+		transition = document.startViewTransition(() => {
+			apply();
+		});
+	} catch {
+		if (seq === themeTransitionSeq) {
+			delete root.dataset.themeTransition;
+		}
+		apply();
+		return;
+	}
+
+	void Promise.resolve(transition.ready)
+		.then(() => {
+			root.animate(
+				{
+					clipPath: [
+						`circle(0px at ${x.toFixed(1)}px ${y.toFixed(1)}px)`,
+						`circle(${endRadius.toFixed(1)}px at ${x.toFixed(1)}px ${y.toFixed(1)}px)`
+					]
+				},
+				{
+					duration,
+					easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+					pseudoElement: '::view-transition-new(root)'
+				}
+			);
+		})
+		.catch(() => {
+			// Ignore aborted or skipped view transitions
+		});
+
+	void Promise.resolve(transition.finished)
+		.catch(() => {})
+		.finally(() => {
+			if (seq === themeTransitionSeq) {
+				delete root.dataset.themeTransition;
+			}
+		});
+}

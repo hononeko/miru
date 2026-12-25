@@ -9,6 +9,7 @@ import {
 	motionDuration,
 	prefersReducedMotion,
 	quickScrollToElement,
+	runThemeTransition,
 	streamCardIn,
 	streamCardOut,
 	sweepIn,
@@ -18,6 +19,8 @@ import {
 describe('motion helpers', () => {
 	afterEach(() => {
 		delete document.documentElement.dataset.motion;
+		delete document.documentElement.dataset.themeTransition;
+		Reflect.deleteProperty(document, 'startViewTransition');
 		vi.restoreAllMocks();
 	});
 
@@ -285,5 +288,74 @@ describe('motion helpers', () => {
 		expect(rowOut.css?.(0, 1)).toBe(
 			'opacity: 0; pointer-events: none; transform: matrix(1, 0, 0, 1, 350, 195) translateY(6.00px);'
 		);
+	});
+
+	it('runThemeTransition uses radial clip-path View Transition from origin center and falls back under reduced motion', async () => {
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+
+		const trigger = document.createElement('button');
+		vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+			left: 100,
+			top: 200,
+			width: 40,
+			height: 40
+		} as DOMRect);
+
+		const animateSpy = vi.fn().mockReturnValue({} as Animation);
+		Object.defineProperty(document.documentElement, 'animate', {
+			configurable: true,
+			value: animateSpy
+		});
+
+		let resolveReady!: () => void;
+		let resolveFinished!: () => void;
+		const startViewTransition = vi.fn((cb: () => void) => {
+			cb();
+			return {
+				ready: new Promise<void>((r) => {
+					resolveReady = r;
+				}),
+				finished: new Promise<void>((r) => {
+					resolveFinished = r;
+				})
+			};
+		});
+		Object.defineProperty(document, 'startViewTransition', {
+			configurable: true,
+			value: startViewTransition
+		});
+
+		const apply = vi.fn();
+		runThemeTransition(apply, { origin: trigger, duration: 360 });
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(startViewTransition).toHaveBeenCalledTimes(1);
+		expect(document.documentElement.dataset.themeTransition).toBe('true');
+
+		resolveReady();
+		await Promise.resolve();
+		expect(animateSpy).toHaveBeenCalledTimes(1);
+		const [keyframes, timing] = animateSpy.mock.calls[0];
+		expect(keyframes.clipPath[0]).toBe('circle(0px at 120.0px 220.0px)');
+		// Farthest corner from (120, 220) in 1000x800 is (1000, 800): hypot(880, 580) = 1053.9px
+		expect(keyframes.clipPath[1]).toBe('circle(1053.9px at 120.0px 220.0px)');
+		expect(timing).toMatchObject({
+			duration: 360,
+			pseudoElement: '::view-transition-new(root)'
+		});
+
+		resolveFinished();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(document.documentElement.dataset.themeTransition).toBeUndefined();
+
+		// Reduced motion override bypasses startViewTransition and runs apply synchronously
+		startViewTransition.mockClear();
+		apply.mockClear();
+		applyMotionPreference('reduced');
+		runThemeTransition(apply, { origin: trigger });
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(startViewTransition).not.toHaveBeenCalled();
 	});
 });

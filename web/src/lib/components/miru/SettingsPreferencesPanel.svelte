@@ -32,6 +32,7 @@
 		type PaletteId
 	} from '$lib/theme/palettes';
 	import { formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/format/datetime';
+	import { runThemeTransition } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import { useMediaQuery } from '$lib/viewport';
 	import {
@@ -99,6 +100,7 @@
 	let appearanceSeq = 0;
 	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
 	let paletteDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let modeControlEl: HTMLDivElement | undefined = $state();
 	const paletteButtonRefs = new Map<PaletteId, HTMLButtonElement>();
 
 	// Display & Analytics (instant-save with live preview)
@@ -206,6 +208,18 @@
 				appearanceError = detail;
 			}
 		}
+	}
+
+	function handleThemeModeChange(next: ThemePreference) {
+		const nextResolved = next === 'system' ? themeStore.systemTheme : next;
+		if (nextResolved !== themeStore.resolved) {
+			const focusedRadio = modeControlEl?.querySelector<HTMLElement>('[role="radio"]:focus') ?? null;
+			runThemeTransition(() => void updateAppearancePref({ theme: next }), {
+				origin: focusedRadio ?? modeControlEl
+			});
+			return;
+		}
+		void updateAppearancePref({ theme: next });
 	}
 
 	function selectPalette(next: PalettePreference, opts?: { debounceMs?: number }) {
@@ -548,16 +562,18 @@
 						</span>
 					{/if}
 				</div>
-				<SegmentedControl
-					options={THEME_OPTIONS}
-					value={preferencesStore.prefs.theme}
-					onchange={(next) => void updateAppearancePref({ theme: next })}
-					label="Mode"
-					size="md"
-					surface="canvas"
-					mobileTouchTarget
-					fullWidth
-				/>
+				<div bind:this={modeControlEl}>
+					<SegmentedControl
+						options={THEME_OPTIONS}
+						value={preferencesStore.prefs.theme}
+						onchange={handleThemeModeChange}
+						label="Mode"
+						size="md"
+						surface="canvas"
+						mobileTouchTarget
+						fullWidth
+					/>
+				</div>
 			</div>
 
 			<div class="flex flex-col gap-2.5 pt-1">

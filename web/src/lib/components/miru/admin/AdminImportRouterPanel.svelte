@@ -234,7 +234,7 @@
 		<div
 			role="tablist"
 			aria-label="History import and cleanup"
-			class="miru-no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border"
+			class="miru-no-scrollbar miru-scroll-fade-x flex items-center gap-1 overflow-x-auto border-b border-border"
 		>
 			{#each IMPORT_SOURCE_TABS as tab, idx (tab.value)}
 				{@const isTabActive = importSource === tab.value}
@@ -253,7 +253,7 @@
 						? 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-accent px-3 py-2 font-heading text-xs font-semibold whitespace-nowrap text-accent-hi transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'
 						: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
 				>
-					<span>{tab.label}</span>
+					<span class="miru-reserve-bold" data-text={tab.label}><span>{tab.label}</span></span>
 					{#if hasActivity}
 						<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
 						<span class="sr-only">(active job)</span>
@@ -278,7 +278,7 @@
 					: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
 			>
 				<Layers aria-hidden="true" class="h-3.5 w-3.5 shrink-0" />
-				<span>Deduplicate</span>
+				<span class="miru-reserve-bold" data-text="Deduplicate"><span>Deduplicate</span></span>
 				{#if importActivityBySource.reconcile}
 					<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
 					<span class="sr-only">(active preview or cleanup)</span>

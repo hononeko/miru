@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Check from '@lucide/svelte/icons/check';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
+	import PasswordStrengthChecklist from '$components/miru/PasswordStrengthChecklist.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import { authStore } from '$stores/auth.svelte';
@@ -17,13 +17,6 @@
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let errorSeq = $state(0);
-
-	const passwordChecks = $derived([
-		{ label: '12+ characters', met: password.length >= 12 },
-		{ label: 'Lowercase letter', met: /[a-z]/.test(password) },
-		{ label: 'Uppercase letter', met: /[A-Z]/.test(password) },
-		{ label: 'Number', met: /\d/.test(password) }
-	]);
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
@@ -126,14 +119,13 @@
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 font-mono text-sm text-fg-primary transition-[border-color,box-shadow] duration-150 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 				</label>
-				<ul id="setup-password-requirements" class="mt-0.5 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-					{#each passwordChecks as check (check.label)}
-						<li class={cn('inline-flex items-center gap-1.5', check.met ? 'text-success font-medium' : 'text-fg-muted')}>
-							<Check aria-hidden="true" class={cn('h-3.5 w-3.5 shrink-0', !check.met && 'opacity-35')} />
-							<span>{check.label}</span>
-						</li>
-					{/each}
-				</ul>
+				<PasswordStrengthChecklist
+					id="setup-password-requirements"
+					{password}
+					alwaysShow
+					layout="grid"
+					class="mt-0.5"
+				/>
 			</div>
 
 			<div class="flex flex-col gap-1.5">

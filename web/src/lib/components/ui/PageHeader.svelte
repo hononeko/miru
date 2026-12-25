@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	/** The page title's type (DESIGN.md: Wordmark). For a heading a page draws itself, such as an editable name. */
-	export const PAGE_TITLE_CLASS = 'font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl';
+	export const PAGE_TITLE_CLASS = 'font-display text-2xl font-bold tracking-wide text-balance text-fg-primary sm:text-3xl';
 </script>
 
 <script lang="ts">

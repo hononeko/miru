@@ -57,7 +57,7 @@
 			>
 				<span
 					class={cn(
-						'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums',
+						'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums transition-colors duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 						active
 							? 'bg-primary text-primary-fg'
 							: completed
@@ -80,7 +80,16 @@
 				{/if}
 			</button>
 			{#if idx < CREATE_STEPS.length - 1}
-				<span aria-hidden="true" class="h-px flex-1 bg-border"></span>
+				<span aria-hidden="true" class="relative h-0.5 flex-1 overflow-hidden rounded-full bg-border">
+					<span
+						data-step-connector={item.step}
+						data-completed={completed ? 'true' : 'false'}
+						class={cn(
+							'block h-full w-full origin-left rounded-full bg-success/75 transition-transform duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							completed ? 'scale-x-100' : 'scale-x-0'
+						)}
+					></span>
+				</span>
 			{/if}
 		{/each}
 	</nav>

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DailyPlayStatDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import { serversStore } from '$stores/servers.svelte';
 import DailyActivityPanel from './DailyActivityPanel.svelte';
 
 function makeDays(count: number): DailyPlayStatDto[] {
@@ -76,6 +77,7 @@ describe('DailyActivityPanel', () => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		authStore.principal = null;
+		serversStore.reset();
 		cleanup();
 	});
 
@@ -388,5 +390,150 @@ describe('DailyActivityPanel', () => {
 			from: '2026-11-29T00:00:00.000Z',
 			to: '2026-11-29T23:59:59.999Z'
 		});
+	});
+
+	it('renders non-clickable viewer pills for deactivated users and non-user-identity servers on desktop and mobile', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: true,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true,
+					supportedMediaTypes: ['movie', 'episode'],
+					historyExportMode: 'PER_PLAY_LOG'
+				}
+			},
+			{
+				id: 'srv-disp',
+				name: 'Dispatcharr',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: false,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: false,
+					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: false,
+					supportedMediaTypes: ['live_tv'],
+					historyExportMode: 'NONE'
+				}
+			}
+		]);
+
+		const playsWithDeactivated: DailyPlayStatDto[] = [
+			{
+				date: '2026-11-30',
+				playCount: 3,
+				watchDurationSec: 5_400,
+				media: [],
+				users: [
+					{
+						userId: 'u-active',
+						username: 'elena',
+						displayName: 'Elena',
+						deactivated: false,
+						playCount: 2,
+						watchDurationSec: 3_600
+					},
+					{
+						userId: 'u-gone',
+						username: 'former',
+						displayName: 'Former Viewer',
+						deactivated: true,
+						playCount: 1,
+						watchDurationSec: 1_800
+					}
+				]
+			}
+		];
+
+		// Desktop: active viewer links to /users/u-active; deactivated viewer is a non-link pill
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: playsWithDeactivated,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-plex'
+			}
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*3 plays/ }));
+		expect((await screen.findByRole('link', { name: /Elena/ })).getAttribute('href')).toBe('/users/u-active');
+		expect(screen.getByText('Former Viewer (deactivated)')).toBeTruthy();
+		expect(screen.queryByRole('link', { name: /Former Viewer/ })).toBeNull();
+
+		// Desktop on Dispatcharr (supportsUserIdentity=false): even non-deactivated viewer has no /users/ link
+		cleanup();
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: playsWithDeactivated,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-disp'
+			}
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*3 plays/ }));
+		await screen.findByText('Elena');
+		expect(screen.queryByRole('link', { name: /Elena/ })).toBeNull();
+		expect(screen.queryByRole('link', { name: /Former Viewer/ })).toBeNull();
+
+		// Mobile: same rules apply in DailyActivityMobile
+		cleanup();
+		mockMobileViewport(true);
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: playsWithDeactivated,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-plex'
+			}
+		});
+		const mobilePlexDetail = screen.getByTestId('daily-mobile-detail');
+		expect(within(mobilePlexDetail).getByRole('link', { name: /Elena/ }).getAttribute('href')).toBe('/users/u-active');
+		expect(within(mobilePlexDetail).getByText('Former Viewer (deactivated)')).toBeTruthy();
+		expect(within(mobilePlexDetail).queryByRole('link', { name: /Former Viewer/ })).toBeNull();
+
+		cleanup();
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: playsWithDeactivated,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-disp'
+			}
+		});
+		const mobileDispDetail = screen.getByTestId('daily-mobile-detail');
+		expect(within(mobileDispDetail).getByText('Elena')).toBeTruthy();
+		expect(within(mobileDispDetail).queryByRole('link', { name: /Elena/ })).toBeNull();
 	});
 });

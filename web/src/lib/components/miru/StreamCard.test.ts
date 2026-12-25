@@ -1,8 +1,10 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
 import { blurCrossfade, staggeredDisclosure } from '$lib/motion';
 import { authStore } from '$stores/auth.svelte';
+import { clock } from '$stores/clock.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import StreamCard from './StreamCard.svelte';
@@ -996,7 +998,48 @@ describe('StreamCard layout with a long server name', () => {
 		// Anonymous synthetic user renders plain label without /users/ link or duplicate "TiviMate · TiviMate"
 		expect(container.querySelector('a[href*="/users/"]')).toBeNull();
 		expect(container.textContent).not.toContain('TiviMate · TiviMate');
+		// Channel logo loading placeholder uses Live TV Radio icon instead of Music note
+		const placeholder = container.querySelector('[data-poster-placeholder]');
+		expect(placeholder?.getAttribute('data-placeholder-kind')).toBe('live_tv');
 		authStore.principal = null;
+	});
+
+	it('freezes the Live TV elapsed watching counter at lastSeenAtMs when stale even as clock.now advances', async () => {
+		const startedAtMs = 1_700_000_000_000;
+		const lastSeenAtMs = startedAtMs + 14 * 60_000;
+		const prevClockNow = clock.now;
+		clock.now = lastSeenAtMs + 2 * 60_000;
+
+		try {
+			const liveStream: ActiveStreamDto = {
+				...makeStream('playing'),
+				serverId: 'srv-disp',
+				serverType: 'dispatcharr',
+				serverName: 'Dispatcharr',
+				media: {
+					ratingKey: 'channel:espn',
+					mediaType: 'live_tv',
+					title: 'SportsCenter',
+					grandparentTitle: 'ESPN HD',
+					thumbUrl: null,
+					durationMs: 0
+				},
+				viewOffsetMs: 0,
+				progressPercent: 0,
+				startedAtMs,
+				lastSeenAtMs
+			};
+
+			render(StreamCard, { props: { stream: liveStream, stale: true } });
+			expect(screen.getByTestId('stream-elapsed-watching').textContent?.trim()).toBe('Watching 14m');
+
+			// Advancing the shared clock by 30 minutes must NOT advance the stale watching duration
+			clock.now = lastSeenAtMs + 30 * 60_000;
+			await tick();
+			expect(screen.getByTestId('stream-elapsed-watching').textContent?.trim()).toBe('Watching 14m');
+		} finally {
+			clock.now = prevClockNow;
+		}
 	});
 
 	it('renders EPG-backed Plex Live TV with LIVE badge and EPG progress bar when durationMs > 0', () => {

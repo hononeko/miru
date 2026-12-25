@@ -244,4 +244,36 @@ describe('extractHistorySearchTokens', () => {
 		expect(shortVal.impossibleMatch).toBe(false);
 		expect(shortVal.unrecognizedTokens).toEqual([]);
 	});
+
+	it('builds mediaType diagnostic hints dynamically from musicEnabled and liveTvEnabled options', () => {
+		const bothEnabled = extractHistorySearchTokens('type:bogus', {
+			...BASE_OPTIONS,
+			mode: 'live'
+		});
+		expect(bothEnabled.unrecognizedTokens[0]?.hint).toBe('Try movie, episode, track, clip, or live_tv');
+
+		const bothDisabled = extractHistorySearchTokens('type:bogus', {
+			...BASE_OPTIONS,
+			mode: 'live',
+			musicEnabled: false,
+			liveTvEnabled: false
+		});
+		expect(bothDisabled.unrecognizedTokens[0]?.hint).toBe('Try movie, episode, or clip');
+
+		const musicOnly = extractHistorySearchTokens('type:bogus', {
+			...BASE_OPTIONS,
+			mode: 'live',
+			musicEnabled: true,
+			liveTvEnabled: false
+		});
+		expect(musicOnly.unrecognizedTokens[0]?.hint).toBe('Try movie, episode, track, or clip');
+
+		const liveTvOnly = extractHistorySearchTokens('type:bogus', {
+			...BASE_OPTIONS,
+			mode: 'live',
+			musicEnabled: false,
+			liveTvEnabled: true
+		});
+		expect(liveTvOnly.unrecognizedTokens[0]?.hint).toBe('Try movie, episode, clip, or live_tv');
+	});
 });

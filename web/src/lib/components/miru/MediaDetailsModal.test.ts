@@ -5,6 +5,7 @@ import type { MediaDetailsResponse, MediaRecentPlayDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
+import { serversStore } from '$stores/servers.svelte';
 import MediaDetailsModal from './MediaDetailsModal.svelte';
 
 function makeRecentPlay(overrides: Partial<MediaRecentPlayDto> = {}): MediaRecentPlayDto {
@@ -1127,5 +1128,56 @@ describe('MediaDetailsModal', () => {
 		expect(screen.getByText('Nujabes')).toBeTruthy();
 		expect(screen.getByText('Album')).toBeTruthy();
 		expect(screen.getByText('Modal Soul')).toBeTruthy();
+	});
+
+	it('renders Live instead of 0% for live_tv recent plays and omits /users/ viewer links when server lacks user identity', async () => {
+		serversStore.reset();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: []
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			serverId: 'srv-disp',
+			serverType: 'dispatcharr',
+			serverName: 'Dispatcharr',
+			ratingKey: 'channel:espn',
+			mediaType: 'live_tv',
+			title: 'ESPN HD',
+			series: null,
+			season: null,
+			recentPlays: [
+				makeRecentPlay({
+					id: 'play-live-1',
+					userId: 'client:tivimate',
+					username: 'TiviMate',
+					displayName: 'TiviMate',
+					mediaType: 'live_tv',
+					ratingKey: 'channel:espn',
+					title: 'SportsCenter',
+					completionPercent: 0,
+					durationMs: 3_600_000,
+					viewOffsetMs: 0,
+					watchedDurationSec: 900
+				})
+			]
+		});
+
+		render(MediaDetailsModal);
+		const recentSection = screen.getByTestId('media-details-recent-plays');
+		expect(recentSection.textContent).toContain('Live');
+		expect(recentSection.textContent).not.toContain('0%');
+
+		// Expand play row -> omits /users/ link (dispatcharr supportsUserIdentity=false) and omits Progress row
+		const toggleBtn = recentSection.querySelector('button[aria-expanded="false"]') as HTMLButtonElement;
+		await fireEvent.click(toggleBtn);
+		const detailPanel = screen.getByTestId('media-recent-play-detail-play-live-1');
+		expect(detailPanel.querySelector('a[href*="/users/"]')).toBeNull();
+		expect(detailPanel.textContent).not.toContain('Progress');
 	});
 });

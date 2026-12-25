@@ -1779,4 +1779,91 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 			page.params.id = originalId;
 		}
 	});
+
+	it('excludes non-user-identity Live TV servers (Dispatcharr) from ServerFilterBar on /users/[id]', async () => {
+		const userCapable = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: true,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
+			supportedMediaTypes: ['movie' as const, 'episode' as const],
+			historyExportMode: 'PER_PLAY_LOG' as const
+		};
+		serversStore.applyServers([
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: userCapable
+			},
+			{
+				id: 'srv-2',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: userCapable
+			},
+			{
+				id: 'srv-disp',
+				name: 'Dispatcharr',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					...userCapable,
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: false,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: false,
+					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: false,
+					supportedMediaTypes: ['live_tv' as const],
+					historyExportMode: 'NONE' as const
+				}
+			}
+		]);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+
+		const filterGroup = screen.getByRole('group', { name: 'Filter by media server' });
+		expect(within(filterGroup).getByRole('button', { name: /Home Plex/ })).toBeTruthy();
+		expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ })).toBeTruthy();
+		expect(within(filterGroup).queryByRole('button', { name: /Dispatcharr/ })).toBeNull();
+	});
 });

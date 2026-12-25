@@ -314,4 +314,61 @@ describe('LibraryBundlesPanel', () => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 		});
 	});
+
+	it('disables New Bundle when fewer than two servers support libraries', async () => {
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({
+					data: { bundles: [] },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { suggestions: [] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		const plex = {
+			...makeServer('srv-plex', 'Home Plex', 'plex'),
+			capabilities: {
+				supportsLibraries: true,
+				supportsLibraryAccess: true,
+				supportsUserRoster: true,
+				supportsTermination: true,
+				supportsRealtime: true,
+				supportsDeepLinks: true,
+				supportsMediaChildren: true,
+				supportsMediaDetails: true,
+				supportsPlaybackProgress: true,
+				supportsUserIdentity: true,
+				supportedMediaTypes: ['movie' as const, 'episode' as const],
+				historyExportMode: 'PER_PLAY_LOG' as const
+			}
+		};
+		const dispatcharr = {
+			...makeServer('srv-disp', 'Dispatcharr', 'dispatcharr'),
+			capabilities: {
+				supportsLibraries: false,
+				supportsLibraryAccess: false,
+				supportsUserRoster: false,
+				supportsTermination: false,
+				supportsRealtime: false,
+				supportsDeepLinks: false,
+				supportsMediaChildren: false,
+				supportsMediaDetails: false,
+				supportsPlaybackProgress: false,
+				supportsUserIdentity: false,
+				supportedMediaTypes: ['live_tv' as const],
+				historyExportMode: 'NONE' as const
+			}
+		};
+
+		render(LibraryBundlesPanel, {
+			servers: [plex, dispatcharr]
+		});
+
+		const newBtn = (await screen.findByRole('button', { name: 'New Bundle' })) as HTMLButtonElement;
+		expect(newBtn.disabled).toBe(true);
+	});
 });

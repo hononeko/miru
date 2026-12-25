@@ -1226,4 +1226,213 @@ describe('AddServerModal', () => {
 			HTMLElement.prototype.animate = origAnimate;
 		}
 	});
+
+	it('allows switching from Plex OAuth and Jellyfin Quick Connect to manual token/API key when reconnecting', async () => {
+		const configuredPlex = {
+			id: 'srv-plex-1',
+			slug: 'plex-home',
+			name: 'Home Plex',
+			serverType: 'plex',
+			configured: true,
+			reachable: true,
+			baseUrl: 'http://192.168.1.10:32400',
+			externalUrl: 'https://plex.example.com',
+			credentialSource: 'STORED_ENCRYPTED' as const,
+			machineId: 'mach-1',
+			websocketEnabled: true,
+			websocketState: 'CONNECTED',
+			envManaged: false,
+			canDisconnect: true,
+			canRemove: false
+		};
+
+		vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/plex/oauth/start') {
+				return Promise.resolve({
+					data: {
+						pinId: 77,
+						authUrl: 'https://app.plex.tv/auth#!?code=ABCD',
+						expiresAtMs: Date.now() + 300_000
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({ data: undefined, error: undefined, response: new Response() }) as ReturnType<
+				typeof api.POST
+			>;
+		});
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { status: 'PENDING', expiresAtMs: Date.now() + 300_000 },
+			error: undefined,
+			response: new Response()
+		} as ReturnType<typeof api.GET>);
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'reconnect', server: configuredPlex },
+				existingServers: [configuredPlex],
+				maxServers: 5,
+				activeCount: 1,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await vi.advanceTimersByTimeAsync(0);
+		const useManualBtn = screen.getByRole('button', { name: 'Use manual token instead' });
+		await fireEvent.click(useManualBtn);
+
+		expect(screen.getByRole('heading', { name: 'Reconnect Plex with Token' })).toBeTruthy();
+		expect((screen.getByLabelText(/Plex Server URL/i) as HTMLInputElement).value).toBe(
+			'http://192.168.1.10:32400'
+		);
+		expect((screen.getByLabelText(/External URL/i) as HTMLInputElement).value).toBe(
+			'https://plex.example.com'
+		);
+		expect(screen.queryByLabelText(/Custom Slug/i)).toBeNull();
+		expect(screen.queryByLabelText(/Display Name/i)).toBeNull();
+
+		// OAuth polling timers were stopped when switching to manual
+		const pollCallsAfterSwitch = getSpy.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(getSpy.mock.calls.length).toBe(pollCallsAfterSwitch);
+
+		// Jellyfin reconnect also exposes "Use API key instead"
+		cleanup();
+		const configuredJellyfin = {
+			...configuredPlex,
+			id: 'srv-jf-1',
+			slug: 'jf-home',
+			name: 'Home Jellyfin',
+			serverType: 'jellyfin',
+			baseUrl: 'http://192.168.1.20:8096',
+			externalUrl: 'https://jf.example.com'
+		};
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'reconnect', server: configuredJellyfin },
+				existingServers: [configuredJellyfin],
+				maxServers: 5,
+				activeCount: 1,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Use API key instead' }));
+		expect(screen.getByRole('heading', { name: 'Reconnect Jellyfin with API Key' })).toBeTruthy();
+		expect((screen.getByLabelText(/Jellyfin Server URL/i) as HTMLInputElement).value).toBe(
+			'http://192.168.1.20:8096'
+		);
+		expect(screen.getByLabelText(/Jellyfin API Key/i)).toBeTruthy();
+		expect(screen.queryByLabelText(/Custom Slug/i)).toBeNull();
+		expect(screen.queryByLabelText(/Display Name/i)).toBeNull();
+	});
+
+	it('hides slug/name overrides and onboarding handoff when reconnecting a disconnected server and detaches reconnect context on Back', async () => {
+		vi.useRealTimers();
+		const disconnectedSilo = {
+			id: 'srv-silo-old',
+			slug: 'silo-legacy',
+			name: 'Legacy Silo',
+			serverType: 'silo',
+			configured: false,
+			reachable: false,
+			baseUrl: 'http://192.168.1.40:8080',
+			externalUrl: null,
+			credentialSource: 'NOT_CONFIGURED' as const,
+			machineId: 'silo-m1',
+			websocketEnabled: false,
+			websocketState: 'DISCONNECTED',
+			envManaged: false,
+			canDisconnect: false,
+			canRemove: true
+		};
+
+		vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'Legacy Silo',
+						serverType: 'silo',
+						machineId: 'silo-m1',
+						baseUrl: 'http://192.168.1.40:8080',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: 'lib-1', title: 'Movies', sectionType: 'movie', itemCount: 50 }],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-silo-old',
+					slug: 'silo-legacy',
+					serverName: 'Legacy Silo',
+					serverType: 'silo',
+					baseUrl: 'http://192.168.1.40:8080',
+					credentialSource: 'STORED_ENCRYPTED',
+					hotReloaded: true,
+					excludedLibraryCount: 0
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'reconnect', server: disconnectedSilo },
+				existingServers: [disconnectedSilo],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		// 1. Disconnected server reconnect omits confusing blank slug/display-name inputs and first-run onboarding copy
+		expect(screen.queryByLabelText(/Custom Slug/i)).toBeNull();
+		expect(screen.queryByLabelText(/Display Name/i)).toBeNull();
+
+		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
+			target: { value: testSiloApiKey() }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Save & Connect Server' }));
+		await screen.findByText('Legacy Silo Connected');
+		expect(screen.queryByRole('link', { name: 'Import Watch History' })).toBeNull();
+		expect(screen.queryByText(/backfill past plays|Migrating from an older server/i)).toBeNull();
+
+		// 2. Clicking Back detaches reconnectServer so adding a new server validates against ALL existing slugs
+		cleanup();
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'reconnect', server: disconnectedSilo },
+				existingServers: [disconnectedSilo],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+		expect(screen.getByRole('heading', { name: 'Add Media Server' })).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('radio', { name: /Silo/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+		const slugInput = screen.getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		expect(screen.getByLabelText(/Display Name/i)).toBeTruthy();
+		await fireEvent.input(slugInput, { target: { value: 'silo-legacy' } });
+		expect(screen.getByRole('alert').textContent).toMatch(/already/i);
+	});
 });

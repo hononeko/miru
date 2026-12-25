@@ -301,9 +301,12 @@
 	}
 
 	let wasOpen = false;
+	let detachedFromReconnect = $state(false);
 
-	const isReconnecting = $derived(mode.kind === 'reconnect' && mode.server.configured);
-	const reconnectServer = $derived(mode.kind === 'reconnect' ? mode.server : null);
+	const reconnectServer = $derived(
+		mode.kind === 'reconnect' && !detachedFromReconnect ? mode.server : null
+	);
+	const isReconnecting = $derived(Boolean(reconnectServer?.configured));
 
 	const connectedMachineIds = $derived.by(() => {
 		const ids = new Set<string>();
@@ -788,6 +791,7 @@
 
 	function initializeForMode(nextMode: AddServerMode) {
 		bannerTransitionCount = 0;
+		detachedFromReconnect = false;
 		hadExistingServersOnOpen = existingServers.length > 0;
 		stopAllTimers();
 		resetPlexState();
@@ -922,6 +926,7 @@
 	function returnToChoice() {
 		cancelPendingJellyfinAttempt();
 		stopAllTimers();
+		detachedFromReconnect = true;
 		manualTokenInput = '';
 		manualPasswordInput = '';
 		plexError = null;
@@ -929,6 +934,22 @@
 		manualError = null;
 		resetProbedLibraryState();
 		activeFlow = 'choose';
+	}
+
+	function switchToManualConnect() {
+		const carriedBaseUrl =
+			activeFlow === 'jellyfin-qc' ? jellyfinUrlInput.trim() : '';
+		const carriedExternalUrl =
+			activeFlow === 'jellyfin-qc' ? jellyfinExternalUrlInput.trim() : '';
+		cancelPendingJellyfinAttempt();
+		stopAllTimers();
+		plexError = null;
+		jellyfinError = null;
+		resetManualState(reconnectServer, 'TOKEN');
+		if (carriedBaseUrl) manualUrlInput = carriedBaseUrl;
+		if (carriedExternalUrl) manualExternalUrlInput = carriedExternalUrl;
+		selectedMethod = 'manual';
+		activeFlow = 'manual';
 	}
 
 	function handleClose(nextOpen: boolean) {
@@ -1619,7 +1640,7 @@
 
 {#snippet historyImportHandoffNote(serverName: string)}
 	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
-	{#if !isReconnecting && supportsHistoryExport}
+	{#if !reconnectServer && supportsHistoryExport}
 		<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
 			{#if hadExistingServersOnOpen}
 				Migrating from an older server? Import that server first and link users in
@@ -1641,7 +1662,7 @@
 	{@const supportsHistoryExport = selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'}
 	<span class="text-xs text-fg-muted">Live telemetry ready</span>
 	<div class="ml-auto flex flex-wrap items-center gap-2">
-		{#if !isReconnecting && supportsHistoryExport && resolvedRef}
+		{#if !reconnectServer && supportsHistoryExport && resolvedRef}
 			<a
 				href={`/admin?section=import&source=server&server=${encodeURIComponent(resolvedRef)}`}
 				onclick={(e) => {
@@ -2139,7 +2160,7 @@
 
 							<div class="mt-1 flex flex-col gap-3 border-t border-border pt-4">
 								<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-								{#if !isReconnecting}
+								{#if !reconnectServer}
 									<label class="flex flex-col gap-1">
 										<span class="font-heading text-xs font-semibold text-fg-primary">
 											Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
@@ -2245,7 +2266,7 @@
 
 				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-					{#if !isReconnecting}
+					{#if !reconnectServer}
 						<label class="flex flex-col gap-1">
 							<span class="font-heading text-xs font-semibold text-fg-primary">
 								Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
@@ -2704,7 +2725,7 @@
 
 				<div class="flex flex-col gap-4 border-t border-border pt-4">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
-					{#if !isReconnecting}
+					{#if !reconnectServer}
 						<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 							<label class="flex flex-col gap-1">
 								<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -2795,24 +2816,34 @@
 			</div>
 		{:else if activeFlow === 'plex-oauth'}
 			{#if plexStep === 'waiting'}
-				{#if !isReconnecting}
-					<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
-						<ArrowLeft class="h-3.5 w-3.5" />
-						Back
+				<div class="flex flex-wrap items-center gap-2">
+					{#if !isReconnecting}
+						<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
+							<ArrowLeft class="h-3.5 w-3.5" />
+							Back
+						</Button>
+					{/if}
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use manual token instead
 					</Button>
-				{:else}
-					<span class="text-xs text-fg-muted">Checking plex.tv automatically…</span>
-				{/if}
+				</div>
 				<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)} class="ml-auto">
 					Cancel
 				</Button>
 			{:else if plexStep === 'expired'}
-				{#if !isReconnecting}
-					<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
-						<ArrowLeft class="h-3.5 w-3.5" />
-						Back
+				<div class="flex flex-wrap items-center gap-2">
+					{#if !isReconnecting}
+						<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
+							<ArrowLeft class="h-3.5 w-3.5" />
+							Back
+						</Button>
+					{/if}
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use manual token instead
 					</Button>
-				{/if}
+				</div>
 				<div class="ml-auto flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Close
@@ -2824,6 +2855,10 @@
 				</div>
 			{:else if plexStep === 'select'}
 				{#if discoveredServers.length === 0 || availableDiscoveredServers.length === 0}
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use manual token instead
+					</Button>
 					<div class="ml-auto flex items-center gap-2">
 						<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 							Close
@@ -2886,9 +2921,16 @@
 			{:else if plexStep === 'done'}
 				{@render doneFooterActions(plexSelectResult?.slug ?? plexSelectResult?.serverId)}
 			{:else}
-				<span class="text-xs text-fg-muted">
-					{plexStep === 'scanning-libraries' ? 'Scanning libraries…' : 'Please wait…'}
-				</span>
+				{#if plexStep === 'starting'}
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use manual token instead
+					</Button>
+				{:else}
+					<span class="text-xs text-fg-muted">
+						{plexStep === 'scanning-libraries' ? 'Scanning libraries…' : 'Please wait…'}
+					</span>
+				{/if}
 				<Button
 					type="button"
 					variant="ghost"
@@ -2902,14 +2944,18 @@
 			{/if}
 		{:else if activeFlow === 'jellyfin-qc'}
 			{#if jellyfinStep === 'url'}
-				{#if !isReconnecting}
-					<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
-						<ArrowLeft class="h-3.5 w-3.5" />
-						Back
+				<div class="flex flex-wrap items-center gap-2">
+					{#if !isReconnecting}
+						<Button type="button" variant="outline" size="sm" onclick={returnToChoice}>
+							<ArrowLeft class="h-3.5 w-3.5" />
+							Back
+						</Button>
+					{/if}
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use API key instead
 					</Button>
-				{:else}
-					<span class="text-xs text-fg-muted">Requires a Jellyfin admin account</span>
-				{/if}
+				</div>
 				<div class="ml-auto flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Cancel
@@ -2920,20 +2966,26 @@
 					</Button>
 				</div>
 			{:else if jellyfinStep === 'waiting'}
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() => {
-						cancelPendingJellyfinAttempt();
-						invalidateJellyfinFlow();
-						jellyfinError = null;
-						jellyfinStep = 'url';
-					}}
-				>
-					<ArrowLeft class="h-3.5 w-3.5" />
-					Change URL
-				</Button>
+				<div class="flex flex-wrap items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={() => {
+							cancelPendingJellyfinAttempt();
+							invalidateJellyfinFlow();
+							jellyfinError = null;
+							jellyfinStep = 'url';
+						}}
+					>
+						<ArrowLeft class="h-3.5 w-3.5" />
+						Change URL
+					</Button>
+					<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+						<KeyRound class="h-3.5 w-3.5" />
+						Use API key instead
+					</Button>
+				</div>
 				<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)} class="ml-auto">
 					Cancel
 				</Button>
@@ -2974,6 +3026,10 @@
 					</Button>
 				</div>
 			{:else if jellyfinStep === 'expired'}
+				<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+					<KeyRound class="h-3.5 w-3.5" />
+					Use API key instead
+				</Button>
 				<div class="ml-auto flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Close
@@ -2984,6 +3040,10 @@
 					</Button>
 				</div>
 			{:else if jellyfinStep === 'error'}
+				<Button type="button" variant="outline" size="sm" onclick={switchToManualConnect}>
+					<KeyRound class="h-3.5 w-3.5" />
+					Use API key instead
+				</Button>
 				<div class="ml-auto flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Close

@@ -528,18 +528,36 @@
 						<div class="flex flex-wrap gap-1.5">
 							{#each selectedDay.users as viewer (viewer.userId)}
 								{@const viewerColor = byViewer && legend.length > 1 ? (colorMap.get(viewer.userId) ?? otherColorClass) : null}
-								<a
-									href={`/users/${encodeURIComponent(viewer.userId)}`}
-									class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-accent/60 hover:text-accent-hi"
-								>
-									{#if viewerColor}
-										<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-									{/if}
-									<span class="font-medium">{userDisplayLabel(viewer)}</span>
-									<span class="font-mono text-xs text-fg-muted tabular-nums">
-										{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+								{@const canLinkViewer = !viewer.deactivated && (!selectedServerId || serversStore.supportsUserIdentity(selectedServerId))}
+								{#if canLinkViewer}
+									<a
+										href={`/users/${encodeURIComponent(viewer.userId)}`}
+										class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-accent/60 hover:text-accent-hi"
+									>
+										{#if viewerColor}
+											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+										{/if}
+										<span class="font-medium">{userDisplayLabel(viewer)}</span>
+										<span class="font-mono text-xs text-fg-muted tabular-nums">
+											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+										</span>
+									</a>
+								{:else}
+									<span
+										class={cn(
+											'inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs',
+											viewer.deactivated ? 'text-fg-secondary' : 'text-fg-primary'
+										)}
+									>
+										{#if viewerColor}
+											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+										{/if}
+										<span class="font-medium">{userDisplayLabel(viewer)}</span>
+										<span class="font-mono text-xs text-fg-muted tabular-nums">
+											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+										</span>
 									</span>
-								</a>
+								{/if}
 							{/each}
 						</div>
 					{/if}

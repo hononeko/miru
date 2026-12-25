@@ -42,13 +42,14 @@
 	import ServerStatusPopover from '$components/miru/ServerStatusPopover.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 	import { accountLabel } from '$lib/accounts';
-	import { cn } from '$lib/utils';
+	import { cn, filterStreamsByCapabilities } from '$lib/utils';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { describeLiveConnection } from '$lib/liveConnection';
@@ -262,7 +263,11 @@
 	const wrappedSeasonYear = $derived(getWrappedSeasonYear(new Date(), preferencesStore.prefs.timeZone));
 
 	const navItems = $derived.by(() => {
-		const liveBadge = connection.live && streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null;
+		const visibleStreamCount = filterStreamsByCapabilities(streamsStore.streams, {
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
+		}).length;
+		const liveBadge = connection.live && visibleStreamCount > 0 ? String(visibleStreamCount) : null;
 		const items: Array<{
 			href: string;
 			label: string;

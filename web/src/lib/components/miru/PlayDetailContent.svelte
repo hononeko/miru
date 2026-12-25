@@ -102,6 +102,7 @@
 				width={useSquareArtwork ? 80 : 64}
 				height={useSquareArtwork ? 80 : 96}
 				aspect={useSquareArtwork ? 'square' : 'poster'}
+				placeholderKind={isLiveTv ? 'live_tv' : isTrack ? 'music' : 'video'}
 				sizes={useSquareArtwork ? '80px' : '64px'}
 				eager
 				class={useSquareArtwork ? 'h-20 w-20' : 'h-24 w-16'}

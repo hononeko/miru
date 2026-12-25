@@ -61,6 +61,7 @@
 		formatSubtitleDecision,
 		formatVideoStreamSummary,
 		getDecisionMeta,
+		hasHistoricalCompletion,
 		mediaUserLabel,
 		safeHttpUrl,
 		statBarScale
@@ -1539,7 +1540,11 @@
 								)}
 								{@const subtitleSummary = formatSubtitleDecision(play.streamTech.subtitleDecision)}
 								{@const isVideoTranscode = decision.kind === 'hw_transcode' || decision.kind === 'sw_transcode'}
-								{@const showViewerLink = authStore.isAdmin && !play.userDeactivated}
+								{@const showViewerLink =
+									authStore.isAdmin &&
+									!play.userDeactivated &&
+									serversStore.supportsUserIdentity(data.serverId, data.serverType)}
+								{@const showCompletion = hasHistoricalCompletion(play.mediaType)}
 								{@const showChildLink =
 									isContainerMedia && Boolean(play.ratingKey) && play.ratingKey !== data.ratingKey}
 								<li class="flex flex-col">
@@ -1579,7 +1584,7 @@
 										<div class="flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap">
 											<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
 											<span class="font-mono text-xs text-fg-secondary tabular-nums">
-												{Math.round(pct)}%
+												{showCompletion ? `${Math.round(pct)}%` : 'Live'}
 												<span class="mx-1 font-sans text-fg-muted" aria-hidden="true">·</span>
 												{formatDurationSec(play.watchedDurationSec)}
 											</span>
@@ -1710,7 +1715,7 @@
 																{formatDurationSec(play.watchedDurationSec)} / {formatDurationSec(play.pausedDurationSec)}
 															</dd>
 														</div>
-														{#if play.durationMs > 0}
+														{#if showCompletion && play.durationMs > 0}
 															<div class="flex items-baseline justify-between gap-2">
 																<dt class="shrink-0 text-fg-secondary">Progress</dt>
 																<dd class="min-w-0 text-right font-mono text-fg-secondary tabular-nums">

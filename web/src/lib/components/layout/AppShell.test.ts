@@ -7,6 +7,7 @@ import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
 import { settingsDirty } from '$lib/settingsDirty.svelte';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
@@ -1599,5 +1600,52 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(collapsedActiveSettings.getAttribute('aria-current')).toBe('page');
 		expect(collapsedActiveSettings.className).toContain('bg-primary-soft');
 		expect(collapsedActiveSettings.className).toContain('text-primary-text');
+	});
+
+	it('computes the Live sidebar badge from capability-filtered streams only', async () => {
+		createViewportController(1280);
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		capabilitiesStore.reset();
+		streamsStore.status = 'connected';
+		streamsStore.streams = [
+			{ sessionId: 'v-1', media: { mediaType: 'movie' } },
+			{ sessionId: 'm-1', media: { mediaType: 'track' } },
+			{ sessionId: 'tv-1', media: { mediaType: 'live_tv' } }
+		] as never;
+
+		render(AppShell);
+		const sidebar = screen.getByTestId('app-sidebar');
+		const liveLink = within(sidebar).getByRole('link', { name: /Live/ });
+		expect(liveLink.textContent).toContain('1');
+		expect(liveLink.textContent).not.toContain('3');
+
+		// When only disabled track + live_tv streams remain, badge is hidden
+		streamsStore.streams = [
+			{ sessionId: 'm-1', media: { mediaType: 'track' } },
+			{ sessionId: 'tv-1', media: { mediaType: 'live_tv' } }
+		] as never;
+		await tick();
+		expect(within(sidebar).getByRole('link', { name: 'Live' }).textContent?.trim()).toBe('Live');
+
+		// Enabling capabilities includes them in the badge count
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: true,
+			liveTv: true
+		};
+		await tick();
+		expect(within(sidebar).getByRole('link', { name: /Live/ }).textContent).toContain('2');
+
+		capabilitiesStore.reset();
+		streamsStore.streams = [];
+		streamsStore.status = 'offline';
 	});
 });

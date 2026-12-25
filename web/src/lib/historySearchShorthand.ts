@@ -35,6 +35,8 @@ export interface HistorySearchParseOptions {
 	users: ReadonlyArray<Pick<UserSummaryDto, 'id' | 'username' | 'displayName'>>;
 	availablePlayers: ReadonlyArray<string>;
 	availablePlatforms: ReadonlyArray<string>;
+	musicEnabled?: boolean;
+	liveTvEnabled?: boolean;
 }
 
 export interface HistorySearchParseResult {
@@ -49,9 +51,17 @@ export interface HistorySearchParseResult {
 
 const MIN_PARTIAL_MATCH_LEN = 2;
 
-const CLOSED_SET_HINTS: Readonly<Record<'decision' | 'mediaType' | 'transcodeCause' | 'user', string>> = {
+function buildMediaTypeHint(musicEnabled: boolean, liveTvEnabled: boolean): string {
+	const types: string[] = ['movie', 'episode'];
+	if (musicEnabled) types.push('track');
+	types.push('clip');
+	if (liveTvEnabled) types.push('live_tv');
+	const last = types.pop()!;
+	return `Try ${types.join(', ')}, or ${last}`;
+}
+
+const CLOSED_SET_HINTS: Readonly<Record<'decision' | 'transcodeCause' | 'user', string>> = {
 	decision: 'Try direct_play, direct_stream, hw_transcode, sw_transcode, transcode, or audio_transcode',
-	mediaType: 'Try movie, episode, track, clip, or live_tv',
 	transcodeCause:
 		'Try subtitle_burn_in, hdr_tone_mapping, resolution_or_bitrate, video_codec, audio_channels, audio_codec, subtitle_transcode, container_remux, or other',
 	user: 'No matching user found — try a username or display name'
@@ -441,6 +451,13 @@ export function extractHistorySearchTokens(
 	const unrecognizedTokens: UnrecognizedSearchToken[] = [];
 	let impossibleMatch = false;
 
+	const musicEnabled = options.musicEnabled ?? true;
+	const liveTvEnabled = options.liveTvEnabled ?? true;
+	const closedSetHints: Readonly<Record<'decision' | 'mediaType' | 'transcodeCause' | 'user', string>> = {
+		...CLOSED_SET_HINTS,
+		mediaType: buildMediaTypeHint(musicEnabled, liveTvEnabled)
+	};
+
 	const resolveTokenValues = <T extends string>(
 		values: string[],
 		resolver: (v: string) => MatchOutcome<T>,
@@ -462,12 +479,12 @@ export function extractHistorySearchTokens(
 		const hasPending = outcomes.some(isPendingOutcome);
 		const unmatchedValues = values.filter((_, i) => outcomes[i].status === 'none');
 		const hasUnrecognizedClosedValue = closedSet && !hasPending && unmatchedValues.length > 0;
-		if (hasUnrecognizedClosedValue && facetKey in CLOSED_SET_HINTS) {
+		if (hasUnrecognizedClosedValue && facetKey in closedSetHints) {
 			unrecognizedTokens.push({
 				token: tokenText,
 				key: rawKey,
 				values: unmatchedValues,
-				hint: CLOSED_SET_HINTS[facetKey as keyof typeof CLOSED_SET_HINTS]
+				hint: closedSetHints[facetKey as keyof typeof closedSetHints]
 			});
 		}
 		if (options.mode === 'live' && hasUnrecognizedClosedValue) {

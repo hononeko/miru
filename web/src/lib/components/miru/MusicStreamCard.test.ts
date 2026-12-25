@@ -235,4 +235,74 @@ describe('MusicStreamCard', () => {
 		expect(activeBadge()?.textContent).toContain('Last seen');
 		expect(screen.getByTestId('music-stream-card').getAttribute('data-stale')).toBe('true');
 	});
+
+	it('falls back to serverType capabilities before serversStore resolves and hides progress bar when durationMs is 0', () => {
+		// 1. Empty serversStore: stream.serverType='dispatcharr' disables media details and user identity links
+		serversStore.reset();
+		const { container, unmount } = render(MusicStreamCard, {
+			props: {
+				stream: makeTrackStream({
+					serverId: 'srv-unloaded',
+					serverType: 'dispatcharr',
+					serverName: 'Dispatcharr'
+				})
+			}
+		});
+		const heading = screen.getByRole('heading', { name: 'Feather' });
+		expect(heading.closest('button')).toBeNull();
+		expect(container.querySelector('a[href*="/users/"]')).toBeNull();
+		unmount();
+
+		// 2. Plex track with supportsPlaybackProgress=true but durationMs=0 hides progressbar & avoids "0:42 / 0:00"
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: true,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true,
+					supportedMediaTypes: ['movie', 'episode', 'track'],
+					historyExportMode: 'PER_PLAY_LOG'
+				}
+			}
+		]);
+
+		render(MusicStreamCard, {
+			props: {
+				stream: makeTrackStream({
+					serverId: 'srv-plex',
+					serverType: 'plex',
+					serverName: 'Home Plex',
+					media: {
+						ratingKey: 'track:radio-1',
+						mediaType: 'track',
+						title: 'Live Radio Mix',
+						parentTitle: 'Radio',
+						grandparentTitle: 'Station',
+						durationMs: 0
+					},
+					viewOffsetMs: 42_000,
+					progressPercent: 0
+				})
+			}
+		});
+
+		expect(screen.queryByRole('progressbar')).toBeNull();
+		const card = screen.getByTestId('music-stream-card');
+		expect(card.textContent).not.toContain('0:42 / 0:00');
+		expect(card.textContent).toContain('Listening now');
+	});
 });

@@ -48,7 +48,9 @@
 	let prefillSuggestion = $state.raw<LibraryBundleSuggestionDto | null>(null);
 	let loadedOnce = false;
 
-	const canCreate = $derived(servers.filter((s) => s.id).length >= 2);
+	const canCreate = $derived(
+		servers.filter((s) => Boolean(s.id) && s.capabilities?.supportsLibraries !== false).length >= 2
+	);
 
 	function sectionIcon(sectionType: string) {
 		switch (sectionType.toLowerCase()) {

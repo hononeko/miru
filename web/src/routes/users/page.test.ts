@@ -982,4 +982,106 @@ describe('Users page', () => {
 		await screen.findByRole('heading', { name: 'Sergiu' });
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Diana' })).toBeNull());
 	});
+
+	it('excludes non-user-identity servers (Dispatcharr) from ServerFilterBar and resets URL serverId pointing to one', async () => {
+		const userCapable = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: true,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
+			supportedMediaTypes: ['movie' as const, 'episode' as const],
+			historyExportMode: 'PER_PLAY_LOG' as const
+		};
+		const liveTvOnly = {
+			supportsLibraries: false,
+			supportsLibraryAccess: false,
+			supportsUserRoster: false,
+			supportsTermination: false,
+			supportsRealtime: false,
+			supportsDeepLinks: false,
+			supportsMediaChildren: false,
+			supportsMediaDetails: false,
+			supportsPlaybackProgress: false,
+			supportsUserIdentity: false,
+			supportedMediaTypes: ['live_tv' as const],
+			historyExportMode: 'NONE' as const
+		};
+
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: userCapable
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: userCapable
+			},
+			{
+				id: 'srv-disp',
+				name: 'Dispatcharr',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: liveTvOnly
+			}
+		]);
+
+		const requestedServerIds: Array<string | undefined> = [];
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			opts?: { params?: { query?: { serverId?: string } } }
+		) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			requestedServerIds.push(opts?.params?.query?.serverId);
+			return {
+				data: { users: [makeUser('alice', false, 0)] },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		const mutablePage = page as unknown as { url: URL };
+		const origUrl = mutablePage.url;
+		mutablePage.url = new URL('http://localhost/users?serverId=srv-disp');
+		try {
+			render(UsersPage);
+			await screen.findByRole('heading', { name: 'alice' });
+
+			const filterGroup = screen.getByRole('group', { name: 'Filter by media server' });
+			expect(within(filterGroup).getByRole('button', { name: /Home Plex/ })).toBeTruthy();
+			expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ })).toBeTruthy();
+			expect(within(filterGroup).queryByRole('button', { name: /Dispatcharr/ })).toBeNull();
+
+			await waitFor(() => {
+				expect(within(filterGroup).getByRole('button', { name: /All Servers/i, pressed: true })).toBeTruthy();
+				expect(requestedServerIds).toContain(undefined);
+			});
+		} finally {
+			mutablePage.url = origUrl;
+		}
+	});
 });

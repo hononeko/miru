@@ -269,4 +269,51 @@ describe('ServersStore', () => {
 		store.stale = true;
 		expect(store.allOffline).toBe(false);
 	});
+
+	it('filters out non-user-identity servers from userIdentityServers while keeping default and capable servers', () => {
+		const store = new ServersStore();
+		store.applyServers([
+			server({ id: 'srv-plex', name: 'Home Plex', serverType: 'plex' }),
+			server({
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: true,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true,
+					supportedMediaTypes: ['movie', 'episode'],
+					historyExportMode: 'PER_PLAY_LOG'
+				}
+			}),
+			server({
+				id: 'srv-disp',
+				name: 'Dispatcharr',
+				serverType: 'dispatcharr',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: false,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: false,
+					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: false,
+					supportedMediaTypes: ['live_tv'],
+					historyExportMode: 'NONE'
+				}
+			})
+		]);
+
+		expect(store.userIdentityServers.map((s) => s.id)).toEqual(['srv-plex', 'srv-jf']);
+	});
 });

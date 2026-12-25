@@ -9,25 +9,15 @@
 	import StreamTerminationBanner from './StreamTerminationBanner.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { clock } from '$stores/clock.svelte';
-	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
-	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import {
-		blurCrossfade,
-		easeInOutCubic,
-		easeOutCubic,
-		prefersReducedMotion
-	} from '$lib/motion';
-	import { createSmoothProgress } from '$lib/smoothProgress.svelte';
+	import { blurCrossfade, easeInOutCubic, easeOutCubic } from '$lib/motion';
+	import { useStreamCardState } from '$lib/useStreamCardState.svelte';
 	import { formatClockMs, formatElapsedWatching } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
 	import {
-		formatLivePlayerLabel,
-		formatMediaTitle,
 		formatResolutionLabel,
 		formatStreamDecision,
 		formatViewerPlayerSuffix,
-		getDecisionMeta,
 		isLiveTvMedia,
 		isTrackMedia
 	} from '$lib/format/streams';
@@ -61,54 +51,28 @@
 		onDetailsTransition
 	}: Props = $props();
 
-	let detailsOpen = $state(false);
-	let detailsTransitionActive = false;
-
-	function setDetailsTransition(active: boolean) {
-		if (detailsTransitionActive === active) return;
-		detailsTransitionActive = active;
-		onDetailsTransition?.(active);
-	}
-
-	function toggleDetails() {
-		if (!prefersReducedMotion()) {
-			setDetailsTransition(true);
-		}
-		detailsOpen = !detailsOpen;
-	}
-
-	$effect(() => {
-		return () => {
-			if (detailsTransitionActive) {
-				detailsTransitionActive = false;
-				onDetailsTransition?.(false);
-			}
-		};
+	const card = useStreamCardState({
+		getStream: () => stream,
+		getStale: () => stale,
+		onDetailsTransition: () => onDetailsTransition
 	});
 
 	const titleId = $props.id();
-	const titles = $derived(formatMediaTitle(stream.media));
 	const isTrack = $derived(isTrackMedia(stream.media.mediaType));
 	const isLiveTv = $derived(isLiveTvMedia(stream.media.mediaType));
 	const useSquareArtwork = $derived(isTrack || isLiveTv);
-	const decision = $derived(
-		getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
-			videoDecision: stream.technical.videoDecision,
-			audioDecision: stream.technical.audioDecision,
-			mediaType: stream.media.mediaType
-		})
-	);
-	const stateLower = $derived((stream.state || 'playing').toLowerCase());
-	const isPaused = $derived(stateLower === 'paused');
-	const isBuffering = $derived(stateLower === 'buffering');
 	const playbackBadgeKey = $derived<'stale' | 'paused' | 'buffering' | 'live' | 'playing'>(
-		stale ? 'stale' : isPaused ? 'paused' : isBuffering ? 'buffering' : isLiveTv ? 'live' : 'playing'
+		stale
+			? 'stale'
+			: card.isPaused
+				? 'paused'
+				: card.isBuffering
+					? 'buffering'
+					: isLiveTv
+						? 'live'
+						: 'playing'
 	);
-	const durationMs = $derived(stream.media.durationMs ?? 0);
-	const serverOffsetMs = $derived(stream.viewOffsetMs ?? 0);
-	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
 
-	let progressFillEl: HTMLDivElement | undefined = $state();
 	let stateBadgeWidth = $state<number | null>(null);
 	let activeStateBadgeEl: HTMLElement | null = null;
 
@@ -134,54 +98,21 @@
 		};
 	}
 
-	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId, stream.serverType));
-	const canOpenMediaDetails = $derived(
-		serversStore.supportsMediaDetails(stream.serverId, stream.serverType)
-	);
-	const hasPlaybackProgress = $derived(
-		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
-	);
-	const showProgressBar = $derived(hasPlaybackProgress && durationMs > 0);
-
 	$effect(() => {
-		if (!isLiveTv || showProgressBar || stale) return;
+		if (!isLiveTv || card.showProgressBar || stale) return;
 		return clock.use();
 	});
 
 	const elapsedWatchingLabel = $derived(
-		isLiveTv && !showProgressBar
+		isLiveTv && !card.showProgressBar
 			? formatElapsedWatching(stream.startedAtMs, stale ? stream.lastSeenAtMs : clock.now)
 			: null
 	);
 
-	const smoothProgressActive = $derived.by(() => {
-		// Read motionPreference reactively so switching Reduced <-> Full toggles interpolation immediately.
-		void preferencesStore.prefs.motionPreference;
-		return (
-			hasPlaybackProgress &&
-			preferencesStore.prefs.smoothLiveProgress &&
-			!isPaused &&
-			!isBuffering &&
-			!stale &&
-			durationMs > 0 &&
-			!prefersReducedMotion()
-		);
-	});
-
-	const smoothProgress = createSmoothProgress({
-		getActive: () => smoothProgressActive,
-		getServerOffsetMs: () => serverOffsetMs,
-		getDurationMs: () => durationMs,
-		getProgressPct: () => progressPct,
-		getElement: () => progressFillEl
-	});
-
-	const displayedOffsetMs = $derived(smoothProgress.offsetMs);
-	const displayedProgressPct = $derived(smoothProgress.progressPct);
 	const bufferPct = $derived.by(() => {
 		const tp = stream.technical.transcodeProgress;
-		if (tp == null || tp <= displayedProgressPct) return null;
-		return Math.min(100, Math.max(displayedProgressPct, tp));
+		if (tp == null || tp <= card.displayedProgressPct) return null;
+		return Math.min(100, Math.max(card.displayedProgressPct, tp));
 	});
 
 	const videoChain = $derived.by(() => {
@@ -196,31 +127,7 @@
 		return left || null;
 	});
 
-	const audioChain = $derived.by(() => {
-		const src = stream.technical.audioCodec?.toUpperCase() ?? '';
-		const dst = stream.technical.transcodeAudioCodec?.toUpperCase() ?? '';
-		if (dst && dst !== src) return `${src || 'Audio'} → ${dst}`;
-		return src || null;
-	});
-
-	const containerChain = $derived.by(() => {
-		const src = stream.technical.container?.trim().toUpperCase() ?? '';
-		const dst = stream.technical.transcodeContainer?.trim().toUpperCase() ?? '';
-		if (src && dst && src !== dst) return `${src} → ${dst}`;
-		return null;
-	});
-
-	const pausedDurationLabel = $derived.by(() => {
-		const sec = stream.currentPausedDurationSec ?? stream.pausedDurationSec ?? 0;
-		if (!isPaused || stale || sec < 60) return null;
-		const totalMin = Math.floor(sec / 60);
-		if (totalMin < 60) return `${totalMin}m`;
-		const hours = Math.floor(totalMin / 60);
-		const mins = totalMin % 60;
-		return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-	});
-
-	const remainingMs = $derived(Math.max(0, durationMs - displayedOffsetMs));
+	const remainingMs = $derived(Math.max(0, card.durationMs - card.displayedOffsetMs));
 	const remainingMin = $derived(Math.ceil(remainingMs / 60_000));
 	const remainingLabel = $derived.by(() => {
 		if (remainingMin <= 0) return null;
@@ -234,7 +141,7 @@
 	const isSlowTranscode = $derived(!stream.technical.throttled && transcodeSpeed !== null && transcodeSpeed < 1);
 	const isCriticalSlowTranscode = $derived(isSlowTranscode && transcodeSpeed !== null && transcodeSpeed < 0.8);
 	const hasTranscodeSpeedInfo = $derived(stream.technical.throttled || transcodeSpeed !== null);
-	const showInlineBuffer = $derived(bufferPct !== null && (isBuffering || isSlowTranscode));
+	const showInlineBuffer = $derived(bufferPct !== null && (card.isBuffering || isSlowTranscode));
 	const videoDecisionLabel = $derived(
 		isTrack
 			? null
@@ -245,37 +152,19 @@
 						: undefined
 				)
 	);
-	const audioDecisionLabel = $derived(formatStreamDecision(stream.technical.audioDecision));
-	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
-	const playerLabel = $derived(formatLivePlayerLabel(stream.player));
-	const clientSummary = $derived(
-		[stream.player.product, stream.player.platform].filter(Boolean).join(' · ')
-	);
-	const showDiagnosticsClient = $derived.by(() => {
-		if (!clientSummary) return false;
-		if (!playerLabel) return true;
-		const normClient = clientSummary.trim().toLowerCase();
-		const normPlayer = playerLabel.trim().toLowerCase();
-		return normClient !== normPlayer && !normPlayer.includes(normClient);
-	});
 	const showDiagnosticsVideo = $derived(
 		Boolean(videoDecisionLabel) &&
-			(decision.kind !== 'direct_play' ||
+			(card.decision.kind !== 'direct_play' ||
 				(stream.technical.videoDecision ?? '').trim().toLowerCase() !== 'direct_play')
-	);
-	const showDiagnosticsAudio = $derived(
-		Boolean(audioDecisionLabel) &&
-			(decision.kind !== 'direct_play' ||
-				(stream.technical.audioDecision ?? '').trim().toLowerCase() !== 'direct_play')
 	);
 	const hasDiagnostics = $derived(
 		Boolean(
-			showDiagnosticsClient ||
+			card.showDiagnosticsClient ||
 				stream.player.ipAddress ||
 				stream.technical.container ||
-				containerChain ||
+				card.containerChain ||
 				showDiagnosticsVideo ||
-				showDiagnosticsAudio ||
+				card.showDiagnosticsAudio ||
 				stream.startedAtMs ||
 				bufferPct !== null ||
 				hasTranscodeSpeedInfo
@@ -283,55 +172,45 @@
 	);
 	const progressValueText = $derived.by(() => {
 		const parts = [
-			`${formatClockMs(displayedOffsetMs)} of ${formatClockMs(stream.media.durationMs)}`,
-			`${Math.round(displayedProgressPct)}%`
+			`${formatClockMs(card.displayedOffsetMs)} of ${formatClockMs(stream.media.durationMs)}`,
+			`${Math.round(card.displayedProgressPct)}%`
 		];
 		if (remainingLabel) parts.push(remainingLabel);
 		if (bufferPct !== null) parts.push(`transcoder buffered to ${Math.round(bufferPct)}%`);
 		return parts.join(', ');
 	});
-	const isLiveCard = $derived(!isPaused && !isBuffering && !stale && !isSlowTranscode);
-	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
-	const hasUserIdentity = $derived(
-		serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
-	);
-	const viewerPlayerSuffix = $derived(formatViewerPlayerSuffix(displayUser, playerLabel));
-
-	function openMedia() {
-		if (!canOpenMediaDetails) return;
-		const sid = stream.serverId?.trim();
-		void mediaDetailsModal.open(stream.media.ratingKey, sid ? { serverId: sid } : undefined);
-	}
+	const isLiveCard = $derived(card.isLive && !isSlowTranscode);
+	const viewerPlayerSuffix = $derived(formatViewerPlayerSuffix(card.displayUser, card.playerLabel));
 </script>
 
 <article
 	aria-labelledby={titleId}
 	data-stale={stale ? 'true' : undefined}
-	data-buffering={isBuffering && !stale ? 'true' : undefined}
+	data-buffering={card.isBuffering && !stale ? 'true' : undefined}
 	class={cn(
 		'stream-card-shell flex h-full flex-col rounded-2xl border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
 		isLiveCard ? 'stream-card-live' : 'border-border',
-		isBuffering && !stale && 'border-warning bg-warning-soft/20',
-		!isBuffering && !isPaused && !stale && isCriticalSlowTranscode && 'border-danger/70 bg-danger-soft/20',
-		!isBuffering && !isPaused && !stale && isSlowTranscode && !isCriticalSlowTranscode && 'border-warning/70 bg-warning-soft/20',
+		card.isBuffering && !stale && 'border-warning bg-warning-soft/20',
+		!card.isBuffering && !card.isPaused && !stale && isCriticalSlowTranscode && 'border-danger/70 bg-danger-soft/20',
+		!card.isBuffering && !card.isPaused && !stale && isSlowTranscode && !isCriticalSlowTranscode && 'border-warning/70 bg-warning-soft/20',
 		stale && 'border-dashed border-border-strong bg-canvas',
 		className
 	)}
 >
 	<div class="flex items-start gap-3.5">
-		{#if canOpenMediaDetails}
+		{#if card.canOpenMediaDetails}
 			<button
 				type="button"
 				tabindex={-1}
 				aria-hidden="true"
-				onclick={openMedia}
+				onclick={card.openMedia}
 				class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
 			>
 				<ProxiedImage
 					src={stream.media.thumbUrl}
 					serverId={stream.serverId}
 					alt=""
-					fallbackLabel={titles.primary}
+					fallbackLabel={card.titles.primary}
 					variant="poster"
 					width={useSquareArtwork ? 88 : 70}
 					height={useSquareArtwork ? 88 : 104}
@@ -355,7 +234,7 @@
 					src={stream.media.thumbUrl}
 					serverId={stream.serverId}
 					alt=""
-					fallbackLabel={titles.primary}
+					fallbackLabel={card.titles.primary}
 					variant="poster"
 					width={useSquareArtwork ? 88 : 70}
 					height={useSquareArtwork ? 88 : 104}
@@ -378,24 +257,24 @@
 		<div class="@container flex min-w-0 flex-1 flex-col gap-2">
 			<div class="flex flex-col gap-1.5 @sm:flex-row @sm:items-start @sm:justify-between @sm:gap-2">
 				<div class="min-w-0 @sm:flex-1">
-					{#if canOpenMediaDetails}
+					{#if card.canOpenMediaDetails}
 						<button
 							type="button"
-							onclick={openMedia}
+							onclick={card.openMedia}
 							class="group -my-1.5 flex min-h-11 max-w-full cursor-pointer flex-col justify-center rounded-sm py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 						>
 							<h3
 								id={titleId}
 								class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-accent-hi group-hover:underline sm:text-base"
 							>
-								{titles.primary}
+								{card.titles.primary}
 							</h3>
-							{#if titles.secondary}
+							{#if card.titles.secondary}
 								<p
-									title={titles.secondary}
+									title={card.titles.secondary}
 									class="line-clamp-2 text-xs text-fg-secondary transition-colors group-hover:text-fg-primary"
 								>
-									{titles.secondary}
+									{card.titles.secondary}
 								</p>
 							{/if}
 						</button>
@@ -405,11 +284,11 @@
 								id={titleId}
 								class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-base"
 							>
-								{titles.primary}
+								{card.titles.primary}
 							</h3>
-							{#if titles.secondary}
-								<p title={titles.secondary} class="line-clamp-2 text-xs text-fg-secondary">
-									{titles.secondary}
+							{#if card.titles.secondary}
+								<p title={card.titles.secondary} class="line-clamp-2 text-xs text-fg-secondary">
+									{card.titles.secondary}
 								</p>
 							{/if}
 						</div>
@@ -443,13 +322,13 @@
 							>
 								{#if stale}
 									<StatusBadge tone="neutral">
-										{isPaused ? 'Last seen paused' : isBuffering ? 'Last seen buffering' : 'Last seen playing'}
+										{card.isPaused ? 'Last seen paused' : card.isBuffering ? 'Last seen buffering' : 'Last seen playing'}
 									</StatusBadge>
-								{:else if isPaused}
+								{:else if card.isPaused}
 									<StatusBadge tone="neutral">
-										{pausedDurationLabel ? `Paused · ${pausedDurationLabel}` : 'Paused'}
+										{card.pausedDurationLabel ? `Paused · ${card.pausedDurationLabel}` : 'Paused'}
 									</StatusBadge>
-								{:else if isBuffering}
+								{:else if card.isBuffering}
 									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 								{:else if isLiveTv}
 									<StatusBadge tone="accent" pulse>LIVE</StatusBadge>
@@ -467,7 +346,7 @@
 					<ProxiedImage
 						src={stream.user.avatarUrl}
 						alt=""
-						fallbackLabel={displayUser}
+						fallbackLabel={card.displayUser}
 						variant="avatar"
 						width={24}
 						height={24}
@@ -477,7 +356,7 @@
 					<span class="min-w-0">
 						<span class="flex min-w-0 items-center gap-1.5">
 							<span class="truncate font-heading text-xs font-semibold text-fg-primary">
-								{displayUser}
+								{card.displayUser}
 							</span>
 							{#if viewerPlayerSuffix}
 								<span class="hidden truncate text-xs text-fg-secondary sm:inline">· {viewerPlayerSuffix}</span>
@@ -488,14 +367,14 @@
 						{/if}
 					</span>
 				{/snippet}
-				{#if hasUserIdentity && authStore.isAdmin}
+				{#if card.hasUserIdentity && authStore.isAdmin}
 					<a
 						href={`/users/${encodeURIComponent(stream.user.id)}`}
 						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 					>
 						{@render viewerIdentity()}
 					</a>
-				{:else if hasUserIdentity && authStore.principal}
+				{:else if card.hasUserIdentity && authStore.principal}
 					<a
 						href="/profile"
 						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
@@ -512,15 +391,15 @@
 					data-testid="stream-network"
 					class={cn(
 						'inline-flex items-center gap-1.5 font-mono text-xs tabular-nums',
-						locationUpper === 'WAN'
+						card.locationUpper === 'WAN'
 							? 'rounded-md bg-primary-soft px-1.5 py-0.5 font-semibold text-primary-text'
 							: 'text-fg-muted'
 					)}
 				>
-					<span>{locationUpper}</span>
+					<span>{card.locationUpper}</span>
 					{#if stream.technical.bandwidthKbps}
 						<span aria-hidden="true" class="opacity-60">·</span>
-						<span class={locationUpper === 'WAN' ? 'font-semibold text-primary-text' : 'font-medium text-fg-secondary'}>
+						<span class={card.locationUpper === 'WAN' ? 'font-semibold text-primary-text' : 'font-medium text-fg-secondary'}>
 							{formatBandwidthKbps(stream.technical.bandwidthKbps)}
 						</span>
 					{/if}
@@ -533,17 +412,17 @@
 		data-testid="stream-card-tech"
 		class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-sans text-xs text-fg-secondary"
 	>
-		<StatusBadge tone={decision.tone} class="shrink-0 font-sans">{decision.label}</StatusBadge>
-		{#if videoChain || audioChain}
+		<StatusBadge tone={card.decision.tone} class="shrink-0 font-sans">{card.decision.label}</StatusBadge>
+		{#if videoChain || card.audioChain}
 			<span class="inline-flex max-w-full items-center gap-1.5 font-mono whitespace-nowrap">
 				{#if videoChain}
 					<span class="truncate">{videoChain}</span>
 				{/if}
-				{#if videoChain && audioChain}
+				{#if videoChain && card.audioChain}
 					<span aria-hidden="true" class="text-fg-muted">·</span>
 				{/if}
-				{#if audioChain}
-					<span class="truncate">{audioChain}</span>
+				{#if card.audioChain}
+					<span class="truncate">{card.audioChain}</span>
 				{/if}
 			</span>
 		{/if}
@@ -592,55 +471,55 @@
 		{#if hasDiagnostics}
 			<button
 				type="button"
-				aria-expanded={detailsOpen}
-				onclick={toggleDetails}
+				aria-expanded={card.detailsOpen}
+				onclick={card.toggleDetails}
 				class="ml-auto -my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-8 sm:px-1.5"
 			>
-				<span>Details</span><span class="sr-only"> for {titles.primary}</span>
+				<span>Details</span><span class="sr-only"> for {card.titles.primary}</span>
 				<ChevronDown
 					aria-hidden="true"
 					class={cn(
 						'h-3 w-3 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						detailsOpen && 'rotate-180'
+						card.detailsOpen && 'rotate-180'
 					)}
 				/>
 			</button>
 		{/if}
 	</div>
 
-	{#if detailsOpen && hasDiagnostics}
+	{#if card.detailsOpen && hasDiagnostics}
 		<StreamDiagnosticsList
-			{clientSummary}
-			showClient={showDiagnosticsClient}
+			clientSummary={card.clientSummary}
+			showClient={card.showDiagnosticsClient}
 			ipAddress={stream.player.ipAddress}
 			{videoDecisionLabel}
 			showVideo={showDiagnosticsVideo}
-			{audioDecisionLabel}
-			showAudio={showDiagnosticsAudio}
-			containerLabel={containerChain ?? stream.technical.container?.toUpperCase() ?? null}
+			audioDecisionLabel={card.audioDecisionLabel}
+			showAudio={card.showDiagnosticsAudio}
+			containerLabel={card.containerChain ?? stream.technical.container?.toUpperCase() ?? null}
 			startedAtMs={stream.startedAtMs}
 			{bufferPct}
 			throttled={Boolean(stream.technical.throttled)}
 			{transcodeSpeed}
 			{isStalledTranscode}
 			{isSlowTranscode}
-			onTransition={setDetailsTransition}
+			onTransition={card.setDetailsTransition}
 			class="mt-2 border-border/70 pt-2"
 		/>
 	{/if}
 
 	<!-- Progress + Transcode Buffer Bar -->
 	<div class="mt-auto flex flex-col gap-1.5 pt-3">
-		{#if showProgressBar}
+		{#if card.showProgressBar}
 			<div
 				role="progressbar"
-				aria-label={`Playback progress for ${titles.primary}`}
+				aria-label={`Playback progress for ${card.titles.primary}`}
 				aria-valuemin={0}
 				aria-valuemax={100}
-				aria-valuenow={Math.round(displayedProgressPct)}
+				aria-valuenow={Math.round(card.displayedProgressPct)}
 				aria-valuetext={progressValueText}
 				title={bufferPct !== null
-					? `Playback ${Math.round(displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
+					? `Playback ${Math.round(card.displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
 					: undefined}
 				class="relative h-1.5 w-full overflow-hidden rounded-full bg-elevated dark:bg-subtle"
 			>
@@ -653,32 +532,32 @@
 					></div>
 				{/if}
 				<div
-					bind:this={progressFillEl}
+					bind:this={card.progressFillEl}
 					data-progress-bar
 					class={cn(
 						'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
-						smoothProgressActive
+						card.smoothProgressActive
 							? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
 							: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
-						isPaused || stale
+						card.isPaused || stale
 							? 'bg-fg-muted'
-							: isBuffering || isSlowTranscode
+							: card.isBuffering || isSlowTranscode
 								? isCriticalSlowTranscode
 									? 'bg-danger'
 									: 'bg-warning'
 								: 'bg-chart-1 dark:bg-primary'
 					)}
-					style:transform={smoothProgressActive
+					style:transform={card.smoothProgressActive
 						? undefined
-						: `scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
+						: `scaleX(${(card.displayedProgressPct / 100).toFixed(5)})`}
 				></div>
 			</div>
 		{/if}
 		<div class="flex items-center justify-between gap-2">
 			<div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-xs tabular-nums">
-				{#if showProgressBar}
+				{#if card.showProgressBar}
 					<span class="text-fg-secondary">
-						{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
+						{formatClockMs(card.displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 					</span>
 					{#if remainingLabel}
 						<span aria-hidden="true" class="text-fg-muted/70">·</span>
@@ -696,10 +575,10 @@
 					<span class="text-fg-muted">Live</span>
 				{/if}
 			</div>
-			{#if authStore.isAdmin && onTerminate && canTerminate}
+			{#if authStore.isAdmin && onTerminate && card.canTerminate}
 				<StreamTerminateAction
 					{stream}
-					{displayUser}
+					displayUser={card.displayUser}
 					{terminating}
 					{offline}
 					{terminationNotice}

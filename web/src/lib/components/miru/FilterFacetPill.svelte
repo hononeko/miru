@@ -1,6 +1,6 @@
 <script lang="ts" generics="T extends string">
 	import { tick } from 'svelte';
-	import { Select as BitsSelect } from 'bits-ui';
+	import MultiSelect from '$components/ui/MultiSelect.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
@@ -63,14 +63,6 @@
 		}
 		return values.map((val) => labelByValue.get(val) ?? val);
 	});
-
-	const items = $derived(
-		options.map((opt) => ({
-			value: opt.value,
-			label: opt.label,
-			disabled: opt.disabled
-		}))
-	);
 
 	const filteredOptions = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
@@ -322,80 +314,50 @@
 					</div>
 		</Popover>
 	{:else}
-		<BitsSelect.Root
-			type="multiple"
+		<MultiSelect
+			{options}
+			{values}
+			onchange={handleValueChange}
 			{open}
 			onOpenChange={handleOpenChange}
-			value={[...values]}
-			onValueChange={handleValueChange}
-			{items}
-			loop
+			{emptyMessage}
+			{mono}
 		>
-			<BitsSelect.Trigger
-				aria-label={ariaLabel}
-				title={selectedLabels.length > 1 ? selectedLabels.join(', ') : undefined}
-				class={cn(
-					'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
-					hasSelection
-						? 'font-semibold text-accent-hi hover:bg-accent/15'
-						: 'font-medium text-fg-muted hover:bg-elevated',
-					mono && 'font-mono tabular-nums'
-				)}
-			>
-				<span class="truncate">
-					{selectedLabels[0] ?? placeholder}
-				</span>
-				{#if selectedLabels.length > 1}
-					<span
-						class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
-					>
-						+{selectedLabels.length - 1}
-					</span>
-				{/if}
-				<ChevronDown
-					aria-hidden="true"
+			{#snippet trigger({ props })}
+				<button
+					{...props}
+					type="button"
+					aria-label={ariaLabel}
+					title={selectedLabels.length > 1 ? selectedLabels.join(', ') : undefined}
 					class={cn(
-						'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
-						open && 'rotate-180'
+						'inline-flex h-full min-w-0 max-w-[16rem] cursor-pointer items-center gap-1.5 rounded-[3px] px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-2',
+						hasSelection
+							? 'font-semibold text-accent-hi hover:bg-accent/15'
+							: 'font-medium text-fg-muted hover:bg-elevated',
+						mono && 'font-mono tabular-nums'
 					)}
-				/>
-			</BitsSelect.Trigger>
-
-			<BitsSelect.Portal>
-				<BitsSelect.Content
-					side="bottom"
-					align="start"
-					sideOffset={6}
-					collisionPadding={12}
-					avoidCollisions
-					class="miru-popover z-[60] min-w-[max(var(--bits-select-anchor-width),12.5rem)] max-w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none"
 				>
-					<BitsSelect.Viewport class="max-h-60 overflow-y-auto">
-						{#if options.length === 0}
-							<p class="px-2.5 py-2 text-xs text-fg-muted">{emptyMessage}</p>
-						{:else}
-							{#each options as option (option.value)}
-								<BitsSelect.Item
-									value={option.value}
-									label={option.label}
-									disabled={option.disabled}
-									class={cn(
-										'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
-										mono && 'font-mono tabular-nums'
-									)}
-								>
-									{#snippet children({ selected })}
-										<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
-										<span class="truncate">{option.label}</span>
-									{/snippet}
-								</BitsSelect.Item>
-							{/each}
-						{/if}
-					</BitsSelect.Viewport>
-				</BitsSelect.Content>
-			</BitsSelect.Portal>
-		</BitsSelect.Root>
+					<span class="truncate">
+						{selectedLabels[0] ?? placeholder}
+					</span>
+					{#if selectedLabels.length > 1}
+						<span
+							class="inline-flex h-5 shrink-0 items-center rounded bg-accent/20 px-1 font-mono text-xs font-semibold leading-none text-accent-hi tabular-nums"
+						>
+							+{selectedLabels.length - 1}
+						</span>
+					{/if}
+					<ChevronDown
+						aria-hidden="true"
+						class={cn(
+							'h-3 w-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							hasSelection ? 'text-accent-hi/80' : 'text-fg-muted',
+							open && 'rotate-180'
+						)}
+					/>
+				</button>
+			{/snippet}
+		</MultiSelect>
 	{/if}
 
 	<span aria-hidden="true" class={cn('h-4 w-px shrink-0 sm:h-3.5', hasSelection ? 'bg-accent/25' : 'bg-border')}></span>

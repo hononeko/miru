@@ -1,0 +1,209 @@
+<script lang="ts" module>
+	const loadManageSheet = () => import('$components/ui/Sheet.svelte');
+</script>
+
+<script lang="ts">
+	import Check from '@lucide/svelte/icons/check';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import ShieldCheck from '@lucide/svelte/icons/shield-check';
+	import Users from '@lucide/svelte/icons/users';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import { getVisibleAdminSections, resolveActiveAdminSection } from '$lib/admin/sections';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
+	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
+	import { isNavRouteActive } from './navTypes';
+
+	type Props = {
+		open: boolean;
+		url: { pathname: string; searchParams: Pick<URLSearchParams, 'get'>; hash: string };
+		serverVersion: string | null;
+		updateAvailable: boolean;
+		availableUpdateVersion: string | null;
+		updateTitle: string | undefined;
+		onOpenChange: (open: boolean) => void;
+	};
+
+	let {
+		open,
+		url,
+		serverVersion,
+		updateAvailable,
+		availableUpdateVersion,
+		updateTitle,
+		onOpenChange
+	}: Props = $props();
+
+	const manageSheetLoader = createLazyComponent(loadManageSheet);
+
+	$effect(() => {
+		if (open) {
+			void manageSheetLoader.load();
+		}
+	});
+
+	const manageNavItems = [
+		{
+			href: '/users',
+			label: 'Users',
+			description: 'Viewers, accounts & roles',
+			icon: Users
+		},
+		{
+			href: '/admin',
+			label: 'Admin',
+			description: 'Servers, keys, guardrails & system',
+			icon: ShieldCheck
+		}
+	] as const;
+
+	const adminSectionShortcuts = $derived(
+		getVisibleAdminSections({ seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled })
+	);
+
+	const activeAdminSectionId = $derived.by(() => {
+		if (!isNavRouteActive('/admin', url.pathname)) return null;
+		const liveHash =
+			open && typeof window !== 'undefined' && window.location.pathname === url.pathname
+				? window.location.hash
+				: '';
+		return resolveActiveAdminSection(url, {
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			liveHash
+		});
+	});
+</script>
+
+{#if manageSheetLoader.Component}
+	{@const ManageSheet = manageSheetLoader.Component}
+	<ManageSheet
+		{open}
+		{onOpenChange}
+		title="Manage"
+		description="People, access, and server settings"
+	>
+		<nav aria-label="Manage navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-4">
+			<div class="flex flex-col gap-1 rounded-xl bg-elevated/70 p-1">
+				{#each manageNavItems as item (item.href)}
+					{@const active = isNavRouteActive(item.href, url.pathname)}
+					{@const Icon = item.icon}
+					{@const showUpdate = item.href === '/admin' && updateAvailable}
+					{@const rowDescription =
+						showUpdate && availableUpdateVersion
+							? `Miru v${availableUpdateVersion} available · ${item.description}`
+							: item.description}
+					<a
+						href={item.href}
+						aria-current={active ? 'page' : undefined}
+						title={showUpdate ? updateTitle : undefined}
+						onclick={() => onOpenChange(false)}
+						class={cn(
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							active
+								? 'bg-primary-soft text-fg-primary'
+								: 'text-fg-primary hover:bg-surface/80'
+						)}
+					>
+						<span class="flex min-w-0 items-center gap-3">
+							<span
+								class={cn(
+									'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+									active ? 'bg-primary/15 text-primary-text' : 'bg-surface text-fg-secondary group-hover:text-fg-primary'
+								)}
+							>
+								<Icon aria-hidden="true" class="h-[18px] w-[18px]" />
+							</span>
+							<span class="flex min-w-0 flex-col gap-0.5">
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									{item.label}
+								</span>
+								<span class={cn('truncate text-xs', showUpdate ? 'font-medium text-primary-text' : 'text-fg-secondary')}>
+									{rowDescription}
+								</span>
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-2">
+							{#if showUpdate}
+								<span
+									data-testid="manage-sheet-admin-update-badge"
+									class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+								>
+									Update
+								</span>
+							{/if}
+							{#if active}
+								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+							{:else}
+								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+							{/if}
+						</span>
+					</a>
+				{/each}
+			</div>
+
+			<div class="flex flex-col gap-2">
+				<p class="px-1 font-heading text-xs font-semibold text-fg-muted">
+					Admin sections
+				</p>
+				<div class="grid grid-cols-2 gap-1.5" data-testid="manage-sheet-admin-shortcuts">
+					{#each adminSectionShortcuts as section (section.id)}
+						{@const SectionIcon = section.icon}
+						{@const sectionActive = activeAdminSectionId === section.id}
+						<a
+							href={section.href}
+							aria-current={sectionActive ? 'location' : undefined}
+							onclick={() => onOpenChange(false)}
+							class={cn(
+								'flex min-h-[44px] items-center gap-2.5 rounded-lg px-3 py-2 font-heading text-xs font-semibold transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								sectionActive
+									? 'bg-primary-soft text-primary-text'
+									: 'bg-elevated/70 text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+							)}
+						>
+							<SectionIcon
+								aria-hidden="true"
+								class={cn('h-4 w-4 shrink-0', sectionActive ? 'text-primary-text' : 'text-fg-muted')}
+							/>
+							<span class="truncate">{section.label}</span>
+						</a>
+					{/each}
+				</div>
+			</div>
+
+			{#if serverVersion || (updateAvailable && availableUpdateVersion)}
+				<div
+					data-testid="manage-sheet-footer"
+					class="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs"
+				>
+					{#if serverVersion}
+						<span class="font-mono text-fg-muted tabular-nums">
+							Miru v{serverVersion}
+						</span>
+					{:else}
+						<span></span>
+					{/if}
+					{#if updateAvailable && availableUpdateVersion}
+						<a
+							href="/admin#servers"
+							onclick={() => onOpenChange(false)}
+							class="font-heading font-semibold text-primary-text hover:underline"
+						>
+							v{availableUpdateVersion} available
+						</a>
+					{/if}
+				</div>
+			{/if}
+		</nav>
+	</ManageSheet>
+{:else if open && manageSheetLoader.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="navigation menu"
+		error={manageSheetLoader.error}
+		onretry={() => void manageSheetLoader.retry()}
+		ondismiss={() => {
+			onOpenChange(false);
+			manageSheetLoader.reset();
+		}}
+	/>
+{/if}

@@ -1,0 +1,319 @@
+<script lang="ts">
+	import { untrack } from 'svelte';
+	import { api, MiruApiError, unwrap } from '$api/client';
+	import type { AdminServerStatusDto } from '$api/types';
+	import Button from '$components/ui/Button.svelte';
+	import Modal from '$components/ui/Modal.svelte';
+	import { modalBanner } from '$lib/motion';
+	import { getProviderPlaceholders } from '$lib/providers/registry';
+	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
+	import { cn } from '$lib/utils';
+	import { serversStore } from '$stores/servers.svelte';
+
+	type Props = {
+		open: boolean;
+		target: AdminServerStatusDto | null;
+		allServers: ReadonlyArray<AdminServerStatusDto>;
+		onOpenChange: (open: boolean) => void;
+		onClosed: () => void;
+		onSaved: (notice: string) => void;
+	};
+
+	let {
+		open = $bindable(false),
+		target,
+		allServers,
+		onOpenChange,
+		onClosed,
+		onSaved
+	}: Props = $props();
+
+	let nameInput = $state('');
+	let externalUrlInput = $state('');
+	let slugInput = $state('');
+	let submitting = $state(false);
+	let error = $state<string | null>(null);
+	let wasOpen = false;
+
+	$effect(() => {
+		if (open && !wasOpen) {
+			wasOpen = true;
+			untrack(() => {
+				nameInput = target?.name ?? '';
+				externalUrlInput = target?.externalUrl ?? '';
+				slugInput = target?.slug ?? '';
+				error = null;
+			});
+		} else if (!open && wasOpen) {
+			wasOpen = false;
+		}
+	});
+
+	const siblingSlugs = $derived.by(() => {
+		const targetId = target?.id ?? null;
+		const slugs = new Set<string>();
+		for (const srv of allServers) {
+			if (srv.slug && srv.id !== targetId) {
+				slugs.add(srv.slug.trim().toLowerCase());
+			}
+		}
+		return slugs;
+	});
+
+	const nameValidationError = $derived.by(() => {
+		if (!target) return null;
+		const raw = nameInput;
+		const trimmed = raw.trim();
+		if (trimmed.length === 0) return 'Server name is required.';
+		if (trimmed.length > 128) return 'Server name must be 128 characters or fewer.';
+		for (let i = 0; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			if (code < 0x20 || code === 0x7f) {
+				return 'Server name cannot contain control characters.';
+			}
+		}
+		return null;
+	});
+
+	const slugValidationError = $derived(
+		target
+			? validateServerSlug(slugInput, {
+					required: Boolean(target.slug),
+					existingSlugs: siblingSlugs
+				})
+			: null
+	);
+
+	async function submitServerUpdate(options: {
+		name?: string;
+		externalUrl?: string | null;
+		slug?: string;
+	}) {
+		const current = target;
+		const serverId = current?.id;
+		if (!current || !serverId || submitting) return;
+		submitting = true;
+		error = null;
+		try {
+			const body: { name?: string; externalUrl?: string | null; slug?: string } = {};
+			if (options.name !== undefined) body.name = options.name;
+			if ('externalUrl' in options) body.externalUrl = options.externalUrl ?? null;
+			if (options.slug !== undefined) body.slug = options.slug;
+
+			const updated = unwrap(
+				await api.PATCH('/api/v1/admin/servers/{id}', {
+					params: { path: { id: serverId } },
+					body
+				})
+			);
+			const changes: string[] = [];
+			if (options.name !== undefined && updated.name !== current.name) {
+				changes.push(`renamed from '${current.name}'`);
+			}
+			if (options.slug !== undefined && updated.slug && updated.slug !== current.slug) {
+				changes.push(`slug '${updated.slug}'`);
+			}
+			if ('externalUrl' in options && updated.externalUrl !== current.externalUrl) {
+				changes.push(
+					updated.externalUrl ? `external URL ${updated.externalUrl}` : 'cleared external URL'
+				);
+			}
+			const notice =
+				changes.length > 0
+					? `Updated '${updated.name}' (${changes.join(', ')}).`
+					: `Saved settings for '${updated.name}'.`;
+			onOpenChange(false);
+			onSaved(notice);
+			await Promise.all([
+				serversStore.refresh(true),
+				invalidateMiruQueries(
+					'admin:console',
+					'admin:bundles',
+					'libraries:',
+					'history:',
+					'live:recent:'
+				)
+			]);
+		} catch (err) {
+			error = err instanceof MiruApiError ? err.detail : 'Failed to update server settings';
+		} finally {
+			submitting = false;
+		}
+	}
+
+	async function handleSaveServerSettings(e: SubmitEvent) {
+		e.preventDefault();
+		const current = target;
+		if (!current) return;
+		if (nameValidationError) {
+			error = nameValidationError;
+			return;
+		}
+		const normalizedSlug = normalizeServerSlug(slugInput);
+		if (slugValidationError) {
+			error = slugValidationError;
+			return;
+		}
+		const trimmedName = nameInput.trim();
+		const nameChanged = trimmedName !== current.name;
+		const trimmedUrl = externalUrlInput.trim();
+		const nextExternalUrl = trimmedUrl.length > 0 ? trimmedUrl : null;
+		const slugChanged = normalizedSlug !== (current.slug ?? '');
+		await submitServerUpdate({
+			...(nameChanged ? { name: trimmedName } : {}),
+			externalUrl: nextExternalUrl,
+			...(slugChanged ? { slug: normalizedSlug } : {})
+		});
+	}
+</script>
+
+<Modal
+	{open}
+	onOpenChange={(v) => {
+		if (submitting) return;
+		onOpenChange(v);
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !open) {
+			error = null;
+			onClosed();
+		}
+	}}
+	size="md"
+	busy={submitting}
+	onsubmit={handleSaveServerSettings}
+	autoFocusSelector="#edit-server-name-input"
+	title={`Edit Server · ${target?.name ?? ''}`}
+	description="Configure this server's display name, persistent slug, and optional browser-reachable external URL"
+>
+	{#snippet banner()}
+		{#if error}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{error}
+			</div>
+		{/if}
+	{/snippet}
+
+	{#if target}
+		{@const previewSlug = normalizeServerSlug(slugInput)}
+		{@const editPlaceholders = getProviderPlaceholders(target.serverType)}
+		<div class="flex flex-col gap-4">
+			{#if target.baseUrl}
+				<div class="rounded-xl bg-elevated px-3.5 py-2.5 text-xs">
+					<span class="font-heading font-semibold text-fg-secondary">Internal URL</span>
+					<p class="mt-0.5 truncate font-mono text-fg-muted" title={target.baseUrl}>
+						{target.baseUrl}
+					</p>
+				</div>
+			{/if}
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Server Name</span>
+				<input
+					id="edit-server-name-input"
+					type="text"
+					required
+					maxlength={128}
+					placeholder={editPlaceholders.name}
+					bind:value={nameInput}
+					aria-invalid={nameValidationError ? 'true' : undefined}
+					class={cn(
+						'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary focus:outline-none focus:ring-2',
+						nameValidationError
+							? 'border-danger focus:border-danger focus:ring-danger/40'
+							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+					)}
+				/>
+				{#if nameValidationError}
+					<span class="text-xs text-danger">{nameValidationError}</span>
+				{:else}
+					<span class="text-xs text-fg-muted text-pretty">
+						Display name shown across Miru (sidebar, dashboard, history, webhooks, and metrics).
+					</span>
+				{/if}
+			</label>
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Server Slug</span>
+				<input
+					id="edit-server-slug-input"
+					type="text"
+					required={Boolean(target.slug)}
+					placeholder={`e.g. ${target.serverType.toLowerCase()}-main`}
+					bind:value={slugInput}
+					aria-invalid={slugValidationError ? 'true' : undefined}
+					class={cn(
+						'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:outline-none focus:ring-2',
+						slugValidationError
+							? 'border-danger focus:border-danger focus:ring-danger/40'
+							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+					)}
+				/>
+				{#if slugValidationError}
+					<span class="text-xs text-danger">{slugValidationError}</span>
+				{:else}
+					<span class="text-xs text-fg-muted text-pretty">
+						Lowercase letters, digits, and internal hyphens.
+						{#if target.tautulliBasePath && previewSlug}
+							Tautulli base path: <code class="font-mono text-fg-primary">/tautulli/{previewSlug}</code>
+						{/if}
+					</span>
+				{/if}
+			</label>
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					External URL <span class="font-normal text-fg-muted">(optional)</span>
+				</span>
+				<input
+					id="edit-external-url-input"
+					type="url"
+					placeholder={editPlaceholders.externalUrl}
+					bind:value={externalUrlInput}
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+				<span class="text-xs text-fg-muted text-pretty">
+					Browser-reachable URL (e.g. {#each editPlaceholders.externalUrlExamples as exampleUrl, idx (exampleUrl)}{#if idx > 0} or {/if}<code class="font-mono">{exampleUrl}</code>{/each}). Leave blank to clear.
+				</span>
+			</label>
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		{#if target?.externalUrl}
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				disabled={submitting}
+				onclick={() => submitServerUpdate({ externalUrl: null })}
+			>
+				Clear URL
+			</Button>
+		{/if}
+		<div class="ml-auto flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={submitting}
+				onclick={() => onOpenChange(false)}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="submit"
+				variant="primary"
+				size="sm"
+				disabled={submitting || Boolean(nameValidationError) || Boolean(slugValidationError)}
+			>
+				{submitting ? 'Saving…' : 'Save Changes'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>

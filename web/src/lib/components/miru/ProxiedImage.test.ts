@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { authStore } from '$stores/auth.svelte';
 import { clearRouteCache } from '$lib/routeCache';
 import ProxiedImage from './ProxiedImage.svelte';
 
@@ -295,6 +296,16 @@ describe('ProxiedImage', () => {
 	});
 
 	it('paints previously loaded avatar URLs immediately at opacity-100 on remount and evicts on error', async () => {
+		authStore.principal = {
+			accountId: 'acc-avatar-cache',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
 		const first = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/users/u-cached/avatar',
@@ -425,6 +436,16 @@ describe('ProxiedImage', () => {
 	});
 
 	it('paints previously loaded poster URLs immediately without placeholder or fade on remount', async () => {
+		authStore.principal = {
+			accountId: 'acc-poster-cache',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
 		const first = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/media/200/thumb',

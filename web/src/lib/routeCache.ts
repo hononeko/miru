@@ -2,7 +2,7 @@ import { authStore } from '$stores/auth.svelte';
 
 export const ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
 export const ROUTE_CACHE_MAX_ENTRIES = 64;
-const IMAGE_CACHE_MAX_ENTRIES = 256;
+export const IMAGE_CACHE_MAX_ENTRIES = 256;
 
 export interface RouteCacheScope {
 	readonly id: symbol;
@@ -14,9 +14,9 @@ export interface RouteCacheEntry<T = unknown> {
 }
 
 let principalEntries = new WeakMap<RouteCacheScope, Map<string, RouteCacheEntry>>();
+let loadedImageUrls = new WeakMap<RouteCacheScope, Set<string>>();
 let lastAuthScope: RouteCacheScope | null = null;
 let effectiveScope: RouteCacheScope | null = null;
-const loadedImageUrls = new Set<string>();
 const clearListeners = new Set<() => void>();
 
 /**
@@ -125,33 +125,45 @@ export function onRouteCacheClear(listener: () => void): () => void {
 	};
 }
 
-/** Returns true if a same-origin media/avatar image URL already loaded cleanly in this session. */
-export function isCachedImageUrl(url: string): boolean {
-	return loadedImageUrls.has(url);
+function activeImageStore(create: boolean): Set<string> | null {
+	const scope = activeRouteCacheScope();
+	if (scope === null) return null;
+	let urls = loadedImageUrls.get(scope);
+	if (!urls && create) {
+		urls = new Set<string>();
+		loadedImageUrls.set(scope, urls);
+	}
+	return urls ?? null;
 }
 
-/** Records a loaded image URL so remounts skip the initial fade-in flash. */
+/** Returns true if a same-origin media/avatar image URL already loaded cleanly in the current scope. */
+export function isCachedImageUrl(url: string): boolean {
+	return activeImageStore(false)?.has(url) ?? false;
+}
+
+/** Records a loaded image URL in the current scope so remounts skip the initial fade-in flash. */
 export function markCachedImageUrl(url: string): void {
-	if (loadedImageUrls.has(url)) return;
-	if (loadedImageUrls.size >= IMAGE_CACHE_MAX_ENTRIES) {
-		const oldest = loadedImageUrls.values().next().value;
+	const urls = activeImageStore(true);
+	if (!urls || urls.has(url)) return;
+	if (urls.size >= IMAGE_CACHE_MAX_ENTRIES) {
+		const oldest = urls.values().next().value;
 		if (oldest !== undefined) {
-			loadedImageUrls.delete(oldest);
+			urls.delete(oldest);
 		}
 	}
-	loadedImageUrls.add(url);
+	urls.add(url);
 }
 
-/** Evicts an image URL after an error or placeholder response. */
+/** Evicts an image URL from the current scope after an error or placeholder response. */
 export function evictCachedImageUrl(url: string): void {
-	loadedImageUrls.delete(url);
+	activeImageStore(false)?.delete(url);
 }
 
 /** Clears all cached route snapshots, rotates the active scope token, and clears loaded image URLs. */
 export function clearRouteCache(): void {
 	principalEntries = new WeakMap<RouteCacheScope, Map<string, RouteCacheEntry>>();
+	loadedImageUrls = new WeakMap<RouteCacheScope, Set<string>>();
 	effectiveScope = null;
-	loadedImageUrls.clear();
 	for (const listener of [...clearListeners]) {
 		listener();
 	}

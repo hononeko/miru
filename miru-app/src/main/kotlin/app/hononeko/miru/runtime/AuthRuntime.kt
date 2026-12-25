@@ -1,5 +1,6 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.auth.AccountProfileAutoImporter
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -120,6 +121,7 @@ internal fun createAuthRuntime(
     persistenceRuntime: PersistenceRuntime,
     principalCacheActive: () -> Boolean,
     enablePeriodicSessionCleanupLoop: Boolean = false,
+    adapterResolverProvider: () -> ServerAdapterResolver? = { null },
 ): AuthRuntime {
     val emailLinker =
         EmailMediaUserLinker(
@@ -141,6 +143,9 @@ internal fun createAuthRuntime(
             principalCacheActive = principalCacheActive,
             transactionRunner = persistenceRuntime.transactionRunner,
             activityTouchScope = authActivityScope,
+            supportsUserIdentityProvider = { serverId ->
+                adapterResolverProvider()?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
+            },
         )
     runBlocking {
         authService.bootstrapAdminIfConfigured()

@@ -5248,7 +5248,7 @@ export interface components {
         };
         MediaServerProviderDescriptorDto: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr";
             displayName: string;
             /** @enum {string} */
             category: "VIDEO" | "MUSIC" | "LIVE_TV";
@@ -5266,7 +5266,7 @@ export interface components {
             /** @description True when MIRU_ENCRYPTION_KEY is configured and valid (>= 32 chars) for storing UI-added credentials. */
             encryptionKeyConfigured: boolean;
             /** @description Enabled media server providers available for onboarding, sorted by display order. */
-            availableProviders?: components["schemas"]["MediaServerProviderDescriptorDto"][];
+            availableProviders: components["schemas"]["MediaServerProviderDescriptorDto"][];
         };
         UpdateMediaServerRequest: {
             /** @description Custom display name for the media server (1–128 characters, trimmed, no control characters). */
@@ -5284,7 +5284,7 @@ export interface components {
         };
         ProbeMediaServerRequest: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr";
             baseUrl: string;
             /**
              * @description Optional authentication method override (inferred from credentials when omitted).
@@ -5303,7 +5303,7 @@ export interface components {
         ProbeMediaServerResponse: {
             serverName: string;
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr";
             machineId: string;
             baseUrl: string;
             supportsLibraries: boolean;
@@ -5313,7 +5313,7 @@ export interface components {
         };
         ConnectMediaServerRequest: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr";
             /** @description Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets). */
             baseUrl: string;
             /**
@@ -5347,7 +5347,7 @@ export interface components {
             slug: string;
             serverName: string;
             /** @enum {string} */
-            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr" | "nodecasttv";
+            serverType: "plex" | "jellyfin" | "silo" | "navidrome" | "opensubsonic" | "dispatcharr";
             machineId: string;
             baseUrl: string;
             externalUrl?: string | null;
@@ -12682,6 +12682,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Requested media type is disabled by feature flags (e.g. ENABLE_MUSIC=false) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     listMediaChildren: {
@@ -12828,6 +12837,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Media item type is disabled by feature flags or media server does not support live media details */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getMediaDetails: {
@@ -12885,6 +12903,15 @@ export interface operations {
             };
             /** @description Media item not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media item type is disabled by feature flags or media server does not support live media details */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15478,6 +15505,15 @@ export interface operations {
             };
             /** @description Library section not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Target media server does not support library syncing, section is excluded or disabled by feature flags (e.g. ENABLE_MUSIC=false), or serverId is required when multiple servers are configured */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

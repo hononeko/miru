@@ -626,8 +626,6 @@
 				return 'Subsonic & OpenSubsonic-compatible music servers.';
 			case 'dispatcharr':
 				return 'Dispatcharr IPTV proxy and live TV server.';
-			case 'nodecasttv':
-				return 'NodeCast TV live television server.';
 			default:
 				return `${provider.displayName} media server.`;
 		}
@@ -803,7 +801,7 @@
 			const provider: ServerProviderType =
 				effectiveProviders.some((p) => p.serverType === rawType)
 					? rawType
-					: rawType === 'jellyfin' || rawType === 'silo' || rawType === 'navidrome' || rawType === 'opensubsonic' || rawType === 'dispatcharr' || rawType === 'nodecasttv'
+					: rawType === 'jellyfin' || rawType === 'silo' || rawType === 'navidrome' || rawType === 'opensubsonic' || rawType === 'dispatcharr'
 						? rawType
 						: 'plex';
 			selectedProvider = provider;

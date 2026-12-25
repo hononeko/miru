@@ -175,10 +175,10 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if and (or (eq $srvType "navidrome") (eq $srvType "opensubsonic")) (not $musicEnabled) -}}
 {{- fail (printf "mediaServers.servers[%q] uses music server type %q, which requires mediaServers.features.music.enabled=true." $srv.key $srvType) -}}
 {{- end -}}
-{{- if and (or (eq $srvType "dispatcharr") (eq $srvType "nodecasttv")) (not $liveTvEnabled) -}}
+{{- if and (eq $srvType "dispatcharr") (not $liveTvEnabled) -}}
 {{- fail (printf "mediaServers.servers[%q] uses Live TV server type %q, which requires mediaServers.features.liveTv.enabled=true." $srv.key $srvType) -}}
 {{- end -}}
-{{- if and (or $hasUsername $hasPassword) (or (eq $srvType "plex") (eq $srvType "jellyfin") (eq $srvType "silo") (eq $srvType "nodecasttv")) -}}
+{{- if and (or $hasUsername $hasPassword) (or (eq $srvType "plex") (eq $srvType "jellyfin") (eq $srvType "silo")) -}}
 {{- fail (printf "mediaServers.servers[%q] uses username/password authentication, which is not supported for server type %q; use token instead." $srv.key $srvType) -}}
 {{- end -}}
 {{- if and $hasToken (or $hasUsername $hasPassword) -}}

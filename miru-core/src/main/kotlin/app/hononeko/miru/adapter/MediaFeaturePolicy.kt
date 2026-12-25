@@ -31,6 +31,17 @@ data class MediaFeaturePolicy(
             else -> true
         }
 
+    /**
+     * Returns `true` when a persisted session/history `media_type` string is permitted under
+     * [enabledFeatures].
+     */
+    fun isSessionMediaTypeAllowed(rawMediaType: String): Boolean =
+        when (rawMediaType.trim().lowercase(Locale.ROOT)) {
+            "live_tv" -> isLiveTvEnabled
+            "artist", "album", "track" -> isMusicEnabled
+            else -> true
+        }
+
     /** Returns `true` when a library section of [sectionType] is enabled under [enabledFeatures]. */
     fun isLibrarySectionEnabled(sectionType: LibrarySectionType): Boolean =
         when (sectionType) {

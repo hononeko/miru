@@ -411,13 +411,14 @@ internal fun createServerRuntime(
             )
         }
     }
+    val adapterResolverRef = AtomicReference<app.hononeko.miru.adapter.ServerAdapterResolver?>(null)
     val baseAuthRuntime =
         createAuthRuntime(
             appConfig = appConfig,
             persistenceRuntime = persistenceRuntime,
             principalCacheActive = singleReplicaCacheActive,
+            adapterResolverProvider = { adapterResolverRef.get() },
         )
-    val adapterResolverRef = AtomicReference<app.hononeko.miru.adapter.ServerAdapterResolver?>(null)
     val analyticsRuntime =
         createAnalyticsRuntime(
             appConfig = appConfig,
@@ -768,12 +769,23 @@ internal fun createCoreServiceWiring(
             tautulliCompatEnabled = appConfig.tautulliCompat.enabled,
             libraryExclusionRepository = libraryExclusionRepository,
         )
+    val liveActiveSessionRepository =
+        LiveActiveSessionRepository(
+            delegate = activeSessionRepository,
+            enginesProvider = { mediaServerRegistry.runtimes.map { it.sessionEngine } },
+            mediaServerRepository = mediaServerRepository,
+            useLiveEngines = isCacheActive,
+            topologyVersionProvider = { mediaServerRegistry.topologyVersion() },
+            featurePolicy = mediaServerRegistry.featurePolicy,
+        )
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
             adapterResolver = mediaServerRegistry,
             isCacheActive = isCacheActive,
             userRepository = userRepository,
+            ownsLiveTvRatingKey =
+                MediaSectionAccessChecker.createLiveTvOwnershipChecker(liveActiveSessionRepository, historyReadRepository),
         )
     val mediaServerOnboardingService =
         MediaServerOnboardingService(
@@ -811,14 +823,6 @@ internal fun createCoreServiceWiring(
             imageTranscoder = imageTranscoder,
             tieredCache = artworkCache,
             mediaServerRepository = mediaServerRepository,
-        )
-    val liveActiveSessionRepository =
-        LiveActiveSessionRepository(
-            delegate = activeSessionRepository,
-            enginesProvider = { mediaServerRegistry.runtimes.map { it.sessionEngine } },
-            mediaServerRepository = mediaServerRepository,
-            useLiveEngines = isCacheActive,
-            topologyVersionProvider = { mediaServerRegistry.topologyVersion() },
         )
     val streamsAndUsersService =
         createStreamsAndUsersService(
@@ -1309,6 +1313,9 @@ private fun createWebhookServices(
                     playbackHistoryRepository.hasUserSeenDevice(uid, machineId).getOrNull()
                 }
             },
+            supportsUserIdentityProvider = { serverId ->
+                mediaServerRegistry.capabilitiesForServer(serverId).supportsUserIdentity
+            },
         )
     val healthSource = ServerHealthWebhookSource(emitter = rail)
     val realtimeSource = RealtimeConnectionWebhookSource(emitter = rail, scope = scope)
@@ -1717,7 +1724,11 @@ internal fun createMetricsRuntime(
         MiruMetricsService(
             sessionEvents = mediaServerRegistry.sessionEvents,
             activeSessionsProvider = { mediaServerRegistry.currentSessions() },
-            librarySectionsProvider = { libraryRepository.findAllSections() },
+            librarySectionsProvider = {
+                libraryRepository.findAllSections().map { sections ->
+                    sections.filter { mediaServerRegistry.featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
+                }
+            },
             librarySyncEvents = librarySyncEvents,
             serverNameByIdProvider = { serverId ->
                 mediaServerRepository.findById(serverId).getOrNull()?.name

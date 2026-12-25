@@ -74,9 +74,13 @@ class LibraryExclusionService(
     suspend fun listServerLibraries(serverId: String): Either<MiruError, AdminServerLibrariesResult> =
         either {
             val record = loadServer(serverId).bind()
-            val (liveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
-            val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
-            val excludedKeys = libraryExclusionRepository.findByServer(record.id).bind()
+            val featurePolicy = mediaServerRegistry.featurePolicy
+            val (rawLiveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
+            val allCachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val disabledSectionKeys = collectDisabledSectionKeys(rawLiveSections, allCachedSections)
+            val liveSections = rawLiveSections.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
+            val cachedSections = allCachedSections.filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
+            val excludedKeys = libraryExclusionRepository.findByServer(record.id).bind() - disabledSectionKeys
             val activeStreamsBySection = countActiveStreamsBySection(record.id)
             val bundleMembership = loadBundleMembershipForServer(record.id).bind()
 
@@ -106,11 +110,17 @@ class LibraryExclusionService(
         either {
             val record = loadServer(serverId).bind()
             val normalizedRequested = validateExcludedSectionKeys(excludedSectionKeys).bind()
+            val featurePolicy = mediaServerRegistry.featurePolicy
+            val (rawLiveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
+            val allCachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val disabledSectionKeys = collectDisabledSectionKeys(rawLiveSections, allCachedSections)
             val previousExcluded = libraryExclusionRepository.findByServer(record.id).bind()
+            val preservedDisabledExcluded = previousExcluded.filterTo(LinkedHashSet()) { it in disabledSectionKeys }
+            val effectiveRequested = (normalizedRequested - disabledSectionKeys) + preservedDisabledExcluded
 
-            val persisted = libraryExclusionRepository.replaceForServer(record.id, normalizedRequested, clock()).bind()
-            val newlyExcluded = persisted - previousExcluded
-            val reEnabled = previousExcluded - persisted
+            val persisted = libraryExclusionRepository.replaceForServer(record.id, effectiveRequested, clock()).bind()
+            val newlyExcluded = (persisted - previousExcluded) - disabledSectionKeys
+            val reEnabled = (previousExcluded - persisted) - disabledSectionKeys
 
             val discardedStreamCount =
                 if (newlyExcluded.isNotEmpty()) {
@@ -148,15 +158,15 @@ class LibraryExclusionService(
                 discardedStreamCount,
             )
 
-            val (liveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
-            val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val liveSections = rawLiveSections.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
+            val cachedSections = allCachedSections.filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             val activeStreamsBySection = countActiveStreamsBySection(record.id)
             val bundleMembership = loadBundleMembershipForServer(record.id).bind()
             val entries =
                 mergeServerLibraryEntries(
                     liveSections = liveSections,
                     cachedSections = cachedSections,
-                    excludedKeys = persisted,
+                    excludedKeys = persisted - disabledSectionKeys,
                     activeStreamsBySection = activeStreamsBySection,
                     bundleMembership = bundleMembership,
                 )
@@ -171,6 +181,25 @@ class LibraryExclusionService(
                 reEnabledSectionKeys = reEnabled.sorted(),
             )
         }
+
+    private fun collectDisabledSectionKeys(
+        rawLiveSections: List<LibrarySectionInfo>,
+        allCachedSections: List<LibrarySectionRecord>,
+    ): Set<String> {
+        val featurePolicy = mediaServerRegistry.featurePolicy
+        return buildSet {
+            for (section in rawLiveSections) {
+                if (!featurePolicy.isLibrarySectionEnabled(section.type)) {
+                    add(section.sectionKey)
+                }
+            }
+            for (section in allCachedSections) {
+                if (!featurePolicy.isLibrarySectionTypeAllowed(section.sectionType)) {
+                    add(section.sectionKey)
+                }
+            }
+        }
+    }
 
     private suspend fun loadServer(serverId: String): Either<MiruError, MediaServerRecord> =
         either {
@@ -227,7 +256,8 @@ class LibraryExclusionService(
     ): Either<MiruError.PersistenceError, Map<String, SectionBundleInfo>> =
         either {
             val repo = libraryBundleRepository ?: return@either emptyMap()
-            val bundles = repo.findAll().bind()
+            val featurePolicy = mediaServerRegistry.featurePolicy
+            val bundles = repo.findAll().bind().filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             if (bundles.isEmpty()) return@either emptyMap()
             val excludedByServer =
                 libraryExclusionRepository

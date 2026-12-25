@@ -392,6 +392,7 @@ class ServerInstanceRuntime(
             transactionRunner = transactionRunner,
             onReconcileCompleted = onReconcileCompleted,
             serverType = provider.serverType,
+            featurePolicy = featurePolicy,
         )
 
     /**

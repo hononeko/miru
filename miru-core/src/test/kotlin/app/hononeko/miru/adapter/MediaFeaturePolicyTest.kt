@@ -20,20 +20,29 @@ class MediaFeaturePolicyTest :
             disabled.isSessionMediaTypeAllowed(MediaType.MOVIE) shouldBe true
             disabled.isSessionMediaTypeAllowed(MediaType.EPISODE) shouldBe true
             disabled.isSessionMediaTypeAllowed(MediaType.CLIP) shouldBe true
+            disabled.isSessionMediaTypeAllowed("live_tv") shouldBe false
+            disabled.isSessionMediaTypeAllowed("TRACK") shouldBe false
+            disabled.isSessionMediaTypeAllowed("artist") shouldBe false
+            disabled.isSessionMediaTypeAllowed("album") shouldBe false
+            disabled.isSessionMediaTypeAllowed("movie") shouldBe true
 
             val liveTvEnabled = MediaFeaturePolicy(setOf(MiruFeature.LIVE_TV))
             liveTvEnabled.isLiveTvEnabled shouldBe true
             liveTvEnabled.isMusicEnabled shouldBe false
             liveTvEnabled.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe true
+            liveTvEnabled.isSessionMediaTypeAllowed("live_tv") shouldBe true
             liveTvEnabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe false
+            liveTvEnabled.isSessionMediaTypeAllowed("track") shouldBe false
 
             val musicEnabled = MediaFeaturePolicy(setOf(MiruFeature.MUSIC))
             musicEnabled.isLiveTvEnabled shouldBe false
             musicEnabled.isMusicEnabled shouldBe true
             musicEnabled.isSessionMediaTypeAllowed(MediaType.LIVE_TV) shouldBe false
+            musicEnabled.isSessionMediaTypeAllowed("live_tv") shouldBe false
             musicEnabled.isSessionMediaTypeAllowed(MediaType.ARTIST) shouldBe true
             musicEnabled.isSessionMediaTypeAllowed(MediaType.ALBUM) shouldBe true
             musicEnabled.isSessionMediaTypeAllowed(MediaType.TRACK) shouldBe true
+            musicEnabled.isSessionMediaTypeAllowed("track") shouldBe true
 
             MediaFeaturePolicy.ALL_ENABLED.isLiveTvEnabled shouldBe true
             MediaFeaturePolicy.ALL_ENABLED.isMusicEnabled shouldBe true

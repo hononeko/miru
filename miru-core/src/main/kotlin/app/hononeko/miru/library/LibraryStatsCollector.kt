@@ -142,23 +142,36 @@ class LibraryStatsCollector(
         deep: Boolean,
         sectionKey: String?,
     ): Either<MiruError, LibrarySyncSummary> =
+        triggerSync(deep = deep, sectionKey = sectionKey, allowSkipDisabled = false)
+
+    suspend fun triggerSync(
+        deep: Boolean,
+        sectionKey: String?,
+        allowSkipDisabled: Boolean,
+    ): Either<MiruError, LibrarySyncSummary> =
         if (deep) {
-            syncDeep(sectionKeyFilter = sectionKey)
+            syncDeep(sectionKeyFilter = sectionKey, allowSkipDisabled = allowSkipDisabled)
         } else {
-            syncFastCounts(sectionKeyFilter = sectionKey)
+            syncFastCounts(sectionKeyFilter = sectionKey, allowSkipDisabled = allowSkipDisabled)
         }
 
-    suspend fun syncFastCounts(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
+    suspend fun syncFastCounts(
+        sectionKeyFilter: String? = null,
+        allowSkipDisabled: Boolean = false,
+    ): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
             withBackgroundWritePriority {
-                syncFastCountsLocked(sectionKeyFilter)
+                syncFastCountsLocked(sectionKeyFilter, allowSkipDisabledSectionFilter = allowSkipDisabled)
             }
         }
 
-    suspend fun syncDeep(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
+    suspend fun syncDeep(
+        sectionKeyFilter: String? = null,
+        allowSkipDisabled: Boolean = false,
+    ): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
             withBackgroundWritePriority {
-                syncDeepLocked(sectionKeyFilter)
+                syncDeepLocked(sectionKeyFilter, allowSkipDisabledSectionFilter = allowSkipDisabled)
             }
         }
 
@@ -293,7 +306,10 @@ class LibraryStatsCollector(
         }
     }
 
-    private suspend fun syncFastCountsLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
+    private suspend fun syncFastCountsLocked(
+        sectionKeyFilter: String?,
+        allowSkipDisabledSectionFilter: Boolean = false,
+    ): Either<MiruError, LibrarySyncSummary> =
         either {
             if (!adapter.capabilities.supportsLibraries) {
                 return@either emptySyncSummary(LibrarySyncMode.FAST)
@@ -301,13 +317,20 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(serverId, sectionKeyFilter).fold(
+                resolveTargetSections(
+                    serverId = serverId,
+                    sectionKeyFilter = sectionKeyFilter,
+                    allowSkipDisabledSectionFilter = allowSkipDisabledSectionFilter,
+                ).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
                     },
                     ifRight = { it },
                 )
+            if (allowSkipDisabledSectionFilter && sectionKeyFilter != null && targetSections.isEmpty()) {
+                return@either emptySyncSummary(LibrarySyncMode.FAST)
+            }
             val existingByKey =
                 libraryRepository.findSectionsByServerIncludingExcluded(serverId).bind().associateBy { it.sectionKey }
 
@@ -377,6 +400,7 @@ class LibraryStatsCollector(
     private suspend fun syncDeepLocked(
         sectionKeyFilter: String?,
         sectionKeysFilter: Set<String>? = null,
+        allowSkipDisabledSectionFilter: Boolean = false,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
             if (!adapter.capabilities.supportsLibraries) {
@@ -385,13 +409,21 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(serverId, sectionKeyFilter, sectionKeysFilter).fold(
+                resolveTargetSections(
+                    serverId = serverId,
+                    sectionKeyFilter = sectionKeyFilter,
+                    sectionKeysFilter = sectionKeysFilter,
+                    allowSkipDisabledSectionFilter = allowSkipDisabledSectionFilter,
+                ).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
                     },
                     ifRight = { it },
                 )
+            if (allowSkipDisabledSectionFilter && sectionKeyFilter != null && targetSections.isEmpty()) {
+                return@either emptySyncSummary(LibrarySyncMode.DEEP)
+            }
 
             var syncedSections = 0
             var failedSections = 0
@@ -1197,7 +1229,9 @@ class LibraryStatsCollector(
         error: MiruError,
         timestampMs: Long,
     ) {
-        if (error is MiruError.UpstreamUnavailable && error.message.contains("not configured", ignoreCase = true)) {
+        if (error is MiruError.Conflict ||
+            (error is MiruError.UpstreamUnavailable && error.message.contains("not configured", ignoreCase = true))
+        ) {
             return
         }
         webhookEmitter.emit(

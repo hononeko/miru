@@ -46,6 +46,7 @@ private class SynchronousSessionRailHarness(
         ),
     watchedThresholdPercent: Int = 85,
     deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
+    supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
 ) {
     private val pendingCommands = mutableListOf<suspend () -> List<OutboundWebhookMatch>>()
     val emitter = RecordingWebhookEmitter()
@@ -80,6 +81,7 @@ private class SynchronousSessionRailHarness(
                 }
             },
             deviceSeenChecker = deviceSeenChecker,
+            supportsUserIdentityProvider = supportsUserIdentityProvider,
         )
 
     suspend fun handle(
@@ -826,5 +828,67 @@ class WebhookSourcesTest :
                     SessionEvent.SessionUpdated("srv-1", highBw.key, 3_000L, highBw, "playing", "direct_play", false),
                     listOf(highBw),
                 ) shouldHaveSize 1
+        }
+
+        test("skips stream.concurrent_limit when supportsUserIdentity is false and emits 0.0 completionPercent for short live_tv stops") {
+            val concurrentTarget =
+                testWebhookTarget(
+                    id = "wh-conc",
+                    events = listOf(WebhookEventType.STREAM_CONCURRENT_LIMIT, WebhookEventType.PLAYBACK_STOPPED),
+                    concurrentStreamThreshold = 2,
+                    cooldownSeconds = 0,
+                )
+            val harness =
+                SynchronousSessionRailHarness(
+                    targets = listOf(concurrentTarget),
+                    supportsUserIdentityProvider = { serverId -> serverId != "srv-disp" },
+                )
+            val disp1 =
+                testActiveSession(serverId = "srv-disp", sessionKey = "d1", ratingKey = "ch-1")
+                    .let { it.copy(media = it.media.copy(mediaType = "live_tv")) }
+            val disp2 =
+                testActiveSession(serverId = "srv-disp", sessionKey = "d2", ratingKey = "ch-2")
+                    .let { it.copy(media = it.media.copy(mediaType = "live_tv")) }
+            val disp3 =
+                testActiveSession(serverId = "srv-disp", sessionKey = "d3", ratingKey = "ch-3")
+                    .let { it.copy(media = it.media.copy(mediaType = "live_tv")) }
+
+            harness.handle(
+                SessionEvent.SessionStarted("srv-disp", disp3.key, 10_000L, disp3),
+                listOf(disp1, disp2, disp3),
+            ).shouldBeEmpty()
+            harness.handle(
+                SessionEvent.SessionUpdated("srv-disp", disp3.key, 20_000L, disp3, "playing", "direct_play", false),
+                listOf(disp1, disp2, disp3),
+            ).shouldBeEmpty()
+            harness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>().shouldBeEmpty()
+
+            // Short/abandoned live_tv stop (historyRecord = null) with EPG viewOffsetMs and durationMs emits completionPercent = 0.0
+            val liveTvWithEpgOffset =
+                disp1.copy(
+                    viewOffsetMs = 1_800_000L,
+                    media = disp1.media.copy(durationMs = 3_600_000L),
+                )
+            harness.handle(
+                SessionEvent.SessionStopped(
+                    serverId = "srv-disp",
+                    key = liveTvWithEpgOffset.key,
+                    timestampMs = 30_000L,
+                    session = liveTvWithEpgOffset,
+                    historyRecord = null,
+                    mergedIntoHistory = false,
+                    reason = StopReason.EXPLICIT_STOP,
+                ),
+                listOf(disp2, disp3),
+            )
+            val stoppedLive = harness.emitter.eventsOf<WebhookEvent.PlaybackStopped>().last()
+            stoppedLive.completionPercent shouldBe 0.0
+
+            // Regular server with supportsUserIdentity = true still fires stream.concurrent_limit
+            val p1 = testActiveSession(serverId = "srv-1", sessionKey = "p1", ratingKey = "m1")
+            val p2 = testActiveSession(serverId = "srv-1", sessionKey = "p2", ratingKey = "m2")
+            val p3 = testActiveSession(serverId = "srv-1", sessionKey = "p3", ratingKey = "m3")
+            harness.handle(SessionEvent.SessionStarted("srv-1", p3.key, 40_000L, p3), listOf(p1, p2, p3)) shouldHaveSize 1
+            harness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>() shouldHaveSize 1
         }
     })

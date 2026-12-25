@@ -1,6 +1,7 @@
 package app.hononeko.miru.webhook
 
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
@@ -39,11 +40,13 @@ class SessionWebhookSource(
     private val onConcurrentStreamsChanged: (userId: String, streamCount: Int, isStop: Boolean) -> Unit = { _, _, _ -> },
     private val onBandwidthChanged: (serverId: String, wanKbps: Int, totalKbps: Int) -> Unit = { _, _, _ -> },
     private val deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
+    private val supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
 ) {
     constructor(
         rail: WebhookRail,
         watchedThresholdPercent: Int = SessionConfig().watchedThresholdPercent,
         deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
+        supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
     ) : this(
         emitter = rail,
         watchedThresholdPercent = watchedThresholdPercent,
@@ -54,6 +57,7 @@ class SessionWebhookSource(
             rail.syncBandwidth(serverId = serverId, wanBandwidthKbps = wanKbps, totalBandwidthKbps = totalKbps)
         },
         deviceSeenChecker = deviceSeenChecker,
+        supportsUserIdentityProvider = supportsUserIdentityProvider,
     )
 
     init {
@@ -71,6 +75,12 @@ class SessionWebhookSource(
         event: SessionEvent,
         activeSessions: List<ActiveSessionRecord>,
     ) {
+        val supportsUserIdentity =
+            when (event) {
+                is SessionEvent.SessionStarted -> supportsUserIdentityProvider(event.session.serverId)
+                is SessionEvent.SessionUpdated -> supportsUserIdentityProvider(event.session.serverId)
+                is SessionEvent.SessionStopped -> true
+            }
         var newDeviceCandidate: ActiveSessionRecord? = null
         mutex.withLock {
             when (event) {
@@ -84,7 +94,9 @@ class SessionWebhookSource(
                 is SessionEvent.SessionStarted -> {
                     emitPlaybackStartedLocked(event)
                     detectTranscodeStartedLocked(event.session, event.timestampMs)
-                    detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
+                    if (supportsUserIdentity) {
+                        detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
+                    }
                     detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs)
                     if (event.session.state.equals("buffering", ignoreCase = true)) {
                         detectBufferingSpikeLocked(event.session, event.timestampMs)
@@ -98,7 +110,9 @@ class SessionWebhookSource(
                         emitStreamDecisionChangedLocked(event)
                     }
                     detectTranscodeStartedLocked(event.session, event.timestampMs)
-                    detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
+                    if (supportsUserIdentity) {
+                        detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
+                    }
                     detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs)
                     val transitionedToBuffering =
                         event.session.state.equals("buffering", ignoreCase = true) &&
@@ -187,9 +201,11 @@ class SessionWebhookSource(
         val pausedSec = history?.pausedDurationSec ?: session.pausedDurationSec
         val completionPct =
             history?.completionPercent
-                ?: run {
+                ?: if (!MediaPlaybackSemantics.supportsCompletionPercent(session.media.mediaType)) {
+                    0.0
+                } else {
                     val effectiveOffsetMs =
-                        if (session.media.mediaType.equals("track", ignoreCase = true) && session.media.durationMs > 0L) {
+                        if (MediaPlaybackSemantics.isTrack(session.media.mediaType) && session.media.durationMs > 0L) {
                             maxOf(session.viewOffsetMs, watchedSec.toLong() * MILLIS_PER_SECOND)
                                 .coerceAtMost(session.media.durationMs)
                         } else {

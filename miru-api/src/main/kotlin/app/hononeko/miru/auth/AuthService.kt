@@ -124,6 +124,7 @@ class AuthService(
     principalCacheActive: () -> Boolean = { true },
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val activityTouchScope: CoroutineScope? = null,
+    private val supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
 ) {
     private data class InFlightAuthKey(
         val kind: CachedCredentialKind,
@@ -2123,6 +2124,23 @@ class AuthService(
                     usersById[mediaUserId]
                         ?: raise(MiruError.NotFound(resource = "MediaUser", id = mediaUserId))
                 }
+            for (serverId in users.map { it.serverId }.distinct()) {
+                ensure(supportsUserIdentityProvider(serverId)) {
+                    val offending =
+                        users
+                            .filter { it.serverId == serverId }
+                            .sortedBy { it.username }
+                            .joinToString(", ") { "'${it.username}'" }
+                    MiruError.ValidationError(
+                        message = "Cannot link media users from a server that does not support user identity",
+                        fieldErrors =
+                            mapOf(
+                                "linkedMediaUserIds" to
+                                    "cannot link $offending because their media server does not support individual user identity",
+                            ),
+                    )
+                }
+            }
             val sameServer = users.groupBy { it.serverId }.values.firstOrNull { it.size > 1 }
             ensure(sameServer == null) {
                 val names = sameServer.sortedBy { it.username }.joinToString(" and ") { "'${it.username}'" }

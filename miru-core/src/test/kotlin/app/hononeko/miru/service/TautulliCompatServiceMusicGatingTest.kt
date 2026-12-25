@@ -1,22 +1,36 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import io.mockk.slot
 
 class TautulliCompatServiceMusicGatingTest :
     FunSpec({
@@ -86,5 +100,100 @@ class TautulliCompatServiceMusicGatingTest :
                     .homeStats("home", TautulliHomeStatsQuery(stats = listOf(TautulliStat.TOP_MOVIES, TautulliStat.TOP_MUSIC)))
                     .shouldBeRight()
             enabledStats.map { it.stat } shouldContainExactly listOf(TautulliStat.TOP_MOVIES, TautulliStat.TOP_MUSIC)
+        }
+
+        test("omits track mediaType from TOP_USERS and filters preserved artist sections and gated metadata/children") {
+            val historyRepo = mockk<HistoryReadRepository>(relaxed = true)
+            val userRepo = mockk<UserRepository>(relaxed = true)
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+
+            val movies = LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 10, updatedAtMs = 1L)
+            val music = LibrarySectionRecord("srv-plex", "3", "Music", "artist", 50, updatedAtMs = 1L)
+            val alice = UserRecord("u-1", "srv-plex", "ext-1", "alice", "Alice", createdAtMs = 1L, updatedAtMs = 1L)
+            val bob = UserRecord("u-2", "srv-plex", "ext-2", "bob", "Bob", createdAtMs = 1L, updatedAtMs = 1L)
+
+            val capturedMediaTypes = mutableListOf<Set<String>>()
+            coEvery { serverRepo.findByIdOrSlug("home") } returns plexServer.right()
+            coEvery { libRepo.findGrandparents("srv-plex") } returns emptyList<GrandparentItemRecord>().right()
+            coEvery { libRepo.findSectionsByServer("srv-plex") } returns listOf(movies, music).right()
+            coEvery { libRepo.findSectionsByServerIncludingExcluded("srv-plex") } returns listOf(movies, music).right()
+            coEvery { historyRepo.summarizeByLibrarySection("srv-plex") } returns
+                emptyMap<String, LibrarySectionPlaySummary>().right()
+            coEvery { userRepo.findByServer("srv-plex") } returns listOf(alice, bob).right()
+            coEvery { userRepo.findByIds(any()) } returns listOf(alice, bob).right()
+            coEvery { libRepo.findUserLibraryAccessByServer("srv-plex") } returns
+                listOf(
+                    UserLibraryAccessRecord("srv-plex", "ext-1", allLibraries = true, sectionKeys = emptySet(), updatedAtMs = 1L),
+                    UserLibraryAccessRecord("srv-plex", "ext-2", allLibraries = false, sectionKeys = setOf("1", "3"), updatedAtMs = 1L),
+                ).right()
+            val typesSlot = slot<Set<String>>()
+            coEvery { historyRepo.forEachMediaPlay(any(), capture(typesSlot), any(), any(), any()) } answers {
+                capturedMediaTypes += typesSlot.captured
+                Unit.right()
+            }
+            coEvery { adapter.fetchMediaDetails("rk-track") } returns
+                MediaItemDetails("rk-track", MediaType.TRACK, "Feather").right()
+            coEvery { adapter.fetchMediaDetails("rk-live") } returns
+                MediaItemDetails("rk-live", MediaType.LIVE_TV, "News").right()
+            coEvery { adapter.fetchMediaDetails("rk-movie") } returns
+                MediaItemDetails("rk-movie", MediaType.MOVIE, "Dune").right()
+            coEvery { adapter.fetchMediaChildren("rk-artist") } returns
+                listOf(MediaItemDetails("rk-alb", MediaType.ALBUM, "Modal Soul")).right()
+            coEvery { adapter.fetchMediaChildren("rk-mixed") } returns
+                listOf(
+                    MediaItemDetails("rk-ep", MediaType.EPISODE, "Pilot"),
+                    MediaItemDetails("rk-trk", MediaType.TRACK, "Bonus Track"),
+                ).right()
+
+            val resolver = ServerAdapterResolver.single(adapter, serverId = "srv-plex")
+            val disabledSvc =
+                TautulliCompatService(
+                    playbackHistoryRepository = historyRepo,
+                    userRepository = userRepo,
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    adapterResolver = resolver,
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                )
+
+            // TOP_USERS omits "track" when ENABLE_MUSIC=false
+            disabledSvc.homeStats("home", TautulliHomeStatsQuery(stats = listOf(TautulliStat.TOP_USERS))).shouldBeRight()
+            capturedMediaTypes.last() shouldNotContain "track"
+            capturedMediaTypes.last() shouldContain "movie"
+
+            // libraries and librariesTable omit preserved artist sections
+            disabledSvc.libraries("home").shouldBeRight().map { it.sectionKey } shouldContainExactly listOf("1")
+            val table = disabledSvc.librariesTable("home", TautulliLibrariesTableQuery()).shouldBeRight()
+            table.rows.map { it.section.sectionKey } shouldContainExactly listOf("1")
+            table.totalCount shouldBe 1
+
+            // users omits artist sections from both allLibraries and explicit sectionKeys
+            val users = disabledSvc.users("home").shouldBeRight().associateBy { it.user.id }
+            users.getValue("u-1").sharedLibraries shouldContainExactly listOf("1")
+            users.getValue("u-2").sharedLibraries shouldContainExactly listOf("1")
+
+            // metadata & children reject disabled music/live_tv types and filter mixed children
+            disabledSvc.metadata("home", "rk-track").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            disabledSvc.metadata("home", "rk-live").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            disabledSvc.metadata("home", "rk-movie").shouldBeRight().title shouldBe "Dune"
+            disabledSvc.children("home", "rk-artist").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            disabledSvc.children("home", "rk-mixed").shouldBeRight().map { it.ratingKey } shouldContainExactly listOf("rk-ep")
+
+            // When ENABLE_MUSIC=true, TOP_USERS includes "track" and music sections/metadata succeed
+            val musicEnabledSvc =
+                TautulliCompatService(
+                    playbackHistoryRepository = historyRepo,
+                    userRepository = userRepo,
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    adapterResolver = resolver,
+                    featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.MUSIC)),
+                )
+            musicEnabledSvc.homeStats("home", TautulliHomeStatsQuery(stats = listOf(TautulliStat.TOP_USERS))).shouldBeRight()
+            capturedMediaTypes.last() shouldContain "track"
+            musicEnabledSvc.libraries("home").shouldBeRight().map { it.sectionKey } shouldContainExactly listOf("1", "3")
+            musicEnabledSvc.metadata("home", "rk-track").shouldBeRight().title shouldBe "Feather"
         }
     })

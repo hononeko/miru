@@ -206,6 +206,7 @@ class MediaDetailsServiceEdgeTest :
             coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
             coEvery { serverRepo.findAll() } returns listOf(server("srv-1")).right()
             coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()
+            coEvery { libRepo.findSectionKeysByRatingKey(any()) } returns emptySet<Pair<String, String>>().right()
             coEvery { libRepo.findSection(any(), any()) } returns (null as LibrarySectionRecord?).right()
             coEvery { histRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns MediaPlaySummaryWithRecent.EMPTY.right()
             coEvery { adapter.fetchMediaDetails("art-1") } returns
@@ -294,5 +295,59 @@ class MediaDetailsServiceEdgeTest :
                 .getMediaDetails(admin, "mov-1", serverId = "srv-1")
                 .shouldBeRight()
                 .shouldBeInstanceOf<MediaDetailsResult.Live>()
+        }
+
+        test("allows non-admin USER without allLibraries to view live details of their own Plex/Jellyfin Live TV play") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val histRepo = mockk<HistoryReadRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+
+            every { adapter.capabilities } returns MediaServerCapabilities.FULL
+            coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
+            coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
+            coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()
+            coEvery { libRepo.findSectionKeysByRatingKey(any()) } returns emptySet<Pair<String, String>>().right()
+            coEvery { histRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns MediaPlaySummaryWithRecent.EMPTY.right()
+            coEvery { libRepo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns
+                ResolvedLibraryAccess(emptySet(), setOf("srv-1" to "1")).right()
+            coEvery { adapter.fetchMediaDetails("epg-1") } returns
+                MediaItemDetails(ratingKey = "epg-1", mediaType = MediaType.LIVE_TV, title = "Evening News", librarySectionId = null)
+                    .right()
+            coEvery { adapter.fetchMediaDetails("epg-other") } returns
+                MediaItemDetails(ratingKey = "epg-other", mediaType = MediaType.LIVE_TV, title = "Other Channel", librarySectionId = null)
+                    .right()
+
+            val resolver = ServerAdapterResolver.single(adapter, serverId = "srv-1")
+            val checker =
+                MediaSectionAccessChecker(
+                    libraryRepository = libRepo,
+                    adapterResolver = resolver,
+                    ownsLiveTvRatingKey = { sid, rk, userIds ->
+                        (sid == null || sid == "srv-1") && rk == "epg-1" && "u-alice" in userIds
+                    },
+                )
+            val service =
+                MediaDetailsService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = histRepo,
+                    libraryRepository = libRepo,
+                    sectionAccessChecker = checker,
+                    mediaServerRepository = serverRepo,
+                    featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                )
+
+            // Partial-share user sees their own live TV item (both scoped and unscoped)
+            val scopedLive = service.getMediaDetails(linked, "epg-1", serverId = "srv-1").shouldBeRight()
+            scopedLive.shouldBeInstanceOf<MediaDetailsResult.Live>().title shouldBe "Evening News"
+            service.getMediaDetails(linked, "epg-1", serverId = null).shouldBeRight().shouldBeInstanceOf<MediaDetailsResult.Live>()
+
+            // Another Live TV item they don't own stays 403 Forbidden
+            service.getMediaDetails(linked, "epg-other", serverId = "srv-1").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // User with zero VOD library shares still sees their own Live TV item
+            coEvery { libRepo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns ResolvedLibraryAccess.EMPTY.right()
+            checker.invalidateCache()
+            service.getMediaDetails(linked, "epg-1", serverId = "srv-1").shouldBeRight().shouldBeInstanceOf<MediaDetailsResult.Live>()
         }
     })

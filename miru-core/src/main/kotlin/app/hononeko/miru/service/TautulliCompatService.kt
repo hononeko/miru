@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamTechnicalInfo
@@ -43,6 +44,7 @@ private const val MAX_SERVER_REF_LENGTH = 128
 private const val MAX_LIVE_DESCENDANT_KEYS = 5_000
 private val SERVER_REF_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode", "track")
+private val VOD_WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode")
 private val SECTION_KEY_ORDER: Comparator<String> =
     compareBy<String>({ it.toLongOrNull() == null }, { it.toLongOrNull() ?: 0L }, { it })
 
@@ -289,10 +291,12 @@ class TautulliCompatService(
             }
             val includeUsers = TautulliStat.TOP_USERS in effectiveStats
             val includeMedia = effectiveStats.any { it.mediaType != null }
+            val userWatchTimeMediaTypes =
+                if (featurePolicy.isMusicEnabled) WATCH_TIME_MEDIA_TYPES else VOD_WATCH_TIME_MEDIA_TYPES
             val mediaTypes =
                 buildSet {
                     effectiveStats.mapNotNullTo(this) { it.mediaType }
-                    if (includeUsers) addAll(WATCH_TIME_MEDIA_TYPES)
+                    if (includeUsers) addAll(userWatchTimeMediaTypes)
                 }
             val mediaAccumulator =
                 if (includeMedia) MediaStatAccumulator(libraryRepository.findGrandparents(serverId).bind()) else null
@@ -502,7 +506,11 @@ class TautulliCompatService(
     ): Either<MiruError, MediaItemDetails> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            requirePlex(serverId).fetchMediaDetails(ratingKey).bind()
+            val details = requirePlex(serverId).fetchMediaDetails(ratingKey).bind()
+            if (!featurePolicy.isSessionMediaTypeAllowed(details.mediaType)) {
+                raise(disabledMediaTypeConflict(details.mediaType))
+            }
+            details
         }
 
     suspend fun children(
@@ -511,7 +519,19 @@ class TautulliCompatService(
     ): Either<MiruError, List<MediaItemDetails>> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            requirePlex(serverId).fetchMediaChildren(ratingKey).bind()
+            val children = requirePlex(serverId).fetchMediaChildren(ratingKey).bind()
+            val allowed = children.filter { featurePolicy.isSessionMediaTypeAllowed(it.mediaType) }
+            if (children.isNotEmpty() && allowed.isEmpty()) {
+                raise(disabledMediaTypeConflict(children.first().mediaType))
+            }
+            allowed
+        }
+
+    private fun disabledMediaTypeConflict(mediaType: MediaType): MiruError.Conflict =
+        when (mediaType) {
+            MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK -> MiruError.Conflict("Music is disabled")
+            MediaType.LIVE_TV -> MiruError.Conflict("Live TV is disabled")
+            else -> MiruError.Conflict("Media type '${mediaType.name.lowercase()}' is disabled")
         }
 
     suspend fun users(serverRef: String): Either<MiruError, List<TautulliUserInfo>> =
@@ -524,11 +544,22 @@ class TautulliCompatService(
                     .findUserLibraryAccessByServer(serverId)
                     .bind()
                     .associateBy { it.externalUserId }
+            val disabledSectionKeys =
+                if (featurePolicy.isMusicEnabled) {
+                    emptySet()
+                } else {
+                    libraryRepository
+                        .findSectionsByServerIncludingExcluded(serverId)
+                        .bind()
+                        .filterNot { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
+                        .mapTo(HashSet()) { it.sectionKey }
+                }
             val allSectionKeys =
                 if (accessByExternalId.values.any { it.allLibraries }) {
                     libraryRepository
                         .findSectionsByServer(serverId)
                         .bind()
+                        .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
                         .map { it.sectionKey }
                         .sortedWith(SECTION_KEY_ORDER)
                 } else {
@@ -540,7 +571,7 @@ class TautulliCompatService(
                     when {
                         access == null -> emptyList()
                         access.allLibraries -> allSectionKeys
-                        else -> access.sectionKeys.sortedWith(SECTION_KEY_ORDER)
+                        else -> access.sectionKeys.filterNot { it in disabledSectionKeys }.sortedWith(SECTION_KEY_ORDER)
                     }
                 TautulliUserInfo(
                     user = named[user.id] ?: user,
@@ -571,7 +602,10 @@ class TautulliCompatService(
 
     suspend fun libraries(serverRef: String): Either<MiruError, List<LibrarySectionRecord>> =
         either {
-            libraryRepository.findSectionsByServer(resolvePlexServer(serverRef).bind().id).bind()
+            libraryRepository
+                .findSectionsByServer(resolvePlexServer(serverRef).bind().id)
+                .bind()
+                .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
         }
 
     suspend fun librariesTable(
@@ -580,7 +614,11 @@ class TautulliCompatService(
     ): Either<MiruError, TautulliLibrariesTable> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
-            val sections = libraryRepository.findSectionsByServer(serverId).bind()
+            val sections =
+                libraryRepository
+                    .findSectionsByServer(serverId)
+                    .bind()
+                    .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             val summariesBySection = playbackHistoryRepository.summarizeByLibrarySection(serverId).bind()
             val allRows =
                 sections.mapIndexed { index, section ->

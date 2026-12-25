@@ -6,13 +6,19 @@ import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
@@ -23,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 
 class LibraryStatsCollectorMusicGatingTest :
     FunSpec({
@@ -59,6 +66,7 @@ class LibraryStatsCollectorMusicGatingTest :
             coEvery { libRepo.findCachedRatingKeys(any(), any()) } returns emptySet<String>().right()
             coEvery { libRepo.replaceUserLibraryAccess(any(), any()) } returns Unit.right()
 
+            val emittedEvents = mutableListOf<WebhookEvent>()
             val collector =
                 LibraryStatsCollector(
                     adapter = adapter,
@@ -66,6 +74,7 @@ class LibraryStatsCollectorMusicGatingTest :
                     libraryRepository = libRepo,
                     scope = scope,
                     clock = { 5_000L },
+                    webhookEmitter = WebhookEmitter { event -> emittedEvents.add(event) },
                     enablePeriodicLoop = false,
                     featurePolicy = MediaFeaturePolicy(emptySet()),
                 )
@@ -87,9 +96,36 @@ class LibraryStatsCollectorMusicGatingTest :
             timeline.syncedSections shouldBe 0
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
 
-            // Explicit manual sync targeting disabled ARTIST section returns 409 Conflict
+            // Explicit manual sync targeting disabled ARTIST section returns 409 Conflict without emitting sync_failed
+            emittedEvents.clear()
             collector.syncFastCounts(sectionKeyFilter = "3").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
             collector.syncDeep(sectionKeyFilter = "3").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            emittedEvents.shouldBeEmpty()
+
+            // Best-effort catch-up sync with allowSkipDisabled=true skips disabled ARTIST cleanly with zero webhooks
+            collector.triggerSync(deep = false, sectionKey = "3", allowSkipDisabled = true).shouldBeRight().syncedSections shouldBe 0
+            collector.triggerSync(deep = true, sectionKey = "3", allowSkipDisabled = true).shouldBeRight().syncedSections shouldBe 0
+            emittedEvents.shouldBeEmpty()
+
+            // MediaServerRegistry.triggerSectionsCatchUpSyncAsync skips disabled ARTIST without emitting failure webhooks
+            val runtime =
+                mockk<ManagedMediaServerRuntime>(relaxed = true) {
+                    every { runtimeKey } returns "srv-1"
+                    every { cachedServerIdOrNull() } returns "srv-1"
+                    every { isConfigured() } returns true
+                    every { capabilities } returns MediaServerCapabilities.FULL
+                    every { libraryStatsCollector } returns collector
+                }
+            val registry =
+                MediaServerRegistry(
+                    mediaServerRepository = mockk<MediaServerRepository>(relaxed = true),
+                    staticRuntimes = listOf(runtime),
+                    enabledFeatures = emptySet(),
+                )
+            registry.triggerSectionsCatchUpSyncAsync("srv-1", setOf("3"))
+            delay(100)
+            emittedEvents.shouldBeEmpty()
+            registry.stop()
 
             scope.cancel()
         }

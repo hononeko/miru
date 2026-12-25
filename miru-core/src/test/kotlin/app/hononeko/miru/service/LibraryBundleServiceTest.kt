@@ -273,6 +273,20 @@ class LibraryBundleServiceTest :
                     sec("srv-plex", "3", "Music", "artist", 50),
                     sec("srv-jf", "4", "Music", "artist", 50),
                 ).right()
+            val musicBundle =
+                LibraryBundleRecord(
+                    id = "b-mus",
+                    name = "Music",
+                    sectionType = "artist",
+                    members =
+                        listOf(
+                            LibraryBundleMemberRecord("b-mus", "srv-plex", "3", 1L),
+                            LibraryBundleMemberRecord("b-mus", "srv-jf", "4", 1L),
+                        ),
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            coEvery { bundleRepo.findById("b-mus") } returns musicBundle.right()
             coEvery { bundleRepo.findAll() } returns
                 listOf(
                     LibraryBundleRecord(
@@ -287,18 +301,7 @@ class LibraryBundleServiceTest :
                         createdAtMs = 1L,
                         updatedAtMs = 1L,
                     ),
-                    LibraryBundleRecord(
-                        id = "b-mus",
-                        name = "Music",
-                        sectionType = "artist",
-                        members =
-                            listOf(
-                                LibraryBundleMemberRecord("b-mus", "srv-plex", "3", 1L),
-                                LibraryBundleMemberRecord("b-mus", "srv-jf", "4", 1L),
-                            ),
-                        createdAtMs = 1L,
-                        updatedAtMs = 1L,
-                    ),
+                    musicBundle,
                 ).right()
             coEvery { libraryRepo.findBundleOverlapPairs(any()) } returns emptyList<LibraryBundleOverlapPairRecord>().right()
 
@@ -319,6 +322,10 @@ class LibraryBundleServiceTest :
                     "Music Bundle",
                     listOf(LibraryBundleMemberRefRecord("srv-plex", "3"), LibraryBundleMemberRefRecord("srv-jf", "4")),
                 ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            disabledService
+                .updateBundle(admin, "b-mus", rawName = "Renamed Music", rawMembers = null)
+                .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

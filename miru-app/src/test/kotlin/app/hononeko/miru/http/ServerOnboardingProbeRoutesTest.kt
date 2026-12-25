@@ -22,6 +22,7 @@ import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.DeclaredMediaServerConfig
 import app.hononeko.miru.config.MediaServersConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
@@ -201,6 +202,7 @@ private fun createNoLibrariesProvider(): MediaServerProvider =
 private fun createProbeHarness(
     mediaServersConfig: MediaServersConfig = MediaServersConfig(websocketEnabled = false),
     includeNoLibProvider: Boolean = false,
+    enabledFeatures: Set<MiruFeature> = setOf(MiruFeature.MUSIC),
 ): ProbeTestHarness {
     val dir = Files.createTempDirectory("miru-probe-routes-test-")
     val dbPath = dir.resolve("miru.db").toString()
@@ -303,6 +305,7 @@ private fun createProbeHarness(
                         onServerIdResolved = onServerIdResolved,
                     )
                 },
+            enabledFeatures = enabledFeatures,
         )
     val statusService =
         MediaServerStatusService(
@@ -540,6 +543,29 @@ class ServerOnboardingProbeRoutesTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"serverType":"nolib","baseUrl":"$PROBE_PLEX_URL","token":"any-key","slug":"taken-slug"}""")
                         }.status shouldBe HttpStatusCode.Conflict
+                }
+            }
+        }
+
+        test("probe omits artist libraries when ENABLE_MUSIC is false") {
+            createProbeHarness(enabledFeatures = emptySet()).use { harness ->
+                val (adminKey, _) = harness.seedAdminAndViewerKeys()
+                testApplication {
+                    harness.setupInto(this)
+                    val probeRes =
+                        client.post("/api/v1/admin/servers/probe") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"serverType":"plex","baseUrl":"$PROBE_PLEX_URL","token":"$PROBE_PLEX_TOKEN"}""")
+                        }
+                    probeRes.status shouldBe HttpStatusCode.OK
+                    val probed = MiruJson.decodeFromString<ProbeMediaServerResponse>(probeRes.bodyAsText())
+                    probed.libraries.map { Triple(it.sectionKey, it.sectionType, it.itemCount) } shouldContainExactlyInAnyOrder
+                        listOf(
+                            Triple("1", "movie", 120),
+                            Triple("2", "show", 24),
+                            Triple("4", "movie", 0),
+                        )
                 }
             }
         }

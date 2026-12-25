@@ -719,12 +719,34 @@ class MediaServerCapabilitiesTest :
                         updatedAtMs = 1_000L,
                     ),
                 ).shouldBeRight()
+                serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-disp-env",
+                        name = "Dispatcharr Env",
+                        serverType = "dispatcharr",
+                        machineId = "disp-env-m2",
+                        baseUrl = "http://dispatcharr-env.local:9191",
+                        encryptedToken = null,
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
                 userRepo.upsert(
                     UserRecord(
                         id = "u-client-tivimate",
                         serverId = "srv-disp-1",
                         externalUserId = "client:tivimate",
                         username = "TiviMate",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                userRepo.upsert(
+                    UserRecord(
+                        id = "u-client-env",
+                        serverId = "srv-disp-env",
+                        externalUserId = "client:kodi",
+                        username = "Kodi",
                         createdAtMs = 1_000L,
                         updatedAtMs = 1_000L,
                     ),
@@ -744,7 +766,22 @@ class MediaServerCapabilitiesTest :
                         lastSeenAtMs = 2_000L,
                     ),
                 ).shouldBeRight()
-                activeRepo.findAll().shouldBeRight() shouldHaveSize 1
+                activeRepo.upsert(
+                    ActiveSessionRecord(
+                        serverId = "srv-disp-env",
+                        sessionKey = "disp-env:ch-2:hash",
+                        sessionId = "disp-env:ch-2:hash",
+                        userId = "u-client-env",
+                        media = MediaMetadataRecord(ratingKey = "channel:ch-2", mediaType = "live_tv", title = "BBC", durationMs = 0L),
+                        viewOffsetMs = 0L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_stream"),
+                        player = PlayerRecord(playerName = "Kodi", playerProduct = "Kodi"),
+                        startedAtMs = 1_000L,
+                        lastSeenAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+                activeRepo.findAll().shouldBeRight() shouldHaveSize 2
 
                 val gatedProvider =
                     object : MediaServerProvider {
@@ -777,7 +814,7 @@ class MediaServerCapabilitiesTest :
                     )
                 registry.bootConfiguredServers()
 
-                skippedIds shouldContainExactly listOf("srv-disp-1")
+                skippedIds.toSet() shouldBe setOf("srv-disp-1", "srv-disp-env")
                 activeRepo.findAll().shouldBeRight().shouldBeEmpty()
             } finally {
                 dbHandle.close()

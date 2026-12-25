@@ -327,7 +327,7 @@ mediaServers:
     # -- Enable music tracking (Plex/Jellyfin/Silo music, libraries, stats, UI) and dedicated music servers (navidrome, opensubsonic).
     music:
       enabled: false
-    # -- Enable Live TV tracking, UI, analytics, and dedicated Live TV servers (dispatcharr, nodecasttv).
+    # -- Enable Live TV tracking, UI, analytics, and dedicated Live TV servers (dispatcharr).
     liveTv:
       enabled: false
   # -- Optional declarative media servers rendered as MEDIA_SERVER_<KEY>_* env vars (read-only in Admin UI).

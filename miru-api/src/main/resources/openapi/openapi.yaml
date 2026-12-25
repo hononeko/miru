@@ -5392,6 +5392,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Requested media type is disabled by feature flags (e.g. ENABLE_MUSIC=false)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/media/{ratingKey}/children:
     get:
@@ -5545,6 +5551,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media item type is disabled by feature flags or media server does not support live media details
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/media/{ratingKey}:
     get:
@@ -5606,6 +5618,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Media item not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media item type is disabled by feature flags or media server does not support live media details
           content:
             application/problem+json:
               schema:
@@ -8565,6 +8583,15 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Library section not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: >-
+            Target media server does not support library syncing, section is excluded or disabled by
+            feature flags (e.g. ENABLE_MUSIC=false), or serverId is required when multiple servers
+            are configured
           content:
             application/problem+json:
               schema:
@@ -14258,7 +14285,12 @@ components:
         - supportsTermination
         - supportsRealtime
         - supportsDeepLinks
+        - supportsMediaChildren
+        - supportsMediaDetails
+        - supportsPlaybackProgress
+        - supportsUserIdentity
         - supportedMediaTypes
+        - historyExportMode
       properties:
         supportsLibraries:
           type: boolean
@@ -15111,7 +15143,7 @@ components:
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr]
         displayName:
           type: string
         category:
@@ -15130,7 +15162,7 @@ components:
 
     AdminServersResponse:
       type: object
-      required: [servers, maxServers, activeCount, encryptionKeyConfigured]
+      required: [servers, maxServers, activeCount, encryptionKeyConfigured, availableProviders]
       properties:
         servers:
           type: array
@@ -15191,7 +15223,7 @@ components:
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr]
         baseUrl:
           type: string
           minLength: 1
@@ -15241,7 +15273,7 @@ components:
           type: string
         serverType:
           type: string
-          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr]
         machineId:
           type: string
         baseUrl:
@@ -15265,7 +15297,7 @@ components:
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr]
         baseUrl:
           type: string
           minLength: 1
@@ -15332,7 +15364,7 @@ components:
           type: string
         serverType:
           type: string
-          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr, nodecasttv]
+          enum: [plex, jellyfin, silo, navidrome, opensubsonic, dispatcharr]
         machineId:
           type: string
         baseUrl:

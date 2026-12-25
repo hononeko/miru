@@ -21,7 +21,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
@@ -3077,8 +3077,6 @@ class MediaDetailsRoutesTest :
                                 // Simulate concurrent server removal after details lookup & section RBAC
                                 srv1Available = false
                             }
-                        override suspend fun fetchMediaChildren(ratingKey: String, allLeaves: Boolean) =
-                            super<app.hononeko.miru.adapter.MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
                         override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
                         override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
                     }

@@ -1,7 +1,6 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 
 /**
@@ -27,8 +26,18 @@ data class ArtworkFetchOptions(
 interface MediaServerAdapter {
     val serverType: String
 
-    val capabilities: MediaServerCapabilities
+    /**
+     * Base non-facet provider capabilities (deep links, library-access / media-children sub-flags,
+     * playback progress, user identity, history export granularity, and supported media types).
+     *
+     * Facet-backed flags in [capabilities] are derived automatically from the adapter's live
+     * capability facets via [MediaServerCapabilities.derivedFromFacets].
+     */
+    val declaredCapabilities: MediaServerCapabilities
         get() = MediaServerCapabilities.FULL
+
+    val capabilities: MediaServerCapabilities
+        get() = declaredCapabilities.derivedFromFacets(this)
 
     /** Optional provider policy for placeholder local-owner IDs (e.g. Plex account ID `"1"`). */
     val localOwnerPolicy: LocalOwnerPolicy?
@@ -89,31 +98,6 @@ interface MediaServerAdapter {
     /** Typed optional capability for push real-time notifications (WebSocket / SSE). */
     val realtimeEvents: RealtimeEventSource?
         get() = this as? RealtimeEventSource
-
-    /**
-     * Cross-package compatibility bridge delegating to [mediaDetails] so callers in other modules
-     * keep compiling cleanly without forcing adapters without [MediaDetailsCapability] to stub it.
-     */
-    suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        mediaDetails?.fetchMediaDetails(ratingKey)
-            ?: Either.Left(MiruError.NotFound(resource = "Media item", id = ratingKey))
-
-    /**
-     * Cross-package compatibility bridge delegating to [mediaDetails] so callers in other modules
-     * keep compiling cleanly without forcing adapters without [MediaDetailsCapability] to stub it.
-     */
-    suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        mediaDetails?.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves)
-            ?: Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = serverType,
-                    message = "This media server does not expose media children",
-                    reason = UpstreamFailureReason.UNSUPPORTED_CAPABILITY,
-                ),
-            )
 
     companion object {
         const val DEFAULT_HISTORY_PAGE_SIZE = 200

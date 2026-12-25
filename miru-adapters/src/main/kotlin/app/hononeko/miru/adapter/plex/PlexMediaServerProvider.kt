@@ -16,7 +16,6 @@ import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.StaticServerConfig
 import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.config.MiruFeature
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import io.ktor.client.HttpClient

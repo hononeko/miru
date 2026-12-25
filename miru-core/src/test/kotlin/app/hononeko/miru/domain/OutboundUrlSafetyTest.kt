@@ -253,5 +253,20 @@ class OutboundUrlSafetyTest :
                         .shouldBeInstanceOf<MiruError.ValidationError>()
                 mixedErr.message shouldContain "S3 endpoint"
             }
+
+            test("isSameOrigin normalizes scheme, case, trailing dot, and default HTTP/HTTPS ports") {
+                OutboundUrlSafety.isSameOrigin("https://Jellyfin.Local/web", "https://jellyfin.local:443/System/Info") shouldBe true
+                OutboundUrlSafety.isSameOrigin("http://192.168.1.50:80/a", "http://192.168.1.50/b") shouldBe true
+                OutboundUrlSafety.isSameOrigin("https://example.com./a", "https://example.com/b") shouldBe true
+                OutboundUrlSafety.isSameOrigin("http://[::1]:8096/a", "http://[::1]:8096/b") shouldBe true
+
+                OutboundUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.50:8081/a") shouldBe false
+                OutboundUrlSafety.isSameOrigin("http://192.168.1.50/a", "https://192.168.1.50/a") shouldBe false
+                OutboundUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.99:8080/a") shouldBe false
+                OutboundUrlSafety.isSameOrigin("ftp://192.168.1.50/a", "ftp://192.168.1.50/b") shouldBe false
+                OutboundUrlSafety.isSameOrigin("not a url", "http://192.168.1.50/a") shouldBe false
+                OutboundUrlSafety.isSameOrigin("http://192.168.1.50/a", "not a url") shouldBe false
+                OutboundUrlSafety.isSameOrigin("http:///no-host", "http:///no-host") shouldBe false
+            }
         }
     })

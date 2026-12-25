@@ -1,5 +1,6 @@
 package app.hononeko.miru.artwork.runtime
 
+import app.hononeko.miru.adapter.http.readBoundedBodyBytes
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
@@ -8,13 +9,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -97,19 +96,32 @@ internal class HttpClientExternalAvatarFetcher(
                 }.execute { response ->
                     val statusCode = response.status.value
                     val contentLength = response.contentLength()
-                    val bytes =
-                        if (!response.status.isSuccess() || (contentLength != null && contentLength > maxBytes)) {
-                            ByteArray(0)
-                        } else {
-                            readBoundedChannel(response.bodyAsChannel(), maxBytes)
+                    val contentType = response.contentType()?.toString()
+                    val locationHeader = response.headers[HttpHeaders.Location]
+                    if (!response.status.isSuccess()) {
+                        ExternalAvatarHttpResponse(
+                            statusCode = statusCode,
+                            contentType = contentType,
+                            contentLength = contentLength,
+                            locationHeader = locationHeader,
+                            bytes = ByteArray(0),
+                        ).right()
+                    } else {
+                        readBoundedBodyBytes(
+                            response = response,
+                            provider = EXTERNAL_AVATAR_PROVIDER,
+                            maxBytes = maxBytes,
+                            payloadLabel = "External avatar payload",
+                        ).map { bytes ->
+                            ExternalAvatarHttpResponse(
+                                statusCode = statusCode,
+                                contentType = contentType,
+                                contentLength = contentLength,
+                                locationHeader = locationHeader,
+                                bytes = bytes,
+                            )
                         }
-                    ExternalAvatarHttpResponse(
-                        statusCode = statusCode,
-                        contentType = response.contentType()?.toString(),
-                        contentLength = contentLength,
-                        locationHeader = response.headers[HttpHeaders.Location],
-                        bytes = bytes,
-                    ).right()
+                    }
                 }
         } catch (e: CancellationException) {
             throw e
@@ -138,27 +150,6 @@ internal class HttpClientExternalAvatarFetcher(
                     cause = e,
                 ).left()
         }
-
-    private suspend fun readBoundedChannel(
-        channel: io.ktor.utils.io.ByteReadChannel,
-        limitBytes: Int,
-    ): ByteArray {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(READ_BUFFER_BYTES)
-        var total = 0
-        while (true) {
-            val read = channel.readAvailable(buffer, 0, buffer.size)
-            if (read <= 0) break
-            val remainingToCap = (limitBytes + 1) - total
-            val toWrite = minOf(read, remainingToCap)
-            if (toWrite > 0) {
-                output.write(buffer, 0, toWrite)
-                total += toWrite
-            }
-            if (total > limitBytes) break
-        }
-        return output.toByteArray()
-    }
 }
 
 /**

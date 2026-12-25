@@ -3,10 +3,8 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
-import app.hononeko.miru.adapter.events
 import app.hononeko.miru.runtime.ServerInstanceRuntime
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -279,7 +277,8 @@ class JellyfinRuntimeManagerTest :
                         databaseHandle = handle,
                         sessionConfig = SessionConfig(minPlayDurationSeconds = 0, resumeMergeWindowSeconds = 0),
                     )
-                val forwardedEvent = async { manager.adapter.events().first { it is MediaServerEvent.PlayingEvent } }
+                val forwardedEvent =
+                    async { manager.adapter.realtimeEvents.shouldNotBeNull().events().first { it is MediaServerEvent.PlayingEvent } }
 
                 manager.start()
 

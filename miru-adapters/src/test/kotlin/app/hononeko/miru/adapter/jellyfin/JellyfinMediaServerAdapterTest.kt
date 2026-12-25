@@ -7,7 +7,6 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

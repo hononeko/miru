@@ -34,7 +34,7 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -49,13 +49,11 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -104,6 +102,7 @@ class PlexMediaServerAdapter(
     plexTvBaseUrl: String? = null,
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val maxPlexTvXmlBytes: Int = DEFAULT_MAX_PLEX_TV_XML_BYTES,
 ) : MediaServerAdapter,
     LibraryCatalogCapability,
     UserRosterCapability,
@@ -113,7 +112,7 @@ class PlexMediaServerAdapter(
     ImageScalingCapability,
     RealtimeEventSource {
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities = PlexMediaServerProvider.CAPABILITIES
+    override val declaredCapabilities: MediaServerCapabilities = PlexMediaServerProvider.CAPABILITIES
     override val scaleMode: ImageScaleMode = ImageScaleMode.TRANSCODE_PROXY
 
     private val logger = LoggerFactory.getLogger(PlexMediaServerAdapter::class.java)
@@ -374,31 +373,25 @@ class PlexMediaServerAdapter(
                 )
             }
 
-            val response =
-                executeRequest(
+            val bodyText =
+                executeStreamingRequest(
                     url = "$tvBase/api/servers/$machineId/shared_servers",
                     acceptHeader = ContentType.Application.Xml.toString(),
                     operation = "fetch shared library permissions",
                     notFoundResource = "Plex shared servers",
                     notFoundId = machineId,
+                    onResponse = { response ->
+                        readBoundedBodyText(
+                            response = response,
+                            provider = PROVIDER_NAME,
+                            maxBytes = maxPlexTvXmlBytes,
+                            payloadLabel = "Plex.tv shared servers XML",
+                            sanitizeMessage = ::sanitizeMessage,
+                        )
+                    },
                 ) {
                     applyPlexTvHeaders()
                 }.bind()
-
-            val bodyText =
-                try {
-                    response.bodyAsText()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed reading Plex.tv shared servers response: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
-                }
 
             try {
                 PlexTvSharedServersXmlParser.parse(bodyText)
@@ -833,11 +826,20 @@ class PlexMediaServerAdapter(
      */
     private suspend fun fetchOptionalPlexTvFriends(): List<PlexTvFriendDto>? {
         val tvBase = normalizedPlexTvBaseUrl ?: return null
-        return executeRequest(
+        return executeStreamingRequest(
             url = "$tvBase/api/users",
             acceptHeader = ContentType.Application.Xml.toString(),
             operation = "fetch plex.tv users",
             notFoundResource = "Plex.tv users",
+            onResponse = { response ->
+                readBoundedBodyText(
+                    response = response,
+                    provider = PROVIDER_NAME,
+                    maxBytes = maxPlexTvXmlBytes,
+                    payloadLabel = "Plex.tv users XML",
+                    sanitizeMessage = ::sanitizeMessage,
+                )
+            },
         ) {
             applyPlexTvHeaders()
         }.fold(
@@ -848,19 +850,19 @@ class PlexMediaServerAdapter(
                 )
                 null
             },
-            ifRight = { response ->
-                try {
-                    val bodyText = response.bodyAsText()
-                    PlexTvUsersXmlParser.parse(bodyText)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn(
-                        "Failed to parse plex.tv users XML; keeping every named /accounts entry this sync: {}",
-                        sanitizeMessage(e.message),
+            ifRight = { bodyText ->
+                Either
+                    .catch { PlexTvUsersXmlParser.parse(bodyText) }
+                    .fold(
+                        ifLeft = { error ->
+                            logger.warn(
+                                "Failed to parse plex.tv users XML; keeping every named /accounts entry this sync: {}",
+                                sanitizeMessage(error.message),
+                            )
+                            null
+                        },
+                        ifRight = { it },
                     )
-                    null
-                }
             },
         )
     }
@@ -1243,6 +1245,7 @@ class PlexMediaServerAdapter(
         private const val PLEX_TYPE_ARTIST = 8
         private const val PLEX_TYPE_ALBUM = 9
         private const val PLEX_TYPE_TRACK = 10
+        internal const val DEFAULT_MAX_PLEX_TV_XML_BYTES = 4 * 1024 * 1024
 
         internal fun LibraryItemType.toPlexTypeCode(): Int =
             when (this) {

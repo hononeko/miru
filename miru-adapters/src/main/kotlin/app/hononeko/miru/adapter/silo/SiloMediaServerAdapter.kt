@@ -140,13 +140,7 @@ class SiloMediaServerAdapter(
     HistoryExportCapability,
     RealtimeEventSource {
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
-
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves)
+    override val declaredCapabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

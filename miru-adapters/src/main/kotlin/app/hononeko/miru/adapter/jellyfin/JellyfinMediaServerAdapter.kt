@@ -33,7 +33,6 @@ import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -116,7 +115,7 @@ class JellyfinMediaServerAdapter(
     ImageScalingCapability,
     RealtimeEventSource {
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities = JellyfinMediaServerProvider.CAPABILITIES
+    override val declaredCapabilities: MediaServerCapabilities = JellyfinMediaServerProvider.CAPABILITIES
     override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS
 
     private val logger = LoggerFactory.getLogger(JellyfinMediaServerAdapter::class.java)

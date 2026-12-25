@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth
 
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.runtime.ArtworkProxyService
@@ -9,7 +10,7 @@ import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.OidcConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -126,10 +127,14 @@ class AccountProfileAutoImporterTest :
                 val plexConfig = PlexConfig(baseUrl = "http://plex.local:32400", token = "auto-import-plex-token")
                 val artwork =
                     ArtworkProxyService(
-                        adapter =
-                            PlexMediaServerAdapter(
-                                config = plexConfig,
-                                httpClient = createPlexHttpClient(engine = MockEngine { respond(ByteArray(0), HttpStatusCode.NotFound) }),
+                        adapterResolver =
+                            ServerAdapterResolver.single(
+                                adapter =
+                                    PlexMediaServerAdapter(
+                                        config = plexConfig,
+                                        httpClient =
+                                            createPlexHttpClient(engine = MockEngine { respond(ByteArray(0), HttpStatusCode.NotFound) }),
+                                    ),
                             ),
                         userRepository = users,
                         externalAvatarClient = avatarClient,

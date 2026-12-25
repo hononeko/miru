@@ -89,7 +89,7 @@ private class CapabilityTestNotificationSource : MediaServerNotificationSource {
 
 private class CapabilityRecordingAdapter(
     override val serverType: String,
-    override val capabilities: MediaServerCapabilities,
+    override val declaredCapabilities: MediaServerCapabilities,
     private val machineId: String = "$serverType-mid-1",
 ) : MediaServerAdapter,
     LibraryCatalogCapability,
@@ -102,11 +102,30 @@ private class CapabilityRecordingAdapter(
     val mediaSectionKeyCalls = AtomicInteger(0)
     val terminateCalls = AtomicInteger(0)
 
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
+    override val libraryCatalog: LibraryCatalogCapability?
+        get() = if (declaredCapabilities.supportsLibraries) this else null
+
+    override val userRoster: UserRosterCapability?
+        get() = if (declaredCapabilities.supportsUserRoster) this else null
+
+    override val sessionControl: SessionControlCapability?
+        get() = if (declaredCapabilities.supportsTermination) this else null
+
+    override val mediaDetails: MediaDetailsCapability?
+        get() = if (declaredCapabilities.supportsMediaDetails) this else null
+
+    override val realtimeEvents: RealtimeEventSource?
+        get() = if (declaredCapabilities.supportsRealtime) RealtimeEventSource { emptyFlow() } else null
+
+    override val imageScaling: ImageScalingCapability?
+        get() =
+            if (declaredCapabilities.serverSideImageScaling) {
+                object : ImageScalingCapability {
+                    override val scaleMode: ImageScaleMode = ImageScaleMode.NATIVE_DIMENSIONS
+                }
+            } else {
+                null
+            }
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = machineId, friendlyName = "$serverType Server", version = "1.0.0").right()

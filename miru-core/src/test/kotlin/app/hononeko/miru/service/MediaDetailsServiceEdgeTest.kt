@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
@@ -126,9 +127,10 @@ class MediaDetailsServiceEdgeTest :
         }
 
         test("getMediaChildren covers capability conflicts, RBAC, and synced leaf fallback including track mediaType") {
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             every { adapter.capabilities } returns
                 MediaServerCapabilities(supportsMediaChildren = false, supportsLibraries = true)
+            every { adapter.mediaDetails } returns adapter
             coEvery { adapter.fetchMediaDetails("art-1") } returns
                 MediaItemDetails(
                     ratingKey = "art-1",
@@ -203,12 +205,13 @@ class MediaDetailsServiceEdgeTest :
         }
 
         test("returns 409 Conflict for live artist/album/track details, children, and GUID resolve when ENABLE_MUSIC is false") {
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             val libRepo = mockk<LibraryRepository>(relaxed = true)
             val histRepo = mockk<HistoryReadRepository>(relaxed = true)
             val serverRepo = mockk<MediaServerRepository>(relaxed = true)
 
             every { adapter.capabilities } returns MediaServerCapabilities.FULL
+            every { adapter.mediaDetails } returns adapter
             coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
             coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
             coEvery { serverRepo.findAll() } returns listOf(server("srv-1")).right()
@@ -305,12 +308,13 @@ class MediaDetailsServiceEdgeTest :
         }
 
         test("allows non-admin USER without allLibraries to view live details of their own Plex/Jellyfin Live TV play") {
-            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
             val libRepo = mockk<LibraryRepository>(relaxed = true)
             val histRepo = mockk<HistoryReadRepository>(relaxed = true)
             val serverRepo = mockk<MediaServerRepository>(relaxed = true)
 
             every { adapter.capabilities } returns MediaServerCapabilities.FULL
+            every { adapter.mediaDetails } returns adapter
             coEvery { serverRepo.findByIdOrSlug("srv-1") } returns server("srv-1").right()
             coEvery { serverRepo.findById("srv-1") } returns server("srv-1").right()
             coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()

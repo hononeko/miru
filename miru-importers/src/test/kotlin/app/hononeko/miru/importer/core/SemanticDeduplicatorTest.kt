@@ -5,8 +5,6 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.HistoryExportCapability
 import app.hononeko.miru.adapter.HistoryExportMode
-import app.hononeko.miru.adapter.fetchPlaybackHistory
-import app.hononeko.miru.adapter.probePlaybackHistoryAvailability
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerHistoryEntry
@@ -21,12 +19,11 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import arrow.core.Either
-import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -307,13 +304,10 @@ class SemanticDeduplicatorTest :
         }
 
         context("MediaServerAdapter history export contract") {
-            test("default fetchPlaybackHistory returns UpstreamUnavailable and DelegatingMediaServerAdapter forwards calls") {
+            test("default historyExport is null and DelegatingMediaServerAdapter forwards calls") {
                 val baseAdapter = FakeMinimalAdapter()
                 baseAdapter.capabilities.historyExportMode shouldBe HistoryExportMode.NONE
                 baseAdapter.historyExport shouldBe null
-                baseAdapter.probePlaybackHistoryAvailability().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-                val err = baseAdapter.fetchPlaybackHistory(cursor = "c1", pageSize = 50, sinceMs = 100L).shouldBeLeft()
-                err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
                 val expectedPage =
                     MediaServerHistoryPage(
@@ -339,9 +333,10 @@ class SemanticDeduplicatorTest :
                 val historyAdapter = FakeMinimalAdapter(historyPage = expectedPage)
                 val delegating = DelegatingMediaServerAdapter(historyAdapter)
                 delegating.capabilities.historyExportMode shouldBe HistoryExportMode.PER_PLAY_LOG
-                delegating.probePlaybackHistoryAvailability().shouldBeRight() shouldBe Unit
+                val historyExport = delegating.historyExport.shouldNotBeNull()
+                historyExport.probePlaybackHistoryAvailability().shouldBeRight() shouldBe Unit
                 historyAdapter.probeCalled shouldBe true
-                delegating
+                historyExport
                     .fetchPlaybackHistory(
                         cursor = "c0",
                         pageSize = 25,

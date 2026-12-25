@@ -17,8 +17,8 @@ import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.plex.createPlexWebSocketClient
 import app.hononeko.miru.adapter.plex.plexAllowedRestOrigins
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import io.kotest.assertions.arrow.core.shouldBeLeft

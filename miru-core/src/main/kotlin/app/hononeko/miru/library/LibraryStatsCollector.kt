@@ -125,7 +125,7 @@ class LibraryStatsCollector(
     val syncEvents: SharedFlow<LibrarySyncSummary> = _syncEvents.asSharedFlow()
 
     override fun start() {
-        if (!adapter.capabilities.supportsLibraries || adapter.libraryCatalog == null) {
+        if (adapter.libraryCatalog == null) {
             logger.debug("Skipping LibraryStatsCollector start for {}: libraries not supported", adapter.serverType)
             return
         }
@@ -218,7 +218,7 @@ class LibraryStatsCollector(
         var shouldNotifySynced = false
         val outcome: Either<MiruError, LibrarySyncSummary?> =
             catalogSyncMutex.withLock {
-                if (!adapter.capabilities.supportsLibraries || adapter.libraryCatalog == null) {
+                if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(null)
                 }
                 withBackgroundWritePriority {
@@ -270,7 +270,7 @@ class LibraryStatsCollector(
         var shouldNotifySynced = false
         val outcome: Either<MiruError, LibrarySyncSummary> =
             catalogSyncMutex.withLock {
-                if (!adapter.capabilities.supportsLibraries || adapter.libraryCatalog == null) {
+                if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
                 }
                 withBackgroundWritePriority {
@@ -391,10 +391,8 @@ class LibraryStatsCollector(
         deferSuccessNotification: (() -> Unit)? = null,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
-            val catalog = adapter.libraryCatalog
-            if (!adapter.capabilities.supportsLibraries || catalog == null) {
-                return@either emptySyncSummary(LibrarySyncMode.FAST)
-            }
+            val catalog =
+                adapter.libraryCatalog ?: return@either emptySyncSummary(LibrarySyncMode.FAST)
             val serverId = serverIdProvider().bind()
             onServerIdResolved(serverId)
             val nowMs = clock()
@@ -491,10 +489,8 @@ class LibraryStatsCollector(
         deferSuccessNotification: (() -> Unit)? = null,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
-            val catalog = adapter.libraryCatalog
-            if (!adapter.capabilities.supportsLibraries || catalog == null) {
-                return@either emptySyncSummary(LibrarySyncMode.DEEP)
-            }
+            val catalog =
+                adapter.libraryCatalog ?: return@either emptySyncSummary(LibrarySyncMode.DEEP)
             val serverId = serverIdProvider().bind()
             onServerIdResolved(serverId)
             val nowMs = clock()
@@ -581,10 +577,8 @@ class LibraryStatsCollector(
 
     private suspend fun syncTimelineIncrementalLocked(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
         either {
-            val catalog = adapter.libraryCatalog
-            if (!adapter.capabilities.supportsLibraries || catalog == null) {
-                return@either emptySyncSummary(LibrarySyncMode.FAST)
-            }
+            val catalog =
+                adapter.libraryCatalog ?: return@either emptySyncSummary(LibrarySyncMode.FAST)
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =

@@ -21,9 +21,9 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.createMetricsRuntime
@@ -112,7 +112,6 @@ private fun mockArtworkAdapter(
     every { adapter.capabilities } returns MediaServerCapabilities.FULL
     every { adapter.mediaDetails } returns adapter
     every { adapter.imageScaling } returns adapter
-    every { adapter.supportsServerSideScaling } returns true
     every { adapter.mediaArtworkPath(any(), any()) } answers {
         val key = firstArg<String>()
         if (thumbPathPrefix == "plex") "/library/metadata/$key/thumb" else "/Items/$key/Images/Primary"

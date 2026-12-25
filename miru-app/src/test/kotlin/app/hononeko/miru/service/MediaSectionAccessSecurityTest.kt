@@ -77,12 +77,6 @@ private class StubSecurityAdapter(
     val detailsCalls = AtomicInteger(0)
     val artworkCalls = AtomicInteger(0)
 
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
-
     override fun events(): Flow<MediaServerEvent> = emptyFlow()
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =

@@ -1,6 +1,5 @@
 package app.hononeko.miru.artwork.runtime
 
-import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxy
@@ -101,60 +100,6 @@ class ArtworkProxyService(
 
     internal val isSingleflightScopeActive: Boolean
         get() = singleflight.isScopeActive
-
-    constructor(
-        adapter: MediaServerAdapter,
-        userRepository: UserRepository,
-        externalAvatarClient: HttpClient? = null,
-        cache: BoundedArtworkCache = BoundedArtworkCache(),
-        allowedAvatarHosts: Set<String> = DEFAULT_ALLOWED_AVATAR_HOSTS,
-        plexBaseUrlProvider: () -> String? = { null },
-        libraryRepository: LibraryRepository? = null,
-        sectionAccessChecker: MediaSectionAccessChecker =
-            MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = adapter),
-        dnsResolver: DnsResolver = SystemDnsResolver,
-        externalAvatarFetcher: ExternalAvatarFetcher =
-            externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
-        authAccountRepository: AuthAccountRepository? = null,
-        imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
-        tieredCache: TieredArtworkCache = TieredArtworkCache(l1 = cache),
-    ) : this(
-        adapterResolver = ServerAdapterResolver.single(adapter = adapter, baseUrlProvider = plexBaseUrlProvider),
-        userRepository = userRepository,
-        externalAvatarClient = externalAvatarClient,
-        cache = cache,
-        allowedAvatarHosts = allowedAvatarHosts,
-        libraryRepository = libraryRepository,
-        sectionAccessChecker = sectionAccessChecker,
-        dnsResolver = dnsResolver,
-        externalAvatarFetcher = externalAvatarFetcher,
-        authAccountRepository = authAccountRepository,
-        imageTranscoder = imageTranscoder,
-        tieredCache = tieredCache,
-    )
-
-    constructor(
-        adapter: MediaServerAdapter,
-        userRepository: UserRepository,
-        externalAvatarClient: HttpClient? = null,
-        cache: BoundedArtworkCache = BoundedArtworkCache(),
-        allowedAvatarHosts: Set<String> = DEFAULT_ALLOWED_AVATAR_HOSTS,
-        plexBaseUrl: String?,
-        libraryRepository: LibraryRepository? = null,
-        dnsResolver: DnsResolver = SystemDnsResolver,
-        externalAvatarFetcher: ExternalAvatarFetcher =
-            externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
-    ) : this(
-        adapter = adapter,
-        userRepository = userRepository,
-        externalAvatarClient = externalAvatarClient,
-        cache = cache,
-        allowedAvatarHosts = allowedAvatarHosts,
-        plexBaseUrlProvider = { plexBaseUrl },
-        libraryRepository = libraryRepository,
-        dnsResolver = dnsResolver,
-        externalAvatarFetcher = externalAvatarFetcher,
-    )
 
     override suspend fun getMediaArtwork(
         principal: MiruPrincipal,

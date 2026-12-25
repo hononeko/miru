@@ -99,7 +99,10 @@ class MediaChildrenService(
                         } else {
                             adapterResolver.activeServerAdapters().firstOrNull()?.second
                         } ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = resolvedServerId ?: "default"))
-                    adapter.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves).bind()
+                    val detailsCapability =
+                        adapter.mediaDetails
+                            ?: raise(unsupportedChildrenConflict(resolvedCapabilities, allLeaves))
+                    detailsCapability.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves).bind()
                 } else {
                     if (!allLeaves || !resolvedCapabilities.supportsLibraries) {
                         raise(unsupportedChildrenConflict(resolvedCapabilities, allLeaves))

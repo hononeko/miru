@@ -6,7 +6,6 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
-import app.hononeko.miru.config.JellyfinConfig
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender

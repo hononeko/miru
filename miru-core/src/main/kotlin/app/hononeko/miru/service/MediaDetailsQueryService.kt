@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaDetailsCapability
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerExternalUrl
@@ -576,8 +577,8 @@ internal suspend fun fetchMediaDetailsAcrossServers(
         for (dbServerId in dbServerIds) {
             triedServerIds += dbServerId
             val candidateAdapter = adapterResolver.adapterForServer(dbServerId) ?: continue
-            if (!candidateAdapter.capabilities.supportsMediaDetails) continue
-            val result = candidateAdapter.fetchMediaDetails(ratingKey)
+            val detailsCapability = candidateAdapter.mediaDetails ?: continue
+            val result = detailsCapability.fetchMediaDetails(ratingKey)
             if (result is Either.Right) {
                 if (
                     isDetailsSectionAllowed(
@@ -597,22 +598,19 @@ internal suspend fun fetchMediaDetailsAcrossServers(
             }
         }
 
-        val allCandidates = adapterResolver.activeServerAdapters()
         val candidates =
-            allCandidates.filter { (candidateServerId, candidateAdapter) ->
-                candidateAdapter.capabilities.supportsMediaDetails &&
-                    (candidateServerId == null || candidateServerId !in triedServerIds) &&
-                    (
-                        preloadedAccess == null ||
-                            candidateServerId == null ||
-                            preloadedAccess.hasAnyAccessToServer(candidateServerId) ||
-                            sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, candidateServerId)
-                    )
-            }
+            findEligibleMediaDetailsCandidates(
+                adapterResolver = adapterResolver,
+                sectionAccessChecker = sectionAccessChecker,
+                principal = principal,
+                ratingKey = ratingKey,
+                triedServerIds = triedServerIds,
+                preloadedAccess = preloadedAccess,
+            )
         var lastError: MiruError? = null
         var nonNotFoundError: MiruError? = null
-        for ((candidateServerId, candidateAdapter) in candidates) {
-            when (val result = candidateAdapter.fetchMediaDetails(ratingKey)) {
+        for ((candidateServerId, detailsCapability) in candidates) {
+            when (val result = detailsCapability.fetchMediaDetails(ratingKey)) {
                 is Either.Right -> {
                     val allowed =
                         isDetailsSectionAllowed(
@@ -647,6 +645,25 @@ internal suspend fun fetchMediaDetailsAcrossServers(
         raise(nonNotFoundError ?: lastError ?: MiruError.NotFound(resource = MEDIA_ITEM_RESOURCE, id = ratingKey))
     }
 
+private suspend fun findEligibleMediaDetailsCandidates(
+    adapterResolver: ServerAdapterResolver,
+    sectionAccessChecker: MediaSectionAccessChecker,
+    principal: MiruPrincipal,
+    ratingKey: String,
+    triedServerIds: Set<String>,
+    preloadedAccess: ResolvedLibraryAccess?,
+): List<Pair<String?, MediaDetailsCapability>> =
+    adapterResolver.activeServerAdapters().mapNotNull { (candidateServerId, candidateAdapter) ->
+        val detailsCapability = candidateAdapter.mediaDetails ?: return@mapNotNull null
+        val notTriedYet = candidateServerId == null || candidateServerId !in triedServerIds
+        val hasAccess =
+            preloadedAccess == null ||
+                candidateServerId == null ||
+                preloadedAccess.hasAnyAccessToServer(candidateServerId) ||
+                sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, candidateServerId)
+        if (notTriedYet && hasAccess) candidateServerId to detailsCapability else null
+    }
+
 private suspend fun fetchDetailsForExplicitServer(
     adapterResolver: ServerAdapterResolver,
     mediaServerRepository: MediaServerRepository?,
@@ -663,10 +680,10 @@ private suspend fun fetchDetailsForExplicitServer(
             }
             raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
         }
-        if (!adapter.capabilities.supportsMediaDetails) {
-            raise(MiruError.Conflict("Media server does not support media item details"))
-        }
-        requestedServerId to adapter.fetchMediaDetails(ratingKey).bind()
+        val detailsCapability =
+            adapter.mediaDetails
+                ?: raise(MiruError.Conflict("Media server does not support media item details"))
+        requestedServerId to detailsCapability.fetchMediaDetails(ratingKey).bind()
     }
 
 private suspend fun isDetailsSectionAllowed(

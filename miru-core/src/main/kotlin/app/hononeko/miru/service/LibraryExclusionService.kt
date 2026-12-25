@@ -239,10 +239,7 @@ class LibraryExclusionService(
         if (runtime == null || !runtime.isConfigured()) {
             return emptyList<LibrarySectionInfo>() to true
         }
-        val catalog = runtime.adapter.libraryCatalog
-        if (!runtime.capabilities.supportsLibraries || catalog == null) {
-            return emptyList<LibrarySectionInfo>() to true
-        }
+        val catalog = runtime.adapter.libraryCatalog ?: return emptyList<LibrarySectionInfo>() to true
         return catalog.fetchLibrarySections().fold(
             ifLeft = { err ->
                 logger.debug("Live library section fetch unavailable for server '{}': {}", serverId, err.message)

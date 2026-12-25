@@ -146,11 +146,10 @@ private fun createService(
     val adapter = mockk<MediaServerAdapter>(relaxed = true)
     val service =
         ArtworkProxyService(
-            adapter = adapter,
+            adapterResolver = ServerAdapterResolver.single(adapter = adapter, baseUrlProvider = { plexBaseUrl }),
             userRepository = InMemoryUserRepository(users),
             externalAvatarClient = client,
             cache = BoundedArtworkCache(),
-            plexBaseUrl = plexBaseUrl,
             dnsResolver = dnsResolver,
         )
     return service to requests
@@ -428,7 +427,7 @@ class ArtworkProxyServiceTest :
                 }
             val strictService =
                 ArtworkProxyService(
-                    adapter = mockk(relaxed = true),
+                    adapterResolver = ServerAdapterResolver.single(adapter = mockk(relaxed = true)),
                     userRepository =
                         InMemoryUserRepository(
                             listOf(
@@ -792,9 +791,12 @@ class ArtworkProxyServiceTest :
             val adapter = mockk<MediaServerAdapter>(relaxed = true)
             val service =
                 ArtworkProxyService(
-                    adapter = adapter,
+                    adapterResolver =
+                        ServerAdapterResolver.single(
+                            adapter = adapter,
+                            baseUrlProvider = { "http://plex.local:32400" },
+                        ),
                     userRepository = InMemoryUserRepository(emptyList()),
-                    plexBaseUrl = "http://plex.local:32400",
                 )
 
             val allowedRelativePaths =

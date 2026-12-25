@@ -12,14 +12,6 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.SessionControlCapability
 import app.hononeko.miru.adapter.UserRosterCapability
-import app.hononeko.miru.adapter.events
-import app.hononeko.miru.adapter.fetchLibraryCount
-import app.hononeko.miru.adapter.fetchLibraryItems
-import app.hononeko.miru.adapter.fetchLibrarySections
-import app.hononeko.miru.adapter.fetchUserLibraryAccess
-import app.hononeko.miru.adapter.fetchUserRoster
-import app.hononeko.miru.adapter.fetchUsers
-import app.hononeko.miru.adapter.terminateSession
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import app.hononeko.miru.adapter.MediaServerEvent
@@ -42,7 +34,6 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -98,12 +89,6 @@ private class DelegatingTestStubAdapter(
 
     override fun events(): Flow<MediaServerEvent> = emptyFlow()
 
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
-
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = healthResult
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = emptyList<ActiveStreamSnapshot>().right()
@@ -158,14 +143,19 @@ class PlexRuntimeManagerTest :
 
             adapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchActiveSessions().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchLibrarySections().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchLibraryCount("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchLibraryItems("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.userRoster.shouldNotBeNull().fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.userRoster.shouldNotBeNull().fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibrarySections().shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibraryCount("1").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibraryItems("1").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchArtwork("/library/metadata/1/thumb").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.fetchUserLibraryAccess().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
-            adapter.terminateSession("s-1", "Maintenance").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.libraryCatalog.shouldNotBeNull().fetchUserLibraryAccess().shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.sessionControl.shouldNotBeNull().terminateSession("s-1", "Maintenance").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
             val stub = DelegatingTestStubAdapter()
             adapter.setDelegate(stub)
@@ -173,21 +163,21 @@ class PlexRuntimeManagerTest :
 
             adapter.checkHealth().shouldBeRight().machineIdentifier shouldBe "mach-stub"
             adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
-            adapter.fetchUsers().shouldBeRight().shouldBeEmpty()
+            adapter.userRoster.shouldNotBeNull().fetchUsers().shouldBeRight().shouldBeEmpty()
             // The roster, and whether it is complete, comes from the delegate rather than the incomplete default.
-            adapter.fetchUserRoster().shouldBeRight() shouldBe
+            adapter.userRoster.shouldNotBeNull().fetchUserRoster().shouldBeRight() shouldBe
                 MediaUserRoster(users = listOf(MediaUser(externalId = "2002", username = "yuki", displayName = "Yuki")), complete = true)
-            adapter.fetchLibrarySections().shouldBeRight().shouldBeEmpty()
-            adapter.fetchLibraryCount("1").shouldBeRight() shouldBe 42
-            adapter.fetchLibraryItems("1").shouldBeRight().totalSize shouldBe 0
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibrarySections().shouldBeRight().shouldBeEmpty()
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibraryCount("1").shouldBeRight() shouldBe 42
+            adapter.libraryCatalog.shouldNotBeNull().fetchLibraryItems("1").shouldBeRight().totalSize shouldBe 0
             adapter.fetchArtwork("/library/metadata/1/thumb").shouldBeRight().contentType shouldBe "image/png"
-            adapter.fetchUserLibraryAccess().shouldBeRight() shouldBe
+            adapter.libraryCatalog.shouldNotBeNull().fetchUserLibraryAccess().shouldBeRight() shouldBe
                 listOf(MediaUserLibraryAccess(externalUserId = "2002", allLibraries = false, sectionKeys = setOf("1")))
-            adapter.terminateSession("s-1", "Maintenance").shouldBeRight()
+            adapter.sessionControl.shouldNotBeNull().terminateSession("s-1", "Maintenance").shouldBeRight()
 
             val event = MediaServerEvent.PlayingEvent(sessionKey = "10", ratingKey = "20", state = PlaybackState.PLAYING)
             val received = CompletableDeferred<MediaServerEvent>()
-            val job = launch { received.complete(adapter.events().first()) }
+            val job = launch { received.complete(adapter.realtimeEvents.shouldNotBeNull().events().first()) }
             kotlinx.coroutines.yield()
             adapter.emitEvent(event)
             withTimeout(2_000) { received.await() } shouldBe event

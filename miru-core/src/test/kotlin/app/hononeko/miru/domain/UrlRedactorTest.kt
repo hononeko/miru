@@ -123,6 +123,27 @@ class UrlRedactorTest :
             sanitized shouldContain "token=***"
         }
 
+        test("sanitizeErrorMessage applies custom fallbacks, redacts secrets and URLs, strips control chars, and bounds length") {
+            UrlRedactor.sanitizeErrorMessage(null, fallback = "Unknown S3 error") shouldBe "Unknown S3 error"
+            UrlRedactor.sanitizeErrorMessage("   ", fallback = "Unknown backup error") shouldBe "Unknown backup error"
+            UrlRedactor.sanitizeErrorMessage(null) shouldBe "Unknown error"
+            UrlRedactor.sanitizeErrorMessage("\u0007\u007F", fallback = "Empty input", sanitizedEmptyFallback = "Stripped") shouldBe
+                "Stripped"
+
+            val secret = TestCredentials.apiKey(seed = "url-redactor-err")
+            val raw = "POST https://user:pw@s3.local:9000/bucket?X-Amz-Signature=sig123\r\nfailed\twith $secret\u0007!"
+            val cleaned = UrlRedactor.sanitizeErrorMessage(raw, fallback = "S3 failed", secretsToRedact = listOf(secret, " "))
+            cleaned shouldBe "POST https://***@s3.local:9000/bucket?*** failed with ***!"
+            cleaned shouldNotContain secret
+            cleaned shouldNotContain "sig123"
+            cleaned shouldNotContain "user:pw"
+
+            val longMsg = "x".repeat(600)
+            val truncated = UrlRedactor.sanitizeErrorMessage(longMsg, fallback = "fallback", maxLength = 32)
+            truncated.length shouldBe 32
+            truncated shouldBe "${"x".repeat(31)}…"
+        }
+
         test("MediaRatingKey allows prefixed provider keys with colons and rejects traversal or separators") {
             MediaRatingKey.isValid("12345") shouldBe true
             MediaRatingKey.isValid("album:al-42") shouldBe true

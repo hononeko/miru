@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
@@ -95,14 +96,11 @@ private class CustomEmbyAdapter(
     LibraryCatalogCapability,
     UserRosterCapability,
     SessionControlCapability,
-    MediaDetailsCapability {
+    MediaDetailsCapability,
+    RealtimeEventSource {
     override val serverType: String = "emby"
 
-    override suspend fun fetchMediaChildren(
-        ratingKey: String,
-        allLeaves: Boolean,
-    ): Either<MiruError, List<MediaItemDetails>> =
-        super<MediaDetailsCapability>.fetchMediaChildren(ratingKey, allLeaves)
+    override fun events(): Flow<MediaServerEvent> = emptyFlow()
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity(machineIdentifier = machineId, friendlyName = friendlyName, version = "4.8.10").right()

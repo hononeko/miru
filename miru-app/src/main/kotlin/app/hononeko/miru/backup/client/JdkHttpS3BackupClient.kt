@@ -2,9 +2,9 @@ package app.hononeko.miru.backup.client
 
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
-import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -767,7 +767,7 @@ class JdkHttpS3BackupClient(
                 factory.isNamespaceAware = false
                 factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
             }.mapLeft { ex ->
-                val sanitized = WebhookUrlSafety.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName)
+                val sanitized = UrlRedactor.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName, fallback = "Unknown S3 error")
                 MiruError.UpstreamUnavailable(
                     provider = "s3",
                     message = "Failed to parse S3 XML response: $sanitized",
@@ -804,7 +804,7 @@ class JdkHttpS3BackupClient(
             listOfNotNull(code, xmlMsg)
                 .joinToString(": ")
                 .ifBlank { "HTTP $status" }
-                .let { WebhookUrlSafety.sanitizeErrorMessage(it) }
+                .let { UrlRedactor.sanitizeErrorMessage(it, fallback = "HTTP $status") }
         val reason =
             when {
                 status == HTTP_TOO_MANY_REQUESTS -> UpstreamFailureReason.RATE_LIMITED
@@ -826,7 +826,9 @@ class JdkHttpS3BackupClient(
     ): MiruError =
         MiruError.UpstreamUnavailable(
             provider = "s3",
-            message = "S3 $operation request failed: ${WebhookUrlSafety.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName)}",
+            message =
+                "S3 $operation request failed: " +
+                    UrlRedactor.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName, fallback = "Unknown S3 error"),
             cause = ex,
             reason =
                 if (ex is HttpTimeoutException || ex is SocketTimeoutException) {
@@ -895,10 +897,11 @@ class JdkHttpS3BackupClient(
                 else ->
                     "Verify endpoint URL, region, bucket permissions, and path-style setting."
             }
+        val sanitizedDetail = UrlRedactor.sanitizeErrorMessage(detail, fallback = "HTTP ${resp.statusCode}")
         return S3ConnectionTestResult(
             ok = false,
             latencyMs = elapsedMs(startNanos),
-            message = "S3 $operation failed (HTTP ${resp.statusCode}: ${WebhookUrlSafety.sanitizeErrorMessage(detail)})",
+            message = "S3 $operation failed (HTTP ${resp.statusCode}: $sanitizedDetail)",
             hint = hint,
         )
     }

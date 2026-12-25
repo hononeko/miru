@@ -1,17 +1,15 @@
 package app.hononeko.miru.webhook.delivery
 
+import app.hononeko.miru.adapter.http.readBoundedBodyPrefixText
 import app.hononeko.miru.artwork.runtime.PinnedIpSSLSocketFactory
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -86,30 +84,10 @@ internal class HttpClientWebhookPoster(
                     if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
                         ""
                     } else {
-                        readTruncatedBodySnippet(response, request.maxErrorSnippetBytes)
+                        readBoundedBodyPrefixText(response, request.maxErrorSnippetBytes)
                     }
                 WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
             }
-
-    private suspend fun readTruncatedBodySnippet(
-        response: HttpResponse,
-        maxBytes: Int,
-    ): String =
-        try {
-            val channel = response.bodyAsChannel()
-            val buffer = ByteArray(maxBytes)
-            var total = 0
-            while (total < buffer.size) {
-                val read = channel.readAvailable(buffer, total, buffer.size - total)
-                if (read <= 0) break
-                total += read
-            }
-            if (total == 0) "" else String(buffer, 0, total, Charsets.UTF_8).trim()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            ""
-        }
 }
 
 /**

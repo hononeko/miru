@@ -121,7 +121,7 @@ class DispatcharrMediaServerAdapter(
         )
 
     override val serverType: String = PROVIDER_NAME
-    override val capabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
+    override val declaredCapabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {

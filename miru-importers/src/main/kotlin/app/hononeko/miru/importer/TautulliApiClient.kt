@@ -4,11 +4,14 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
 import app.hononeko.miru.adapter.http.ServerOriginViolationException
 import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.OutboundIpPolicy
+import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.webhook.WebhookUrlSafety
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -18,12 +21,8 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentLength
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -38,7 +37,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -50,8 +48,6 @@ private const val TAUTULLI_PROVIDER = "tautulli"
 private const val TAUTULLI_API_V2_PATH = "/api/v2"
 private const val MAX_API_KEY_LENGTH = 512
 private const val DEFAULT_MAX_TAUTULLI_RESPONSE_BYTES = 32 * 1024 * 1024
-private const val RESPONSE_READ_CHUNK_BYTES = 16 * 1024
-private const val RESPONSE_INITIAL_BUFFER_CAP_BYTES = 256 * 1024
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 30_000L
 private const val MAX_RATE_LIMIT_RETRIES = 5
@@ -95,7 +91,7 @@ fun interface TautulliApiDataSourceFactory {
 /**
  * Hardened Ktor client for Tautulli's `/api/v2` endpoint (`get_users` and paginated `get_history`).
  *
- * Validates base URLs with [WebhookUrlSafety] (blocking loopback, link-local, cloud metadata,
+ * Validates base URLs with [OutboundUrlSafety] (blocking loopback, link-local, cloud metadata,
  * unspecified, and multicast/reserved targets while permitting LAN and Kubernetes cluster hosts),
  * disables HTTP redirects, enforces [ServerOriginGuard], and scrubs API keys from all error outputs.
  */
@@ -301,8 +297,28 @@ class TautulliApiClient internal constructor(
                     val status = response.status.value
                     when {
                         status in 200..299 ->
-                            readBoundedBodyText(response, cmd).fold(
-                                ifLeft = { FetchOutcome.Failure(it) },
+                            readBoundedBodyText(
+                                response = response,
+                                provider = TAUTULLI_PROVIDER,
+                                maxBytes = maxResponseBytes,
+                                payloadLabel = "Tautulli API ($cmd) response",
+                                sanitizeMessage = { sanitizeSecret(it ?: "I/O error") },
+                            ).fold(
+                                ifLeft = { err ->
+                                    val mapped =
+                                        if (err is MiruError.UpstreamUnavailable &&
+                                            err.reason == UpstreamFailureReason.PAYLOAD_TOO_LARGE
+                                        ) {
+                                            err.copy(
+                                                message =
+                                                    "Tautulli API ($cmd) response exceeded maximum supported size " +
+                                                        "($maxResponseBytes bytes)",
+                                            )
+                                        } else {
+                                            err
+                                        }
+                                    FetchOutcome.Failure(mapped)
+                                },
                                 ifRight = { FetchOutcome.Success(it) },
                             )
 
@@ -369,57 +385,6 @@ class TautulliApiClient internal constructor(
                 ),
             )
         }
-
-    private suspend fun readBoundedBodyText(
-        response: HttpResponse,
-        cmd: String,
-    ): Either<MiruError, String> {
-        val declaredLength = response.contentLength()
-        if (declaredLength != null && declaredLength > maxResponseBytes) {
-            return Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = TAUTULLI_PROVIDER,
-                    message = "Tautulli API ($cmd) response exceeded maximum supported size ($maxResponseBytes bytes)",
-                ),
-            )
-        }
-        return try {
-            val channel = response.bodyAsChannel()
-            val initialCapacity =
-                declaredLength
-                    ?.coerceIn(0L, maxResponseBytes.toLong())
-                    ?.toInt()
-                    ?.coerceAtMost(RESPONSE_INITIAL_BUFFER_CAP_BYTES)
-                    ?: RESPONSE_READ_CHUNK_BYTES
-            val output = ByteArrayOutputStream(initialCapacity)
-            val buffer = ByteArray(RESPONSE_READ_CHUNK_BYTES)
-            var total = 0
-            while (true) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read <= 0) break
-                total += read
-                if (total > maxResponseBytes) {
-                    return Either.Left(
-                        MiruError.UpstreamUnavailable(
-                            provider = TAUTULLI_PROVIDER,
-                            message = "Tautulli API ($cmd) response exceeded maximum supported size ($maxResponseBytes bytes)",
-                        ),
-                    )
-                }
-                output.write(buffer, 0, read)
-            }
-            Either.Right(output.toString(StandardCharsets.UTF_8))
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = TAUTULLI_PROVIDER,
-                    message = "Failed to read Tautulli response body: ${sanitizeSecret(ex.message ?: "I/O error")}",
-                ),
-            )
-        }
-    }
 
     private fun decodeEnvelopeData(
         rawBody: String,
@@ -555,13 +520,19 @@ class TautulliApiClient internal constructor(
             host: String,
             dnsResolver: DnsResolver,
         ): Either<MiruError, Unit> =
-            WebhookUrlSafety
-                .resolveAndValidateHost(host = host, dnsResolver = dnsResolver)
-                .map { Unit }
+            OutboundUrlSafety
+                .resolveAndValidateHost(
+                    host = host,
+                    policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                    targetLabel = "Tautulli",
+                    fieldName = "baseUrl",
+                    provider = TAUTULLI_PROVIDER,
+                    resolveAll = dnsResolver::resolveAll,
+                ).map { Unit }
                 .mapLeft { err ->
                     when (err) {
                         is MiruError.ValidationError -> {
-                            val detail = err.fieldErrors["url"] ?: err.message
+                            val detail = err.fieldErrors["baseUrl"] ?: err.message
                             MiruError.ValidationError(
                                 message = "Invalid Tautulli URL: $detail",
                                 fieldErrors = mapOf("baseUrl" to detail),
@@ -600,15 +571,15 @@ class TautulliApiClient internal constructor(
         fun validateBaseUrlSyntax(rawBaseUrl: String): Either<MiruError.ValidationError, String> =
             either {
                 val validated =
-                    WebhookUrlSafety
-                        .validateUrl(rawBaseUrl)
-                        .mapLeft { err ->
-                            val detail = err.fieldErrors["url"] ?: err.message
-                            MiruError.ValidationError(
-                                message = "Invalid Tautulli URL: $detail",
-                                fieldErrors = mapOf("baseUrl" to detail),
-                            )
-                        }.bind()
+                    OutboundUrlSafety
+                        .validateUrlSyntax(
+                            rawUrl = rawBaseUrl,
+                            policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                            urlLabel = "Tautulli URL",
+                            fieldName = "baseUrl",
+                            allowQueryAndFragment = false,
+                            stripTrailingSlash = false,
+                        ).bind()
 
                 val uri =
                     Either.catch { URI(validated) }.getOrNull()
@@ -618,12 +589,6 @@ class TautulliApiClient internal constructor(
                                 fieldErrors = mapOf("baseUrl" to "must be a valid http:// or https:// URL"),
                             ),
                         )
-                ensure(uri.rawQuery == null && uri.rawFragment == null) {
-                    MiruError.ValidationError(
-                        message = "Invalid Tautulli URL: must not include query parameters or fragments",
-                        fieldErrors = mapOf("baseUrl" to "must not include query parameters or fragments"),
-                    )
-                }
 
                 val trimmed = validated.trimEnd('/')
                 val rawPath = uri.rawPath.orEmpty().trimEnd('/')

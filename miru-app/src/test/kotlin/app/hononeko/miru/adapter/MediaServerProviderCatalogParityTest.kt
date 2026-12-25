@@ -132,7 +132,11 @@ class MediaServerProviderCatalogParityTest :
         test("ArtworkProxyService enforces provider-scoped relative avatar paths for Silo, Navidrome, OpenSubsonic, and Dispatcharr") {
             val adapter = mockk<MediaServerAdapter>(relaxed = true)
             val userRepo = mockk<UserRepository>(relaxed = true)
-            val service = ArtworkProxyService(adapter = adapter, userRepository = userRepo)
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter = adapter),
+                    userRepository = userRepo,
+                )
 
             service.validateAvatarTarget("/avatars/presets/fox.png", serverType = "silo").shouldBeRight() shouldBe
                 AvatarTarget.ServerPath("/avatars/presets/fox.png")

@@ -384,6 +384,7 @@ class HistoryQueryService(
             val resolver = adapterResolverProvider() ?: return@either null
             if (!resolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) return@either null
             val adapter = resolver.adapterForServer(resolvedServerId) ?: return@either null
+            val detailsCapability = adapter.mediaDetails ?: return@either null
 
             val cachedGrandparentKeys =
                 libraryRepository
@@ -406,7 +407,7 @@ class HistoryQueryService(
 
             val liveLeaves = linkedSetOf<String>()
             for (gpKey in uncachedKeys) {
-                when (val children = adapter.fetchMediaChildren(gpKey, allLeaves = true)) {
+                when (val children = detailsCapability.fetchMediaChildren(gpKey, allLeaves = true)) {
                     is Either.Right -> appendBoundedLiveChildren(liveLeaves, children.value, "grandparentRatingKey").bind()
                     is Either.Left -> {
                         if (children.value is MiruError.ValidationError) {
@@ -440,9 +441,12 @@ class HistoryQueryService(
             val adapter =
                 resolver.adapterForServer(targetServerId)
                     ?: raise(MiruError.NotFound(resource = "Media server", id = targetServerId))
+            val detailsCapability =
+                adapter.mediaDetails
+                    ?: raise(MiruError.Conflict("Media server does not support listing media children"))
             val liveChildren = linkedSetOf<String>()
             for (parentKey in parentRatingKeys) {
-                when (val children = adapter.fetchMediaChildren(parentKey, allLeaves = false)) {
+                when (val children = detailsCapability.fetchMediaChildren(parentKey, allLeaves = false)) {
                     is Either.Right -> appendBoundedLiveChildren(liveChildren, children.value, "parentRatingKey").bind()
                     is Either.Left -> {
                         if (children.value !is MiruError.NotFound) {

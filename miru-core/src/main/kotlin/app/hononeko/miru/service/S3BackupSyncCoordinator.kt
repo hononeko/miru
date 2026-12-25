@@ -14,9 +14,9 @@ import app.hononeko.miru.backup.S3BackupClient
 import app.hononeko.miru.backup.S3BackupObject
 import app.hononeko.miru.backup.S3TargetSettings
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
-import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import org.slf4j.LoggerFactory
@@ -55,14 +55,14 @@ class S3BackupSyncCoordinator(
                 S3InventoryMergeResult(
                     backups = localBackups,
                     s3Enabled = true,
-                    s3DegradedReason = WebhookUrlSafety.sanitizeErrorMessage(err.message),
+                    s3DegradedReason = UrlRedactor.sanitizeErrorMessage(err.message, fallback = "Unknown S3 backup error"),
                 )
             },
             ifRight = { target ->
                 if (target != null && client != null) {
                     client.listBackups(target).fold(
                         ifLeft = { err ->
-                            val reason = WebhookUrlSafety.sanitizeErrorMessage(err.message)
+                            val reason = UrlRedactor.sanitizeErrorMessage(err.message, fallback = "Unknown S3 backup error")
                             logger.warn("Failed to list S3 backups (serving local inventory): {}", reason)
                             S3InventoryMergeResult(
                                 backups = localBackups,
@@ -320,7 +320,7 @@ class S3BackupSyncCoordinator(
                                 "S3 HEAD returned HTTP 403 while probing local-only backup '{}' during ALL delete; " +
                                     "treating as absent from S3: {}",
                                 id,
-                                WebhookUrlSafety.sanitizeErrorMessage(err.message),
+                                UrlRedactor.sanitizeErrorMessage(err.message, fallback = "Unknown S3 backup error"),
                             )
                             null
                         } else {

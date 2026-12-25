@@ -22,22 +22,20 @@ import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.adapter.subsonic.createSubsonicHttpClient
 import app.hononeko.miru.auth.TestCredentials
-import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
 import app.hononeko.miru.config.MiruFeature
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
-import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -544,17 +542,21 @@ class MediaServerAdapterContractTest :
             ).shouldBeNull()
         }
 
-        test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
+        test("DelegatingMediaServerAdapter forwards libraryCatalog and reflects null mediaDetails on restricted delegates") {
             val (plexDelegate, recorded) = PlexContractHarness.createHealthyAdapter()
             val delegating = DelegatingMediaServerAdapter(initialDelegate = plexDelegate)
 
-            val page = delegating.fetchRecentLibraryItems("2", start = 5, size = 2, itemType = LibraryItemType.EPISODE).shouldBeRight()
+            val page =
+                delegating.libraryCatalog
+                    .shouldNotBeNull()
+                    .fetchRecentLibraryItems("2", start = 5, size = 2, itemType = LibraryItemType.EPISODE)
+                    .shouldBeRight()
             page.totalSize shouldBe 25
             PlexContractHarness.assertRecentItemsQueryParams(recorded().last())
 
             val (liveTvDelegate, _) = CapabilityRestrictedLiveTvHarness.createHealthyAdapter()
             val liveTvDelegating = DelegatingMediaServerAdapter(initialDelegate = liveTvDelegate, serverType = "livetv")
-            liveTvDelegating.fetchMediaChildren("show-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            liveTvDelegating.mediaDetails.shouldBeNull()
         }
     })
 

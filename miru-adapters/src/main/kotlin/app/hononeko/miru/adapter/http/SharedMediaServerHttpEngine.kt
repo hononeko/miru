@@ -43,7 +43,7 @@ private const val STREAM_INITIAL_BUFFER_CAP_BYTES = 64 * 1024
  * Must be invoked inside a streaming `HttpStatement.execute { response -> ... }` block so the
  * response body is not pre-buffered by Ktor's `call.save()`.
  */
-internal suspend fun readBoundedBodyBytes(
+suspend fun readBoundedBodyBytes(
     response: HttpResponse,
     provider: String,
     maxBytes: Int,
@@ -62,34 +62,26 @@ internal suspend fun readBoundedBodyBytes(
             ).left()
     }
     return try {
-        val channel = response.bodyAsChannel()
         val initialCapacity =
             declaredLength
                 ?.coerceIn(0L, maxBytes.toLong())
                 ?.toInt()
                 ?.coerceAtMost(STREAM_INITIAL_BUFFER_CAP_BYTES)
                 ?: STREAM_READ_CHUNK_BYTES
-        val output = ByteArrayOutputStream(initialCapacity)
-        val buffer = ByteArray(STREAM_READ_CHUNK_BYTES)
-        var total = 0
-        while (true) {
-            val read = channel.readAvailable(buffer, 0, buffer.size)
-            if (read < 0) break
-            if (read == 0) continue
-            total += read
-            if (total > maxBytes) {
-                channel.cancel(null)
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = provider,
-                        message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
-                        reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
-                    ).left()
-            }
-            output.write(buffer, 0, read)
-        }
-        channel.closedCause?.let { throw it }
-        output.toByteArray().right()
+        val bytes =
+            streamBoundedChannelBytes(
+                channel = response.bodyAsChannel(),
+                maxBytes = maxBytes,
+                initialCapacity = initialCapacity,
+                truncateOnOverflow = false,
+            )
+        bytes?.right()
+            ?: MiruError
+                .UpstreamUnavailable(
+                    provider = provider,
+                    message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
+                    reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
+                ).left()
     } catch (e: CancellationException) {
         // Always propagate structured cancellation of the caller's coroutine. Ktor 3's
         // DefaultTransform cancels the response job with CancellationException("Receive failed",
@@ -113,6 +105,72 @@ internal suspend fun readBoundedBodyBytes(
             attachCause = attachCause,
         ).left()
     }
+}
+
+/**
+ * Streams at most [maxBytes] from [response] for diagnostic error snippets, cancelling the
+ * remaining channel cleanly once the limit is reached and returning `""` on non-cancellation I/O
+ * failures. Must be invoked inside a streaming `HttpStatement.execute { response -> ... }` block.
+ */
+suspend fun readBoundedBodyPrefixText(
+    response: HttpResponse,
+    maxBytes: Int,
+): String {
+    if (maxBytes <= 0) return ""
+    return try {
+        val bytes =
+            streamBoundedChannelBytes(
+                channel = response.bodyAsChannel(),
+                maxBytes = maxBytes,
+                initialCapacity = minOf(maxBytes, STREAM_READ_CHUNK_BYTES),
+                truncateOnOverflow = true,
+            ) ?: return ""
+        if (bytes.isEmpty()) "" else String(bytes, response.charset() ?: Charsets.UTF_8).trim()
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        if (unwrapNonCancellationCauseOrNull(e) == null) throw e
+        ""
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+private suspend fun streamBoundedChannelBytes(
+    channel: io.ktor.utils.io.ByteReadChannel,
+    maxBytes: Int,
+    initialCapacity: Int,
+    truncateOnOverflow: Boolean,
+): ByteArray? {
+    val output = ByteArrayOutputStream(initialCapacity.coerceAtLeast(0))
+    val buffer = ByteArray(STREAM_READ_CHUNK_BYTES)
+    var total = 0
+    var truncatedByLimit = false
+    while (true) {
+        val readLimit = if (truncateOnOverflow) minOf(buffer.size, maxBytes - total) else buffer.size
+        if (readLimit <= 0) {
+            truncatedByLimit = true
+            channel.cancel(null)
+            break
+        }
+        val read = channel.readAvailable(buffer, 0, readLimit)
+        if (read < 0) break
+        if (read == 0) continue
+        total += read
+        if (total > maxBytes) {
+            channel.cancel(null)
+            return null
+        }
+        output.write(buffer, 0, read)
+        if (truncateOnOverflow && total >= maxBytes) {
+            truncatedByLimit = true
+            channel.cancel(null)
+            break
+        }
+    }
+    if (!truncatedByLimit) {
+        channel.closedCause?.let { throw it }
+    }
+    return output.toByteArray()
 }
 
 private fun unwrapNonCancellationCauseOrNull(exception: CancellationException): Throwable? {

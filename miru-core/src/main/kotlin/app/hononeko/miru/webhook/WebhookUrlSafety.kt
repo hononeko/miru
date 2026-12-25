@@ -10,16 +10,10 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import java.net.InetAddress
-import java.net.URI
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-private const val HTTP_DEFAULT_PORT = 80
-private const val HTTPS_DEFAULT_PORT = 443
 private const val MAX_HEADER_NAME_LENGTH = 128
-private const val MAX_ERROR_LENGTH = 500
-private const val ASCII_SPACE = 0x20
-private const val ASCII_DEL = 0x7F
 private const val HMAC_SHA256_ALGORITHM = "HmacSHA256"
 private val HEADER_NAME_REGEX = Regex("^[A-Za-z0-9!#$%&'*+\\-.^_`|~]+$")
 private val FORBIDDEN_AUTH_HEADER_NAMES =
@@ -91,27 +85,7 @@ object WebhookUrlSafety {
     fun isSameOrigin(
         urlA: String,
         urlB: String,
-    ): Boolean {
-        val originA = parseOrigin(urlA) ?: return false
-        val originB = parseOrigin(urlB) ?: return false
-        return originA == originB
-    }
-
-    private data class NormalizedOrigin(
-        val scheme: String,
-        val host: String,
-        val port: Int,
-    )
-
-    private fun parseOrigin(raw: String): NormalizedOrigin? {
-        val uri = Either.catch { URI(raw.trim()) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
-        val rawHost = uri.host?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val normalizedHost = OutboundUrlSafety.normalizeHost(rawHost)
-        val defaultPort = if (scheme == "https") HTTPS_DEFAULT_PORT else HTTP_DEFAULT_PORT
-        val effectivePort = uri.port.takeIf { it > 0 } ?: defaultPort
-        return NormalizedOrigin(scheme = scheme, host = normalizedHost, port = effectivePort)
-    }
+    ): Boolean = OutboundUrlSafety.isSameOrigin(urlA, urlB)
 
     fun redactUrl(raw: String): String = UrlRedactor.redactUrl(raw)
 
@@ -135,18 +109,11 @@ object WebhookUrlSafety {
     fun sanitizeErrorMessage(
         raw: String?,
         secretsToRedact: List<String> = emptyList(),
-    ): String {
-        var cleaned = raw.orEmpty().trim()
-        if (cleaned.isEmpty()) return "Unknown webhook delivery error"
-        for (secret in secretsToRedact) {
-            if (secret.isNotBlank()) {
-                cleaned = cleaned.replace(secret, "***")
-            }
-        }
-        cleaned = cleaned.replace(Regex("""https?://[^\s"'<>]+""")) { match -> redactUrl(match.value) }
-        cleaned = cleaned.replace(Regex("""[\r\n\t]+"""), " ")
-        cleaned = cleaned.filterNot { it.code < ASCII_SPACE || it.code == ASCII_DEL }.trim()
-        if (cleaned.isEmpty()) return "Webhook delivery failed"
-        return if (cleaned.length <= MAX_ERROR_LENGTH) cleaned else cleaned.take(MAX_ERROR_LENGTH - 1) + "…"
-    }
+    ): String =
+        UrlRedactor.sanitizeErrorMessage(
+            raw = raw,
+            fallback = "Unknown webhook delivery error",
+            secretsToRedact = secretsToRedact,
+            sanitizedEmptyFallback = "Webhook delivery failed",
+        )
 }

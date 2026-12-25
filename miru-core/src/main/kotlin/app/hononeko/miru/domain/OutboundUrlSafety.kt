@@ -12,6 +12,8 @@ import java.net.UnknownHostException
 
 private const val MAX_URL_LENGTH = 2048
 private const val MAX_PORT = 65_535
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 private const val LOCALHOST_HOSTNAME = "localhost"
@@ -295,6 +297,36 @@ object OutboundUrlSafety {
 
     fun normalizeHost(host: String): String =
         unbracketHost(host).lowercase().trimEnd('.')
+
+    /**
+     * Returns `true` when [urlA] and [urlB] are valid `http://` or `https://` URLs with identical
+     * normalized scheme, host, and effective port (treating `:80` / `:443` as equal to omitted
+     * default ports).
+     */
+    fun isSameOrigin(
+        urlA: String,
+        urlB: String,
+    ): Boolean {
+        val originA = parseOrigin(urlA) ?: return false
+        val originB = parseOrigin(urlB) ?: return false
+        return originA == originB
+    }
+
+    private data class NormalizedOrigin(
+        val scheme: String,
+        val host: String,
+        val port: Int,
+    )
+
+    private fun parseOrigin(raw: String): NormalizedOrigin? {
+        val uri = Either.catch { URI(raw.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
+        val rawHost = uri.host?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val normalizedHost = normalizeHost(rawHost)
+        val defaultPort = if (scheme == "https") HTTPS_DEFAULT_PORT else HTTP_DEFAULT_PORT
+        val effectivePort = uri.port.takeIf { it > 0 } ?: defaultPort
+        return NormalizedOrigin(scheme = scheme, host = normalizedHost, port = effectivePort)
+    }
 
     private fun isAlwaysDisallowedIpv4(
         raw: ByteArray,

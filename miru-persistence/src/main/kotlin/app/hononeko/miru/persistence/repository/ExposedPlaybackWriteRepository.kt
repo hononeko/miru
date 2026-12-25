@@ -332,6 +332,10 @@ class ExposedPlaybackWriteRepository(
         historyIdGenerator: () -> String,
     ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
         database.exposedQuery("active_session_finalize") {
+            // Acquire the singleton stats_rollup_state lock BEFORE deleting active_sessions so the
+            // lock order matches ExposedMediaServerRepository.delete (stats_rollup_state -> cascade
+            // DELETE active_sessions) and eliminates PostgreSQL AB-BA deadlocks.
+            loadStatsRollupStateForWrite()
             val record = request.session
             val key = record.key
             val deleted =
@@ -343,7 +347,6 @@ class ExposedPlaybackWriteRepository(
             if (deleted == 0) {
                 return@exposedQuery SessionFinalizationOutcome.AlreadyFinalized to PendingDimensionCacheUpdates()
             }
-            loadStatsRollupStateForWrite()
 
             if (request.resumeMergeWindowSeconds > 0) {
                 val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * PLAYBACK_MILLIS_PER_SECOND

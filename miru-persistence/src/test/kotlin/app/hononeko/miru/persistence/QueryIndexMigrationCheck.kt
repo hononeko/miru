@@ -184,6 +184,10 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         // V75 added partial index on sparse native playback_history rows for ADR-005 counts & upgrade scans
         indexColumns(handle, "idx_playback_history_sparse_native") shouldContainExactly
             listOf("server_id ASC", "stopped_at_ms DESC")
+        // V76 added lookup indexes on history_device_dim and history_stream_profile_dim
+        indexColumns(handle, "idx_history_device_dim_machine_id") shouldContainExactly listOf("player_machine_id ASC")
+        indexColumns(handle, "idx_history_device_dim_normalized_platform").size shouldBe 1
+        indexColumns(handle, "idx_history_stream_profile_dim_decision") shouldContainExactly listOf("stream_decision ASC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

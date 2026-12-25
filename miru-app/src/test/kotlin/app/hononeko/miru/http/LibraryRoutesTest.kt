@@ -1551,8 +1551,8 @@ class LibraryRoutesTest :
                     missingServerRoi.watchHoursPerTiB shouldBe null
                     missingServerRoi.activePercent shouldBe null
 
-                    // Scoped cache invalidation: library writes invalidate StorageRoi for the affected server,
-                    // while single playback commits leave StorageRoi warm (until TTL/SWR, library sync, or global invalidation).
+                    // Scoped cache invalidation: both library writes and playback commits invalidate StorageRoi
+                    // for the affected server (in production SWR keeps bursts cheap while bounding staleness).
                     cacheEvents.clear()
                     client
                         .get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
@@ -1585,14 +1585,21 @@ class LibraryRoutesTest :
                             stoppedAtMs = nowMs - 1L * dayMs + 3_600_000L,
                         ),
                     ).shouldBeRight()
-                    val warmAfterSinglePlay =
+                    val afterSinglePlay =
                         MiruJson.decodeFromString<SectionStorageRoiResponse>(
                             client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
                                 cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                             }.bodyAsText(),
                         )
-                    warmAfterSinglePlay.itemCount shouldBe 2
-                    warmAfterSinglePlay.playCount shouldBe 2L
+                    afterSinglePlay.itemCount shouldBe 2
+                    afterSinglePlay.playCount shouldBe 3L
+                    val warmHitAfterPlay =
+                        MiruJson.decodeFromString<SectionStorageRoiResponse>(
+                            client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    warmHitAfterPlay.playCount shouldBe 3L
                     statsCache.invalidateAll()
                     val afterGlobalInvalidate =
                         MiruJson.decodeFromString<SectionStorageRoiResponse>(
@@ -1605,6 +1612,7 @@ class LibraryRoutesTest :
                     cacheEvents shouldContainExactly
                         listOf(
                             StatsCacheEndpoint.SectionStorageRoi to true,
+                            StatsCacheEndpoint.SectionStorageRoi to false,
                             StatsCacheEndpoint.SectionStorageRoi to false,
                             StatsCacheEndpoint.SectionStorageRoi to true,
                             StatsCacheEndpoint.SectionStorageRoi to false,

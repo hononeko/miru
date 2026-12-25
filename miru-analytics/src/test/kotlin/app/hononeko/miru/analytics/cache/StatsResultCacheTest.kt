@@ -518,16 +518,62 @@ class StatsResultCacheTest :
             }
         }
 
-        test("a cache with no memory computes every time") {
-            val cache = StatsResultCache(maxBytes = 0L)
-            val computations = AtomicInteger()
-            val compute = suspend { Either.Right(overview(totalPlays = computations.incrementAndGet().toLong())) }
+        test("a cache with no memory computes every sequential call and still coalesces concurrent requests") {
+            runTest {
+                val cache = StatsResultCache(maxBytes = 0L)
+                val computations = AtomicInteger()
+                val gate = CompletableDeferred<Unit>()
+                val concurrentCompute = suspend {
+                    val count = computations.incrementAndGet()
+                    gate.await()
+                    Either.Right(overview(totalPlays = count.toLong()))
+                }
 
-            cache.enabled shouldBe false
-            cache.getOrCompute(overviewKey(), nowMs = 0L, compute = compute)
-            cache.getOrCompute(overviewKey(), nowMs = 0L, compute = compute)
-            computations.get() shouldBe 2
-            cache.entryCount() shouldBe 0
+                cache.enabled shouldBe false
+                // 6 concurrent callers on a disabled cache coalesce into 1 compute without persisting
+                val concurrent =
+                    (1..6).map { async { cache.getOrCompute(overviewKey(), nowMs = 0L, compute = concurrentCompute) } }
+                testScheduler.runCurrent()
+                computations.get() shouldBe 1
+                gate.complete(Unit)
+                concurrent.awaitAll().forEach { it.shouldBeRight().totalPlays shouldBe 1L }
+                cache.entryCount() shouldBe 0
+
+                // Concurrent encoded calls on an inactive follower also coalesce and return Direct
+                val followerActive = AtomicBoolean(false)
+                val followerCache = StatsResultCache(isCacheActive = followerActive::get)
+                val followerComputes = AtomicInteger()
+                val followerGate = CompletableDeferred<Unit>()
+                val followerCallers =
+                    (1..4).map {
+                        async {
+                            followerCache.getOrComputeEncoded(overviewKey(), nowMs = 0L) {
+                                val c = followerComputes.incrementAndGet()
+                                followerGate.await()
+                                Either.Right(overview(totalPlays = c.toLong()))
+                            }
+                        }
+                    }
+                testScheduler.runCurrent()
+                followerComputes.get() shouldBe 1
+                followerGate.complete(Unit)
+                followerCallers.awaitAll().forEach { res ->
+                    res
+                        .shouldBeRight()
+                        .shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStats>>()
+                        .value.totalPlays shouldBe 1L
+                }
+                followerCache.entryCount() shouldBe 0
+
+                // Sequential call on disabled cache runs again (nothing persisted)
+                val seq =
+                    cache.getOrCompute(overviewKey(), nowMs = 0L) {
+                        Either.Right(overview(totalPlays = computations.incrementAndGet().toLong()))
+                    }
+                seq.shouldBeRight().totalPlays shouldBe 2L
+                computations.get() shouldBe 2
+                cache.entryCount() shouldBe 0
+            }
         }
 
         test("isolates cached entries by timeZoneId") {
@@ -550,12 +596,16 @@ class StatsResultCacheTest :
             computations.get() shouldBe 3
         }
 
-        test("invalidatePlayback evicts only matching server and viewer scopes and leaves StorageRoi warm") {
+        test("invalidatePlayback evicts matching server, viewer, and StorageRoi scopes while leaving unrelated servers warm") {
             val cache = StatsResultCache()
             val ovComputes = AtomicInteger()
             val roiComputes = AtomicInteger()
             val ovCompute = suspend { Either.Right(overview(totalPlays = ovComputes.incrementAndGet().toLong())) }
             val roiCompute = suspend { Either.Right(libraryRoi(playCount = roiComputes.incrementAndGet().toLong())) }
+
+            StatsCacheEndpoint.LibraryStorageRoi.isPlaybackBacked.shouldBeTrue()
+            StatsCacheEndpoint.SectionStorageRoi.isPlaybackBacked.shouldBeTrue()
+            StatsCacheEndpoint.BundleStorageRoi.isPlaybackBacked.shouldBeTrue()
 
             val allServersAdmin = overviewKey(serverId = null, scopedUserIds = null, period = "30d")
             val srv1Admin = overviewKey(serverId = "srv-1", scopedUserIds = null, period = "30d")
@@ -564,31 +614,31 @@ class StatsResultCacheTest :
             val srv1Bob = overviewKey(serverId = "srv-1", scopedUserIds = setOf("u-bob"), period = "30d")
             val globalAlice = overviewKey(serverId = null, scopedUserIds = setOf("u-alice", "u-alice-jf"), period = "30d")
             val srv1Roi = libraryRoiKey(serverId = "srv-1")
+            val srv2Roi = libraryRoiKey(serverId = "srv-2")
             val allRoi = libraryRoiKey(serverId = null)
 
             listOf(allServersAdmin, srv1Admin, srv2Admin, srv1Alice, srv1Bob, globalAlice).forEach {
                 cache.getOrCompute(it, nowMs = 0L, compute = ovCompute).shouldBeRight()
             }
             cache.getOrCompute(srv1Roi, nowMs = 0L, compute = roiCompute).shouldBeRight()
+            cache.getOrCompute(srv2Roi, nowMs = 0L, compute = roiCompute).shouldBeRight()
             cache.getOrCompute(allRoi, nowMs = 0L, compute = roiCompute).shouldBeRight()
             ovComputes.get() shouldBe 6
-            roiComputes.get() shouldBe 2
+            roiComputes.get() shouldBe 3
 
             cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = 100L)
 
-            // Unrelated server, unrelated viewer, and all StorageRoi entries stay warm
+            // Unrelated server (overview + StorageRoi) and unrelated viewer stay warm
             cache.getOrCompute(srv2Admin.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = ovCompute)
                 .shouldBeRight().totalPlays shouldBe 3L
             cache.getOrCompute(srv1Bob.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = ovCompute)
                 .shouldBeRight().totalPlays shouldBe 5L
-            cache.getOrCompute(srv1Roi.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = roiCompute)
-                .shouldBeRight().playCount shouldBe 1L
-            cache.getOrCompute(allRoi.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = roiCompute)
+            cache.getOrCompute(srv2Roi.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = roiCompute)
                 .shouldBeRight().playCount shouldBe 2L
             ovComputes.get() shouldBe 6
-            roiComputes.get() shouldBe 2
+            roiComputes.get() shouldBe 3
 
-            // Affected entries (global admin, srv-1 admin, srv-1 alice, global alice) recompute
+            // Affected entries (global admin, srv-1 admin, srv-1 alice, global alice, srv-1 StorageRoi, global StorageRoi) recompute
             cache.getOrCompute(allServersAdmin.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = ovCompute)
                 .shouldBeRight().totalPlays shouldBe 7L
             cache.getOrCompute(srv1Admin.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = ovCompute)
@@ -597,6 +647,10 @@ class StatsResultCacheTest :
                 .shouldBeRight().totalPlays shouldBe 9L
             cache.getOrCompute(globalAlice.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = ovCompute)
                 .shouldBeRight().totalPlays shouldBe 10L
+            cache.getOrCompute(srv1Roi.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = roiCompute)
+                .shouldBeRight().playCount shouldBe 4L
+            cache.getOrCompute(allRoi.copy(generation = cache.currentGeneration()), nowMs = 100L, compute = roiCompute)
+                .shouldBeRight().playCount shouldBe 5L
         }
 
         test("invalidateLibrary evicts only affected StorageRoi entries and leaves playback stats and other servers warm") {

@@ -59,16 +59,19 @@ private const val PRIOR_COL_RATING_KEY = 12
 private const val PRIOR_COL_GRANDPARENT_RATING_KEY = 13
 
 /**
- * Fetches all personal plays (movies, episodes, etc.) across all linked servers for a wrapped year,
- * left-joining `media_items_cache` for arrival timestamps and file sizes.
+ * Fetches personal plays (movies, episodes, etc.) across all linked servers in `[fromMs, toMs]`,
+ * left-joining `media_items_cache` for arrival timestamps and file sizes. When [maxRows] is set,
+ * fetches at most the most recent [maxRows] plays and returns them in chronological ascending order.
  */
 internal fun queryPersonalPlaysForPatterns(
     tx: JdbcTransaction,
     userIds: Set<String>,
     fromMs: Long,
     toMs: Long,
+    maxRows: Int? = null,
 ): List<PersonalPatternPlayRow> {
     if (userIds.isEmpty() || fromMs > toMs) return emptyList()
+    if (maxRows != null && maxRows <= 0) return emptyList()
     val jdbc = tx.connection.connection as Connection
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
@@ -79,6 +82,14 @@ internal fun queryPersonalPlaysForPatterns(
         prefix = SqlColumnPrefix.PH,
     )
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val bounded = maxRows != null
+    val orderAndLimitSql =
+        if (bounded) {
+            params += maxRows
+            "ORDER BY ph.stopped_at_ms DESC, ph.id DESC\nLIMIT ?"
+        } else {
+            "ORDER BY ph.stopped_at_ms ASC, ph.id ASC"
+        }
     val sql =
         """
         SELECT ph.server_id,
@@ -116,7 +127,7 @@ internal fun queryPersonalPlaysForPatterns(
                ON mic.server_id = ph.server_id
               AND mic.rating_key = ph.rating_key
         $whereSql
-        ORDER BY ph.stopped_at_ms ASC, ph.id ASC
+        $orderAndLimitSql
         """.trimIndent()
     val rows = ArrayList<PersonalPatternPlayRow>()
     jdbc.prepareStatement(sql).use { stmt ->
@@ -155,6 +166,9 @@ internal fun queryPersonalPlaysForPatterns(
                     )
             }
         }
+    }
+    if (bounded) {
+        rows.reverse()
     }
     return rows
 }

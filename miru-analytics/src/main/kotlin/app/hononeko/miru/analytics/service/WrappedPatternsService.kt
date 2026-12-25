@@ -22,13 +22,19 @@ import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
 
 private const val CURRENT_YEAR_SNAPSHOT_TTL_MS = 24L * 60L * 60L * 1_000L
 private const val MAX_TIME_ZONE_OFFSET_MARGIN_MS = 14L * 60L * 60L * 1_000L
@@ -146,6 +152,15 @@ class WrappedPatternsService(
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val readBulkhead: AnalyticsReadBulkhead? = null,
 ) {
+    private data class FlightKey(
+        val viewerScopeKey: String,
+        val year: Int,
+        val timeZoneId: String,
+    )
+
+    private val inFlight =
+        ConcurrentHashMap<FlightKey, CompletableDeferred<Either<MiruError, List<StoredWrappedPattern>>>>()
+
     @Suppress("LongParameterList")
     suspend fun getOrComputePatterns(
         viewerScopeKey: String,
@@ -163,104 +178,186 @@ class WrappedPatternsService(
             val (fromMs, toMs) = localYearBoundsMs(year, effectiveZone)
             val tzKey = timeZone?.id.orEmpty()
 
-            if (!forceRefresh && wrappedSnapshotRepository != null) {
-                val cached = wrappedSnapshotRepository.find(viewerScopeKey, year, tzKey).bind()
-                if (cached != null && isSnapshotUsable(cached, year, currentYear, yearEndMs = toMs, nowMs = nowMs)) {
-                    val decoded =
-                        runCatching {
-                            MiruJson.decodeFromString<WrappedPatternsSnapshotPayload>(cached.payloadJson)
-                        }.getOrNull()
-                    if (decoded != null) {
-                        return@either decoded.patterns
-                    }
-                }
+            if (!forceRefresh) {
+                loadUsableSnapshot(viewerScopeKey, year, tzKey, currentYear, yearEndMs = toMs, nowMs = nowMs)
+                    .bind()
+                    ?.let { return@either it }
             }
 
-            val computeUncached: suspend () -> Either<MiruError, List<StoredWrappedPattern>> = {
-                either {
-                    val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
-                    val priorSummary =
-                        if (plays.isNotEmpty()) {
-                            val orderedPlays =
-                                plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
-                            val candidateMovieKeys =
-                                aggregateCompletedTitles(
-                                    orderedPlays = orderedPlays.filter { it.mediaType.equals("movie", ignoreCase = true) },
-                                    isMovie = true,
-                                    watchedThresholdPercent = watchedThresholdPercent,
-                                ).mapTo(HashSet()) { it.mediaKey }
-                            val candidateShowKeys =
-                                aggregateCompletedTitles(
-                                    orderedPlays = orderedPlays.filter { it.mediaType.equals("episode", ignoreCase = true) },
-                                    isMovie = false,
-                                    watchedThresholdPercent = watchedThresholdPercent,
-                                ).mapTo(HashSet()) { it.mediaKey }
-                            analyticsQueryRepository
-                                .summarizePersonalPriorHistoryForPatterns(
-                                    userIds = userIds,
-                                    beforeMs = fromMs,
-                                    timeZone = effectiveZone,
-                                    candidateMovieKeys = candidateMovieKeys,
-                                    candidateShowKeys = candidateShowKeys,
-                                    includePriorGenresFromCache = libraryRepository != null,
-                                ).bind()
-                        } else {
-                            null
-                        }
-                    val priorPlays =
-                        if (plays.isNotEmpty() && priorSummary == null) {
-                            analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
-                        } else {
-                            emptyList()
-                        }
-                    val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(plays)
-                    val bulkDays =
-                        if (candidateBuckets.isNotEmpty()) {
-                            analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
-                        } else {
-                            emptySet()
-                        }
-
-                    val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, plays, priorPlays).bind()
-
-                    val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
-                    val evaluated =
-                        patternEngine.evaluate(
-                            WrappedPatternContext(
-                                year = year,
-                                timeZone = timeZone,
-                                plays = plays,
-                                priorPlays = priorPlays,
-                                priorSummary = priorSummary,
-                                dailyBuckets = dailyBuckets,
-                                bulkImportedDays = bulkDays,
-                                watchedThresholdPercent = watchedThresholdPercent,
-                                enrichedMetadata = enrichedMetadata,
-                                referenceDate = referenceDate,
-                            ),
-                        )
-                    val stored = evaluated.map { it.toStored() }
-
-                    if (wrappedSnapshotRepository != null) {
-                        val payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload(patterns = stored))
-                        wrappedSnapshotRepository
-                            .upsert(
-                                WrappedSnapshotRecord(
-                                    viewerScopeKey = viewerScopeKey,
-                                    utcYear = year,
-                                    timeZoneId = tzKey,
-                                    detectorVersion = CURRENT_DETECTOR_VERSION,
-                                    payloadJson = payloadJson,
-                                    computedAtMs = nowMs,
-                                    sourcePlayCount = plays.size.toLong(),
-                                    sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
-                                ),
-                            ).bind()
+            val flightKey = FlightKey(viewerScopeKey = viewerScopeKey, year = year, timeZoneId = tzKey)
+            coalesceInFlight(flightKey) {
+                if (!forceRefresh) {
+                    val cached = loadUsableSnapshot(viewerScopeKey, year, tzKey, currentYear, yearEndMs = toMs, nowMs = nowMs)
+                    when (cached) {
+                        is Either.Left -> return@coalesceInFlight cached
+                        is Either.Right -> cached.value?.let { return@coalesceInFlight Either.Right(it) }
                     }
-                    stored
+                }
+                val computeUncached: suspend () -> Either<MiruError, List<StoredWrappedPattern>> = {
+                    computeAndPersistPatterns(
+                        viewerScopeKey = viewerScopeKey,
+                        userIds = userIds,
+                        year = year,
+                        timeZone = timeZone,
+                        effectiveZone = effectiveZone,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        tzKey = tzKey,
+                        nowMs = nowMs,
+                        dailyBuckets = dailyBuckets,
+                    )
+                }
+                readBulkhead?.withPermit("wrapped_patterns", computeUncached) ?: computeUncached()
+            }.bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun loadUsableSnapshot(
+        viewerScopeKey: String,
+        year: Int,
+        tzKey: String,
+        currentYear: Int,
+        yearEndMs: Long,
+        nowMs: Long,
+    ): Either<MiruError, List<StoredWrappedPattern>?> =
+        either {
+            val repo = wrappedSnapshotRepository ?: return@either null
+            val cached = repo.find(viewerScopeKey, year, tzKey).bind() ?: return@either null
+            if (!isSnapshotUsable(cached, year, currentYear, yearEndMs = yearEndMs, nowMs = nowMs)) return@either null
+            val decoded =
+                Either
+                    .catch {
+                        MiruJson.decodeFromString<WrappedPatternsSnapshotPayload>(cached.payloadJson)
+                    }.getOrNull()
+                    ?: return@either null
+            decoded.patterns
+        }
+
+    private suspend fun coalesceInFlight(
+        flightKey: FlightKey,
+        compute: suspend () -> Either<MiruError, List<StoredWrappedPattern>>,
+    ): Either<MiruError, List<StoredWrappedPattern>> {
+        while (true) {
+            val pending = CompletableDeferred<Either<MiruError, List<StoredWrappedPattern>>>()
+            val running = inFlight.putIfAbsent(flightKey, pending)
+            if (running == null) {
+                var outcome: Either<MiruError, List<StoredWrappedPattern>>? = null
+                try {
+                    val computed = compute()
+                    outcome = computed
+                    return computed
+                } finally {
+                    val finished = outcome
+                    if (finished != null) pending.complete(finished) else pending.cancel()
+                    inFlight.remove(flightKey, pending)
                 }
             }
-            (readBulkhead?.withPermit("wrapped_patterns", computeUncached) ?: computeUncached()).bind()
+            val shared =
+                try {
+                    running.await()
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            return shared
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun computeAndPersistPatterns(
+        viewerScopeKey: String,
+        userIds: Set<String>,
+        year: Int,
+        timeZone: ZoneId?,
+        effectiveZone: ZoneId,
+        fromMs: Long,
+        toMs: Long,
+        tzKey: String,
+        nowMs: Long,
+        dailyBuckets: List<DailyUserRollupBucket>,
+    ): Either<MiruError, List<StoredWrappedPattern>> =
+        either {
+            val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
+            val priorSummary =
+                if (plays.isNotEmpty()) {
+                    val orderedPlays =
+                        plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
+                    val candidateMovieKeys =
+                        aggregateCompletedTitles(
+                            orderedPlays = orderedPlays.filter { it.mediaType.equals("movie", ignoreCase = true) },
+                            isMovie = true,
+                            watchedThresholdPercent = watchedThresholdPercent,
+                        ).mapTo(HashSet()) { it.mediaKey }
+                    val candidateShowKeys =
+                        aggregateCompletedTitles(
+                            orderedPlays = orderedPlays.filter { it.mediaType.equals("episode", ignoreCase = true) },
+                            isMovie = false,
+                            watchedThresholdPercent = watchedThresholdPercent,
+                        ).mapTo(HashSet()) { it.mediaKey }
+                    analyticsQueryRepository
+                        .summarizePersonalPriorHistoryForPatterns(
+                            userIds = userIds,
+                            beforeMs = fromMs,
+                            timeZone = effectiveZone,
+                            candidateMovieKeys = candidateMovieKeys,
+                            candidateShowKeys = candidateShowKeys,
+                            includePriorGenresFromCache = libraryRepository != null,
+                        ).bind()
+                } else {
+                    null
+                }
+            val priorPlays =
+                if (plays.isNotEmpty() && priorSummary == null) {
+                    analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
+                } else {
+                    emptyList()
+                }
+            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(plays)
+            val bulkDays =
+                if (candidateBuckets.isNotEmpty()) {
+                    analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
+                } else {
+                    emptySet()
+                }
+
+            val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, plays, priorPlays).bind()
+
+            val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
+            val evaluated =
+                patternEngine.evaluate(
+                    WrappedPatternContext(
+                        year = year,
+                        timeZone = timeZone,
+                        plays = plays,
+                        priorPlays = priorPlays,
+                        priorSummary = priorSummary,
+                        dailyBuckets = dailyBuckets,
+                        bulkImportedDays = bulkDays,
+                        watchedThresholdPercent = watchedThresholdPercent,
+                        enrichedMetadata = enrichedMetadata,
+                        referenceDate = referenceDate,
+                    ),
+                )
+            val stored = evaluated.map { it.toStored() }
+
+            if (wrappedSnapshotRepository != null) {
+                val payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload(patterns = stored))
+                val record =
+                    WrappedSnapshotRecord(
+                        viewerScopeKey = viewerScopeKey,
+                        utcYear = year,
+                        timeZoneId = tzKey,
+                        detectorVersion = CURRENT_DETECTOR_VERSION,
+                        payloadJson = payloadJson,
+                        computedAtMs = nowMs,
+                        sourcePlayCount = plays.size.toLong(),
+                        sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
+                    )
+                withBackgroundWritePriority {
+                    wrappedSnapshotRepository.upsert(record)
+                }.bind()
+            }
+            stored
         }
 
     /**
@@ -322,8 +419,12 @@ class WrappedPatternsService(
                         ?.timeZone
                 val timeZone = parseStoredIanaTimeZone(storedTz)
                 val accountYear = Instant.ofEpochMilli(nowMs).atZone(timeZone ?: ZoneOffset.UTC).year
+                val scopeKey = accountViewerScopeKey(accountId)
+                // Clear any browser-supplied ?tz= snapshots for this account's current year (preserving
+                // frozen past-year snapshots) so Auto-timezone viewers don't keep serving stale variants.
+                wrappedSnapshotRepository?.deleteByViewerScopeKeyAndYear(scopeKey, accountYear)?.bind()
                 getOrComputePatterns(
-                    viewerScopeKey = accountViewerScopeKey(accountId),
+                    viewerScopeKey = scopeKey,
                     userIds = linkedIds,
                     year = accountYear,
                     timeZone = timeZone,

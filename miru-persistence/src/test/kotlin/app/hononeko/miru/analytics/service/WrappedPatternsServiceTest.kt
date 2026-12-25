@@ -1,19 +1,25 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DbWritePriorityContext
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
@@ -28,6 +34,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
+import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -37,14 +44,22 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
 
 private fun insertPlay(
     id: String,
@@ -659,5 +674,102 @@ class WrappedPatternsServiceTest :
             repo.find(scopeKey, 2026, "Asia/Tokyo").shouldBeRight().shouldNotBeNull()
             repo.find(scopeKey, 2025, "UTC").shouldBeRight().shouldNotBeNull()
             repo.find(scopeKey, 2024, "UTC").shouldBeRight().shouldNotBeNull()
+        }
+
+        test(
+            "coalesces concurrent cold getOrComputePatterns, writes snapshots at BACKGROUND priority, " +
+                "and clears stale current-year timezone variants on refresh",
+        ) {
+            val h = db()
+            seedBasicTopology(h)
+            val rawHistory = ExposedPlaybackHistoryRepository(h)
+            val rawSnapshots = ExposedWrappedSnapshotRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+
+            // Leave Alice on Auto timezone (null)
+            prefs.upsert(UserPreferencesRecord(accountId = "acc-alice", timeZone = null, updatedAtMs = 2_000L)).shouldBeRight()
+            rawHistory.insert(insertPlay("sf-1", "srv-1", "u-1", "Dune", "2026-03-01T20:00:00Z", year = 2021)).shouldBeRight()
+            rawHistory.insert(insertPlay("sf-2", "srv-2", "u-2", "Arrival", "2026-03-01T23:00:00Z", year = 2016)).shouldBeRight()
+
+            val listCalls = AtomicInteger(0)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val gatedHistory =
+                object : AnalyticsQueryRepository by rawHistory {
+                    override suspend fun listPersonalPlaysForPatterns(
+                        userIds: Set<String>,
+                        fromMs: Long,
+                        toMs: Long,
+                        maxRows: Int?,
+                    ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> {
+                        listCalls.incrementAndGet()
+                        if (!started.isCompleted) {
+                            started.complete(Unit)
+                            release.await()
+                        }
+                        return rawHistory.listPersonalPlaysForPatterns(userIds, fromMs, toMs, maxRows)
+                    }
+                }
+
+            var observedUpsertPriority: WritePriority? = null
+            val instrumentedSnapshots =
+                object : WrappedSnapshotRepository by rawSnapshots {
+                    override suspend fun upsert(record: WrappedSnapshotRecord): Either<MiruError.PersistenceError, WrappedSnapshotRecord> {
+                        observedUpsertPriority = currentCoroutineContext()[DbWritePriorityContext]?.priority
+                        return rawSnapshots.upsert(record)
+                    }
+                }
+
+            val fixedNow = Instant.parse("2026-05-01T12:00:00Z").toEpochMilli()
+            val service =
+                WrappedPatternsService(
+                    analyticsQueryRepository = gatedHistory,
+                    wrappedSnapshotRepository = instrumentedSnapshots,
+                    authAccountRepository = accounts,
+                    userPreferencesRepository = prefs,
+                    clock = { fixedNow },
+                    readBulkhead = AnalyticsReadBulkhead(maxConcurrent = 1, acquireTimeoutMs = 0L),
+                )
+            val scopeKey = accountViewerScopeKey("acc-alice")
+
+            // 6 concurrent cold callers coalesce into 1 computation and 1 bulkhead permit
+            val results =
+                coroutineScope {
+                    val callers =
+                        (1..6).map {
+                            async(Dispatchers.Default) {
+                                service.getOrComputePatterns(scopeKey, setOf("u-1", "u-2"), 2026, ZoneId.of("Europe/Chisinau"))
+                            }
+                        }
+                    withTimeout(5_000L) { started.await() }
+                    delay(100L)
+                    release.complete(Unit)
+                    callers.awaitAll()
+                }
+            listCalls.get() shouldBe 1
+            observedUpsertPriority shouldBe WritePriority.BACKGROUND
+            results.forEach { it.shouldBeRight().shouldNotBeEmpty() }
+
+            // Seed a frozen past-year snapshot (2025) alongside the browser-tz current-year snapshot (2026, Europe/Chisinau)
+            rawSnapshots
+                .upsert(
+                    WrappedSnapshotRecord(
+                        viewerScopeKey = scopeKey,
+                        utcYear = 2025,
+                        timeZoneId = "Europe/Chisinau",
+                        detectorVersion = CURRENT_DETECTOR_VERSION,
+                        payloadJson = """{"patterns":[]}""",
+                        computedAtMs = fixedNow - 10_000L,
+                        sourcePlayCount = 1L,
+                        sourceMaxStoppedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            // Nightly refresh clears stale current-year timezone variants (2026 Europe/Chisinau) while preserving frozen 2025!
+            service.refreshCurrentYearSnapshots().shouldBeRight() shouldContain "Refreshed 1 personal wrapped snapshot"
+            rawSnapshots.find(scopeKey, 2026, "Europe/Chisinau").shouldBeRight().shouldBeNull()
+            rawSnapshots.find(scopeKey, 2026, "").shouldBeRight().shouldNotBeNull()
+            rawSnapshots.find(scopeKey, 2025, "Europe/Chisinau").shouldBeRight().shouldNotBeNull()
         }
     })

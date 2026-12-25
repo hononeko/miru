@@ -29,6 +29,7 @@ import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
@@ -570,6 +571,114 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
     }
 }
 
+private fun statsCacheInvalidatingWrites(
+    env: StatsCacheEnv,
+    play: PlaybackHistoryRecord,
+): List<Pair<String, suspend () -> Unit>> =
+    listOf(
+        "history insert" to { env.history.insert(play).shouldBeRight() },
+        "history merge" to { env.history.updateMergedSession(play.copy(watchedDurationSec = 900)).shouldBeRight() },
+        "history import" to {
+            env.history.insertIfAbsentByImportKey(play.copy(id = "p-2", externalImportKey = "import-2")).shouldBeRight()
+        },
+        "history import batch" to {
+            env.history
+                .insertBatchIfAbsentByImportKey(listOf(play.copy(id = "p-3", externalImportKey = "import-3")))
+                .shouldBeRight()
+        },
+        "user upsert" to { env.users.upsert(statsUser("u-alice", "srv-1", "alice", "Renamed")).shouldBeRight() },
+        "user alias" to { env.users.updateAlias("u-alice", "Grandma", updatedAtMs = 5_500L).shouldBeRight() },
+        "user alias cleared" to { env.users.updateAlias("u-alice", null, updatedAtMs = 5_600L).shouldBeRight() },
+        "user alias import" to { env.users.setAliasIfUnset("u-alice", "Alice K", updatedAtMs = 5_700L).shouldBeRight() },
+        "server upsert" to { env.seedServer("srv-2") },
+        "server rename" to {
+            env.servers
+                .updateCredentials(
+                    id = "srv-2",
+                    name = "Renamed",
+                    baseUrl = "http://srv-2.local:32400",
+                    encryptedToken = null,
+                    clientIdentifier = null,
+                    updatedAtMs = 6_000L,
+                ).shouldBeRight()
+        },
+        "server credentials" to {
+            env.servers
+                .upsert(
+                    MediaServerRecord(
+                        id = "srv-2",
+                        name = "Renamed",
+                        serverType = "plex",
+                        machineId = "machine-srv-2",
+                        baseUrl = "http://srv-2.local:32400",
+                        encryptedToken = "encrypted",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 7_000L,
+                    ),
+                ).shouldBeRight()
+        },
+        "server disconnect" to { env.servers.clearCredentials("srv-2", 8_000L).shouldBeRight() },
+        "server updateSettings rename" to {
+            env.servers
+                .updateSettings(
+                    id = "srv-2",
+                    name = NameUpdate.Set("Renamed Again"),
+                    updatedAtMs = 8_100L,
+                ).shouldBeRight()
+        },
+        "server removal" to { env.servers.delete("srv-2").shouldBeRight() },
+        "account insert" to { env.accounts.insert(statsAccount("acc-bob")).shouldBeRight() },
+        "account links" to {
+            env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice"), 9_000L).shouldBeRight()
+        },
+        "account auto links" to {
+            env.accounts.replaceLinkedMediaUserIdsIfAuto("acc-alice", setOf("u-alice"), 9_500L).shouldBeRight()
+        },
+        "account name if unset" to {
+            env.accounts.setDisplayNameIfUnset("acc-alice", "Alice K", updatedAtMs = 9_800L).shouldBeRight()
+        },
+        "account profile" to {
+            env.accounts.updateProfile("acc-alice", DisplayNameMutation.Set("Ally"), updatedAtMs = 10_000L).shouldBeRight()
+        },
+        "account updateAccount" to {
+            env.accounts
+                .updateAccount("acc-alice", role = "ADMIN", disabled = false, updatedAtMs = 10_100L)
+                .shouldBeRight()
+        },
+        "account updateOidcProfile" to {
+            env.accounts
+                .updateOidcProfile(
+                    id = "acc-alice",
+                    username = "acc-alice",
+                    usernameNormalized = "acc-alice",
+                    email = "alice@example.com",
+                    emailVerified = true,
+                    role = "USER",
+                    updatedAtMs = 10_200L,
+                ).shouldBeRight()
+        },
+        "account link mode" to {
+            env.accounts.updateMediaUserLinkMode("acc-alice", "MANUAL", 10_300L).shouldBeRight()
+        },
+        "library replaceUserLibraryAccess" to {
+            env.libraries
+                .replaceUserLibraryAccess(
+                    serverId = "srv-1",
+                    records =
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-1",
+                                externalUserId = "ext-u-alice",
+                                allLibraries = true,
+                                sectionKeys = emptySet(),
+                                updatedAtMs = 10_400L,
+                            ),
+                        ),
+                ).shouldBeRight()
+        },
+        "account removal" to { env.accounts.delete("acc-bob").shouldBeRight() },
+    )
+
 private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> StatsCacheEnv) {
     context("Stats cache invalidating writes") {
         test("invalidates on each write that changes stats, and only on those") {
@@ -585,76 +694,7 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                 return env.cache.currentGeneration() - before
             }
 
-            val invalidating: List<Pair<String, suspend () -> Unit>> =
-                listOf(
-                    "history insert" to { env.history.insert(play).shouldBeRight() },
-                    "history merge" to { env.history.updateMergedSession(play.copy(watchedDurationSec = 900)).shouldBeRight() },
-                    "history import" to {
-                        env.history.insertIfAbsentByImportKey(play.copy(id = "p-2", externalImportKey = "import-2")).shouldBeRight()
-                    },
-                    "history import batch" to {
-                        env.history
-                            .insertBatchIfAbsentByImportKey(listOf(play.copy(id = "p-3", externalImportKey = "import-3")))
-                            .shouldBeRight()
-                    },
-                    "user upsert" to { env.users.upsert(statsUser("u-alice", "srv-1", "alice", "Renamed")).shouldBeRight() },
-                    "user alias" to { env.users.updateAlias("u-alice", "Grandma", updatedAtMs = 5_500L).shouldBeRight() },
-                    "user alias cleared" to { env.users.updateAlias("u-alice", null, updatedAtMs = 5_600L).shouldBeRight() },
-                    "user alias import" to { env.users.setAliasIfUnset("u-alice", "Alice K", updatedAtMs = 5_700L).shouldBeRight() },
-                    "server upsert" to { env.seedServer("srv-2") },
-                    "server rename" to {
-                        env.servers
-                            .updateCredentials(
-                                id = "srv-2",
-                                name = "Renamed",
-                                baseUrl = "http://srv-2.local:32400",
-                                encryptedToken = null,
-                                clientIdentifier = null,
-                                updatedAtMs = 6_000L,
-                            )
-                            .shouldBeRight()
-                    },
-                    "server credentials" to {
-                        env.servers
-                            .upsert(
-                                MediaServerRecord(
-                                    id = "srv-2",
-                                    name = "Renamed",
-                                    serverType = "plex",
-                                    machineId = "machine-srv-2",
-                                    baseUrl = "http://srv-2.local:32400",
-                                    encryptedToken = "encrypted",
-                                    createdAtMs = 1_000L,
-                                    updatedAtMs = 7_000L,
-                                ),
-                            ).shouldBeRight()
-                    },
-                    "server disconnect" to { env.servers.clearCredentials("srv-2", 8_000L).shouldBeRight() },
-                    "server updateSettings rename" to {
-                        env.servers
-                            .updateSettings(
-                                id = "srv-2",
-                                name = NameUpdate.Set("Renamed Again"),
-                                updatedAtMs = 8_100L,
-                            ).shouldBeRight()
-                    },
-                    "server removal" to { env.servers.delete("srv-2").shouldBeRight() },
-                    "account insert" to { env.accounts.insert(statsAccount("acc-bob")).shouldBeRight() },
-                    "account links" to {
-                        env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice"), 9_000L).shouldBeRight()
-                    },
-                    "account auto links" to {
-                        env.accounts.replaceLinkedMediaUserIdsIfAuto("acc-alice", setOf("u-alice"), 9_500L).shouldBeRight()
-                    },
-                    "account name if unset" to {
-                        env.accounts.setDisplayNameIfUnset("acc-alice", "Alice K", updatedAtMs = 9_800L).shouldBeRight()
-                    },
-                    "account profile" to {
-                        env.accounts.updateProfile("acc-alice", DisplayNameMutation.Set("Ally"), updatedAtMs = 10_000L).shouldBeRight()
-                    },
-                    "account removal" to { env.accounts.delete("acc-bob").shouldBeRight() },
-                )
-            for ((name, write) in invalidating) {
+            for ((name, write) in statsCacheInvalidatingWrites(env, play)) {
                 withClue(name) { generationsMovedBy(write) shouldBe 1L }
             }
 
@@ -678,7 +718,6 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                                 updatedAtMs = 11_700L,
                             ).shouldBeRight()
                     },
-                    "account link mode" to { env.accounts.updateMediaUserLinkMode("acc-alice", "MANUAL", 12_000L).shouldBeRight() },
                     "account password" to { env.accounts.updatePasswordHash("acc-alice", "hash-2", 13_000L).shouldBeRight() },
                 )
             for ((name, write) in passive) {
@@ -888,7 +927,10 @@ private fun FunSpecRootScope.statsCacheConcurrencyTests(envProvider: () -> Stats
 
 private fun FunSpecRootScope.statsCacheScopedInvalidationTests(handleProvider: () -> DatabaseHandle) {
     context("Stats cache scoped invalidation") {
-        test("playback commits leave unrelated servers, viewers, and StorageRoi warm; library syncs evict only matching StorageRoi") {
+        test(
+            "playback commits invalidate matching server StorageRoi while leaving unrelated servers and viewers warm; " +
+                "library syncs evict only matching StorageRoi",
+        ) {
             val env = StatsCacheEnv(handleProvider())
             try {
                 env.seedServer("srv-1")
@@ -961,12 +1003,14 @@ private fun FunSpecRootScope.statsCacheScopedInvalidationTests(handleProvider: (
                 env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-2", rangeRaw = "90d").shouldBeRight().itemCount shouldBe 1
                 roiHits.clear()
 
-                // Playback commit for u-alice on srv-1 invalidates srv-1 admin & alice, NOT srv-2, bob, or StorageRoi
+                // Playback commit for u-alice on srv-1 invalidates srv-1 admin, alice, and srv-1 StorageRoi,
+                // while leaving srv-2 overview, srv-2 StorageRoi, and bob warm.
                 env.seedPlay("p-4", "u-alice", "2026-04-09T21:00:00Z", serverId = "srv-1")
                 env.reads { env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-2").shouldBeRight() }.second shouldBe 0
                 env.reads { env.overview.getOverviewStats(bob, "30d", serverId = "srv-1").shouldBeRight() }.second shouldBe 0
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-2", rangeRaw = "90d").shouldBeRight()
                 env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-1", rangeRaw = "90d").shouldBeRight()
-                roiHits shouldContainExactly listOf("library_storage_roi" to true)
+                roiHits shouldContainExactly listOf("library_storage_roi" to true, "library_storage_roi" to false)
 
                 val (srv1Updated, srv1Reads) =
                     env.reads { env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-1").shouldBeRight() }

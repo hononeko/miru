@@ -827,4 +827,124 @@ class StatsRollupSupportTest :
             multiClauses shouldBe listOf("r.user_id IN (?,?)")
             multiParams shouldBe listOf("u1", "u2")
         }
+
+        test(
+            "isStatsRollupStateInSync detects monthly_dimension_rollups and media-rollup drift " +
+                "without false positives across media types",
+        ) {
+            val dir = Files.createTempDirectory("miru-rollup-sync-drift-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("sync.db").toString())).shouldBeRight()
+            try {
+                val servers = app.hononeko.miru.persistence.repository.ExposedMediaServerRepository(handle)
+                val users = app.hononeko.miru.persistence.repository.ExposedUserRepository(handle)
+                val repo = ExposedPlaybackHistoryRepository(handle)
+                servers
+                    .upsert(
+                        app.hononeko.miru.persistence.model.MediaServerRecord(
+                            id = "srv-sync",
+                            name = "Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-sync",
+                            baseUrl = "http://plex.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                users.upsert(UserRecord("u-sync", "srv-sync", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+                val baseMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
+                val basePlay =
+                    PlaybackHistoryRecord(
+                        id = "s-movie",
+                        serverId = "srv-sync",
+                        userId = "u-sync",
+                        media = MediaMetadataRecord("m-1", "movie", "Dune", durationMs = 7_200_000L),
+                        viewOffsetMs = 7_000_000L,
+                        watchedDurationSec = 7_000,
+                        completionPercent = 97.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord("direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS", playerProduct = "Infuse"),
+                        startedAtMs = baseMs,
+                        stoppedAtMs = baseMs + 7_000_000L,
+                    )
+                // Insert all media types: movie, episode, track, live_tv (with channel), live_tv (blank channel), unrolled clip
+                repo.insert(basePlay).shouldBeRight()
+                repo.insert(
+                    basePlay.copy(
+                        id = "s-ep",
+                        media = MediaMetadataRecord("e-1", "episode", "Pilot", grandparentTitle = "Show A", durationMs = 3_600_000L),
+                        watchedDurationSec = 3_500,
+                        stoppedAtMs = baseMs + 10_000_000L,
+                    ),
+                ).shouldBeRight()
+                repo.insert(
+                    basePlay.copy(
+                        id = "s-track",
+                        media = MediaMetadataRecord("t-1", "track", "Song", grandparentTitle = "Artist", durationMs = 240_000L),
+                        watchedDurationSec = 240,
+                        isWatched = true,
+                        stoppedAtMs = baseMs + 11_000_000L,
+                    ),
+                ).shouldBeRight()
+                repo.insert(
+                    basePlay.copy(
+                        id = "s-ltv-named",
+                        media = MediaMetadataRecord("l-1", "live_tv", "News", grandparentTitle = "BBC One", durationMs = 1_800_000L),
+                        watchedDurationSec = 1_200,
+                        isWatched = true,
+                        stoppedAtMs = baseMs + 12_000_000L,
+                    ),
+                ).shouldBeRight()
+                repo.insert(
+                    basePlay.copy(
+                        id = "s-ltv-blank",
+                        media = MediaMetadataRecord("l-2", "live_tv", "   ", grandparentTitle = "  ", durationMs = 1_800_000L),
+                        watchedDurationSec = 600,
+                        isWatched = true,
+                        stoppedAtMs = baseMs + 13_000_000L,
+                    ),
+                ).shouldBeRight()
+                repo.insert(
+                    basePlay.copy(
+                        id = "s-clip",
+                        media = MediaMetadataRecord("c-1", "clip", "Trailer", durationMs = 120_000L),
+                        watchedDurationSec = 120,
+                        isWatched = true,
+                        stoppedAtMs = baseMs + 14_000_000L,
+                    ),
+                ).shouldBeRight()
+
+                // Zero false positives across all 6 media categories!
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 20_000_000L).shouldBeRight() shouldBe false
+
+                // 1. Corrupt monthly_dimension_rollups -> drift MUST be detected and rebuilt
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM monthly_dimension_rollups WHERE dimension_type = 'platform'")
+                    }
+                }
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 21_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 22_000_000L).shouldBeRight() shouldBe false
+
+                // 2. Wipe ALL THREE media rollup tables identically -> previously undetected because they matched each other!
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM monthly_media_rollups")
+                        stmt.executeUpdate("DELETE FROM server_monthly_media_rollups")
+                        stmt.executeUpdate("DELETE FROM yearly_media_rollups")
+                    }
+                }
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 23_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 24_000_000L).shouldBeRight() shouldBe false
+
+                // Verify top media rollups were restored accurately
+                val topMedia = repo.aggregateTopMediaStats().shouldBeRight()
+                topMedia.topMovies.size shouldBe 1
+                topMedia.topShows.size shouldBe 1
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

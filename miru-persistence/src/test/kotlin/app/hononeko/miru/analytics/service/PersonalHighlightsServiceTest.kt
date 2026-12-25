@@ -1,13 +1,16 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
 import app.hononeko.miru.analytics.patterns.CalendarHighlightWindow
 import app.hononeko.miru.analytics.patterns.snapshotWindowKey
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
+import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -15,6 +18,8 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DbWritePriorityContext
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
 import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
@@ -22,6 +27,7 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
@@ -36,6 +42,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
+import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -43,18 +50,27 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 private fun seedHighlightPlay(
     id: String,
@@ -948,5 +964,106 @@ class PersonalHighlightsServiceTest :
             boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Europe/London").shouldBeRight().shouldNotBeNull()
             boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Asia/Tokyo").shouldBeRight().shouldNotBeNull()
             boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Australia/Sydney").shouldBeRight().shouldNotBeNull()
+        }
+
+        test(
+            "bounds raw history loading, preserves LongTimeNoSee via priorSummary, " +
+                "coalesces cold bursts, and upserts at BACKGROUND priority",
+        ) {
+            val h = db()
+            seedTopology(h)
+            val rawHistory = ExposedPlaybackHistoryRepository(h)
+            val rawSnapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+
+            // Seed an ancient play (2022) + 5 recent plays (May 2026, EVERGREEN window)
+            val seededPlays =
+                listOf(
+                    seedHighlightPlay("p-old", "srv-1", "u-1", "rk-h1", "Inception", "2022-01-10T20:00:00Z", 2010),
+                    seedHighlightPlay("p-1", "srv-1", "u-1", "rk-h1", "Inception", "2026-05-15T14:00:00Z", 2010),
+                    seedHighlightPlay("p-2", "srv-1", "u-1", "rk-2", "Interstellar", "2026-05-14T14:00:00Z", 2014),
+                    seedHighlightPlay("p-3", "srv-1", "u-1", "rk-3", "Tenet", "2026-05-13T14:00:00Z", 2020),
+                    seedHighlightPlay("p-4", "srv-1", "u-1", "rk-4", "Dunkirk", "2026-05-12T14:00:00Z", 2017),
+                    seedHighlightPlay("p-5", "srv-1", "u-1", "rk-5", "Memento", "2026-05-11T14:00:00Z", 2000),
+                )
+            seededPlays.forEach { rawHistory.insert(it).shouldBeRight() }
+
+            val listCalls = AtomicInteger(0)
+            var observedFromMs = -1L
+            var observedMaxRows: Int? = null
+            var observedLoadedCount = -1
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val instrumentedHistory =
+                object : AnalyticsQueryRepository by rawHistory {
+                    override suspend fun listPersonalPlaysForPatterns(
+                        userIds: Set<String>,
+                        fromMs: Long,
+                        toMs: Long,
+                        maxRows: Int?,
+                    ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> {
+                        listCalls.incrementAndGet()
+                        observedFromMs = fromMs
+                        observedMaxRows = maxRows
+                        started.complete(Unit)
+                        release.await()
+                        return rawHistory.listPersonalPlaysForPatterns(userIds, fromMs, toMs, maxRows).also { res ->
+                            res.onRight { observedLoadedCount = it.size }
+                        }
+                    }
+                }
+
+            var observedUpsertPriority: WritePriority? = null
+            val instrumentedSnapshots =
+                object : PersonalHighlightsSnapshotRepository by rawSnapshots {
+                    override suspend fun upsert(
+                        record: PersonalHighlightsSnapshotRecord,
+                    ): Either<MiruError.PersistenceError, PersonalHighlightsSnapshotRecord> {
+                        observedUpsertPriority = currentCoroutineContext()[DbWritePriorityContext]?.priority
+                        return rawSnapshots.upsert(record)
+                    }
+                }
+
+            val fixedNow = Instant.parse("2026-05-15T22:00:00Z").toEpochMilli()
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = instrumentedHistory,
+                    snapshotRepository = instrumentedSnapshots,
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = ExposedLibraryRepository(h),
+                    clock = { fixedNow },
+                    readBulkhead = AnalyticsReadBulkhead(maxConcurrent = 1, acquireTimeoutMs = 0L),
+                    maxPlaysLoaded = 4,
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            // 6 concurrent cold requests coalesce into ONE compute + ONE bulkhead permit (maxConcurrent = 1!)
+            val results =
+                coroutineScope {
+                    val deferreds = (1..6).map { async(Dispatchers.Default) { service.getCurrentHighlights(alice) } }
+                    withTimeout(5_000L) { started.await() }
+                    delay(100L)
+                    release.complete(Unit)
+                    deferreds.awaitAll()
+                }
+
+            listCalls.get() shouldBe 1
+            observedFromMs shouldBeGreaterThan 0L
+            observedMaxRows shouldBe 4
+            observedLoadedCount shouldBe 4
+            observedUpsertPriority shouldBe WritePriority.BACKGROUND
+
+            results.forEach { res ->
+                val hl = res.shouldBeRight()
+                hl.window shouldBe "evergreen"
+                // Ancient 2022 Inception watch was NOT loaded as a raw row, yet LongTimeNoSee still fires via SQL priorSummary!
+                hl.patterns.any { it.kind == "long_time_no_see" } shouldBe true
+            }
         }
     })

@@ -1,9 +1,33 @@
 package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.persistence.model.AuthAccountAvatarRecord
+import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
+import app.hononeko.miru.persistence.model.BundleHygieneSummaryRecord
+import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
+import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
+import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
+import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
+import app.hononeko.miru.persistence.model.GrandparentItemRecord
+import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
+import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
+import app.hononeko.miru.persistence.model.MediaItemHistoryHydrationRecord
+import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
+import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
+import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
+import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.StaleMediaReportRecord
+import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
+import app.hononeko.miru.persistence.model.TrackTargetLookup
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
@@ -36,7 +60,8 @@ import arrow.core.Either
 /*
  * Repository decorators that invalidate the stats cache after writes affecting cached analytics:
  * - Playback single-play writes (insert, merge, finalize) perform scoped playback invalidation
- *   by (serverId, userId), leaving unrelated servers, unrelated viewers, and StorageRoi entries warm.
+ *   by (serverId, userId), leaving unrelated servers and unrelated viewers warm while also
+ *   invalidating matching `StorageRoi` entries whose watch/play metrics depend on playback history.
  * - Library sync writes perform scoped library invalidation by serverId, targeting only StorageRoi entries.
  * - Media-user renames/aliases perform hard scoped user invalidation.
  * - Account/RBAC/link mutations, server mutations, bulk imports, and rollup rebuilds perform immediate
@@ -325,68 +350,83 @@ class StatsInvalidatingMediaServerRepository(
 /**
  * Accounts group their linked media users into one viewer and name it, so every account/link/profile mutation
  * performs immediate hard invalidation (`invalidateAll`) and never serves stale payloads across RBAC changes.
+ * Explicit delegation ensures any new [AuthAccountRepository] write method cannot silently bypass invalidation.
  */
+@Suppress("TooManyFunctions")
 class StatsInvalidatingAuthAccountRepository(
     private val delegate: AuthAccountRepository,
     private val invalidate: () -> Unit,
     private val onAccountLinksChanged: suspend (String) -> Unit = {},
-) : AuthAccountRepository by delegate {
+) : AuthAccountRepository {
     override suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord> =
         invalidatingAfter(invalidate) { delegate.insert(account) }
 
     override suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean> =
         invalidatingAfter(invalidate) { delegate.insertIfAbsent(account) }
 
-    override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) {
-            val result = delegate.delete(id)
-            if (result.getOrNull() == true) {
-                onAccountLinksChanged(id)
-            }
-            result
-        }
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.findById(id)
 
-    override suspend fun replaceLinkedMediaUserIds(
-        accountId: String,
-        mediaUserIds: Set<String>,
-        createdAtMs: Long,
-        linkMode: String?,
-    ): Either<MiruError.PersistenceError, Unit> =
-        invalidatingAfter(invalidate) {
-            val result = delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
-            if (result.isRight()) {
-                onAccountLinksChanged(accountId)
-            }
-            result
-        }
+    override suspend fun findAvatarById(id: String): Either<MiruError.PersistenceError, AuthAccountAvatarRecord?> =
+        delegate.findAvatarById(id)
 
-    override suspend fun replaceLinkedMediaUserIdsIfAuto(
-        accountId: String,
-        mediaUserIds: Set<String>,
-        createdAtMs: Long,
-    ): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) {
-            val result = delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
-            if (result.getOrNull() == true) {
-                onAccountLinksChanged(accountId)
-            }
-            result
-        }
+    override suspend fun findProfilesByIds(
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, AuthAccountProfileRecord>> =
+        delegate.findProfilesByIds(ids)
 
-    override suspend fun updateProfile(
+    override suspend fun findAllAccountProfiles(): Either<MiruError.PersistenceError, Map<String, AuthAccountProfileRecord>> =
+        delegate.findAllAccountProfiles()
+
+    override suspend fun findByNormalizedUsername(usernameNormalized: String): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.findByNormalizedUsername(usernameNormalized)
+
+    override suspend fun findByProviderAndSubject(
+        authProvider: String,
+        externalSubject: String,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.findByProviderAndSubject(authProvider, externalSubject)
+
+    override suspend fun updateOidcProfile(
         id: String,
-        displayName: DisplayNameMutation,
-        avatar: AvatarMutation,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        role: String,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
-        invalidatingAfter(invalidate) { delegate.updateProfile(id, displayName, avatar, updatedAtMs) }
+        invalidatingAfter(invalidate) {
+            delegate.updateOidcProfile(
+                id = id,
+                username = username,
+                usernameNormalized = usernameNormalized,
+                email = email,
+                emailVerified = emailVerified,
+                role = role,
+                updatedAtMs = updatedAtMs,
+            )
+        }
 
-    override suspend fun setDisplayNameIfUnset(
-        id: String,
-        displayName: String,
-        updatedAtMs: Long,
-    ): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.setDisplayNameIfUnset(id, displayName, updatedAtMs) }
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<AuthAccountRecord>> =
+        delegate.findAll()
+
+    override suspend fun count(): Either<MiruError.PersistenceError, Long> =
+        delegate.count()
+
+    override suspend fun countLoginAccounts(): Either<MiruError.PersistenceError, Long> =
+        delegate.countLoginAccounts()
+
+    override suspend fun countAdmins(): Either<MiruError.PersistenceError, Long> =
+        delegate.countAdmins()
+
+    override suspend fun countActiveAdmins(): Either<MiruError.PersistenceError, Long> =
+        delegate.countActiveAdmins()
+
+    override suspend fun findPrimaryActiveLoginAdmin(
+        preferredNormalizedUsername: String?,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.findPrimaryActiveLoginAdmin(preferredNormalizedUsername)
 
     override suspend fun activateUnclaimedAccount(
         id: String,
@@ -435,20 +475,169 @@ class StatsInvalidatingAuthAccountRepository(
                 updatedAtMs = updatedAtMs,
             )
         }
+
+    // Password-hash rotation never alters viewer identity, roles, links, or stats payloads.
+    override suspend fun updatePasswordHash(
+        id: String,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updatePasswordHash(id, passwordHash, updatedAtMs)
+
+    override suspend fun updateAccount(
+        id: String,
+        role: String,
+        disabled: Boolean,
+        passwordHash: String?,
+        roleMode: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) {
+            delegate.updateAccount(
+                id = id,
+                role = role,
+                disabled = disabled,
+                passwordHash = passwordHash,
+                roleMode = roleMode,
+                updatedAtMs = updatedAtMs,
+            )
+        }
+
+    override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingAfter(invalidate) {
+            val result = delegate.delete(id)
+            if (result.getOrNull() == true) {
+                onAccountLinksChanged(id)
+            }
+            result
+        }
+
+    override suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findLinkedMediaUserIds(accountId)
+
+    override suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>> =
+        delegate.findAllMediaUserLinks()
+
+    override suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?> =
+        delegate.findAccountIdByMediaUserId(mediaUserId)
+
+    override suspend fun findAccountIdsByMediaUserIds(
+        mediaUserIds: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, String>> =
+        delegate.findAccountIdsByMediaUserIds(mediaUserIds)
+
+    override suspend fun replaceLinkedMediaUserIds(
+        accountId: String,
+        mediaUserIds: Set<String>,
+        createdAtMs: Long,
+        linkMode: String?,
+    ): Either<MiruError.PersistenceError, Unit> =
+        invalidatingAfter(invalidate) {
+            val result = delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
+            if (result.isRight()) {
+                onAccountLinksChanged(accountId)
+            }
+            result
+        }
+
+    override suspend fun replaceLinkedMediaUserIdsIfAuto(
+        accountId: String,
+        mediaUserIds: Set<String>,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingAfter(invalidate) {
+            val result = delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
+            if (result.getOrNull() == true) {
+                onAccountLinksChanged(accountId)
+            }
+            result
+        }
+
+    override suspend fun updateMediaUserLinkMode(
+        id: String,
+        linkMode: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) { delegate.updateMediaUserLinkMode(id, linkMode, updatedAtMs) }
+
+    override suspend fun updateProfile(
+        id: String,
+        displayName: DisplayNameMutation,
+        avatar: AvatarMutation,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) { delegate.updateProfile(id, displayName, avatar, updatedAtMs) }
+
+    override suspend fun setDisplayNameIfUnset(
+        id: String,
+        displayName: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingAfter(invalidate) { delegate.setDisplayNameIfUnset(id, displayName, updatedAtMs) }
 }
 
-/** Library syncs: sections added/renamed, cached media items upserted, and removed items pruned. */
+/**
+ * Library syncs and user-library access mutations: sections added/renamed, cached media items upserted,
+ * removed items pruned, snapshots persisted/compacted, and RBAC library access replaced. Explicit
+ * delegation ensures any new [LibraryRepository] write method cannot silently bypass invalidation.
+ */
+@Suppress("TooManyFunctions")
 class StatsInvalidatingLibraryRepository(
     private val delegate: LibraryRepository,
     private val invalidate: () -> Unit,
     private val invalidateLibraries: (serverIds: Set<String>) -> Unit = { invalidate() },
-) : LibraryRepository by delegate {
+) : LibraryRepository {
     override suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit> =
         invalidatingResult(
             onSuccess = { invalidateLibraries(setOf(section.serverId)) },
             onFailure = invalidate,
             write = { delegate.upsertSection(section) },
         )
+
+    override suspend fun findAllSections(): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
+        delegate.findAllSections()
+
+    override suspend fun findSection(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, LibrarySectionRecord?> =
+        delegate.findSection(serverId, sectionKey)
+
+    override suspend fun findSectionsByKey(sectionKey: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
+        delegate.findSectionsByKey(sectionKey)
+
+    override suspend fun findSectionsByServer(serverId: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
+        delegate.findSectionsByServer(serverId)
+
+    override suspend fun findSectionsByServerIncludingExcluded(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
+        delegate.findSectionsByServerIncludingExcluded(serverId)
+
+    override suspend fun insertSnapshot(snapshot: LibrarySnapshotRecord): Either<MiruError.PersistenceError, Unit> =
+        invalidatingResult(
+            onSuccess = { invalidateLibraries(setOf(snapshot.serverId)) },
+            onFailure = invalidate,
+            write = { delegate.insertSnapshot(snapshot) },
+        )
+
+    override suspend fun findSnapshots(
+        serverId: String,
+        sectionKey: String,
+        limit: Int,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, List<LibrarySnapshotRecord>> =
+        delegate.findSnapshots(serverId, sectionKey, limit, fromMs, toMs)
+
+    override suspend fun findDailyGrowth(
+        serverId: String,
+        sectionKey: String,
+        limit: Int,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, List<LibraryGrowthDayRecord>> =
+        delegate.findDailyGrowth(serverId, sectionKey, limit, fromMs, toMs)
 
     override suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int> =
         if (items.isEmpty()) {
@@ -463,6 +652,91 @@ class StatsInvalidatingLibraryRepository(
             )
         }
 
+    override suspend fun findGrandparentKeys(
+        serverId: String,
+        ratingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Map<String, String>> =
+        delegate.findGrandparentKeys(serverId, ratingKeys)
+
+    override suspend fun findGrandparentKeysForItems(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, String>> =
+        delegate.findGrandparentKeysForItems(keys)
+
+    override suspend fun findLeafRatingKeysByGrandparentKeys(
+        serverId: String?,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findLeafRatingKeysByGrandparentKeys(serverId, grandparentRatingKeys)
+
+    override suspend fun findCachedGrandparentKeys(
+        serverId: String,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findCachedGrandparentKeys(serverId, grandparentRatingKeys)
+
+    override suspend fun findGrandparents(serverId: String): Either<MiruError.PersistenceError, List<GrandparentItemRecord>> =
+        delegate.findGrandparents(serverId)
+
+    override suspend fun findGrandparentsForRatingKey(
+        serverId: String,
+        grandparentRatingKey: String,
+    ): Either<MiruError.PersistenceError, List<GrandparentItemRecord>> =
+        delegate.findGrandparentsForRatingKey(serverId, grandparentRatingKey)
+
+    override suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean> =
+        delegate.lacksGrandparentKeys(serverId)
+
+    override suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean> =
+        delegate.lacksEpisodeIndices(serverId)
+
+    override suspend fun findCachedChildrenByGrandparent(
+        serverId: String,
+        grandparentRatingKey: String,
+        mediaType: String,
+        allowedSectionKeys: Set<String>?,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> =
+        delegate.findCachedChildrenByGrandparent(serverId, grandparentRatingKey, mediaType, allowedSectionKeys, limit)
+
+    override suspend fun findRecentlyAdded(
+        serverId: String,
+        sectionKey: String?,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> =
+        delegate.findRecentlyAdded(serverId, sectionKey, limit)
+
+    override suspend fun findRecentlyAddedAcrossSections(
+        sections: Set<Pair<String, String>>,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> =
+        delegate.findRecentlyAddedAcrossSections(sections, limit)
+
+    override suspend fun findStaleMedia(
+        serverId: String,
+        sectionKey: String,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+        sort: StaleMediaSort,
+        limit: Int,
+        offset: Int,
+    ): Either<MiruError.PersistenceError, StaleMediaReportRecord> =
+        delegate.findStaleMedia(serverId, sectionKey, unwatchedCutoffMs, neverPlayedOnly, sort, limit, offset)
+
+    override suspend fun summarizeStaleMediaBySection(
+        serverId: String?,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+    ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> =
+        delegate.summarizeStaleMediaBySection(serverId, unwatchedCutoffMs, neverPlayedOnly)
+
+    override suspend fun summarizeStorageRoi(
+        serverId: String?,
+        sectionKey: String?,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> =
+        delegate.summarizeStorageRoi(serverId, sectionKey, fromMs)
+
     override suspend fun deleteItemsNotIn(
         serverId: String,
         sectionKey: String,
@@ -474,6 +748,168 @@ class StatsInvalidatingLibraryRepository(
             shouldInvalidate = { it > 0 },
             write = { delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys) },
         )
+
+    override suspend fun replaceUserLibraryAccess(
+        serverId: String,
+        records: List<UserLibraryAccessRecord>,
+    ): Either<MiruError.PersistenceError, Unit> =
+        invalidatingAfter(invalidate) { delegate.replaceUserLibraryAccess(serverId, records) }
+
+    override suspend fun findUserLibraryAccessByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, List<UserLibraryAccessRecord>> =
+        delegate.findUserLibraryAccessByServer(serverId)
+
+    override suspend fun findAccessibleLibrariesForMediaUsers(
+        mediaUserIds: Set<String>,
+    ): Either<MiruError.PersistenceError, ResolvedLibraryAccess> =
+        delegate.findAccessibleLibrariesForMediaUsers(mediaUserIds)
+
+    override suspend fun findSectionKeysByRatingKey(ratingKey: String): Either<MiruError.PersistenceError, Set<Pair<String, String>>> =
+        delegate.findSectionKeysByRatingKey(ratingKey)
+
+    override suspend fun findSectionKeyForRatingKey(
+        serverId: String,
+        ratingKey: String,
+    ): Either<MiruError.PersistenceError, String?> =
+        delegate.findSectionKeyForRatingKey(serverId, ratingKey)
+
+    override suspend fun findCachedRatingKeys(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findCachedRatingKeys(serverId, sectionKey)
+
+    override suspend fun findExistingRatingKeys(
+        serverId: String,
+        sectionKey: String,
+        ratingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findExistingRatingKeys(serverId, sectionKey, ratingKeys)
+
+    override suspend fun summarizeCachedSectionMedia(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Pair<Long, Long>> =
+        delegate.summarizeCachedSectionMedia(serverId, sectionKey)
+
+    override suspend fun findMediaAvailability(
+        keys: Set<Pair<String?, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String?, String>, Boolean>> =
+        delegate.findMediaAvailability(keys)
+
+    override suspend fun resolveLiveShowTargets(
+        lookups: Collection<ShowTargetLookup>,
+        scopeServerId: String?,
+    ): Either<MiruError.PersistenceError, Map<ShowTargetLookup, ResolvedMediaTarget>> =
+        delegate.resolveLiveShowTargets(lookups, scopeServerId)
+
+    override suspend fun resolveLiveMovieTargets(
+        lookups: Collection<MovieTargetLookup>,
+        scopeServerId: String?,
+    ): Either<MiruError.PersistenceError, Map<MovieTargetLookup, ResolvedMediaTarget>> =
+        delegate.resolveLiveMovieTargets(lookups, scopeServerId)
+
+    override suspend fun resolveLiveTrackTargets(
+        lookups: Collection<TrackTargetLookup>,
+        scopeServerId: String?,
+    ): Either<MiruError.PersistenceError, Map<TrackTargetLookup, ResolvedMediaTarget>> =
+        delegate.resolveLiveTrackTargets(lookups, scopeServerId)
+
+    override suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int> =
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.compactSnapshots(olderThanMs) },
+        )
+
+    override suspend fun findEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> =
+        delegate.findEnrichedMetadata(keys)
+
+    override suspend fun findShowEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> =
+        delegate.findShowEnrichedMetadata(keys)
+
+    override suspend fun countItemsNeedingMetadataEnrichment(serverId: String?): Either<MiruError.PersistenceError, Long> =
+        delegate.countItemsNeedingMetadataEnrichment(serverId)
+
+    override suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findServerIdsNeedingMetadataEnrichment()
+
+    override suspend fun findSectionKeysNeedingMetadataEnrichment(serverId: String): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findSectionKeysNeedingMetadataEnrichment(serverId)
+
+    override suspend fun summarizeBundledCatalog(
+        bundleSpecs: List<Triple<String, String, Set<Pair<String, String>>>>,
+    ): Either<MiruError.PersistenceError, Map<String, BundledLibrarySummaryRecord>> =
+        delegate.summarizeBundledCatalog(bundleSpecs)
+
+    override suspend fun summarizeBundleStorageRoi(
+        members: Set<Pair<String, String>>,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, BundleStorageRoiQueryResult> =
+        delegate.summarizeBundleStorageRoi(members, fromMs)
+
+    override suspend fun summarizeBundledStaleMedia(
+        bundleMembers: Map<String, Set<Pair<String, String>>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+    ): Either<MiruError.PersistenceError, Map<String, BundleHygieneSummaryRecord>> =
+        delegate.summarizeBundledStaleMedia(bundleMembers, unwatchedCutoffMs, neverPlayedOnly)
+
+    override suspend fun findBundledStaleMedia(
+        members: Set<Pair<String, String>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+        sort: StaleMediaSort,
+        limit: Int,
+        offset: Int,
+    ): Either<MiruError.PersistenceError, BundledStaleMediaReportRecord> =
+        delegate.findBundledStaleMedia(members, unwatchedCutoffMs, neverPlayedOnly, sort, limit, offset)
+
+    override suspend fun findBundledRecentlyAdded(
+        standaloneSections: Set<Pair<String, String>>,
+        bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
+        limit: Int,
+        includeHoldingServers: Boolean,
+    ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> =
+        delegate.findBundledRecentlyAdded(standaloneSections, bundleMembersByBundleId, limit, includeHoldingServers)
+
+    override suspend fun findBundleOverlapPairs(
+        candidateSections: List<Triple<String, String, String>>,
+    ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> =
+        delegate.findBundleOverlapPairs(candidateSections)
+
+    override suspend fun findMediaByExternalGuid(
+        providerGuid: String,
+        mediaType: String?,
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, List<CanonicalMediaGuidMatchRecord>> =
+        delegate.findMediaByExternalGuid(providerGuid, mediaType, serverId)
+
+    override suspend fun resolveMediaEntityIdsByExternalGuids(
+        mediaType: String,
+        providerGuids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> =
+        delegate.resolveMediaEntityIdsByExternalGuids(mediaType, providerGuids)
+
+    override suspend fun resolveMediaEntityIdsByRatingKeys(
+        mediaType: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> =
+        delegate.resolveMediaEntityIdsByRatingKeys(mediaType, ratingKeys)
+
+    override suspend fun findHistoryHydrationByServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> =
+        delegate.findHistoryHydrationByServer(serverId)
+
+    override suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long> =
+        delegate.countCachedItemsByServer(serverId)
 }
 
 /** Excluded library toggles immediately alter visible sections, hygiene, and Storage ROI. */

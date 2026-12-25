@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MediaServerProviderDescriptorDto } from '$api/types';
 import {
@@ -186,5 +188,42 @@ describe('frontend provider registry', () => {
 		expect(getProviderDisconnectNote('jellyfin')).toContain('revoke its API key');
 		expect(getProviderDisconnectNote('unknown')).toBe('Stored credentials are deleted from Miru.');
 		expect(getProviderMetadata('unknown')).toBeNull();
+	});
+
+	it('restricts $lib/providers/registry imports to Admin and AddServer onboarding modules', () => {
+		const srcRoot = resolve(import.meta.dirname, '../../..', 'src');
+		const allowedPrefixes = [
+			'lib/components/miru/admin/',
+			'lib/components/miru/add-server/',
+			'routes/admin/'
+		];
+		const allowedFiles = new Set([
+			'lib/providers/registry.ts',
+			'lib/components/miru/AddServerModal.svelte'
+		]);
+		const offenders: string[] = [];
+		const walk = (dir: string) => {
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const full = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					walk(full);
+				} else if (
+					(entry.name.endsWith('.ts') || entry.name.endsWith('.svelte')) &&
+					!entry.name.endsWith('.test.ts') &&
+					!entry.name.endsWith('.spec.ts')
+				) {
+					const rel = relative(srcRoot, full).replace(/\\/g, '/');
+					if (allowedFiles.has(rel) || allowedPrefixes.some((p) => rel.startsWith(p))) continue;
+					const content = readFileSync(full, 'utf8');
+					const registryImportRe =
+						/(?:from|import\s*\()\s*['"](?:\$lib\/providers\/registry|\.\.?\/(?:providers\/)?registry)(?:\.ts)?['"]/;
+					if (registryImportRe.test(content)) {
+						offenders.push(rel);
+					}
+				}
+			}
+		};
+		walk(srcRoot);
+		expect(offenders).toEqual([]);
 	});
 });

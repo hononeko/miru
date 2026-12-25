@@ -297,6 +297,19 @@ class ExposedPlaybackWriteRepository(
         }
     }
 
+    override suspend fun hasAnyForServer(serverId: String): Either<MiruError.PersistenceError, Boolean> {
+        val trimmedServerId = serverId.trim()
+        if (trimmedServerId.isEmpty()) {
+            return Either.Right(false)
+        }
+        return database.exposedQuery("playback_history_has_any_for_server") {
+            PlaybackHistoryTable
+                .select(PlaybackHistoryTable.id)
+                .where { PlaybackHistoryTable.serverId eq trimmedServerId }
+                .limit(1)
+                .any()
+        }
+    }
 
     override suspend fun findLatestMergeCandidate(
         serverId: String,

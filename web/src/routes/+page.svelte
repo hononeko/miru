@@ -1,6 +1,8 @@
 <script lang="ts" module>
 	const loadTerminateSheet = () => import('$components/miru/TerminateStreamSheet.svelte');
 	const loadServerFilterBar = () => import('$components/miru/ServerFilterBar.svelte');
+	const loadMusicStreamCard = () => import('$components/miru/MusicStreamCard.svelte');
+	const loadPlayDetailContent = () => import('$components/miru/PlayDetailContent.svelte');
 </script>
 
 <script lang="ts">
@@ -23,9 +25,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
-	import MusicStreamCard from '$components/miru/MusicStreamCard.svelte';
 	import LiveSummaryCard from '$components/miru/LiveSummaryCard.svelte';
-	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
@@ -99,6 +99,8 @@
 	let terminateSheetOpen = $state(false);
 	const terminateSheetLoader = createLazyComponent(loadTerminateSheet);
 	const serverFilterBarLoader = createLazyComponent(loadServerFilterBar);
+	const musicStreamCardLoader = createLazyComponent(loadMusicStreamCard);
+	const playDetailContentLoader = createLazyComponent(loadPlayDetailContent);
 
 	$effect(() => {
 		if (terminateSheetOpen) {
@@ -111,6 +113,18 @@
 	$effect(() => {
 		if (liveFilterServers.length > 1) {
 			void serverFilterBarLoader.load();
+		}
+	});
+
+	$effect(() => {
+		if (showMusicSection) {
+			void musicStreamCardLoader.load();
+		}
+	});
+
+	$effect(() => {
+		if (playDetailOpen) {
+			void playDetailContentLoader.load();
 		}
 	});
 	let recentArrivalsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1135,30 +1149,45 @@
 						data-testid="music-streams-grid"
 						class="grid grid-cols-1 gap-3.5 xl:grid-cols-2 xl:items-start"
 					>
-						{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-							<div
-								in:streamCardIn
-								out:streamCardOut
-								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
-							>
-								<MusicStreamCard
-									{stream}
-									stale={!connection.live}
-									offline={streamsStore.status === 'offline'}
-									onTerminate={authStore.isAdmin &&
-									serversStore.supportsTermination(stream.serverId, stream.serverType)
-										? openTerminateSheet
-										: undefined}
-									onResendTerminate={authStore.isAdmin &&
-									serversStore.supportsTermination(stream.serverId, stream.serverType)
-										? openTerminateSheet
-										: undefined}
-									terminating={terminations.isTerminating(streamKey(stream))}
-									terminationNotice={terminations.getNotice(streamKey(stream))}
-									onDetailsTransition={handleStreamDetailsTransition}
-								/>
-							</div>
-						{/each}
+						{#if musicStreamCardLoader.Component}
+							{@const MusicStreamCard = musicStreamCardLoader.Component}
+							{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+								<div
+									in:streamCardIn
+									out:streamCardOut
+									animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
+								>
+									<MusicStreamCard
+										{stream}
+										stale={!connection.live}
+										offline={streamsStore.status === 'offline'}
+										onTerminate={authStore.isAdmin &&
+										serversStore.supportsTermination(stream.serverId, stream.serverType)
+											? openTerminateSheet
+											: undefined}
+										onResendTerminate={authStore.isAdmin &&
+										serversStore.supportsTermination(stream.serverId, stream.serverType)
+											? openTerminateSheet
+											: undefined}
+										terminating={terminations.isTerminating(streamKey(stream))}
+										terminationNotice={terminations.getNotice(streamKey(stream))}
+										onDetailsTransition={handleStreamDetailsTransition}
+									/>
+								</div>
+							{/each}
+						{:else if musicStreamCardLoader.error}
+							<LazyLoadFallback
+								variant="panel"
+								label="music stream cards"
+								error={musicStreamCardLoader.error}
+								onretry={() => void musicStreamCardLoader.retry()}
+								class="xl:col-span-2"
+							/>
+						{:else}
+							{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+								<Skeleton rounded="xl" class="h-28 w-full" />
+							{/each}
+						{/if}
 					</div>
 				</section>
 			{/if}
@@ -1194,7 +1223,7 @@
 	title="Play Details"
 	description="Stream quality, player, and session timing"
 >
-	{#if playDetailLoading}
+	{#if playDetailLoading || (!playDetailError && !playDetailContentLoader.Component && !playDetailContentLoader.error)}
 		<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
 			<span class="sr-only">Loading play details…</span>
 			<div class="flex items-start gap-3.5">
@@ -1232,7 +1261,15 @@
 			<span>{playDetailError}</span>
 			<Button variant="outline" size="sm" onclick={() => void playDetailQuery.refetch()}>Retry</Button>
 		</div>
-	{:else if playDetail}
+	{:else if playDetailContentLoader.error}
+		<LazyLoadFallback
+			variant="panel"
+			label="play details"
+			error={playDetailContentLoader.error}
+			onretry={() => void playDetailContentLoader.retry()}
+		/>
+	{:else if playDetail && playDetailContentLoader.Component}
+		{@const PlayDetailContent = playDetailContentLoader.Component}
 		<PlayDetailContent
 			detail={playDetail}
 			onopenMedia={(ratingKey, meta) => void openMediaFromPlayDetail(ratingKey, meta)}

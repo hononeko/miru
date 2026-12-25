@@ -504,4 +504,80 @@ class SqliteReadPoolTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("hasAnyForServer and checkpointWalTruncate reflect server rows and fold WAL cleanly") {
+            val dir = Files.createTempDirectory("miru-sqlite-wal-truncate-")
+            try {
+                val dbFile = dir.resolve("miru.db")
+                val walFile = dir.resolve("miru.db-wal")
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString(), readPoolSize = 2)).shouldBeRight().use { handle ->
+                    val servers = ExposedMediaServerRepository(handle)
+                    val users = ExposedUserRepository(handle)
+                    val writer = ExposedPlaybackWriteRepository(handle)
+
+                    writer.hasAnyForServer("   ").shouldBeRight() shouldBe false
+                    writer.hasAnyForServer("srv-wal").shouldBeRight() shouldBe false
+
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-wal",
+                                name = "WAL Plex",
+                                serverType = "PLEX",
+                                machineId = "mach-wal",
+                                baseUrl = "http://wal.local:32400",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    users
+                        .upsert(
+                            UserRecord(
+                                id = "u-wal",
+                                serverId = "srv-wal",
+                                externalUserId = "ext-wal",
+                                username = "waluser",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    writer.hasAnyForServer("srv-wal").shouldBeRight() shouldBe false
+                    writer
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "play-wal-1",
+                                serverId = "srv-wal",
+                                userId = "u-wal",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "rk-wal-1",
+                                        mediaType = "movie",
+                                        title = "Arrival",
+                                        year = 2016,
+                                        durationMs = 6_960_000L,
+                                    ),
+                                player = PlayerRecord(playerName = "Web"),
+                                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                                viewOffsetMs = 6_900_000L,
+                                watchedDurationSec = 6_900,
+                                completionPercent = 99.1,
+                                isWatched = true,
+                                startedAtMs = 1_750_000_000_000L,
+                                stoppedAtMs = 1_750_006_900_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    writer.hasAnyForServer("srv-wal").shouldBeRight() shouldBe true
+                    writer.hasAnyForServer("srv-other").shouldBeRight() shouldBe false
+
+                    handle.checkpointWalTruncate().shouldBeRight()
+                    if (Files.exists(walFile)) {
+                        Files.size(walFile) shouldBe 0L
+                    }
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

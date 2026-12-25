@@ -7195,6 +7195,8 @@ private fun FunSpecRootScope.tautulliBatchAndImporterTests(ctxProvider: () -> Co
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
 
+            ctx.history.hasAnyForServer("   ").shouldBeRight() shouldBe false
+            ctx.history.hasAnyForServer("srv-1").shouldBeRight() shouldBe false
             ctx.history.insertBatchIfAbsentByImportKey(emptyList()).shouldBeRight() shouldBe 0
             ctx.history.findExistingImportKeys(emptySet()).shouldBeRight().shouldBeEmpty()
 
@@ -7210,6 +7212,8 @@ private fun FunSpecRootScope.tautulliBatchAndImporterTests(ctxProvider: () -> Co
                     )
                 }
             ctx.history.insertBatchIfAbsentByImportKey(batch).shouldBeRight() shouldBe 600
+            ctx.history.hasAnyForServer("srv-1").shouldBeRight() shouldBe true
+            ctx.history.hasAnyForServer("srv-other").shouldBeRight() shouldBe false
             ctx.history.insertBatchIfAbsentByImportKey(batch.take(50).map { it.copy(id = "dup-${it.id}") }).shouldBeRight() shouldBe 0
 
             val lookupKeys = (550..650).map { "tautulli:$it" }.toSet() + (1..520).map { "tautulli:$it" }

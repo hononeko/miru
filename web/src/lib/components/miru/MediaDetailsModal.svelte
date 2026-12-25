@@ -15,7 +15,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { formatCount, statBarScale } from '$lib/format/numbers';
 	import { formatMediaTypeLabel, isContainerMediaType, isMusicMediaType } from '$lib/mediaTypes';
-	import { getProviderOpenInLabel } from '$lib/providers/registry';
+	import { getProviderOpenInLabel } from '$lib/providers/core';
 	import { cn, safeHttpUrl } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';

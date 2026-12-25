@@ -90,6 +90,7 @@ class HistoryBatchImportSink(
     private val legacyKeyResolver: LegacyImportKeyResolver? = null,
     private val semanticDeduplicator: BatchSemanticDeduplicator? = null,
     private val sparsePlayUpgrader: BatchSparsePlayUpgrader? = null,
+    private val skipDbKeyPrecheck: Boolean = false,
     private val onWarning: (String) -> Unit = {},
     private val onBatchFlushed: (BatchFlushDelta) -> Unit = {},
 ) {
@@ -163,7 +164,7 @@ class HistoryBatchImportSink(
                     emptyMap()
                 }
             val existingLegacyOnServer =
-                if (serverId != null && legacyKeyByScopedKey.isNotEmpty()) {
+                if (!skipDbKeyPrecheck && serverId != null && legacyKeyByScopedKey.isNotEmpty()) {
                     playbackHistoryRepository
                         .findExistingImportKeysForServer(serverId, legacyKeyByScopedKey.values.toSet())
                         .bind()
@@ -172,8 +173,9 @@ class HistoryBatchImportSink(
                 }
 
             val needScopedPrecheck = dryRun || semanticDeduplicator != null || sparsePlayUpgrader != null
+            val shouldQueryScopedKeys = needScopedPrecheck && (dryRun || !skipDbKeyPrecheck)
             val existingScoped =
-                if (needScopedPrecheck && scopedKeys.isNotEmpty()) {
+                if (shouldQueryScopedKeys && scopedKeys.isNotEmpty()) {
                     playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
                 } else {
                     emptySet()

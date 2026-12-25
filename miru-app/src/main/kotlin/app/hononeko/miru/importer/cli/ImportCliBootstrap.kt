@@ -46,6 +46,7 @@ fun createCanonicalHistoryImportPort(
                 personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
                 onHistoryOptimized = {
                     handle.optimizeQueryPlanner().fold(ifLeft = {}, ifRight = {})
+                    handle.checkpointWalTruncate().fold(ifLeft = {}, ifRight = {})
                 },
                 logger = logger,
             ),

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getProviderGlyph } from '$lib/providers/registry';
+	import { getProviderGlyph } from '$lib/providers/core';
 	import { cn } from '$lib/utils';
 
 	type Props = {

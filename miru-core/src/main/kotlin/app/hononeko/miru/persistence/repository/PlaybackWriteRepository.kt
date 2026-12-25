@@ -76,6 +76,12 @@ interface PlaybackWriteRepository {
         keys: Set<String>,
     ): Either<MiruError.PersistenceError, Set<String>> = findExistingImportKeys(keys)
 
+    /**
+     * Fast `LIMIT 1` check for whether [serverId] already has any rows in `playback_history`.
+     * Defaults to `true` (safe conservative fallback) so test fakes keep prechecks enabled.
+     */
+    suspend fun hasAnyForServer(serverId: String): Either<MiruError.PersistenceError, Boolean> = Either.Right(true)
+
 
     suspend fun findLatestMergeCandidate(
         serverId: String,

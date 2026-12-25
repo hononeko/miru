@@ -5,7 +5,7 @@
 		getProviderBadgeLabel,
 		hasDistinctProviderGlyph,
 		normalizeProviderType
-	} from '$lib/providers/registry';
+	} from '$lib/providers/core';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';

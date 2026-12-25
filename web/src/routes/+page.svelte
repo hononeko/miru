@@ -1,10 +1,6 @@
 <script lang="ts" module>
-	let cachedTerminateSheet:
-		| typeof import('$components/miru/TerminateStreamSheet.svelte').default
-		| null = null;
-	let cachedServerFilterBar:
-		| typeof import('$components/miru/ServerFilterBar.svelte').default
-		| null = null;
+	const loadTerminateSheet = () => import('$components/miru/TerminateStreamSheet.svelte');
+	const loadServerFilterBar = () => import('$components/miru/ServerFilterBar.svelte');
 </script>
 
 <script lang="ts">
@@ -20,6 +16,7 @@
 		TerminateStreamResponse
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -35,6 +32,7 @@
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -100,25 +98,19 @@
 	let terminateFallbackStream = $state<ActiveStreamDto | null>(null);
 	let terminateInitialReason = $state('');
 	let terminateSheetOpen = $state(false);
-	let TerminateStreamSheetComponent = $state.raw(cachedTerminateSheet);
-	let ServerFilterBarComponent = $state.raw(cachedServerFilterBar);
+	const terminateSheetLoader = createLazyComponent(loadTerminateSheet);
+	const serverFilterBarLoader = createLazyComponent(loadServerFilterBar);
 	const terminations = new TerminationTracker();
 
 	$effect(() => {
-		if (terminateSheetOpen && !TerminateStreamSheetComponent) {
-			void import('$components/miru/TerminateStreamSheet.svelte').then((mod) => {
-				cachedTerminateSheet = mod.default;
-				TerminateStreamSheetComponent = mod.default;
-			});
+		if (terminateSheetOpen) {
+			void terminateSheetLoader.load();
 		}
 	});
 
 	$effect(() => {
-		if (serversStore.servers.length > 1 && !ServerFilterBarComponent) {
-			void import('$components/miru/ServerFilterBar.svelte').then((mod) => {
-				cachedServerFilterBar = mod.default;
-				ServerFilterBarComponent = mod.default;
-			});
+		if (serversStore.servers.length > 1) {
+			void serverFilterBarLoader.load();
 		}
 	});
 	let recentArrivalsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -822,8 +814,16 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="live streams and playback activity" />
 	{:else}
-		{#if ServerFilterBarComponent}
-			<ServerFilterBarComponent {selectedServerId} onchange={selectServer} />
+		{#if serverFilterBarLoader.Component}
+			{@const ServerFilterBar = serverFilterBarLoader.Component}
+			<ServerFilterBar {selectedServerId} onchange={selectServer} />
+		{:else if serversStore.servers.length > 1 && serverFilterBarLoader.error}
+			<LazyLoadFallback
+				variant="inline"
+				label="server filter"
+				error={serverFilterBarLoader.error}
+				onretry={() => void serverFilterBarLoader.retry()}
+			/>
 		{/if}
 
 		{#if suppressEmptySetupPanels}
@@ -1257,8 +1257,9 @@
 	{/if}
 </Sheet>
 
-{#if authStore.isAdmin && TerminateStreamSheetComponent}
-	<TerminateStreamSheetComponent
+{#if authStore.isAdmin && terminateSheetLoader.Component}
+	{@const TerminateStreamSheet = terminateSheetLoader.Component}
+	<TerminateStreamSheet
 		stream={terminateTarget}
 		streamEnded={terminateStreamEnded}
 		stale={!connection.live}
@@ -1267,5 +1268,16 @@
 		bind:open={terminateSheetOpen}
 		onOpenChange={(v) => (terminateSheetOpen = v)}
 		onTerminated={handleStreamTerminated}
+	/>
+{:else if authStore.isAdmin && terminateSheetOpen && terminateSheetLoader.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="stream termination sheet"
+		error={terminateSheetLoader.error}
+		onretry={() => void terminateSheetLoader.retry()}
+		ondismiss={() => {
+			terminateSheetOpen = false;
+			terminateSheetLoader.reset();
+		}}
 	/>
 {/if}

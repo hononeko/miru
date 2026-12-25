@@ -6,6 +6,8 @@ import { page } from '$app/state';
 import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
 import { settingsDirty } from '$lib/settingsDirty.svelte';
+import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
@@ -1042,6 +1044,7 @@ describe('AppShell admin update indicator', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
 		authStore.principal = null;
 	});
 
@@ -1083,7 +1086,9 @@ describe('AppShell admin update indicator', () => {
 			expect(screen.getByTestId('admin-update-badge')).toBeTruthy();
 		});
 
-		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/system/update');
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/system/update', {
+			signal: expect.any(AbortSignal)
+		});
 
 		// Desktop sidebar (expanded): Update pill on Admin link with version tooltip
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
@@ -1172,8 +1177,57 @@ describe('AppShell admin update indicator', () => {
 		render(AppShell);
 		await tick();
 
-		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/system/update');
+		expect(
+			(getSpy.mock.calls as unknown[][]).filter(([path]) => path === '/api/v1/admin/system/update')
+		).toHaveLength(0);
 		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
+	});
+
+	it('refreshes the admin update badge when queryKeys.adminSystemUpdate() is invalidated', async () => {
+		let updateAvailable = false;
+		vi.spyOn(api, 'GET').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/system/update') {
+				return Promise.resolve({
+					data: {
+						currentVersion: '1.6.0',
+						updateAvailable,
+						latestRelease: updateAvailable
+							? {
+									version: '1.8.0',
+									tagName: 'v1.8.0',
+									name: 'Miru v1.8.0',
+									body: '',
+									htmlUrl: 'https://github.com/hononeko/miru/releases/tag/v1.8.0',
+									publishedAtMs: 1_700_000_000_000
+								}
+							: null,
+						checkedAtMs: 1_700_000_000_000
+					},
+					response: new Response(null, { status: 200 })
+				} as never);
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+		});
+
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+		await tick();
+		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
+
+		updateAvailable = true;
+		await invalidateMiruQueries(queryKeys.adminSystemUpdate());
+
+		await waitFor(() => {
+			expect(screen.getByTestId('admin-update-badge')).toBeTruthy();
+		});
 	});
 });
 

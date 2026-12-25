@@ -1,3 +1,8 @@
+<script lang="ts" module>
+	const loadRequestFunnelPanel = () => import('$components/miru/RequestFunnelPanel.svelte');
+	const loadZombieRequestsPanel = () => import('$components/miru/ZombieRequestsPanel.svelte');
+</script>
+
 <script lang="ts">
 	import Archive from '@lucide/svelte/icons/archive';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -35,6 +40,7 @@
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -42,14 +48,13 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
-	import RequestFunnelPanel from '$components/miru/RequestFunnelPanel.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import StorageRoiQualityTiers from '$components/miru/StorageRoiQualityTiers.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
-	import ZombieRequestsPanel from '$components/miru/ZombieRequestsPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -117,6 +122,20 @@
 	let animateTabPanel = $state(false);
 	const showZombieRequestsTab = $derived(authStore.isAdmin && capabilitiesStore.seerrIntegrationEnabled);
 	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
+	const requestFunnelPanel = createLazyComponent(loadRequestFunnelPanel);
+	const zombieRequestsPanel = createLazyComponent(loadZombieRequestsPanel);
+
+	$effect(() => {
+		if (capabilitiesStore.seerrIntegrationEnabled && effectiveTab === 'request-funnel') {
+			void requestFunnelPanel.load();
+		}
+	});
+
+	$effect(() => {
+		if (capabilitiesStore.seerrIntegrationEnabled && effectiveTab === 'zombie-requests') {
+			void zombieRequestsPanel.load();
+		}
+	});
 
 	function syncLibrariesTabUrl(tab: LibrariesTab, requester: string | null) {
 		if (typeof window === 'undefined') return;
@@ -1292,10 +1311,36 @@
 			aria-labelledby="libraries-view-tab-request-funnel"
 			class={cn(animateTabPanel && 'animate-panel-in')}
 		>
-			<RequestFunnelPanel
-				serverId={selectedServerId}
-				onInspectZombieRequester={inspectZombieRequesterFromFunnel}
-			/>
+			{#if requestFunnelPanel.Component}
+				{@const RequestFunnelPanel = requestFunnelPanel.Component}
+				<RequestFunnelPanel
+					serverId={selectedServerId}
+					onInspectZombieRequester={inspectZombieRequesterFromFunnel}
+				/>
+			{:else if requestFunnelPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Request Funnel"
+					error={requestFunnelPanel.error}
+					onretry={() => void requestFunnelPanel.retry()}
+				/>
+			{:else}
+				<div
+					role="status"
+					aria-busy="true"
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 sm:p-5"
+				>
+					<span class="sr-only">Loading Request Funnel…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<div class="grid grid-cols-2 gap-3 pt-1 lg:grid-cols-4">
+						<Skeleton class="h-20 w-full rounded-lg" />
+						<Skeleton class="h-20 w-full rounded-lg" />
+						<Skeleton class="h-20 w-full rounded-lg" />
+						<Skeleton class="h-20 w-full rounded-lg" />
+					</div>
+				</div>
+			{/if}
 		</div>
 	{:else if effectiveTab === 'zombie-requests'}
 		<div
@@ -1304,12 +1349,33 @@
 			aria-labelledby="libraries-view-tab-zombie-requests"
 			class={cn(animateTabPanel && 'animate-panel-in')}
 		>
-			<ZombieRequestsPanel
-				serverId={selectedServerId}
-				initialRequesterKey={zombieRequesterKey}
-				initialRequesterName={zombieRequesterName}
-				onRequesterChange={handleZombieRequesterChange}
-			/>
+			{#if zombieRequestsPanel.Component}
+				{@const ZombieRequestsPanel = zombieRequestsPanel.Component}
+				<ZombieRequestsPanel
+					serverId={selectedServerId}
+					initialRequesterKey={zombieRequesterKey}
+					initialRequesterName={zombieRequesterName}
+					onRequesterChange={handleZombieRequesterChange}
+				/>
+			{:else if zombieRequestsPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Zombie Requests"
+					error={zombieRequestsPanel.error}
+					onretry={() => void zombieRequestsPanel.retry()}
+				/>
+			{:else}
+				<div
+					role="status"
+					aria-busy="true"
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 sm:p-5"
+				>
+					<span class="sr-only">Loading Zombie Requests…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-24 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{:else}
 		<div

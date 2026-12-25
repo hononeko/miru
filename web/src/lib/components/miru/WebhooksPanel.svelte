@@ -1,3 +1,7 @@
+<script lang="ts" module>
+	const loadWebhookComposerModal = () => import('./WebhookComposerModal.svelte');
+</script>
+
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -25,6 +29,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmPopover from '$components/ui/ConfirmPopover.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -33,11 +38,11 @@
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { cn } from '$lib/utils';
-	import WebhookComposerModal from './WebhookComposerModal.svelte';
 	import { EVENT_LABELS, activeThresholdSummaries, type ScopeableServer } from './webhookCatalog';
 
 	type Props = {
@@ -342,6 +347,13 @@
 	// Create / Edit Composer Modal state
 	let composerOpen = $state(false);
 	let editingTarget = $state<WebhookTargetDto | null>(null);
+	const webhookComposerModal = createLazyComponent(loadWebhookComposerModal);
+
+	$effect(() => {
+		if (composerOpen) {
+			void webhookComposerModal.load();
+		}
+	});
 
 	function openCreateModal() {
 		editingTarget = null;
@@ -936,17 +948,31 @@
 </div>
 
 <!-- Create / Edit Webhook Composer Modal -->
-<WebhookComposerModal
-	bind:open={composerOpen}
-	{editingTarget}
-	{availableServers}
-	{encryptionKeyConfigured}
-	onOpenChange={(v) => {
-		composerOpen = v;
-	}}
-	onSaved={handleComposerSaved}
-	onTestDelivered={handleComposerTestDelivered}
-/>
+{#if webhookComposerModal.Component}
+	{@const WebhookComposerModal = webhookComposerModal.Component}
+	<WebhookComposerModal
+		bind:open={composerOpen}
+		{editingTarget}
+		{availableServers}
+		{encryptionKeyConfigured}
+		onOpenChange={(v) => {
+			composerOpen = v;
+		}}
+		onSaved={handleComposerSaved}
+		onTestDelivered={handleComposerTestDelivered}
+	/>
+{:else if composerOpen && webhookComposerModal.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="webhook composer"
+		error={webhookComposerModal.error}
+		onretry={() => void webhookComposerModal.retry()}
+		ondismiss={() => {
+			composerOpen = false;
+			webhookComposerModal.reset();
+		}}
+	/>
+{/if}
 
 <ConfirmPopover
 	bind:open={() => deleteOpen, handleDeleteOpenChange}

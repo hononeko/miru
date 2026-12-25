@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beforeNavigate, goto } from '$app/navigation';
 import { api } from '$api/client';
 import type { PrincipalResponse } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -863,5 +863,35 @@ describe('Settings page (/settings)', () => {
 			expect(preferencesStore.prefs.palette).toBe('nord');
 		});
 		expect(document.documentElement.dataset.palette).toBe('nord');
+	});
+
+	it('preserves unrelated routeCache entries when editing display name while invalidating user queries', async () => {
+		window.history.replaceState(null, '', '/settings#account');
+		writeRouteCache('libraries:all', ['Movies']);
+		writeRouteCache('history:log:all', { items: ['p-1'] });
+		writeRouteCache('users:all', ['Elena P']);
+		writeRouteCache('user:detail:acc-elena:all', { displayName: 'Elena P' });
+		writeRouteCache('history:users:all', ['Elena P']);
+
+		vi.spyOn(api, 'PATCH').mockResolvedValueOnce(
+			ok({ ...linkedUserPrincipal, displayName: 'Elena Renamed', hasCustomDisplayName: true })
+		);
+
+		render(SettingsPage);
+
+		const identity = screen.getByRole('region', { name: 'Identity & Account' });
+		const input = within(identity).getByLabelText('Display name') as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: 'Elena Renamed' } });
+		await fireEvent.click(within(identity).getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => {
+			expect(authStore.principal?.displayName).toBe('Elena Renamed');
+		});
+
+		expect(readRouteCache('libraries:all')).toEqual(['Movies']);
+		expect(readRouteCache('history:log:all')).toEqual({ items: ['p-1'] });
+		expect(readRouteCache('users:all')).toBeNull();
+		expect(readRouteCache('user:detail:acc-elena:all')).toBeNull();
+		expect(readRouteCache('history:users:all')).toBeNull();
 	});
 });

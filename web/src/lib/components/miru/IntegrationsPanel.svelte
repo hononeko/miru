@@ -294,7 +294,12 @@
 				})
 				.then(unwrap);
 			seerrQuery.setData(saved);
-			void invalidateMiruQueries('libraries:zombie-requests:', 'stats:request-funnel');
+			void invalidateMiruQueries(
+				'libraries:zombie-requests:',
+				'stats:request-funnel:',
+				'stats:request-funnel-requesters:',
+				'stats:request-funnel-me:'
+			);
 			hydrateFromConfig(saved, true);
 			if (saved.enabled) {
 				badgePulses.trigger('seerr-status');
@@ -329,7 +334,12 @@
 				throw new MiruApiError(res.response.status, problem);
 			}
 			const refreshed = await seerrQuery.refetch();
-			void invalidateMiruQueries('libraries:zombie-requests:', 'stats:request-funnel');
+			void invalidateMiruQueries(
+				'libraries:zombie-requests:',
+				'stats:request-funnel:',
+				'stats:request-funnel-requesters:',
+				'stats:request-funnel-me:'
+			);
 			if (refreshed) {
 				hydrateFromConfig(refreshed, true);
 			} else {

@@ -1,11 +1,8 @@
 <script lang="ts" module>
-	let cachedManageSheet: typeof import('$components/ui/Sheet.svelte').default | null = null;
-	let cachedMediaDetailsModal:
-		| typeof import('$components/miru/MediaDetailsModal.svelte').default
-		| null = null;
-	let cachedMediaUnavailablePopover:
-		| typeof import('$components/miru/MediaUnavailablePopover.svelte').default
-		| null = null;
+	const loadManageSheet = () => import('$components/ui/Sheet.svelte');
+	const loadMediaDetailsModal = () => import('$components/miru/MediaDetailsModal.svelte');
+	const loadMediaUnavailablePopover = () =>
+		import('$components/miru/MediaUnavailablePopover.svelte');
 </script>
 
 <script lang="ts">
@@ -14,6 +11,7 @@
 	import { page } from '$app/state';
 	import { Popover } from 'bits-ui';
 	import { api } from '$api/client';
+	import type { SystemUpdateStatusResponse } from '$api/types';
 	import Radio from '@lucide/svelte/icons/radio';
 	import History from '@lucide/svelte/icons/history';
 	import Users from '@lucide/svelte/icons/users';
@@ -36,6 +34,7 @@
 	import Upload from '@lucide/svelte/icons/upload';
 	import MiruLogo from './MiruLogo.svelte';
 	import BackToTop from '$components/ui/BackToTop.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
@@ -53,6 +52,9 @@
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { describeLiveConnection } from '$lib/liveConnection';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { lockPageScroll } from '$lib/scrollLock';
 	import { formatUnsavedSignOutWarning, settingsDirty } from '$lib/settingsDirty.svelte';
 	import { getServerStatus } from '$lib/serverStatus';
@@ -95,40 +97,29 @@
 	}
 
 	let serverVersion = $state<string | null>(null);
-	let updateAvailable = $state(false);
-	let availableUpdateVersion = $state<string | null>(null);
 	let signOutOpen = $state(false);
 	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
-	let ManageSheetComponent = $state.raw(cachedManageSheet);
-	let MediaDetailsModalComponent = $state.raw(cachedMediaDetailsModal);
-	let MediaUnavailablePopoverComponent = $state.raw(cachedMediaUnavailablePopover);
+	const manageSheetLoader = createLazyComponent(loadManageSheet);
+	const mediaDetailsModalLoader = createLazyComponent(loadMediaDetailsModal);
+	const mediaUnavailablePopoverLoader = createLazyComponent(loadMediaUnavailablePopover);
 	let desktopCollapsed = $state(readDesktopCollapsed());
 
 	$effect(() => {
-		if (manageSheetOpen && !ManageSheetComponent) {
-			void import('$components/ui/Sheet.svelte').then((mod) => {
-				cachedManageSheet = mod.default;
-				ManageSheetComponent = mod.default;
-			});
+		if (manageSheetOpen) {
+			void manageSheetLoader.load();
 		}
 	});
 
 	$effect(() => {
-		if ((mediaDetailsModal.isOpen || mediaDetailsModal.loading) && !MediaDetailsModalComponent) {
-			void import('$components/miru/MediaDetailsModal.svelte').then((mod) => {
-				cachedMediaDetailsModal = mod.default;
-				MediaDetailsModalComponent = mod.default;
-			});
+		if (mediaDetailsModal.isOpen || mediaDetailsModal.loading) {
+			void mediaDetailsModalLoader.load();
 		}
 	});
 
 	$effect(() => {
-		if (mediaDetailsModal.unavailable !== null && !MediaUnavailablePopoverComponent) {
-			void import('$components/miru/MediaUnavailablePopover.svelte').then((mod) => {
-				cachedMediaUnavailablePopover = mod.default;
-				MediaUnavailablePopoverComponent = mod.default;
-			});
+		if (mediaDetailsModal.unavailable !== null) {
+			void mediaUnavailablePopoverLoader.load();
 		}
 	});
 	let tabletExpanded = $state(false);
@@ -231,25 +222,20 @@
 		};
 	});
 
-	$effect(() => {
-		if (typeof window === 'undefined' || !authStore.isAdmin) {
-			updateAvailable = false;
-			availableUpdateVersion = null;
-			return;
-		}
-		let cancelled = false;
-		void api
-			.GET('/api/v1/admin/system/update')
-			.then((res) => {
-				if (cancelled || !res.data) return;
-				updateAvailable = Boolean(res.data.updateAvailable);
-				availableUpdateVersion = res.data.updateAvailable ? (res.data.latestRelease?.version ?? null) : null;
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	});
+	const systemUpdateQuery = createMiruQuery<SystemUpdateStatusResponse | null>(() => ({
+		key: authStore.isAdmin ? queryKeys.adminSystemUpdate() : null,
+		enabled: authStore.isAdmin,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fetcher: (signal) =>
+			api.GET('/api/v1/admin/system/update', { signal }).then((res) => res.data ?? null)
+	}));
+
+	const updateAvailable = $derived(Boolean(systemUpdateQuery.data?.updateAvailable));
+	const availableUpdateVersion = $derived(
+		systemUpdateQuery.data?.updateAvailable
+			? (systemUpdateQuery.data.latestRelease?.version ?? null)
+			: null
+	);
 
 	const updateTitle = $derived(
 		updateAvailable
@@ -1345,8 +1331,9 @@
 	</div>
 </div>
 
-{#if authStore.isAdmin && ManageSheetComponent}
-	<ManageSheetComponent
+{#if authStore.isAdmin && manageSheetLoader.Component}
+	{@const ManageSheet = manageSheetLoader.Component}
+	<ManageSheet
 		open={manageSheetOpen}
 		onOpenChange={(open) => (manageSheetOpen = open)}
 		title="Manage"
@@ -1464,12 +1451,47 @@
 				</div>
 			{/if}
 		</nav>
-	</ManageSheetComponent>
+	</ManageSheet>
+{:else if authStore.isAdmin && manageSheetOpen && manageSheetLoader.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="navigation menu"
+		error={manageSheetLoader.error}
+		onretry={() => void manageSheetLoader.retry()}
+		ondismiss={() => {
+			manageSheetOpen = false;
+			manageSheetLoader.reset();
+		}}
+	/>
 {/if}
 
-{#if MediaDetailsModalComponent}
-	<MediaDetailsModalComponent />
+{#if mediaDetailsModalLoader.Component}
+	{@const MediaDetailsModal = mediaDetailsModalLoader.Component}
+	<MediaDetailsModal />
+{:else if (mediaDetailsModal.isOpen || mediaDetailsModal.loading) && mediaDetailsModalLoader.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="media details"
+		error={mediaDetailsModalLoader.error}
+		onretry={() => void mediaDetailsModalLoader.retry()}
+		ondismiss={() => {
+			mediaDetailsModal.close();
+			mediaDetailsModalLoader.reset();
+		}}
+	/>
 {/if}
-{#if MediaUnavailablePopoverComponent}
-	<MediaUnavailablePopoverComponent />
+{#if mediaUnavailablePopoverLoader.Component}
+	{@const MediaUnavailablePopover = mediaUnavailablePopoverLoader.Component}
+	<MediaUnavailablePopover />
+{:else if mediaDetailsModal.unavailable !== null && mediaUnavailablePopoverLoader.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="media status"
+		error={mediaUnavailablePopoverLoader.error}
+		onretry={() => void mediaUnavailablePopoverLoader.retry()}
+		ondismiss={() => {
+			mediaDetailsModal.dismissUnavailable();
+			mediaUnavailablePopoverLoader.reset();
+		}}
+	/>
 {/if}

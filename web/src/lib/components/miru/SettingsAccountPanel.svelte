@@ -1,7 +1,5 @@
 <script lang="ts" module>
-	let cachedManageAccountSheet:
-		| typeof import('$components/miru/ManageAccountSheet.svelte').default
-		| null = null;
+	const loadManageAccountSheet = () => import('$components/miru/ManageAccountSheet.svelte');
 </script>
 
 <script lang="ts">
@@ -15,12 +13,14 @@
 	import type { AccountResponse, PrincipalResponse, UserSummaryDto } from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
 	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -59,7 +59,7 @@
 
 	// Admin self-service media links sheet state
 	let mediaLinksSheetOpen = $state(false);
-	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
+	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let mediaLinksLoading = $state(false);
 	let mediaLinksError = $state<string | null>(null);
 	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
@@ -68,11 +68,8 @@
 	let mediaLinksEmailLinkingEnabled = $state(false);
 
 	$effect(() => {
-		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
-			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
-				cachedManageAccountSheet = mod.default;
-				ManageAccountSheetComponent = mod.default;
-			});
+		if (mediaLinksSheetOpen) {
+			void manageAccountSheet.load();
 		}
 	});
 
@@ -172,8 +169,8 @@
 				return;
 			}
 			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', preparedFile);
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			avatarSuccess = 'Avatar updated.';
 			await closeAvatarPanel(true);
 		} catch (err) {
@@ -229,8 +226,8 @@
 		avatarBusy = true;
 		try {
 			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			avatarSuccess = 'Custom avatar removed.';
 			await closeAvatarPanel(true);
 			return null;
@@ -274,8 +271,8 @@
 						body: { clearDisplayName: true }
 					})
 				);
-				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				authStore.setPrincipal(updated);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				profileDisplayName = ownDisplayName(updated);
 				displayNameDirty = false;
 				displayNameSuccess = 'Custom display name cleared.';
@@ -285,8 +282,8 @@
 						body: { displayName: trimmed }
 					})
 				);
-				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				authStore.setPrincipal(updated);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				profileDisplayName = ownDisplayName(updated);
 				displayNameDirty = false;
 				displayNameSuccess = 'Display name updated.';
@@ -321,8 +318,8 @@
 					body: { clearDisplayName: true }
 				})
 			);
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			profileDisplayName = ownDisplayName(updated);
 			displayNameDirty = false;
 			displayNameSuccess = 'Custom display name cleared.';
@@ -344,16 +341,14 @@
 		mediaLinksLoading = true;
 		mediaLinksError = null;
 		try {
-			const [accRes, usersRes, sheetMod] = await Promise.all([
+			const [accRes, usersRes, sheetComponent] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
 				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } }),
-				ManageAccountSheetComponent
-					? Promise.resolve(null)
-					: import('$components/miru/ManageAccountSheet.svelte')
+				manageAccountSheet.retry()
 			]);
-			if (sheetMod) {
-				cachedManageAccountSheet = sheetMod.default;
-				ManageAccountSheetComponent = sheetMod.default;
+			if (!sheetComponent) {
+				mediaLinksError = manageAccountSheet.error ?? 'Failed to load account manager.';
+				return;
 			}
 			const accData = unwrap(accRes);
 			const usersData = unwrap(usersRes);
@@ -726,8 +721,9 @@
 	</div>
 {/if}
 
-{#if authStore.isAdmin && ManageAccountSheetComponent}
-	<ManageAccountSheetComponent
+{#if authStore.isAdmin && manageAccountSheet.Component}
+	{@const ManageAccountSheet = manageAccountSheet.Component}
+	<ManageAccountSheet
 		bind:open={mediaLinksSheetOpen}
 		account={mediaLinksAccount}
 		accounts={mediaLinksAccounts}
@@ -735,5 +731,16 @@
 		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
 		initialTab="links"
 		onupdated={handleMediaLinksUpdated}
+	/>
+{:else if authStore.isAdmin && mediaLinksSheetOpen && manageAccountSheet.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="account manager"
+		error={manageAccountSheet.error}
+		onretry={() => void manageAccountSheet.retry()}
+		ondismiss={() => {
+			mediaLinksSheetOpen = false;
+			manageAccountSheet.reset();
+		}}
 	/>
 {/if}

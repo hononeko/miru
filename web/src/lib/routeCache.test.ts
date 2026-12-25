@@ -11,6 +11,7 @@ import {
 	invalidateRouteCachePrefix,
 	isCachedImageUrl,
 	markCachedImageUrl,
+	matchesRouteCachePrefix,
 	onRouteCacheClear,
 	readRouteCache,
 	readRouteCacheEntry,
@@ -97,11 +98,14 @@ describe('routeCache', () => {
 		expect(readRouteCache<number>(`k-${ROUTE_CACHE_MAX_ENTRIES + 4}`, 1_000)).toBeNull();
 	});
 
-	it('exposes activeRouteCacheScope across LOCAL, OIDC, NONE, unlinked, and logged-out states', () => {
+	it('exposes stable opaque activeRouteCacheScope tokens across LOCAL, OIDC, NONE, unlinked, and logged-out states', () => {
 		const localAdmin = makePrincipal('acc-local');
 		authStore.authMode = 'local';
 		authStore.principal = localAdmin;
-		expect(activeRouteCacheScope()).toBe(authStore.principal);
+		const localScope = activeRouteCacheScope();
+		expect(localScope).not.toBeNull();
+		expect(localScope).not.toBe(localAdmin);
+		expect(activeRouteCacheScope()).toBe(localScope);
 
 		const oidcViewer: PrincipalResponse = {
 			...makePrincipal('acc-oidc', 'USER', ['u-1']),
@@ -109,7 +113,9 @@ describe('routeCache', () => {
 		};
 		authStore.authMode = 'oidc';
 		authStore.principal = oidcViewer;
-		expect(activeRouteCacheScope()).toBe(authStore.principal);
+		const oidcScope = activeRouteCacheScope();
+		expect(oidcScope).not.toBeNull();
+		expect(oidcScope).not.toBe(localScope);
 
 		authStore.principal = makePrincipal('acc-unlinked', 'USER', []);
 		expect(activeRouteCacheScope()).toBeNull();
@@ -127,7 +133,117 @@ describe('routeCache', () => {
 			authProvider: 'NONE'
 		};
 		authStore.principal = noAuthAdmin;
-		expect(activeRouteCacheScope()).toBe(authStore.principal);
+		const noAuthScope = activeRouteCacheScope();
+		expect(noAuthScope).not.toBeNull();
+		expect(noAuthScope).not.toBe(localScope);
+		expect(noAuthScope).not.toBe(oidcScope);
+	});
+
+	it('preserves scope token and cached entries across profile metadata edits, and rotates on role, link, account, logout, or clearRouteCache changes', () => {
+		const initial: PrincipalResponse = {
+			...makePrincipal('acc-1', 'USER', ['u-2', 'u-1']),
+			displayName: 'Alice',
+			avatarUrl: '/api/v1/users/acc-1/avatar?v=1'
+		};
+		authStore.principal = initial;
+		const initialScope = activeRouteCacheScope();
+		expect(initialScope).not.toBeNull();
+		writeRouteCache('libraries:all', ['Movies'], 1_000);
+		writeRouteCache('history:log:all', { items: ['play-1'] }, 1_000);
+
+		// Profile metadata edits (displayName, avatarUrl, username, reordered linkedMediaUserIds) keep the same scope & cache!
+		authStore.setPrincipal({
+			...initial,
+			displayName: 'Alice K',
+			hasCustomDisplayName: true,
+			avatarUrl: '/api/v1/users/acc-1/avatar?v=2',
+			hasCustomAvatar: true,
+			username: 'alice_k',
+			linkedMediaUserIds: ['u-1', 'u-2']
+		});
+		expect(activeRouteCacheScope()).toBe(initialScope);
+		expect(readRouteCache<string[]>('libraries:all', 1_100)).toEqual(['Movies']);
+		expect(readRouteCache<{ items: string[] }>('history:log:all', 1_100)).toEqual({
+			items: ['play-1']
+		});
+
+		// Changing linkedMediaUserIds rotates scope and isolates cache
+		authStore.setPrincipal({
+			...initial,
+			linkedMediaUserIds: ['u-1', 'u-2', 'u-3']
+		});
+		const relinkedScope = activeRouteCacheScope();
+		expect(relinkedScope).not.toBeNull();
+		expect(relinkedScope).not.toBe(initialScope);
+		expect(readRouteCache('libraries:all', 1_100)).toBeNull();
+
+		writeRouteCache('libraries:all', ['Movies + Anime'], 1_200);
+
+		// Changing role rotates scope and isolates cache
+		authStore.setPrincipal({
+			...initial,
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1', 'u-2', 'u-3']
+		});
+		const promotedScope = activeRouteCacheScope();
+		expect(promotedScope).not.toBeNull();
+		expect(promotedScope).not.toBe(relinkedScope);
+		expect(readRouteCache('libraries:all', 1_300)).toBeNull();
+
+		// Becoming unlinked sets scope to null
+		authStore.setPrincipal({
+			...initial,
+			role: 'USER',
+			linkedMediaUserIds: []
+		});
+		expect(activeRouteCacheScope()).toBeNull();
+
+		// Re-acquiring scope then clearing rotates scope token even when principal stays unchanged
+		authStore.setPrincipal(initial);
+		const preClearScope = activeRouteCacheScope();
+		expect(preClearScope).not.toBeNull();
+		writeRouteCache('libraries:all', ['Before Clear'], 1_400);
+		clearRouteCache();
+		const postClearScope = activeRouteCacheScope();
+		expect(postClearScope).not.toBeNull();
+		expect(postClearScope).not.toBe(preClearScope);
+		expect(readRouteCache('libraries:all', 1_500)).toBeNull();
+
+		// Switching principal to null and back to the same accountId rotates scope
+		authStore.principal = null;
+		expect(activeRouteCacheScope()).toBeNull();
+		authStore.principal = { ...initial };
+		const reLoginScope = activeRouteCacheScope();
+		expect(reLoginScope).not.toBeNull();
+		expect(reLoginScope).not.toBe(postClearScope);
+	});
+
+	it('matches prefixes on colon segment boundaries without colliding across sibling keys', () => {
+		expect(matchesRouteCachePrefix('admin:backups', 'admin:backups')).toBe(true);
+		expect(matchesRouteCachePrefix('admin:backups:list', 'admin:backups')).toBe(true);
+		expect(matchesRouteCachePrefix('admin:backups:list', 'admin:backups:')).toBe(true);
+		expect(matchesRouteCachePrefix('admin:backups-s3', 'admin:backups')).toBe(false);
+		expect(matchesRouteCachePrefix('admin:backups-s3', 'admin:backups:')).toBe(false);
+		expect(matchesRouteCachePrefix('users:all', 'user')).toBe(false);
+		expect(matchesRouteCachePrefix('users:all', 'user:')).toBe(false);
+		expect(matchesRouteCachePrefix('user:detail:1:all', 'user:')).toBe(true);
+		expect(matchesRouteCachePrefix('stats:request-funnel-me:acc-1:all', 'stats:request-funnel')).toBe(false);
+		expect(matchesRouteCachePrefix('stats:request-funnel:90d:all:all', 'stats:request-funnel')).toBe(true);
+		expect(matchesRouteCachePrefix('anything', '')).toBe(false);
+		expect(matchesRouteCachePrefix('anything', ':')).toBe(false);
+
+		writeRouteCache('admin:backups', { backups: [] }, 1_000);
+		writeRouteCache('admin:backups-s3', { configured: true }, 1_000);
+		writeRouteCache('users:all', ['alice'], 1_000);
+		writeRouteCache('user:detail:u-1:all', { id: 'u-1' }, 1_000);
+
+		expect(invalidateRouteCachePrefix('admin:backups')).toBe(1);
+		expect(readRouteCache('admin:backups', 1_100)).toBeNull();
+		expect(readRouteCache('admin:backups-s3', 1_100)).toEqual({ configured: true });
+
+		expect(invalidateRouteCachePrefix('user')).toBe(1);
+		expect(readRouteCache('user:detail:u-1:all', 1_100)).toBeNull();
+		expect(readRouteCache('users:all', 1_100)).toEqual(['alice']);
 	});
 
 	it('returns entry timestamps, supports key deletion, prefix invalidation, and clear listeners', () => {

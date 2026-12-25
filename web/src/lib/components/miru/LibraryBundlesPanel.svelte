@@ -23,7 +23,11 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
-	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
 	import { formatCount, pluralize } from '$lib/utils';
 
 	type Props = {
@@ -33,10 +37,6 @@
 
 	let { servers, highlighted = false }: Props = $props();
 
-	let loading = $state(false);
-	let loadError = $state<string | null>(null);
-	let bundles = $state.raw<AdminLibraryBundleDto[]>([]);
-	let suggestions = $state.raw<LibraryBundleSuggestionDto[]>([]);
 	let notice = $state<string | null>(null);
 	let undoBundle = $state.raw<AdminLibraryBundleDto | null>(null);
 	let actionError = $state<string | null>(null);
@@ -46,7 +46,34 @@
 	let modalOpen = $state(false);
 	let editingBundle = $state.raw<AdminLibraryBundleDto | null>(null);
 	let prefillSuggestion = $state.raw<LibraryBundleSuggestionDto | null>(null);
-	let loadedOnce = false;
+
+	const bundlesQuery = createMiruQuery<AdminLibraryBundleDto[]>(() => ({
+		key: queryKeys.adminLibraryBundles(),
+		fallbackError: 'Failed to load library bundles',
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/library-bundles', { signal })
+				.then(unwrap)
+				.then((res) => res?.bundles ?? [])
+	}));
+
+	const suggestionsQuery = createMiruQuery<LibraryBundleSuggestionDto[]>(() => ({
+		key: queryKeys.adminLibraryBundleSuggestions(),
+		fallbackError: 'Failed to load library bundles',
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/library-bundles/suggestions', { signal })
+				.then(unwrap)
+				.then((res) => res?.suggestions ?? [])
+	}));
+
+	const bundles = $derived(bundlesQuery.data ?? []);
+	const suggestions = $derived(suggestionsQuery.data ?? []);
+	const loading = $derived(
+		(bundlesQuery.loading && !bundlesQuery.hasLoaded) ||
+			(suggestionsQuery.loading && !suggestionsQuery.hasLoaded)
+	);
+	const loadError = $derived(bundlesQuery.error ?? suggestionsQuery.error);
 
 	const canCreate = $derived(
 		servers.filter((s) => Boolean(s.id) && s.capabilities?.supportsLibraries !== false).length >= 2
@@ -83,31 +110,6 @@
 				return null;
 		}
 	}
-
-	export async function refresh() {
-		loading = !loadedOnce;
-		loadError = null;
-		try {
-			const [bundlesData, suggestionsData] = await Promise.all([
-				api.GET('/api/v1/admin/library-bundles').then(unwrap),
-				api.GET('/api/v1/admin/library-bundles/suggestions').then(unwrap)
-			]);
-			bundles = bundlesData?.bundles ?? [];
-			suggestions = suggestionsData?.suggestions ?? [];
-			loadedOnce = true;
-		} catch (err) {
-			loadError = err instanceof MiruApiError ? err.detail : 'Failed to load library bundles';
-		} finally {
-			loading = false;
-		}
-	}
-
-	$effect(() => {
-		const serverCount = servers.length;
-		if (serverCount > 0 || !loadedOnce) {
-			void refresh();
-		}
-	});
 
 	function openCreateModal() {
 		editingBundle = null;
@@ -147,7 +149,7 @@
 			);
 			undoBundle = created;
 			notice = `Bundled '${created.name}' across ${formatCount(created.members.length, 'server', 'servers')}.`;
-			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+			await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : 'Failed to create library bundle';
 		} finally {
@@ -169,7 +171,7 @@
 			}
 			undoBundle = null;
 			notice = `Undid '${target.name}' bundle.`;
-			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+			await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : 'Failed to undo library bundle';
 		} finally {
@@ -189,7 +191,7 @@
 				return res.error.detail ?? 'Failed to remove library bundle';
 			}
 			notice = `Removed '${bundle.name}' bundle.`;
-			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+			await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 			return null;
 		} catch (err) {
 			return err instanceof MiruApiError ? err.detail : 'Failed to remove library bundle';
@@ -203,7 +205,7 @@
 			mode === 'create'
 				? `Created '${bundle.name}' bundle across ${formatCount(bundle.members.length, 'library', 'libraries')}.`
 				: `Updated '${bundle.name}' bundle.`;
-		await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+		await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 	}
 </script>
 

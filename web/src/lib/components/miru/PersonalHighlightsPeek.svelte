@@ -1,7 +1,5 @@
 <script lang="ts" module>
-	let cachedContentComponent:
-		| typeof import('./PersonalHighlightsPeekContent.svelte').default
-		| null = null;
+	const loadContentComponent = () => import('./PersonalHighlightsPeekContent.svelte');
 </script>
 
 <script lang="ts">
@@ -9,6 +7,8 @@
 	import { api, unwrap } from '$api/client';
 	import type { PersonalHighlightsResponse } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import {
@@ -30,7 +30,7 @@
 
 	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
 	let dismissedJustNow = $state(false);
-	let ContentComponent = $state.raw(cachedContentComponent);
+	const contentLoader = createLazyComponent(loadContentComponent);
 
 	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
 	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
@@ -98,11 +98,8 @@
 	const sectionTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
 
 	$effect(() => {
-		if (isVisible && !ContentComponent) {
-			void import('./PersonalHighlightsPeekContent.svelte').then((mod) => {
-				cachedContentComponent = mod.default;
-				ContentComponent = mod.default;
-			});
+		if (isVisible) {
+			void contentLoader.load();
 		}
 	});
 
@@ -120,14 +117,24 @@
 	}
 </script>
 
-{#if isVisible && highlights && ContentComponent}
-	<ContentComponent
+{#if isVisible && highlights && contentLoader.Component}
+	{@const Content = contentLoader.Component}
+	<Content
 		{highlights}
 		{displayedPatterns}
 		{effectiveWindowKey}
 		ondismiss={handleDismiss}
 		class={className}
 	/>
+{:else if isVisible && contentLoader.error}
+	<div class={className}>
+		<LazyLoadFallback
+			variant="inline"
+			label={sectionTitle}
+			error={contentLoader.error}
+			onretry={() => void contentLoader.retry()}
+		/>
+	</div>
 {:else if showUndoStrip}
 	<div class={className}>
 		<div

@@ -7,6 +7,7 @@ import { authStore } from '$stores/auth.svelte';
 import {
 	createMiruQuery,
 	invalidateMiruQueries,
+	queryKeys,
 	setMiruQueryData
 } from './createMiruQuery.svelte';
 
@@ -385,12 +386,19 @@ describe('createMiruQuery', () => {
 		expect(q.data).toBeNull();
 	});
 
-	it('invalidates cross-route prefixes consistently for libraries and admin server changes', async () => {
+	it('invalidates cross-route prefixes on segment boundaries without colliding across sibling keys', async () => {
 		writeRouteCache('libraries:all', ['Movies']);
 		writeRouteCache('libraries:recent:all', ['Dune']);
 		writeRouteCache('libraries:hygiene:all', { totalStaleCount: 2 });
 		writeRouteCache('libraries:section:srv-1:sec-1', { title: 'Movies' });
-		writeRouteCache('live:adminServers', { servers: [], maxServers: 10, activeCount: 0, encryptionKeyConfigured: true });
+		writeRouteCache(queryKeys.adminServers(), {
+			servers: [],
+			maxServers: 10,
+			activeCount: 0,
+			encryptionKeyConfigured: true
+		});
+		writeRouteCache(queryKeys.adminBackups(), { backups: [] });
+		writeRouteCache(queryKeys.adminBackupsS3(), { configured: true });
 		writeRouteCache('history:log:all', { items: [] });
 
 		await invalidateMiruQueries('libraries:');
@@ -398,7 +406,7 @@ describe('createMiruQuery', () => {
 		expect(readRouteCache('libraries:recent:all')).toBeNull();
 		expect(readRouteCache('libraries:hygiene:all')).toBeNull();
 		expect(readRouteCache('libraries:section:srv-1:sec-1')).toBeNull();
-		expect(readRouteCache('live:adminServers')).toEqual({
+		expect(readRouteCache(queryKeys.adminServers())).toEqual({
 			servers: [],
 			maxServers: 10,
 			activeCount: 0,
@@ -406,10 +414,55 @@ describe('createMiruQuery', () => {
 		});
 		expect(readRouteCache('history:log:all')).toEqual({ items: [] });
 
+		// Segment-boundary matching: 'admin:backups' does NOT evict 'admin:backups-s3', and 'admin:console' evicts 'admin:console:servers'
+		await invalidateMiruQueries(queryKeys.adminBackups());
+		expect(readRouteCache(queryKeys.adminBackups())).toBeNull();
+		expect(readRouteCache(queryKeys.adminBackupsS3())).toEqual({ configured: true });
+
 		writeRouteCache('libraries:all', ['Movies']);
-		await invalidateMiruQueries('live:adminServers', 'libraries:');
-		expect(readRouteCache('live:adminServers')).toBeNull();
+		await invalidateMiruQueries(queryKeys.adminConsole(), 'libraries:');
+		expect(readRouteCache(queryKeys.adminServers())).toBeNull();
 		expect(readRouteCache('libraries:all')).toBeNull();
 		expect(readRouteCache('history:log:all')).toEqual({ items: [] });
+	});
+
+	it('keeps mounted queries and cached data alive on profile metadata edits while resetting on role or link changes', async () => {
+		const initial = makePrincipal('acc-1', 'USER', ['u-1']);
+		authStore.principal = initial;
+		writeRouteCache('libraries:all', ['Movies']);
+
+		const fetcher = vi.fn(async () => 'history-data');
+		const { value: query } = mount(() =>
+			createMiruQuery<string>(() => ({
+				key: 'history:log:all',
+				fetcher
+			}))
+		);
+		await flushMicrotasks();
+		expect(query.data).toBe('history-data');
+		expect(fetcher).toHaveBeenCalledTimes(1);
+
+		// Profile metadata edit keeps the same RouteCacheScope -> zero refetch, zero cache eviction
+		authStore.setPrincipal({
+			...initial,
+			displayName: 'Updated Name',
+			avatarUrl: '/api/v1/users/acc-1/avatar?v=2',
+			username: 'renamed'
+		});
+		flushSync();
+		await flushMicrotasks();
+		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(query.data).toBe('history-data');
+		expect(readRouteCache('libraries:all')).toEqual(['Movies']);
+
+		// Linking an additional media user rotates RouteCacheScope -> resets cache and refetches
+		authStore.setPrincipal({
+			...initial,
+			linkedMediaUserIds: ['u-1', 'u-2']
+		});
+		flushSync();
+		await flushMicrotasks();
+		expect(fetcher).toHaveBeenCalledTimes(2);
+		expect(readRouteCache('libraries:all')).toBeNull();
 	});
 });

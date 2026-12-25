@@ -141,7 +141,7 @@
 				emptyTitle="No libraries found on this server"
 				emptyDescription="You can still save the connection now; Miru will monitor libraries once they are added."
 				onRetry={onRetryScan}
-				{onChangeExcludedKeys}
+				onChangeExcludedKeys={onChangeExcludedKeys ?? (() => {})}
 			/>
 		{/if}
 	</div>

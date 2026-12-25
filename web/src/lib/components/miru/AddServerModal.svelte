@@ -303,21 +303,23 @@
 		return null;
 	});
 
-	const modalSubmitHandler = $derived.by<((e: SubmitEvent) => void) | undefined>(() => {
+	function handleModalSubmit(e: SubmitEvent) {
+		e.preventDefault();
 		if (
 			activeFlow === 'plex-oauth' &&
 			((plexStep === 'select' && plexAvailableCount > 0) || plexStep === 'libraries')
 		) {
-			return (e: SubmitEvent) => plexFlowRef?.handleSubmit(e);
+			plexFlowRef?.handleSubmit(e);
+			return;
 		}
 		if (activeFlow === 'jellyfin-qc' && (jellyfinStep === 'url' || jellyfinStep === 'libraries')) {
-			return (e: SubmitEvent) => jellyfinFlowRef?.handleSubmit(e);
+			jellyfinFlowRef?.handleSubmit(e);
+			return;
 		}
 		if (activeFlow === 'manual' && (manualStep === 'form' || manualStep === 'libraries')) {
-			return (e: SubmitEvent) => manualFlowRef?.handleSubmit(e);
+			manualFlowRef?.handleSubmit(e);
 		}
-		return undefined;
-	});
+	}
 
 	const modalAutoFocus = $derived.by(() => {
 		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'url') return '#jellyfin-server-url-input';
@@ -626,7 +628,7 @@
 	size="lg"
 	busy={modalBusy}
 	smoothHeight={bannerTransitionCount === 0}
-	onsubmit={modalSubmitHandler}
+	onsubmit={handleModalSubmit}
 	autoFocusSelector={modalAutoFocus}
 	title={modalTitle}
 	description={modalDescription}

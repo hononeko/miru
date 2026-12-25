@@ -138,12 +138,19 @@ export interface ActiveTranscodeFilter {
 	decision: DecisionValue | '';
 }
 
+export type ReadonlySearchParamsLike = Pick<
+	URLSearchParams,
+	'get' | 'getAll' | 'entries' | 'has' | 'toString'
+>;
+
+export type ReadonlyUrlLike = Pick<URL, 'pathname' | 'search' | 'hash'>;
+
 export interface HistoryFilterStateOptions {
 	getDefaultStatsRange: () => StatsRange;
 	getIsAdmin: () => boolean;
 	getDateTimePrefs: () => UserDateTimePrefs;
 	canSyncUrl?: () => boolean;
-	getUrl?: () => URL;
+	getUrl?: () => ReadonlyUrlLike;
 	replaceUrl?: (targetPath: string) => void;
 	onAbortJump?: () => void;
 	onDrilldownApplied?: () => void;
@@ -229,7 +236,7 @@ function sameOptionalText(a?: string | null, b?: string | null): boolean {
 	return left === right;
 }
 
-function parseIsoParam(searchParams: URLSearchParams, name: string): string | null {
+function parseIsoParam(searchParams: ReadonlySearchParamsLike, name: string): string | null {
 	const raw = searchParams.get(name)?.trim();
 	return raw && !Number.isNaN(Date.parse(raw)) ? raw : null;
 }
@@ -330,9 +337,9 @@ export class HistoryFilterState {
 		return this.options.now ? this.options.now() : Date.now();
 	}
 
-	readonly defaultOverviewRange = $derived(
-		normalizeOverviewRange(this.options.getDefaultStatsRange())
-	);
+	get defaultOverviewRange(): StatsRange {
+		return normalizeOverviewRange(this.options.getDefaultStatsRange());
+	}
 
 	readonly overviewRange = $derived.by<StatsRange>(() => {
 		const def = this.defaultOverviewRange;
@@ -341,11 +348,11 @@ export class HistoryFilterState {
 			: def;
 	});
 
-	readonly customWindowLabel = $derived(
-		this.rangePreset === 'custom' && (this.fromIso || this.toIso)
+	get customWindowLabel(): string | null {
+		return this.rangePreset === 'custom' && (this.fromIso || this.toIso)
 			? formatHistoryTimeWindow(this.fromIso, this.toIso, this.options.getDateTimePrefs())
-			: null
-	);
+			: null;
+	}
 
 	// The text as typed, so that Reset is there before the search is applied and for blank searches too
 	readonly hasActiveFilters = $derived(
@@ -1036,7 +1043,7 @@ export class HistoryFilterState {
 	 * Records an out-of-band URL mutation (e.g. stripping `?media=`) so the incoming navigation
 	 * observer does not needlessly re-hydrate.
 	 */
-	recordExternalUrlSync(searchParams: URLSearchParams) {
+	recordExternalUrlSync(searchParams: ReadonlySearchParamsLike) {
 		const canonical = canonicalizeSearchParams(searchParams);
 		this.lastSyncedCanonical = canonical;
 		this.lastHydratedKey = `${canonical}|${this.options.getIsAdmin() ? '1' : '0'}`;
@@ -1046,7 +1053,7 @@ export class HistoryFilterState {
 	 * Hydrates state from an incoming URL (initial load or SvelteKit navigation).
 	 * No-ops when the incoming query string matches the last URL this controller wrote.
 	 */
-	hydrateFromUrl(searchParams: URLSearchParams, isAdmin: boolean): { jumpToLog: boolean } {
+	hydrateFromUrl(searchParams: ReadonlySearchParamsLike, isAdmin: boolean): { jumpToLog: boolean } {
 		const incomingCanonical = canonicalizeSearchParams(searchParams);
 		const hydrationKey = `${incomingCanonical}|${isAdmin ? '1' : '0'}`;
 

@@ -646,7 +646,7 @@
 		baseUrl={connectResult.baseUrl ?? urlInput}
 		slug={connectResult.slug ?? null}
 		version={connectResult.serverVersion ?? serverVersion}
-		hotReloaded={connectResult.hotReloaded}
+		hotReloaded={connectResult.hotReloaded ?? false}
 		monitoredCount={lastSavedMonitoredCount}
 		totalLibraries={lastSavedTotalLibraries}
 		excludedFromServer={connectResult.excludedLibraryCount ?? undefined}

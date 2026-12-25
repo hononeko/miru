@@ -174,8 +174,6 @@
 			nextUrl.searchParams.delete('scope');
 		}
 		const targetPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
-		lastAppliedQueryYear = parseQueryYear(nextUrl.searchParams.get('year'));
-		lastAppliedQueryScope = parseQueryScope(nextUrl.searchParams.get('scope'));
 		try {
 			void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
 		} catch {

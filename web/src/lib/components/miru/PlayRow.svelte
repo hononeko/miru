@@ -262,7 +262,9 @@
 					</button>
 				{:else}
 					<div class="inline-flex min-h-6 max-w-full items-center text-left text-fg-primary">
-						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+						<span title={titles.primary} class="block truncate font-heading text-sm font-semibold">
+							{titles.primary}
+						</span>
 					</div>
 				{/if}
 				{@render playSubtitleAndAttribution()}

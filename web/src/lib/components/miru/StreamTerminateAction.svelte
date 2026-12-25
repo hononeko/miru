@@ -49,7 +49,7 @@
 		compact ? 'sm:min-h-7 sm:px-2' : 'sm:min-h-8',
 		terminationNotice?.overdue
 			? 'border-warning/60 text-warning hover:bg-warning-soft'
-			: 'text-fg-muted hover:bg-danger-soft hover:text-danger'
+			: cn('text-fg-muted hover:bg-danger-soft hover:text-danger', compact ? 'sm:-mr-2' : 'sm:-mr-2.5')
 	)}
 >
 	<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

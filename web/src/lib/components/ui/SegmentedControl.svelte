@@ -98,6 +98,7 @@
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
 	const focusableIndex = $derived(selectedIndex >= 0 && !selectedIsDisabled ? selectedIndex : firstEnabledIndex);
 	const isTabs = $derived(role === 'tablist');
+	const useCanvasSurface = $derived(variant === 'subtle' || surface === 'canvas');
 	const useNeutralActive = $derived(
 		activeTone === 'neutral' || (activeTone === 'default' && variant === 'subtle')
 	);
@@ -452,7 +453,7 @@
 			data-visible={canScrollLeft ? 'true' : 'false'}
 			class={cn(
 				'pointer-events-none absolute inset-y-0 left-0 z-[2] flex w-12 items-center justify-start bg-gradient-to-r from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-				surface === 'canvas' ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
+				useCanvasSurface ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
 				canScrollLeft ? 'opacity-100' : 'opacity-0'
 			)}
 		>
@@ -475,7 +476,7 @@
 			data-visible={canScrollRight ? 'true' : 'false'}
 			class={cn(
 				'pointer-events-none absolute inset-y-0 right-0 z-[2] flex w-12 items-center justify-end bg-gradient-to-l from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-				surface === 'canvas' ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
+				useCanvasSurface ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
 				canScrollRight ? 'opacity-100' : 'opacity-0'
 			)}
 		>

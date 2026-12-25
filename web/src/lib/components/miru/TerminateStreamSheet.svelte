@@ -221,7 +221,7 @@
 					role="status"
 					data-testid="terminate-stream-ended"
 					transition:modalBanner
-					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-fg-primary"
+					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-pretty text-fg-primary"
 				>
 					This stream has already stopped — no action needed.
 				</div>
@@ -230,7 +230,7 @@
 					role="status"
 					data-testid="terminate-stream-offline"
 					transition:modalBanner
-					class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-fg-primary"
+					class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-pretty text-fg-primary"
 				>
 					You&rsquo;re offline &mdash; termination can&rsquo;t be sent until Miru reconnects.
 				</div>
@@ -239,7 +239,7 @@
 					role="status"
 					data-testid="terminate-stream-stale"
 					transition:modalBanner
-					class="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-fg-primary"
+					class="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-pretty text-fg-primary"
 				>
 					Live updates are paused — this stream may already have ended.
 				</div>
@@ -250,7 +250,7 @@
 					transition:modalBanner={{ duration: 220 }}
 					role="alert"
 					data-testid="terminate-stream-error"
-					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
+					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-pretty text-danger"
 				>
 					<p class="font-medium">{error}</p>
 					<p class="mt-1 text-fg-secondary">
@@ -262,11 +262,16 @@
 			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
 				<div class="flex items-start justify-between gap-2">
 					<div class="min-w-0">
-						<p class="line-clamp-2 font-heading text-sm font-semibold text-fg-primary">
+						<p
+							title={titles.primary}
+							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary"
+						>
 							{titles.primary}
 						</p>
 						{#if titles.secondary}
-							<p class="line-clamp-2 text-xs text-fg-secondary">{titles.secondary}</p>
+							<p title={titles.secondary} class="line-clamp-2 text-xs break-words text-fg-secondary">
+								{titles.secondary}
+							</p>
 						{/if}
 					</div>
 					<StatusBadge tone={stateMeta.tone}>
@@ -337,7 +342,7 @@
 									: 'border-input-border bg-elevated font-medium text-fg-secondary hover:border-accent hover:text-fg-primary'
 							)}
 						>
-							{preset.label}
+							<span class="miru-reserve-bold" data-text={preset.label}><span>{preset.label}</span></span>
 						</button>
 					{/each}
 				</div>

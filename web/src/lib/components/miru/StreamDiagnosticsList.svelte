@@ -116,11 +116,11 @@
 		</div>
 	{/if}
 	{#if throttled}
-		<div class="basis-full text-fg-secondary">
+		<div class="basis-full text-pretty text-fg-secondary">
 			Throttled means the transcoder has buffered ahead of playback and is resting.
 		</div>
 	{:else if transcodeSpeed !== null}
-		<div class="basis-full text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
+		<div class="basis-full text-pretty text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
 			{#if isStalledTranscode}
 				Transcode speed is <span class="font-mono tabular-nums">0.0x</span> — transcoder has stalled and
 				playback will buffer.

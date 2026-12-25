@@ -1082,7 +1082,7 @@
 					<Server class="h-4 w-4 shrink-0 text-accent-hi" aria-hidden="true" />
 					<div>
 						<p class="font-heading font-semibold text-fg-primary">Connect your Media Server</p>
-						<p class="text-fg-secondary">Connect a media server in Admin to start tracking live streams.</p>
+						<p class="text-pretty text-fg-secondary">Connect a media server in Admin to start tracking live streams.</p>
 					</div>
 				</div>
 				<a
@@ -1114,7 +1114,7 @@
 										: 'Miru is reconnecting and will catch up on its own.'}
 								</span>
 							</p>
-							<p class="mt-0.5 text-fg-secondary">
+							<p class="mt-0.5 text-pretty text-fg-secondary">
 								This shows what was playing {lastUpdateLabel}.
 								{streamsStore.status === 'offline'
 									? 'Live updates are offline.'
@@ -1149,7 +1149,7 @@
 									? `${offlineServerNames} is offline`
 									: `${offlineScopedServers.length} media servers are offline`}
 							</p>
-							<p class="mt-0.5 text-fg-secondary">
+							<p class="mt-0.5 text-pretty text-fg-secondary">
 								{#if !showLiveSummaryCard || compactIdleViewer}
 									Streams from {offlineServerNames} are currently unavailable.
 								{:else}
@@ -1233,7 +1233,7 @@
 
 					{#if triageEmptyForMediaFilter && activeTriageFilter}
 						<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border-strong bg-surface/50 px-4 py-3 text-xs text-fg-secondary">
-							<span>No {TRIAGE_LABELS[activeTriageFilter]} streams in this media category.</span>
+							<span class="text-pretty">No {TRIAGE_LABELS[activeTriageFilter]} streams in this media category.</span>
 							<Button
 								variant="outline"
 								size="sm"
@@ -1274,7 +1274,7 @@
 							data-testid="live-order-paused-notice"
 							class="animate-fade-in flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-strong bg-elevated/80 px-3.5 py-2 text-xs"
 						>
-							<span class="text-fg-secondary">
+							<span class="text-pretty text-fg-secondary">
 								Stream order paused while inspecting — priority changed.
 							</span>
 							<Button
@@ -1444,7 +1444,11 @@
 							<div
 								bind:this={musicGridEl}
 								data-testid="music-streams-grid"
-								class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3 xl:items-start"
+								class={cn(
+									'grid grid-cols-1 gap-4 xl:items-start',
+									displayedMusicStreams.length > 1 && 'xl:grid-cols-2',
+									displayedMusicStreams.length >= 3 && '2xl:grid-cols-3'
+								)}
 							>
 								{#if musicStreamCardLoader.Component}
 									{@const MusicStreamCard = musicStreamCardLoader.Component}
@@ -1478,11 +1482,11 @@
 										label="music stream cards"
 										error={musicStreamCardLoader.error}
 										onretry={() => void musicStreamCardLoader.retry()}
-										class="md:col-span-2 xl:col-span-3"
+										class="col-span-full"
 									/>
 								{:else}
-									{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-										<Skeleton rounded="xl" class="h-28 w-full" />
+									{#each displayedMusicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+										<Skeleton rounded="xl" class="h-40 w-full rounded-2xl" />
 									{/each}
 								{/if}
 							</div>
@@ -1514,7 +1518,10 @@
 							<div
 								bind:this={liveTvGridEl}
 								data-testid="live-tv-streams-grid"
-								class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
+								class={cn(
+									'grid grid-cols-1 gap-4 xl:items-start',
+									displayedLiveTvStreams.length > 1 && 'xl:grid-cols-2'
+								)}
 							>
 								{#each displayedLiveTvStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 									<div

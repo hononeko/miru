@@ -22,7 +22,7 @@
 		className
 	)}
 >
-	<span>
+	<span class="text-pretty">
 		{#if notice.overdue}
 			{compact
 				? 'Still active — server accepted stop request. You can send it again.'

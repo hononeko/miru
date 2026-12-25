@@ -122,15 +122,14 @@
 			aspect="poster"
 			sizes="36px"
 			class={cn(
-				'h-[54px] w-9 shrink-0 self-start overflow-hidden',
-				compact ? 'rounded-md' : 'rounded-sm'
+				'h-[54px] w-9 shrink-0 self-start overflow-hidden rounded-sm'
 			)}
 		/>
 	{:else}
 		<span
 			class={cn(
-				'flex shrink-0 self-start items-center justify-center',
-				compact ? 'h-7 w-7 rounded-md' : 'h-9 w-9 rounded-sm',
+				'flex shrink-0 self-start items-center justify-center rounded-sm',
+				compact ? 'h-7 w-7' : 'h-9 w-9',
 				iconWrapClass
 			)}
 		>
@@ -157,6 +156,7 @@
 		{/if}
 		<span class={cn(!trimmedEyebrow && isInteractive && 'flex items-center justify-between gap-2')}>
 			<span
+				title={!isInteractive && compact ? headline : undefined}
 				class={cn(
 					'block min-w-0 font-heading font-semibold text-fg-primary',
 					compact ? 'truncate text-xs leading-snug' : 'text-sm leading-snug',
@@ -177,14 +177,14 @@
 		</span>
 		{#if trimmedSubtitle}
 			<span
-				title={!isInteractive && truncateSubtitle ? trimmedSubtitle : undefined}
+				title={!isInteractive && (truncateSubtitle || compact) ? trimmedSubtitle : undefined}
 				class={cn(
 					'block text-xs text-fg-secondary',
 					truncateSubtitle
 						? 'truncate'
 						: compact
-							? 'line-clamp-2 leading-snug text-pretty'
-							: 'line-clamp-3 leading-relaxed text-pretty'
+							? 'line-clamp-2 break-words leading-snug text-pretty'
+							: 'line-clamp-3 break-words leading-relaxed text-pretty'
 				)}
 			>
 				{trimmedSubtitle}

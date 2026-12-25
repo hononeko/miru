@@ -139,14 +139,20 @@ export function createSmoothProgress(options: SmoothProgressOptions): SmoothProg
 	let anchorDurationMs = 0;
 	let cachedTrackEl: HTMLElement | null = null;
 	let cachedFillEl: HTMLDivElement | undefined;
+	let cachedFxEl: HTMLElement | null = null;
+	let cachedHeadEl: HTMLElement | null = null;
 	let currentSub: SmoothProgressSubscriber | null = null;
 
-	const syncTrackVar = (el: HTMLDivElement, ratioText: string) => {
+	const syncGpuOverlays = (el: HTMLDivElement, scale: number) => {
 		if (cachedFillEl !== el) {
 			cachedFillEl = el;
 			cachedTrackEl = el.closest<HTMLElement>('[role="progressbar"]') ?? el.parentElement;
+			cachedFxEl = cachedTrackEl?.querySelector<HTMLElement>('[data-progress-fx]') ?? null;
+			cachedHeadEl = cachedTrackEl?.querySelector<HTMLElement>('[data-progress-head]') ?? null;
 		}
-		cachedTrackEl?.style.setProperty('--miru-progress', ratioText);
+		const shiftTransform = `translate3d(${((scale - 1) * 100).toFixed(4)}%, 0, 0)`;
+		if (cachedFxEl) cachedFxEl.style.transform = shiftTransform;
+		if (cachedHeadEl) cachedHeadEl.style.transform = shiftTransform;
 	};
 
 	const applyFrame = (now: number): boolean => {
@@ -156,9 +162,8 @@ export function createSmoothProgress(options: SmoothProgressOptions): SmoothProg
 			anchorDurationMs > 0 ? Math.min(1, Math.max(0, nextOffset / anchorDurationMs)) : 0;
 		const el = options.getElement();
 		if (el) {
-			const ratioText = scale.toFixed(5);
-			el.style.transform = `scaleX(${ratioText})`;
-			syncTrackVar(el, ratioText);
+			el.style.transform = `scaleX(${scale.toFixed(5)})`;
+			syncGpuOverlays(el, scale);
 		}
 		const wholeSec = Math.floor(nextOffset / 1000);
 		if (wholeSec !== anchorLastWholeSec) {
@@ -178,9 +183,9 @@ export function createSmoothProgress(options: SmoothProgressOptions): SmoothProg
 		anchorNowMs = typeof performance !== 'undefined' ? performance.now() : 0;
 		anchorLastWholeSec = Math.floor(nextOffset / 1000);
 		if (active && el && totalDuration > 0) {
-			const ratioText = Math.min(1, Math.max(0, nextOffset / totalDuration)).toFixed(5);
-			el.style.transform = `scaleX(${ratioText})`;
-			syncTrackVar(el, ratioText);
+			const scale = Math.min(1, Math.max(0, nextOffset / totalDuration));
+			el.style.transform = `scaleX(${scale.toFixed(5)})`;
+			syncGpuOverlays(el, scale);
 		}
 		if (active) {
 			smoothOffsetMs = nextOffset;

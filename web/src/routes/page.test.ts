@@ -1567,15 +1567,16 @@ describe('Live Activity page', () => {
 
 		render(LiveActivityPage);
 
-		// Solo video expands full-width (switches to xl:grid-cols-2 at 2+ video streams);
-		// music uses a 3-column desktop grid (with @container card reflow to keep titles untruncated)
+		// Solo cards across Video, Music, and Live TV expand full-width (no empty grid columns)
 		const videoGrid = screen.getByTestId('active-streams-grid');
+		const musicGrid = screen.getByTestId('music-streams-grid');
+		const liveTvGrid = screen.getByTestId('live-tv-streams-grid');
 		const musicSection = screen.getByTestId('music-streams-section');
 		const liveTvSection = screen.getByTestId('live-tv-streams-section');
 		expect(videoGrid.className).not.toContain('xl:grid-cols-2');
 		expect(videoGrid.className).not.toContain('max-w-3xl');
-		expect(screen.getByTestId('music-streams-grid').className).toContain('md:grid-cols-2');
-		expect(screen.getByTestId('music-streams-grid').className).toContain('xl:grid-cols-3');
+		expect(musicGrid.className).not.toContain('xl:grid-cols-2');
+		expect(liveTvGrid.className).not.toContain('xl:grid-cols-2');
 		// Sections render in Video -> Music -> Live TV order
 		expect(Boolean(videoGrid.compareDocumentPosition(musicSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 		expect(Boolean(musicSection.compareDocumentPosition(liveTvSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);

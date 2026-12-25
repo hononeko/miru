@@ -142,7 +142,7 @@
 			data-testid="personal-highlights-undo"
 			class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-surface/70 px-3.5 py-2.5 text-xs"
 		>
-			<p class="text-fg-secondary">
+			<p class="text-pretty text-fg-secondary">
 				<span class="font-heading font-semibold text-fg-primary">{sectionTitle}</span> hidden for this
 				period. Restore anytime in
 				<a href="/profile" class="font-heading font-semibold text-accent-hi hover:underline">Profile</a>.

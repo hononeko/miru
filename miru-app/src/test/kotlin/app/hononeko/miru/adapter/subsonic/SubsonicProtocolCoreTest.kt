@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.http.MAX_UPSTREAM_ARTWORK_BYTES
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -12,10 +13,12 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
@@ -24,7 +27,12 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val SUBSONIC_BASE_URL = "http://music.local:4533"
 
@@ -526,5 +534,82 @@ class SubsonicProtocolCoreTest :
             normalized shouldHaveSize 5
             normalized.map { it.sessionKey }.distinct() shouldHaveSize 5
             normalized.map { it.player.machineIdentifier }.distinct() shouldHaveSize 5
+        }
+
+        test("SubsonicHttpClient.getCoverArt streams responses and aborts oversized payloads before buffering") {
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-stream-cap-key")
+
+            // 1. Declared Content-Length exceeding MAX_UPSTREAM_ARTWORK_BYTES rejected immediately
+            val headerCapClient =
+                SubsonicHttpClient(
+                    providerName = "opensubsonic",
+                    baseUrl = SUBSONIC_BASE_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient =
+                        createSubsonicHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        content = byteArrayOf(1, 2, 3),
+                                        status = HttpStatusCode.OK,
+                                        headers =
+                                            headersOf(
+                                                HttpHeaders.ContentType to listOf("image/jpeg"),
+                                                HttpHeaders.ContentLength to listOf((MAX_UPSTREAM_ARTWORK_BYTES + 1).toString()),
+                                            ),
+                                    )
+                                },
+                        ),
+                )
+            val hdrErr = headerCapClient.getCoverArt("al-huge-hdr").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            hdrErr.message shouldContain "exceeds maximum size"
+
+            // 2. Chunked / unknown-length stream exceeding MAX_UPSTREAM_ARTWORK_BYTES aborts mid-stream
+            val channel = ByteChannel(autoFlush = true)
+            val chunksWritten = AtomicInteger(0)
+            val writerJob =
+                launch(Dispatchers.IO) {
+                    val chunk = ByteArray(16 * 1024) { 0x5A }
+                    try {
+                        // Attempt to stream 32 MiB (2048 x 16 KiB)
+                        repeat(2048) {
+                            channel.writeFully(chunk, 0, chunk.size)
+                            chunksWritten.incrementAndGet()
+                        }
+                        channel.close()
+                    } catch (_: Throwable) {
+                        // Expected once getCoverArt aborts mid-stream
+                    }
+                }
+            try {
+                val streamClient =
+                    SubsonicHttpClient(
+                        providerName = "opensubsonic",
+                        baseUrl = SUBSONIC_BASE_URL,
+                        credentials = ServerCredentials.Token(apiKey),
+                        httpClient =
+                            createSubsonicHttpClient(
+                                engine =
+                                    MockEngine {
+                                        respond(
+                                            content = channel,
+                                            status = HttpStatusCode.OK,
+                                            headers = headersOf(HttpHeaders.ContentType, "image/jpeg"),
+                                        )
+                                    },
+                            ),
+                    )
+                val streamErr =
+                    streamClient
+                        .getCoverArt("al-huge-stream")
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                streamErr.message shouldContain "exceeds maximum size"
+                // Must have stopped well before draining 32 MiB (2048 chunks), allowing headroom for Ktor's 2-stage ByteChannel buffers
+                chunksWritten.get() shouldBeLessThan 1024
+            } finally {
+                writerJob.cancel()
+                channel.close()
+            }
         }
     })

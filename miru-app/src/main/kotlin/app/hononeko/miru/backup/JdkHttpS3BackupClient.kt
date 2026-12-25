@@ -88,6 +88,9 @@ class JdkHttpS3BackupClient(
             val startNanos = nanoClock()
             val safetyErr = validateEndpointBeforeRequest(target).leftOrNull()
             if (safetyErr != null) {
+                if (safetyErr is MiruError.UpstreamUnavailable) {
+                    return@either failureTestResult(startNanos, safetyErr, target)
+                }
                 return@either S3ConnectionTestResult(
                     ok = false,
                     latencyMs = elapsedMs(startNanos),
@@ -645,7 +648,13 @@ class JdkHttpS3BackupClient(
         if (allowLoopbackForTests) {
             Either.Right(Unit)
         } else {
-            S3EndpointUrlSafety.resolveAndValidateEndpointHost(target.endpoint, dnsResolver).map { }
+            S3EndpointUrlSafety
+                .resolveAndValidateRequestHost(
+                    endpoint = target.endpoint,
+                    bucket = target.bucket,
+                    forcePathStyle = target.forcePathStyle,
+                    dnsResolver = dnsResolver,
+                ).map { }
         }
 
     private fun parseListObjectsResponse(

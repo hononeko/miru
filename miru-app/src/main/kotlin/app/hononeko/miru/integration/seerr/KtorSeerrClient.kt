@@ -1,5 +1,6 @@
 package app.hononeko.miru.integration.seerr
 
+import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.error.MiruError
@@ -12,10 +13,9 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -25,7 +25,8 @@ import kotlinx.coroutines.delay
 private const val SEERR_PROVIDER = "seerr"
 private const val HEADER_SEERR_API_KEY = "X-Api-Key"
 private const val MAX_PAGE_SIZE = 200
-private const val MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
+private const val DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
+private const val MAX_STATUS_RESPONSE_BODY_BYTES = 64 * 1024
 
 /**
  * Concrete Ktor outbound adapter for Seerr / Overseerr / Jellyseerr API v1 implementing
@@ -38,6 +39,7 @@ class KtorSeerrClient(
     private val httpConfig: ExternalIntegrationHttpClientConfig = ExternalIntegrationHttpClientConfig(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val maxResponseBodyBytes: Int = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) : MediaRequestClientPort {
     override suspend fun testConnection(
         baseUrl: String,
@@ -49,10 +51,9 @@ class KtorSeerrClient(
             http.use { client ->
                 // /api/v1/status is unauthenticated in Seerr, so probe an authenticated endpoint first.
                 val authUrl = client.buildUrl("/api/v1/request?take=1&skip=0").bind()
-                val authResponse = executeGet(client, authUrl, trimmedKey).bind()
-                ensureSuccessResponse(authResponse, context = "verifying credentials").bind()
-                decodeJsonBody<SeerrRequestsPageDto>(
-                    response = authResponse,
+                executeGetJson<SeerrRequestsPageDto>(
+                    client = client,
+                    url = authUrl,
                     apiKey = trimmedKey,
                     context = "verifying credentials",
                 ).bind()
@@ -85,11 +86,10 @@ class KtorSeerrClient(
             val http = createHttpClient(baseUrl).bind()
             http.use { client ->
                 val url = client.buildUrl("/api/v1/request?take=$safeTake&skip=$safeSkip").bind()
-                val response = executeGet(client, url, trimmedKey).bind()
-                ensureSuccessResponse(response, context = "fetching requests").bind()
                 val dto =
-                    decodeJsonBody<SeerrRequestsPageDto>(
-                        response = response,
+                    executeGetJson<SeerrRequestsPageDto>(
+                        client = client,
+                        url = url,
                         apiKey = trimmedKey,
                         context = "fetching requests",
                     ).bind()
@@ -121,17 +121,33 @@ class KtorSeerrClient(
             delayFn = delayFn,
         )
 
-    private suspend fun executeGet(
+    private suspend inline fun <reified T> executeGetJson(
         client: ExternalIntegrationHttpClient,
         url: String,
         apiKey: String,
-    ): Either<MiruError, HttpResponse> =
-        client.executeWithRateLimitBackoff(secretsToRedact = listOf(apiKey)) { httpClient ->
-            httpClient.get(url) {
-                header(HEADER_SEERR_API_KEY, apiKey)
-                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-            }
-        }
+        context: String,
+        maxBytes: Int = maxResponseBodyBytes,
+    ): Either<MiruError, T> =
+        client.executeStreamingWithRateLimitBackoff(
+            secretsToRedact = listOf(apiKey),
+            prepareRequest = { httpClient ->
+                httpClient.prepareGet(url) {
+                    header(HEADER_SEERR_API_KEY, apiKey)
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                }
+            },
+            onResponse = { response ->
+                either {
+                    ensureSuccessResponse(response, context = context).bind()
+                    decodeJsonBody<T>(
+                        response = response,
+                        apiKey = apiKey,
+                        context = context,
+                        maxBytes = maxBytes,
+                    ).bind()
+                }
+            },
+        )
 
     private fun ensureSuccessResponse(
         response: HttpResponse,
@@ -162,25 +178,17 @@ class KtorSeerrClient(
         response: HttpResponse,
         apiKey: String,
         context: String,
+        maxBytes: Int = maxResponseBodyBytes,
     ): Either<MiruError, T> =
         either {
             val body =
-                Either
-                    .catch { response.bodyAsText() }
-                    .mapLeft { err ->
-                        val sanitized = ExternalIntegrationHttpClient.sanitizeErrorMessage(err.message, listOf(apiKey))
-                        MiruError.UpstreamUnavailable(
-                            provider = SEERR_PROVIDER,
-                            message = "Failed to read Seerr response while $context: $sanitized",
-                            cause = err,
-                        )
-                    }.bind()
-            ensure(body.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE_BODY_BYTES) {
-                MiruError.UpstreamUnavailable(
+                readBoundedBodyText(
+                    response = response,
                     provider = SEERR_PROVIDER,
-                    message = "Seerr response exceeded maximum size while $context",
-                )
-            }
+                    maxBytes = maxBytes,
+                    payloadLabel = "Seerr response while $context",
+                    sanitizeMessage = { ExternalIntegrationHttpClient.sanitizeErrorMessage(it, listOf(apiKey)) },
+                ).bind()
             Either
                 .catch { SeerrJson.decodeFromString<T>(body) }
                 .mapLeft { err ->
@@ -199,20 +207,14 @@ class KtorSeerrClient(
     ): String? =
         either {
             val statusUrl = client.buildUrl("/api/v1/status").bind()
-            val statusResponse = executeGet(client, statusUrl, apiKey).bind()
-            ensure(statusResponse.status.isSuccess()) {
-                MiruError.UpstreamUnavailable(provider = SEERR_PROVIDER, message = "status check failed")
-            }
-            val body =
-                Either
-                    .catch { statusResponse.bodyAsText() }
-                    .mapLeft { MiruError.UpstreamUnavailable(provider = SEERR_PROVIDER, message = "status body unreadable") }
-                    .bind()
-            Either
-                .catch { SeerrJson.decodeFromString<SeerrStatusDto>(body) }
-                .getOrNull()
-                ?.version
-                ?.trim()
-                ?.takeIf(String::isNotEmpty)
+            val statusDto =
+                executeGetJson<SeerrStatusDto>(
+                    client = client,
+                    url = statusUrl,
+                    apiKey = apiKey,
+                    context = "fetching status",
+                    maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                ).bind()
+            statusDto.version?.trim()?.takeIf(String::isNotEmpty)
         }.getOrNull()
 }

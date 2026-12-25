@@ -19,6 +19,7 @@ import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.charset
 import io.ktor.http.contentLength
 import io.ktor.http.isSecure
 import io.ktor.utils.io.InternalAPI
@@ -30,8 +31,93 @@ import java.time.Duration
 internal const val DEFAULT_SHARED_CONNECT_TIMEOUT_MS = 10_000L
 internal const val MAX_UPSTREAM_ARTWORK_BYTES = 8 * 1024 * 1024
 internal const val MAX_ARTWORK_DIMENSION = 2_000
-private const val ARTWORK_READ_CHUNK_BYTES = 8 * 1024
-private const val ARTWORK_INITIAL_BUFFER_CAP_BYTES = 64 * 1024
+private const val STREAM_READ_CHUNK_BYTES = 8 * 1024
+private const val STREAM_INITIAL_BUFFER_CAP_BYTES = 64 * 1024
+
+/**
+ * Streams an upstream HTTP response body in bounded chunks, rejecting payloads whose declared
+ * `Content-Length` or actual streamed size exceeds [maxBytes] before buffering them in memory.
+ * Must be invoked inside a streaming `HttpStatement.execute { response -> ... }` block so the
+ * response body is not pre-buffered by Ktor's `call.save()`.
+ */
+internal suspend fun readBoundedBodyBytes(
+    response: HttpResponse,
+    provider: String,
+    maxBytes: Int,
+    payloadLabel: String = "Response payload",
+    sanitizeMessage: (String?) -> String = { it.orEmpty() },
+    attachCause: Boolean = true,
+): Either<MiruError, ByteArray> {
+    val declaredLength = response.contentLength()
+    if (declaredLength != null && declaredLength > maxBytes) {
+        Either.catch { response.bodyAsChannel().cancel(null) }
+        return MiruError
+            .UpstreamUnavailable(
+                provider = provider,
+                message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
+            ).left()
+    }
+    return try {
+        val channel = response.bodyAsChannel()
+        val initialCapacity =
+            declaredLength
+                ?.coerceIn(0L, maxBytes.toLong())
+                ?.toInt()
+                ?.coerceAtMost(STREAM_INITIAL_BUFFER_CAP_BYTES)
+                ?: STREAM_READ_CHUNK_BYTES
+        val output = ByteArrayOutputStream(initialCapacity)
+        val buffer = ByteArray(STREAM_READ_CHUNK_BYTES)
+        var total = 0
+        while (true) {
+            val read = channel.readAvailable(buffer, 0, buffer.size)
+            if (read < 0) break
+            if (read == 0) continue
+            total += read
+            if (total > maxBytes) {
+                channel.cancel(null)
+                return MiruError
+                    .UpstreamUnavailable(
+                        provider = provider,
+                        message = "$payloadLabel from $provider exceeds maximum size ($maxBytes bytes)",
+                    ).left()
+            }
+            output.write(buffer, 0, read)
+        }
+        channel.closedCause?.let { throw it }
+        output.toByteArray().right()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        MiruError
+            .UpstreamUnavailable(
+                provider = provider,
+                message = "Failed to read $payloadLabel from $provider: ${sanitizeMessage(e.message)}",
+                cause = if (attachCause) e else null,
+            ).left()
+    }
+}
+
+/**
+ * Streams an upstream HTTP response body in bounded chunks up to [maxBytes] and decodes it as text
+ * using the response charset (defaulting to UTF-8). Must be invoked inside a streaming
+ * `HttpStatement.execute { response -> ... }` block.
+ */
+internal suspend fun readBoundedBodyText(
+    response: HttpResponse,
+    provider: String,
+    maxBytes: Int,
+    payloadLabel: String = "Response payload",
+    sanitizeMessage: (String?) -> String = { it.orEmpty() },
+    attachCause: Boolean = true,
+): Either<MiruError, String> =
+    readBoundedBodyBytes(
+        response = response,
+        provider = provider,
+        maxBytes = maxBytes,
+        payloadLabel = payloadLabel,
+        sanitizeMessage = sanitizeMessage,
+        attachCause = attachCause,
+    ).map { bytes -> String(bytes, response.charset() ?: Charsets.UTF_8) }
 
 /**
  * Streams an upstream artwork HTTP body in bounded chunks, rejecting payloads whose declared
@@ -43,62 +129,39 @@ internal suspend fun readBoundedArtworkBytes(
     maxBytes: Int = MAX_UPSTREAM_ARTWORK_BYTES,
     sanitizeMessage: (String?) -> String = { it.orEmpty() },
     attachCause: Boolean = true,
-): Either<MiruError, ByteArray> {
-    val declaredLength = response.contentLength()
-    if (declaredLength != null && declaredLength > maxBytes) {
-        return MiruError
-            .UpstreamUnavailable(
-                provider = provider,
-                message = "Artwork payload from $provider exceeds maximum size ($maxBytes bytes)",
-            ).left()
-    }
-    return try {
-        val channel = response.bodyAsChannel()
-        val initialCapacity =
-            declaredLength
-                ?.coerceIn(0L, maxBytes.toLong())
-                ?.toInt()
-                ?.coerceAtMost(ARTWORK_INITIAL_BUFFER_CAP_BYTES)
-                ?: ARTWORK_READ_CHUNK_BYTES
-        val output = ByteArrayOutputStream(initialCapacity)
-        val buffer = ByteArray(ARTWORK_READ_CHUNK_BYTES)
-        var total = 0
-        while (true) {
-            val read = channel.readAvailable(buffer, 0, buffer.size)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = provider,
-                        message = "Artwork payload from $provider exceeds maximum size ($maxBytes bytes)",
-                    ).left()
-            }
-            output.write(buffer, 0, read)
-        }
-        output.toByteArray().right()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        MiruError
-            .UpstreamUnavailable(
-                provider = provider,
-                message = "Failed to read artwork bytes from $provider: ${sanitizeMessage(e.message)}",
-                cause = if (attachCause) e else null,
-            ).left()
-    }
+): Either<MiruError, ByteArray> =
+    readBoundedBodyBytes(
+        response = response,
+        provider = provider,
+        maxBytes = maxBytes,
+        payloadLabel = "Artwork payload",
+        sanitizeMessage = sanitizeMessage,
+        attachCause = attachCause,
+    )
+
+internal fun configureHardenedJavaHttpClientBuilder(
+    builder: java.net.http.HttpClient.Builder,
+    connectTimeoutMs: Long,
+    protocolVersion: java.net.http.HttpClient.Version,
+) {
+    builder.version(protocolVersion)
+    builder.connectTimeout(Duration.ofMillis(connectTimeoutMs))
+    builder.followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+    builder.proxy(java.net.http.HttpClient.Builder.NO_PROXY)
 }
 
-private fun createHardenedJavaEngine(
+internal fun createHardenedJavaEngine(
     connectTimeoutMs: Long,
     protocolVersion: java.net.http.HttpClient.Version,
 ): HttpClientEngine =
     Java.create {
         this.protocolVersion = protocolVersion
         config {
-            version(protocolVersion)
-            connectTimeout(Duration.ofMillis(connectTimeoutMs))
-            followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+            configureHardenedJavaHttpClientBuilder(
+                builder = this,
+                connectTimeoutMs = connectTimeoutMs,
+                protocolVersion = protocolVersion,
+            )
         }
     }
 
@@ -114,7 +177,7 @@ private fun createHardenedJavaEngine(
  *   HTTP/2 when supported and cleanly falls back to HTTP/1.1 otherwise.
  *
  * Delegate engines are initialized lazily on first use for each scheme and share the hardened
- * transport defaults (`Redirect.NEVER`, no `CookieHandler`).
+ * transport defaults (`Redirect.NEVER`, `NO_PROXY`, no `CookieHandler`).
  */
 internal class SchemeAwareJavaHttpEngine(
     private val connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
@@ -209,9 +272,9 @@ internal class SchemeAwareJavaHttpEngineFactory(
 
 /**
  * Creates a hardened scheme-aware Ktor `Java` [HttpClientEngine] with transport-level redirects
- * disabled (`Redirect.NEVER`), no `CookieHandler` configured so cookies can never bleed across
- * servers, `HTTP_1_1` on cleartext `http://` (preventing deprecated `Upgrade: h2c` hangs), and
- * `HTTP_2` (TLS ALPN negotiation) on `https://`.
+ * disabled (`Redirect.NEVER`), direct connections (`NO_PROXY`), no `CookieHandler` configured so
+ * cookies can never bleed across servers, `HTTP_1_1` on cleartext `http://` (preventing deprecated
+ * `Upgrade: h2c` hangs), and `HTTP_2` (TLS ALPN negotiation) on `https://`.
  */
 internal fun createHardenedMediaServerEngine(
     connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
@@ -244,7 +307,8 @@ internal fun createHardenedMediaServerHttpClient(
  * Security and lifecycle invariants:
  * - No `CookieHandler` is installed on the underlying `java.net.http.HttpClient` and no `HttpCookies`
  *   plugin is installed on per-server clients, preventing cookie leakage across media servers.
- * - Transport-level redirects are disabled (`Redirect.NEVER`) alongside Ktor's `followRedirects = false`.
+ * - Transport-level redirects are disabled (`Redirect.NEVER`) alongside Ktor's `followRedirects = false`,
+ *   and system HTTP proxies are bypassed (`HttpClient.Builder.NO_PROXY`).
  * - No credentials or default request headers are attached at the engine layer; each per-server
  *   adapter injects its own credentials only after [ServerOriginGuard] / origin validation.
  * - Per-server `HttpClient(sharedEngine.engine)` wrappers do not own this engine: closing one server's

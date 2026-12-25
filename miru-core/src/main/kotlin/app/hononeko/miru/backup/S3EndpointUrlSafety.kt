@@ -2,8 +2,9 @@ package app.hononeko.miru.backup
 
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.OutboundIpPolicy
+import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -23,26 +24,14 @@ private const val MAX_PREFIX_LENGTH = 512
  */
 object S3EndpointUrlSafety {
     fun validateEndpoint(raw: String): Either<MiruError.ValidationError, String> =
-        either {
-            val trimmed = raw.trim()
-            val validated =
-                WebhookUrlSafety
-                    .validateUrl(trimmed)
-                    .mapLeft { err ->
-                        MiruError.ValidationError(
-                            message = err.message.replace("Webhook URL", "S3 endpoint URL"),
-                            fieldErrors = mapOf("endpoint" to (err.fieldErrors["url"] ?: err.message)),
-                        )
-                    }.bind()
-            val uri = URI(validated)
-            ensure(uri.rawQuery == null && uri.rawFragment == null) {
-                MiruError.ValidationError(
-                    message = "S3 endpoint URL must not include a query string or fragment",
-                    fieldErrors = mapOf("endpoint" to "must not include query parameters or fragments"),
-                )
-            }
-            validated.trimEnd('/')
-        }
+        OutboundUrlSafety.validateUrlSyntax(
+            rawUrl = raw,
+            policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+            urlLabel = "S3 endpoint URL",
+            fieldName = "endpoint",
+            allowQueryAndFragment = false,
+            stripTrailingSlash = true,
+        )
 
     fun resolveAndValidateEndpointHost(
         endpoint: String,
@@ -50,34 +39,58 @@ object S3EndpointUrlSafety {
     ): Either<MiruError, List<InetAddress>> =
         either {
             val validated = validateEndpoint(endpoint).bind()
-            val host =
-                URI(validated).host?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "S3 endpoint URL must include a host",
-                            fieldErrors = mapOf("endpoint" to "must include a non-blank host"),
-                        ),
-                    )
-            WebhookUrlSafety
-                .resolveAndValidateHost(host = host, dnsResolver = dnsResolver)
-                .mapLeft { err ->
-                    when (err) {
-                        is MiruError.ValidationError ->
-                            MiruError.ValidationError(
-                                message = err.message.replace("Webhook target", "S3 endpoint"),
-                                fieldErrors = mapOf("endpoint" to (err.fieldErrors["url"] ?: err.message)),
-                            )
+            val host = extractHost(validated).bind()
+            resolveAndValidateHost(host = host, dnsResolver = dnsResolver).bind()
+        }
 
-                        is MiruError.UpstreamUnavailable ->
-                            MiruError.UpstreamUnavailable(
-                                provider = "s3",
-                                message = err.message.replace("webhook", "S3"),
-                                cause = err.cause,
-                            )
+    /**
+     * Resolves and validates the actual outbound S3 request host for [endpoint] + [bucket]:
+     * - When [forcePathStyle] is `true`, validates the endpoint host.
+     * - When [forcePathStyle] is `false`, validates addressing style, bucket syntax, and resolves
+     *   the virtual-hosted request host (`"<bucket>.<endpointHost>"`) so bucket subdomains
+     *   pointing to loopback, link-local, or cloud metadata IPs cannot bypass SSRF protection.
+     */
+    fun resolveAndValidateRequestHost(
+        endpoint: String,
+        bucket: String,
+        forcePathStyle: Boolean,
+        dnsResolver: DnsResolver = SystemDnsResolver,
+    ): Either<MiruError, List<InetAddress>> =
+        either {
+            val validatedEndpoint = validateEndpoint(endpoint).bind()
+            validateAddressingStyle(validatedEndpoint, forcePathStyle).bind()
+            val endpointHost = extractHost(validatedEndpoint).bind()
+            if (forcePathStyle) {
+                resolveAndValidateHost(host = endpointHost, dnsResolver = dnsResolver).bind()
+            } else {
+                val validatedBucket = validateBucket(bucket).bind()
+                val virtualHost = "$validatedBucket.$endpointHost"
+                resolveAndValidateHost(host = virtualHost, dnsResolver = dnsResolver).bind()
+            }
+        }
 
-                        else -> err
-                    }
-                }.bind()
+    fun resolveAndValidateHost(
+        host: String,
+        dnsResolver: DnsResolver = SystemDnsResolver,
+    ): Either<MiruError, List<InetAddress>> =
+        OutboundUrlSafety.resolveAndValidateHost(
+            host = host,
+            policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+            targetLabel = "S3 endpoint",
+            fieldName = "endpoint",
+            provider = "s3",
+            resolveAll = dnsResolver::resolveAll,
+        )
+
+    private fun extractHost(validatedEndpoint: String): Either<MiruError.ValidationError, String> =
+        either {
+            URI(validatedEndpoint).host?.trim()?.takeIf { it.isNotEmpty() }
+                ?: raise(
+                    MiruError.ValidationError(
+                        message = "S3 endpoint URL must include a host",
+                        fieldErrors = mapOf("endpoint" to "must include a non-blank host"),
+                    ),
+                )
         }
 
     fun validateBucket(raw: String): Either<MiruError.ValidationError, String> =
@@ -141,7 +154,7 @@ object S3EndpointUrlSafety {
         }
 
     fun isIpLiteralHost(host: String): Boolean {
-        val normalized = host.trim().removePrefix("[").removeSuffix("]")
+        val normalized = OutboundUrlSafety.unbracketHost(host.trim())
         return IPV4_LITERAL_REGEX.matches(normalized) || normalized.contains(':')
     }
 

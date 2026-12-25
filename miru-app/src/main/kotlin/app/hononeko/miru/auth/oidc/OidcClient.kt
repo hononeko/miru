@@ -1,20 +1,26 @@
 package app.hononeko.miru.auth.oidc
 
-import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.readBoundedBodyText
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.OutboundIpPolicy
+import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.forms.submitForm
-import io.ktor.client.request.get
+import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.http.parameters
@@ -29,14 +35,20 @@ import java.net.URI
 class OidcClient(
     private val config: OidcConfig,
     private val jwtVerifier: OidcJwtVerifier = OidcJwtVerifier(),
-    engine: HttpClientEngine = Java.create(),
+    engine: HttpClientEngine? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val discoveryCacheTtlMs: Long = DEFAULT_DISCOVERY_CACHE_TTL_MS,
     private val jwksCacheTtlMs: Long = DEFAULT_JWKS_CACHE_TTL_MS,
     private val unknownKidRefreshCooldownMs: Long = DEFAULT_UNKNOWN_KID_REFRESH_COOLDOWN_MS,
+    private val dnsResolver: DnsResolver = SystemDnsResolver,
+    private val validateSsrfDns: Boolean = engine == null,
+    private val maxResponseBodyBytes: Int = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) : OidcClientPort {
     private val httpClient =
-        HttpClient(engine) {
+        createHardenedMediaServerHttpClient(
+            engine = engine,
+            connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+        ) {
             expectSuccess = false
             followRedirects = false
             install(HttpTimeout) {
@@ -116,24 +128,34 @@ class OidcClient(
     ): Either<MiruError, OidcTokenResponse> =
         either {
             val discovery = getDiscovery().bind()
-            val response =
+            val tokenEndpoint =
+                validateEndpointUrl(
+                    rawUrl = discovery.tokenEndpoint,
+                    fieldLabel = "token_endpoint",
+                    resolveDns = true,
+                ).bind()
+            val (status, body) =
                 try {
-                    httpClient.submitForm(
-                        url = discovery.tokenEndpoint,
-                        formParameters =
-                            parameters {
-                                append("grant_type", "authorization_code")
-                                append("code", code)
-                                append("redirect_uri", config.redirectUri)
-                                append("client_id", config.clientId)
-                                append("code_verifier", codeVerifier)
-                                if (config.clientSecret.isNotBlank()) {
-                                    append("client_secret", config.clientSecret)
-                                }
-                            },
-                    ) {
-                        header(HttpHeaders.Accept, "application/json")
-                    }
+                    httpClient
+                        .preparePost(tokenEndpoint) {
+                            header(HttpHeaders.Accept, "application/json")
+                            setBody(
+                                FormDataContent(
+                                    parameters {
+                                        append("grant_type", "authorization_code")
+                                        append("code", code)
+                                        append("redirect_uri", config.redirectUri)
+                                        append("client_id", config.clientId)
+                                        append("code_verifier", codeVerifier)
+                                        if (config.clientSecret.isNotBlank()) {
+                                            append("client_secret", config.clientSecret)
+                                        }
+                                    },
+                                ),
+                            )
+                        }.execute { response ->
+                            readBodyText(response, "token").map { text -> response.status to text }
+                        }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -144,14 +166,13 @@ class OidcClient(
                             cause = e,
                         ),
                     )
-                }
+                }.bind()
 
-            val body = readBodyText(response, "token").bind()
-            if (!response.status.isSuccess()) {
-                val parsedError = runCatching { MiruJson.decodeFromString<OidcErrorResponse>(body) }.getOrNull()
+            if (!status.isSuccess()) {
+                val parsedError = Either.catch { MiruJson.decodeFromString<OidcErrorResponse>(body) }.getOrNull()
                 val detail =
                     parsedError?.error?.takeIf { it.isNotBlank() }
-                        ?: "HTTP ${response.status.value}"
+                        ?: "HTTP ${status.value}"
                 raise(
                     MiruError.UpstreamAuthError(
                         provider = PROVIDER_NAME,
@@ -182,36 +203,47 @@ class OidcClient(
     override suspend fun fetchUserInfo(accessToken: String): Either<MiruError, JsonObject?> =
         either {
             val discovery = getDiscovery().bind()
-            val userinfoEndpoint = discovery.userinfoEndpoint?.takeIf { it.isNotBlank() } ?: return@either null
+            val rawUserinfoEndpoint = discovery.userinfoEndpoint?.takeIf { it.isNotBlank() } ?: return@either null
+            val userinfoEndpoint =
+                validateEndpointUrl(
+                    rawUrl = rawUserinfoEndpoint,
+                    fieldLabel = "userinfo_endpoint",
+                    resolveDns = true,
+                ).bind()
 
-            val response =
+            val body =
                 try {
-                    httpClient.get(userinfoEndpoint) {
-                        header(HttpHeaders.Authorization, "Bearer $accessToken")
-                        header(HttpHeaders.Accept, "application/json")
-                    }
+                    httpClient
+                        .prepareGet(userinfoEndpoint) {
+                            header(HttpHeaders.Authorization, "Bearer $accessToken")
+                            header(HttpHeaders.Accept, "application/json")
+                        }.execute { response ->
+                            if (!response.status.isSuccess()) {
+                                MiruError
+                                    .UpstreamAuthError(
+                                        provider = PROVIDER_NAME,
+                                        message = "OIDC userinfo endpoint returned HTTP ${response.status.value}",
+                                    ).left()
+                            } else {
+                                readBodyText(response, "userinfo", extraSecret = accessToken)
+                            }
+                        }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = PROVIDER_NAME,
-                            message = redactSecrets("Failed to reach OIDC userinfo endpoint: ${e.message ?: "network error"}", accessToken),
+                            message =
+                                redactSecrets(
+                                    "Failed to reach OIDC userinfo endpoint: ${e.message ?: "network error"}",
+                                    accessToken,
+                                ),
                             cause = e,
                         ),
                     )
-                }
+                }.bind()
 
-            if (!response.status.isSuccess()) {
-                raise(
-                    MiruError.UpstreamAuthError(
-                        provider = PROVIDER_NAME,
-                        message = "OIDC userinfo endpoint returned HTTP ${response.status.value}",
-                    ),
-                )
-            }
-
-            val body = readBodyText(response, "userinfo", extraSecret = accessToken).bind()
             try {
                 MiruJson.parseToJsonElement(body).jsonObject
             } catch (_: SerializationException) {
@@ -233,12 +265,30 @@ class OidcClient(
 
     private suspend fun fetchDiscovery(): Either<MiruError, OidcDiscoveryDocument> =
         either {
-            val discoveryUrl = "${config.issuerUrl.trimEnd('/')}/.well-known/openid-configuration"
-            val response =
+            val rawDiscoveryUrl = "${config.issuerUrl.trimEnd('/')}/.well-known/openid-configuration"
+            val discoveryUrl =
+                validateEndpointUrl(
+                    rawUrl = rawDiscoveryUrl,
+                    fieldLabel = "discovery",
+                    resolveDns = true,
+                ).bind()
+
+            val body =
                 try {
-                    httpClient.get(discoveryUrl) {
-                        header(HttpHeaders.Accept, "application/json")
-                    }
+                    httpClient
+                        .prepareGet(discoveryUrl) {
+                            header(HttpHeaders.Accept, "application/json")
+                        }.execute { response ->
+                            if (!response.status.isSuccess()) {
+                                MiruError
+                                    .UpstreamUnavailable(
+                                        provider = PROVIDER_NAME,
+                                        message = "OIDC discovery endpoint returned HTTP ${response.status.value}",
+                                    ).left()
+                            } else {
+                                readBodyText(response, "discovery")
+                            }
+                        }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -249,16 +299,8 @@ class OidcClient(
                             cause = e,
                         ),
                     )
-                }
+                }.bind()
 
-            ensure(response.status.isSuccess()) {
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "OIDC discovery endpoint returned HTTP ${response.status.value}",
-                )
-            }
-
-            val body = readBodyText(response, "discovery").bind()
             val document =
                 try {
                     MiruJson.decodeFromString<OidcDiscoveryDocument>(body)
@@ -290,41 +332,74 @@ class OidcClient(
 
     private fun validateDiscoveryEndpoints(document: OidcDiscoveryDocument): Either<MiruError, Unit> =
         either {
-            val required =
-                listOf(
-                    "authorization_endpoint" to document.authorizationEndpoint,
-                    "token_endpoint" to document.tokenEndpoint,
-                    "jwks_uri" to document.jwksUri,
-                )
-            val optional =
+            val browserEndpoints =
                 listOfNotNull(
-                    document.userinfoEndpoint?.takeIf { it.isNotBlank() }?.let { "userinfo_endpoint" to it },
+                    "authorization_endpoint" to document.authorizationEndpoint,
                     document.endSessionEndpoint?.takeIf { it.isNotBlank() }?.let { "end_session_endpoint" to it },
                 )
-            for ((field, url) in required + optional) {
-                ensure(isValidDiscoveryUrl(url)) {
-                    MiruError.UpstreamAuthError(
-                        provider = PROVIDER_NAME,
-                        message = "OIDC discovery '$field' is not a valid http:// or https:// URL",
-                    )
-                }
+            val serverEndpoints =
+                listOfNotNull(
+                    "token_endpoint" to document.tokenEndpoint,
+                    "jwks_uri" to document.jwksUri,
+                    document.userinfoEndpoint?.takeIf { it.isNotBlank() }?.let { "userinfo_endpoint" to it },
+                )
+            for ((field, url) in browserEndpoints) {
+                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = false).bind()
+            }
+            for ((field, url) in serverEndpoints) {
+                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = true).bind()
             }
         }
 
-    @Suppress("ReturnCount")
-    private fun isValidDiscoveryUrl(raw: String): Boolean {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return false
-        val uri = Either.catch { URI(trimmed) }.getOrNull() ?: return false
-        if (uri.isOpaque) return false
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") return false
-        if (uri.rawUserInfo != null || uri.rawAuthority?.contains('@') == true) return false
-        return !uri.host.isNullOrBlank()
-    }
+    private fun validateEndpointUrl(
+        rawUrl: String,
+        fieldLabel: String,
+        resolveDns: Boolean,
+    ): Either<MiruError, String> =
+        either {
+            val validated =
+                OutboundUrlSafety
+                    .validateUrlSyntax(
+                        rawUrl = rawUrl,
+                        policy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+                        urlLabel = "OIDC '$fieldLabel' URL",
+                        fieldName = fieldLabel,
+                        allowQueryAndFragment = true,
+                        stripTrailingSlash = false,
+                    ).mapLeft { err ->
+                        val detail = err.fieldErrors[fieldLabel] ?: err.message
+                        MiruError.UpstreamAuthError(
+                            provider = PROVIDER_NAME,
+                            message = "OIDC discovery '$fieldLabel' is invalid or blocked for SSRF protection: $detail",
+                        )
+                    }.bind()
 
-    private fun hasControlOrWhitespace(value: String): Boolean =
-        value.any { ch -> ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F }
+            if (resolveDns && validateSsrfDns) {
+                val host = URI(validated).host.orEmpty()
+                OutboundUrlSafety
+                    .resolveAndValidateHost(
+                        host = host,
+                        policy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+                        targetLabel = "OIDC $fieldLabel",
+                        fieldName = fieldLabel,
+                        provider = PROVIDER_NAME,
+                        resolveAll = dnsResolver::resolveAll,
+                    ).mapLeft { err ->
+                        when (err) {
+                            is MiruError.ValidationError ->
+                                MiruError.UpstreamAuthError(
+                                    provider = PROVIDER_NAME,
+                                    message =
+                                        "OIDC '$fieldLabel' host is blocked for SSRF protection: " +
+                                            (err.fieldErrors[fieldLabel] ?: err.message),
+                                )
+
+                            else -> err
+                        }
+                    }.bind()
+            }
+            validated
+        }
 
     private suspend fun getOrFetchJwks(
         jwksUri: String,
@@ -351,11 +426,29 @@ class OidcClient(
 
     private suspend fun fetchJwks(jwksUri: String): Either<MiruError, JwkSet> =
         either {
-            val response =
+            val safeJwksUri =
+                validateEndpointUrl(
+                    rawUrl = jwksUri,
+                    fieldLabel = "jwks_uri",
+                    resolveDns = true,
+                ).bind()
+
+            val body =
                 try {
-                    httpClient.get(jwksUri) {
-                        header(HttpHeaders.Accept, "application/json")
-                    }
+                    httpClient
+                        .prepareGet(safeJwksUri) {
+                            header(HttpHeaders.Accept, "application/json")
+                        }.execute { response ->
+                            if (!response.status.isSuccess()) {
+                                MiruError
+                                    .UpstreamUnavailable(
+                                        provider = PROVIDER_NAME,
+                                        message = "OIDC JWKS endpoint returned HTTP ${response.status.value}",
+                                    ).left()
+                            } else {
+                                readBodyText(response, "JWKS")
+                            }
+                        }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -366,16 +459,8 @@ class OidcClient(
                             cause = e,
                         ),
                     )
-                }
+                }.bind()
 
-            ensure(response.status.isSuccess()) {
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "OIDC JWKS endpoint returned HTTP ${response.status.value}",
-                )
-            }
-
-            val body = readBodyText(response, "JWKS").bind()
             try {
                 MiruJson.decodeFromString<JwkSet>(body)
             } catch (_: SerializationException) {
@@ -400,19 +485,13 @@ class OidcClient(
         endpointLabel: String,
         extraSecret: String? = null,
     ): Either<MiruError, String> =
-        try {
-            Either.Right(response.bodyAsText())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Either.Left(
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = redactSecrets("Failed to read OIDC $endpointLabel response: ${e.message ?: "network error"}", extraSecret),
-                    cause = e,
-                ),
-            )
-        }
+        readBoundedBodyText(
+            response = response,
+            provider = PROVIDER_NAME,
+            maxBytes = maxResponseBodyBytes,
+            payloadLabel = "OIDC $endpointLabel response",
+            sanitizeMessage = { msg -> redactSecrets(msg ?: "network error", extraSecret) },
+        )
 
     private fun redactSecrets(
         message: String,
@@ -442,6 +521,7 @@ class OidcClient(
         private const val PROVIDER_NAME = "oidc"
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 10_000L
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+        const val DEFAULT_MAX_RESPONSE_BODY_BYTES = 1 * 1024 * 1024
         const val DEFAULT_DISCOVERY_CACHE_TTL_MS = 60L * 60L * 1000L
         const val DEFAULT_JWKS_CACHE_TTL_MS = 60L * 60L * 1000L
         const val DEFAULT_UNKNOWN_KID_REFRESH_COOLDOWN_MS = 30L * 1000L

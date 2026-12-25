@@ -5,7 +5,9 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.adapter.http.ServerOriginViolationException
 import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -17,6 +19,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
@@ -543,5 +546,29 @@ class SiloNotificationListenerTest :
                 collector.cancel()
                 scope.cancel()
             }
+        }
+
+        test("KtorSiloNotificationConnector rejects disallowed ticketUrl origin before attaching Bearer credentials") {
+            val engineHits = AtomicInteger(0)
+            val mockEngine =
+                MockEngine {
+                    engineHits.incrementAndGet()
+                    respond("""{"ticket":"should-never-reach"}""", HttpStatusCode.OK)
+                }
+            val apiKey = TestCredentials.siloApiKey("silo-origin-guard")
+            // Deliberately use a bare HttpClient without ServerOriginGuard to isolate mintSocketTicket()'s pre-credential check.
+            HttpClient(mockEngine).use { unguardedClient ->
+                for (badBaseUrl in listOf("http://user:pass@evil.local:8080", "ftp://evil.local:8080")) {
+                    val connector =
+                        KtorSiloNotificationConnector(
+                            httpClient = unguardedClient,
+                            config = SiloConfig(baseUrl = badBaseUrl, apiKey = apiKey),
+                        )
+                    shouldThrow<ServerOriginViolationException> {
+                        connector.connect(onConnected = {}, onFrame = { _, _ -> })
+                    }
+                }
+            }
+            engineHits.get() shouldBe 0
         }
     })

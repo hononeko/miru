@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.AuthSource
@@ -9,6 +10,7 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -17,7 +19,9 @@ import app.hononeko.miru.persistence.model.TopStatRow
 import app.hononeko.miru.persistence.model.TopStatsEntity
 import app.hononeko.miru.persistence.model.TopStatsPageRecord
 import app.hononeko.miru.persistence.model.TopStatsSortBy
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -29,6 +33,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -213,7 +218,7 @@ class TopStatsSupportTest :
                     mapOf(lookup to ResolvedMediaTarget("srv-1", "rk-live", hasThumb = true)).right()
                 coEvery { libRepo.findMediaAvailability(any()) } returns
                     mapOf<Pair<String?, String>, Boolean>(("srv-1" to "rk-live") to true).right()
-                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                coEvery { analyticsRepo.queryTopStats(any(), any()) } returns
                     TopStatsPageRecord(
                         totalCount = 2L,
                         items =
@@ -317,7 +322,7 @@ class TopStatsSupportTest :
                     featurePolicy = MediaFeaturePolicy(emptySet()),
                 ).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
 
-                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                coEvery { analyticsRepo.queryTopStats(any(), any()) } returns
                     TopStatsPageRecord(
                         totalCount = 1L,
                         items =
@@ -396,7 +401,7 @@ class TopStatsSupportTest :
 
                 coEvery { libRepo.findGrandparentKeysForItems(any()) } returns emptyMap<Pair<String, String>, String>().right()
                 coEvery { libRepo.findMediaAvailability(any()) } returns emptyMap<Pair<String?, String>, Boolean>().right()
-                coEvery { analyticsRepo.queryTopStats(any()) } returns
+                coEvery { analyticsRepo.queryTopStats(any(), any()) } returns
                     TopStatsPageRecord(
                         totalCount = 1L,
                         items =
@@ -434,6 +439,117 @@ class TopStatsSupportTest :
                 resp.value.entity shouldBe "artists"
                 resp.value.items shouldHaveSize 1
                 resp.value.items.single().title shouldBe "Nujabes"
+            }
+
+            test("passes anonymousServerIds from capabilitiesForServer into queryTopStats across unscoped, scoped, and fallback paths") {
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+                val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+                val userRepo = mockk<UserRepository>(relaxed = true)
+                val libRepo = mockk<LibraryRepository>(relaxed = true)
+                val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+                val plexServer =
+                    MediaServerRecord(
+                        id = "srv-plex",
+                        name = "Plex",
+                        serverType = "plex",
+                        machineId = "m-plex",
+                        baseUrl = "http://plex.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                val dispServer =
+                    MediaServerRecord(
+                        id = "srv-disp",
+                        name = "Dispatcharr",
+                        serverType = "dispatcharr",
+                        machineId = "m-disp",
+                        baseUrl = "http://disp.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                coEvery { serverRepo.findAll() } returns listOf(plexServer, dispServer).right()
+                coEvery { serverRepo.findById("srv-disp") } returns dispServer.right()
+                coEvery { serverRepo.findByIdOrSlug("srv-disp") } returns dispServer.right()
+                coEvery { userRepo.findAll() } returns
+                    listOf(
+                        UserRecord("u-1", "srv-plex", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+                        UserRecord("u-2", "srv-disp", "client:tivimate", "TiviMate", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+                    ).right()
+                coEvery { analyticsRepo.queryTopStats(any(), any()) } returns TopStatsPageRecord.EMPTY.right()
+
+                val capsLookup: suspend (String) -> MediaServerCapabilities = { sid ->
+                    if (sid == "srv-disp") MediaServerCapabilities(supportsUserIdentity = false) else MediaServerCapabilities.FULL
+                }
+                val scopeSupport =
+                    AnalyticsScopeSupport(
+                        userRepository = userRepo,
+                        libraryRepository = libRepo,
+                        mediaServerRepository = serverRepo,
+                        clock = { nowMs },
+                    )
+
+                // 1. Unscoped with mediaServerRepository resolves anonymous servers from mediaServerRepository.findAll()
+                executeTopStatsEncoded(
+                    principal = admin,
+                    params = TopStatsQueryParams(entityRaw = "users", sortByRaw = "plays", daysRaw = "30"),
+                    scopeSupport = scopeSupport,
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = null,
+                    libraryRepository = libRepo,
+                    transactionRunner = DatabaseTransactionRunner.Noop,
+                    clock = { nowMs },
+                    capabilitiesForServer = capsLookup,
+                    mediaServerRepository = serverRepo,
+                ).shouldBeRight()
+                coVerify(exactly = 1) {
+                    analyticsRepo.queryTopStats(match { it.entity == TopStatsEntity.USERS && it.serverId == null }, setOf("srv-disp"))
+                }
+
+                // 2. Scoped to srv-disp resolves anonymousServerIds directly without needing mediaServerRepository
+                executeTopStatsEncoded(
+                    principal = admin,
+                    params = TopStatsQueryParams(entityRaw = "channels", sortByRaw = "plays", daysRaw = "30", serverId = "srv-disp"),
+                    scopeSupport = scopeSupport,
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = null,
+                    libraryRepository = libRepo,
+                    transactionRunner = DatabaseTransactionRunner.Noop,
+                    clock = { nowMs },
+                    capabilitiesForServer = capsLookup,
+                    mediaServerRepository = null,
+                ).shouldBeRight()
+                coVerify(exactly = 1) {
+                    analyticsRepo.queryTopStats(
+                        match { it.entity == TopStatsEntity.CHANNELS && it.serverId == "srv-disp" },
+                        setOf("srv-disp"),
+                    )
+                }
+
+                // 3. Unscoped without mediaServerRepository falls back to userRepository.findAll() server IDs
+                executeTopStatsEncoded(
+                    principal = admin,
+                    params = TopStatsQueryParams(entityRaw = "movies", sortByRaw = "uniqueViewers", daysRaw = "30"),
+                    scopeSupport = scopeSupport,
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = null,
+                    libraryRepository = libRepo,
+                    transactionRunner = DatabaseTransactionRunner.Noop,
+                    clock = { nowMs },
+                    capabilitiesForServer = capsLookup,
+                    mediaServerRepository = null,
+                ).shouldBeRight()
+                coVerify(exactly = 1) {
+                    analyticsRepo.queryTopStats(match { it.entity == TopStatsEntity.MOVIES }, setOf("srv-disp"))
+                }
             }
         }
     })

@@ -21,7 +21,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 9
+const val CURRENT_DETECTOR_VERSION = 10
 
 internal fun isMusicMediaType(mediaType: String?): Boolean =
     !MediaPlaybackSemantics.isVodForPatternsAndRewatches(mediaType)

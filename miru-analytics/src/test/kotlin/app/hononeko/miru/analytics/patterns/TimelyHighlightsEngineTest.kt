@@ -543,8 +543,8 @@ class TimelyHighlightsEngineTest :
             festiveRes.patterns.none { it.family != PatternFamily.TELEMETRY } shouldBe true
             festiveRes.patterns.any { it.kind == "data_streamed" } shouldBe true
 
-            // Remote music plays during summer still qualify for Summer on the Road (requires balanced LAN/WAN telemetry)
-            val summerMixedTracks =
+            // Remote music and live_tv plays during summer must NOT trigger Summer on the Road
+            val summerMixedNonVod =
                 (1..10).map { i ->
                     val d = (10 + i).toString().padStart(2, '0')
                     timelyPlay(
@@ -557,17 +557,65 @@ class TimelyHighlightsEngineTest :
                         durationMs = 3_600_000L,
                         location = if (i <= 4) "lan" else "wan",
                     )
-                }
+                } +
+                    (1..6).map { i ->
+                        val d = (20 + i).toString().padStart(2, '0')
+                        timelyPlay(
+                            ratingKey = "sltv-$i",
+                            title = "ESPN Live $i",
+                            stoppedAtIso = "2025-07-${d}T18:00:00Z",
+                            mediaType = "live_tv",
+                            grandparentTitle = "ESPN HD",
+                            watchedSec = 3_600,
+                            durationMs = 3_600_000L,
+                            location = if (i <= 2) "lan" else "wan",
+                        )
+                    }
             val summerRes =
-                engine.evaluate(
+                engine.evaluatePools(
                     TimelyHighlightsContext(
                         today = LocalDate.of(2026, 6, 25),
                         timeZone = utc,
-                        allPlays = summerMixedTracks,
+                        allPlays = summerMixedNonVod,
                     ),
                 )
-            summerRes.window shouldBe CalendarHighlightWindow.SUMMER
-            summerRes.patterns.any { it.kind == "timely_summer_on_the_road" } shouldBe true
+            summerRes.window shouldBe CalendarHighlightWindow.EVERGREEN
+            summerRes.seasonalCandidates.none { it.kind == "timely_summer_on_the_road" } shouldBe true
+            summerRes.evergreenCandidates.none { it.kind == "timely_summer_on_the_road" } shouldBe true
+
+            // Heavy LAN track plays must NOT dilute or suppress genuine VOD Summer on the Road cards
+            val summerVodBalanced =
+                (1..6).map { i ->
+                    timelyPlay(
+                        ratingKey = "svod-$i",
+                        title = "Summer Film $i",
+                        stoppedAtIso = "2025-07-0${i}T20:00:00Z",
+                        watchedSec = 3_600,
+                        location = if (i <= 3) "wan" else "lan",
+                    )
+                }
+            val heavyLanTracks =
+                (1..200).map { i ->
+                    timelyPlay(
+                        ratingKey = "lantrk-$i",
+                        title = "Home Song $i",
+                        stoppedAtIso = "2025-08-01T12:00:00Z",
+                        mediaType = "track",
+                        grandparentTitle = "Artist",
+                        watchedSec = 240,
+                        durationMs = 240_000L,
+                        location = "lan",
+                    )
+                }
+            val summerUndiluted =
+                engine.evaluatePools(
+                    TimelyHighlightsContext(
+                        today = LocalDate.of(2026, 6, 25),
+                        timeZone = utc,
+                        allPlays = summerVodBalanced + heavyLanTracks,
+                    ),
+                )
+            summerUndiluted.seasonalCandidates.any { it.kind == "timely_summer_on_the_road" } shouldBe true
         }
 
         test("seasonal highlights strictly outrank general highlights across all rotation seeds and rotate when > 3 qualify") {
@@ -1025,5 +1073,53 @@ class TimelyHighlightsEngineTest :
             val wanOnlyPlays = plays.map { it.copy(location = "wan") }
             val wanOnlyPool = engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = wanOnlyPlays))
             wanOnlyPool.seasonalCandidates.none { it.kind == "timely_festive_away_from_home" } shouldBe true
+
+            // Remote WAN track & live_tv plays in late December must NOT trigger Holiday Travel Streaming
+            val nonVodFestivePlays =
+                (1..6).map { i ->
+                    timelyPlay(
+                        ratingKey = "f-trk-$i",
+                        title = "Holiday Track $i",
+                        stoppedAtIso = "2025-12-${20 + i}T14:00:00Z",
+                        mediaType = "track",
+                        grandparentTitle = "Artist",
+                        watchedSec = 3_600,
+                        durationMs = 3_600_000L,
+                        location = if (i <= 2) "lan" else "wan",
+                    )
+                } +
+                    (1..4).map { i ->
+                        timelyPlay(
+                            ratingKey = "f-ltv-$i",
+                            title = "Bowl Game $i",
+                            stoppedAtIso = "2025-12-${24 + i}T18:00:00Z",
+                            mediaType = "live_tv",
+                            grandparentTitle = "ESPN HD",
+                            watchedSec = 3_600,
+                            durationMs = 3_600_000L,
+                            location = "wan",
+                        )
+                    }
+            val nonVodFestivePool =
+                engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = nonVodFestivePlays))
+            nonVodFestivePool.seasonalCandidates.none { it.kind == "timely_festive_away_from_home" } shouldBe true
+
+            // Heavy LAN track volume must NOT dilute or suppress genuine VOD Holiday Travel Streaming
+            val heavyLanFestiveTracks =
+                (1..200).map { i ->
+                    timelyPlay(
+                        ratingKey = "f-lan-trk-$i",
+                        title = "Home Song $i",
+                        stoppedAtIso = "2026-04-01T12:00:00Z",
+                        mediaType = "track",
+                        grandparentTitle = "Artist",
+                        watchedSec = 240,
+                        durationMs = 240_000L,
+                        location = "lan",
+                    )
+                }
+            val undilutedFestivePool =
+                engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = plays + heavyLanFestiveTracks))
+            undilutedFestivePool.seasonalCandidates.any { it.kind == "timely_festive_away_from_home" } shouldBe true
         }
     })

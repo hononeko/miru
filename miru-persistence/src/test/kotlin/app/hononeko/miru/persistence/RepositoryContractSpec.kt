@@ -143,6 +143,7 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.persistence.repository.isCompilationArtistName
 import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
@@ -173,6 +174,7 @@ import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
@@ -2202,6 +2204,118 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                     ).shouldBeRight()
             artistResult.summary.totalPlays shouldBe 2L
             artistResult.recentPlays.map { it.id } shouldBe listOf("trk-play-2", "trk-play-1")
+        }
+
+        test(
+            "buildAlbumPredicate fallback handles compilation artists and summarizeMatching returns null avgCompletionPercent for live_tv",
+        ) {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+
+            isCompilationArtistName("Various Artists") shouldBe true
+            isCompilationArtistName("VA") shouldBe true
+            isCompilationArtistName("Kavinsky") shouldBe false
+
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "comp-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "trk-comp-1",
+                        mediaType = "track",
+                        title = "Nightcall",
+                        parentTitle = "Drive OST",
+                        grandparentTitle = "Kavinsky",
+                        stoppedAtMs = 10_000L,
+                    ).copy(completionPercent = 100.0),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "comp-2",
+                        serverId = "srv-1",
+                        userId = "u-2",
+                        ratingKey = "trk-comp-2",
+                        mediaType = "track",
+                        title = "A Real Hero",
+                        parentTitle = "Drive OST",
+                        grandparentTitle = "College",
+                        stoppedAtMs = 20_000L,
+                    ).copy(completionPercent = 80.0),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "ltv-sum-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "channel:espn",
+                        mediaType = "live_tv",
+                        title = "SportsCenter",
+                        grandparentTitle = "ESPN HD",
+                        stoppedAtMs = 30_000L,
+                    ).copy(watchedDurationSec = 1_800, completionPercent = 50.0, isWatched = true),
+                ).shouldBeRight()
+
+            val compilationCriteria =
+                MediaPlayMatchCriteria.Album(
+                    albumRatingKey = "alb-drive",
+                    albumTitle = "Drive OST",
+                    artistRatingKey = "art-va",
+                    artistName = "Various Artists",
+                )
+            val compSummary = ctx.history.summarizeAndListRecent(compilationCriteria, serverId = "srv-1").shouldBeRight()
+            compSummary.summary.totalPlays shouldBe 2L
+            compSummary.summary.avgCompletionPercent shouldBe 90.0
+            compSummary.recentPlays.map { it.id } shouldBe listOf("comp-2", "comp-1")
+
+            // Exercise ExposedHistoryReadRepository.buildAlbumPredicate directly (the >2,000 dims SQL fallback path)
+            val readRepo = ExposedHistoryReadRepository(ctx.handle.readDatabase)
+            val fallbackCompPredicate = readRepo.buildAlbumPredicate(compilationCriteria).shouldNotBeNull()
+            val fallbackMatchedIds =
+                transaction(ctx.handle.readDatabase) {
+                    PlaybackHistoryTable
+                        .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                        .select(PlaybackHistoryTable.id)
+                        .where { fallbackCompPredicate }
+                        .map { it[PlaybackHistoryTable.id] }
+                        .toSet()
+                }
+            fallbackMatchedIds shouldBe setOf("comp-1", "comp-2")
+
+            // Non-compilation artist in buildAlbumPredicate still narrows by grandparentTitle
+            val singleArtistPredicate =
+                readRepo
+                    .buildAlbumPredicate(
+                        MediaPlayMatchCriteria.Album(
+                            albumRatingKey = "alb-drive",
+                            albumTitle = "Drive OST",
+                            artistRatingKey = "art-kav",
+                            artistName = "Kavinsky",
+                        ),
+                    ).shouldNotBeNull()
+            val singleArtistIds =
+                transaction(ctx.handle.readDatabase) {
+                    PlaybackHistoryTable
+                        .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                        .select(PlaybackHistoryTable.id)
+                        .where { singleArtistPredicate }
+                        .map { it[PlaybackHistoryTable.id] }
+                        .toSet()
+                }
+            singleArtistIds shouldBe setOf("comp-1")
+
+            // Live TV summary returns avgCompletionPercent = null instead of 0.0 (even when row has completionPercent = 50.0)
+            val liveSummary =
+                ctx.history
+                    .summarizeAndListRecent(MediaPlayMatchCriteria.ExactItem("channel:espn"), serverId = "srv-1")
+                    .shouldBeRight()
+            liveSummary.summary.totalPlays shouldBe 1L
+            liveSummary.summary.totalWatchDurationSec shouldBe 1_800L
+            liveSummary.summary.avgCompletionPercent.shouldBeNull()
         }
     }
 }
@@ -12257,8 +12371,77 @@ private fun FunSpecRootScope.topStatsPushdownParityTests(ctxProvider: () -> Cont
                     .queryTopStats(TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.UNIQUE_VIEWERS))
                     .shouldBeRight()
             byViewers.items.map { it.title to it.uniqueViewers } shouldBe listOf("Arrival" to 2, "Dune" to 1)
+
+            // Anonymous server exclusion parity: unlinked synthetic users excluded from USERS and uniqueViewers; linked kept
+            assertAnonymousServerTopStatsParity(ctx, analyticsRepo, fallbackRepo, nowMs, dayMs)
         }
     }
+}
+
+private suspend fun assertAnonymousServerTopStatsParity(
+    ctx: ContractContext,
+    analyticsRepo: ExposedAnalyticsQueryRepository,
+    fallbackRepo: app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository,
+    nowMs: Long,
+    dayMs: Long,
+) {
+    ctx.servers
+        .upsert(sampleServer(id = "srv-disp", name = "Dispatcharr", machineId = "m-d").copy(serverType = "dispatcharr"))
+        .shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-disp-unlinked", serverId = "srv-disp", externalUserId = "client:tv", username = "TV"))
+        .shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-disp-linked", serverId = "srv-disp", externalUserId = "client:a", username = "AliceTV"))
+        .shouldBeRight()
+    ctx.authAccounts
+        .replaceLinkedMediaUserIds("acc-alice", setOf("u-1", "u-1b", "u-disp-linked"), nowMs)
+        .shouldBeRight()
+    listOf(
+        sampleHistory(
+            "c-1", "srv-disp", "u-disp-unlinked", "channel:espn",
+            title = "SportsCenter", grandparentTitle = "ESPN HD", mediaType = "live_tv",
+            startedAtMs = nowMs - 2 * dayMs, stoppedAtMs = nowMs - dayMs,
+        ).copy(watchedDurationSec = 3_600),
+        sampleHistory(
+            "c-2", "srv-disp", "u-disp-linked", "channel:espn",
+            title = "NFL Live", grandparentTitle = "ESPN HD", mediaType = "live_tv",
+            startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 2_000L,
+        ).copy(watchedDurationSec = 1_800),
+        sampleHistory(
+            "c-3", "srv-disp", "u-disp-unlinked", "channel:bbc",
+            title = "World News", grandparentTitle = "BBC News", mediaType = "live_tv",
+            startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 1_500L,
+        ).copy(watchedDurationSec = 1_200),
+    ).forEach { ctx.history.insert(it).shouldBeRight() }
+
+    val anonymousServers = setOf("srv-disp")
+    val anonymousQueries =
+        listOf(
+            TopStatsQuery(entity = TopStatsEntity.USERS, sortBy = TopStatsSortBy.PLAYS),
+            TopStatsQuery(entity = TopStatsEntity.USERS, sortBy = TopStatsSortBy.PLAYS, serverId = "srv-disp"),
+            TopStatsQuery(entity = TopStatsEntity.CHANNELS, sortBy = TopStatsSortBy.DURATION),
+            TopStatsQuery(entity = TopStatsEntity.CHANNELS, sortBy = TopStatsSortBy.UNIQUE_VIEWERS),
+        )
+    for (q in anonymousQueries) {
+        analyticsRepo.queryTopStats(q, anonymousServers).shouldBeRight() shouldBe
+            fallbackRepo.queryTopStats(q, anonymousServers).shouldBeRight()
+    }
+    val filteredUsers =
+        analyticsRepo.queryTopStats(TopStatsQuery(entity = TopStatsEntity.USERS), anonymousServers).shouldBeRight()
+    filteredUsers.items.none { it.userId == "u-disp-unlinked" || it.key == "u-disp-unlinked" } shouldBe true
+    val filteredDispUsers =
+        analyticsRepo
+            .queryTopStats(TopStatsQuery(entity = TopStatsEntity.USERS, serverId = "srv-disp"), anonymousServers)
+            .shouldBeRight()
+    filteredDispUsers.items.map { it.userId } shouldBe listOf("u-disp-linked")
+
+    val filteredChannels =
+        analyticsRepo
+            .queryTopStats(
+                TopStatsQuery(entity = TopStatsEntity.CHANNELS, sortBy = TopStatsSortBy.UNIQUE_VIEWERS),
+                anonymousServers,
+            ).shouldBeRight()
+    filteredChannels.items.map { Triple(it.title, it.playCount, it.uniqueViewers) } shouldBe
+        listOf(Triple("ESPN HD", 2L, 1), Triple("BBC News", 1L, 0))
 }
 
 private suspend fun seedLargeGrandparentHistoryFixture(

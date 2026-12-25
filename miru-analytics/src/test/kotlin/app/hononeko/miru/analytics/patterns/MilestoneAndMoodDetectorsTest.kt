@@ -284,6 +284,39 @@ class MilestoneAndMoodDetectorsTest :
             awayCard.eyebrow shouldBe "On the Road"
             awayCard.headline shouldBe "Away From Home"
             awayCard.metricLabel shouldBe "6h remote"
+
+            // Remote WAN track & live_tv plays must NOT trigger AwayFromHomeDetector
+            val nonVodBalanced =
+                (1..12).map { i ->
+                    mdPlay("t-lan-$i", "Track $i", "2025-08-01T20:00:00Z", mediaType = "track", watchedSec = 3_600, location = "lan")
+                } +
+                    (1..6).map { i ->
+                        mdPlay(
+                            "t-wan-$i",
+                            "Road Track $i",
+                            "2025-08-02T20:00:00Z",
+                            mediaType = "track",
+                            watchedSec = 3_600,
+                            location = "wan",
+                        )
+                    } +
+                    (1..6).map { i ->
+                        mdPlay("tv-wan-$i", "ESPN $i", "2025-08-03T20:00:00Z", mediaType = "live_tv", watchedSec = 3_600, location = "wan")
+                    }
+            AwayFromHomeDetector.detect(WrappedPatternContext(2025, utc, plays = nonVodBalanced)).shouldBeEmpty()
+
+            // Heavy LAN track & live_tv volume must NOT dilute or suppress genuine VOD travel cards
+            val heavyLanNonVod =
+                (1..200).map { i ->
+                    mdPlay("lan-trk-$i", "Track $i", "2025-08-04T12:00:00Z", mediaType = "track", watchedSec = 240, location = "lan")
+                } +
+                    (1..20).map { i ->
+                        mdPlay("lan-tv-$i", "News $i", "2025-08-05T12:00:00Z", mediaType = "live_tv", watchedSec = 1_800, location = "lan")
+                    }
+            val undilutedCard =
+                AwayFromHomeDetector.detect(WrappedPatternContext(2025, utc, plays = balanced + heavyLanNonVod)).single()
+            undilutedCard.kind shouldBe "away_from_home"
+            undilutedCard.metricLabel shouldBe "6h remote"
         }
 
         test("Evergreen rolling helpers detect Watch Pace vs Usual, Movie vs Show Mood Phase, and Recent Genre Shift") {

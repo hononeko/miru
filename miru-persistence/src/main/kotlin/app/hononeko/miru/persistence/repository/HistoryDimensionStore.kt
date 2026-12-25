@@ -1145,20 +1145,12 @@ private fun buildMediaDimAlbumPredicate(criteria: MediaPlayMatchCriteria.Album):
             null
         }
 
-    val isCompilationArtist =
-        artistName != null &&
-            (
-                artistName.equals("various artists", ignoreCase = true) ||
-                    artistName.equals("various", ignoreCase = true) ||
-                    artistName.equals("va", ignoreCase = true)
-            )
-
     val titleTrackMatch =
         albumTitle?.let { album ->
             val albumCond =
                 HistoryMediaDimTable.parentTitle.isNotNull() and
                     (HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase())
-            if (artistName != null && !isCompilationArtist) {
+            if (artistName != null && !isCompilationArtistName(artistName)) {
                 albumCond and
                     HistoryMediaDimTable.grandparentTitle.isNotNull() and
                     (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())
@@ -1203,6 +1195,13 @@ private fun mediaDimCachedGrandparentMatch(grandparentKey: String): Op<Boolean> 
                     (MediaItemsCacheTable.grandparentRatingKey eq grandparentKey)
             },
     )
+
+internal fun isCompilationArtistName(artistName: String?): Boolean {
+    val trimmed = artistName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return trimmed.equals("various artists", ignoreCase = true) ||
+        trimmed.equals("various", ignoreCase = true) ||
+        trimmed.equals("va", ignoreCase = true)
+}
 
 internal fun canUseSqliteFts5Trigram(queryText: String): Boolean =
     queryText.codePointCount(0, queryText.length) >= FTS5_TRIGRAM_MIN_CODE_POINTS &&

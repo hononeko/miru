@@ -663,10 +663,11 @@ object DeviceLoyaltyDetector : WrappedPatternDetector {
  */
 object AwayFromHomeDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (!hasBalancedLanWanTelemetry(ctx.orderedPlays)) return emptyList()
+        val plays = ctx.watchedMediaPlays
+        if (!hasBalancedLanWanTelemetry(plays)) return emptyList()
         var wanSec = 0L
         var wanPlays = 0
-        for (play in ctx.orderedPlays) {
+        for (play in plays) {
             if (play.location.equals("wan", ignoreCase = true)) {
                 wanSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
                 wanPlays++

@@ -3,6 +3,7 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
@@ -196,7 +197,10 @@ class HistoryQueryService(
                     val serversById = loadServersById()
                     val mediaAvailability =
                         resolveMediaAvailability(
-                            resultPage.items.mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
+                            resultPage.items
+                                .asSequence()
+                                .filter { MediaPlaybackSemantics.tracksCanonicalMediaEntity(it.media.mediaType) }
+                                .mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
                         )
                     val grandparentKeys =
                         resolveGrandparentKeys(
@@ -220,7 +224,12 @@ class HistoryQueryService(
                                     record = item,
                                     user = usersById[item.userId],
                                     server = serversById[item.serverId],
-                                    mediaAvailable = mediaAvailability[item.serverId to item.media.ratingKey],
+                                    mediaAvailable =
+                                        if (MediaPlaybackSemantics.tracksCanonicalMediaEntity(item.media.mediaType)) {
+                                            mediaAvailability[item.serverId to item.media.ratingKey]
+                                        } else {
+                                            null
+                                        },
                                     grandparentRatingKey = grandparentKeys[item.serverId to item.media.ratingKey],
                                 )
                             },
@@ -295,9 +304,13 @@ class HistoryQueryService(
                     val user = resolveUsers(listOf(record.userId)).bind()[record.userId]
                     val server = mediaServerRepository?.findById(record.serverId)?.getOrNull()
                     val mediaAvailable =
-                        resolveMediaAvailability(setOf(record.serverId to record.media.ratingKey))[
-                            record.serverId to record.media.ratingKey,
-                        ]
+                        if (MediaPlaybackSemantics.tracksCanonicalMediaEntity(record.media.mediaType)) {
+                            resolveMediaAvailability(setOf(record.serverId to record.media.ratingKey))[
+                                record.serverId to record.media.ratingKey,
+                            ]
+                        } else {
+                            null
+                        }
                     val grandparentRatingKey =
                         resolveGrandparentKeys(setOf(record.serverId to record.media.ratingKey))[
                             record.serverId to record.media.ratingKey,

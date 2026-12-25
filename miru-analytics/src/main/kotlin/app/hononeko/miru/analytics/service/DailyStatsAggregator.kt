@@ -255,18 +255,22 @@ class DailyMediaAccumulator(
                 .sortedWith(bucketComparator(metric))
                 .take(DAILY_MEDIA_LIMIT)
                 .forEach { bucket ->
-                    val (sid, rk) = bucket.resolveKey(fallbackServerId)
-                    target += sid to rk
+                    if (MediaPlaybackSemantics.tracksCanonicalMediaEntity(bucket.mediaType)) {
+                        val (sid, rk) = bucket.resolveKey(fallbackServerId)
+                        target += sid to rk
+                    }
                 }
         }
     }
 
+    @Suppress("LongParameterList")
     fun buildForDay(
         epochDay: Long,
         usersById: Map<String, UserRecord>,
         metric: AnalyticsMetric,
         availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
         fallbackServerId: String? = null,
+        excludedUserIds: Set<String> = emptySet(),
     ): List<DailyMediaPlay> {
         val mediaBuckets = mediaByDay[epochDay] ?: return emptyList()
         return mediaBuckets.values
@@ -276,11 +280,14 @@ class DailyMediaAccumulator(
                 val (resolvedServerId, resolvedRatingKey) = bucket.resolveKey(fallbackServerId)
                 val viewers =
                     bucket.userStats.entries
+                        .asSequence()
+                        .filter { (userId, _) -> userId !in excludedUserIds }
                         .map { (userId, stats) ->
                             Triple(resolveViewerLabel(usersById, userId), stats.playCount, stats.watchDurationSec)
                         }.sortedWith(viewerComparator(metric))
                         .map { it.first }
                         .distinct()
+                        .toList()
                 DailyMediaPlay(
                     ratingKey = resolvedRatingKey,
                     mediaType = bucket.mediaType,
@@ -289,7 +296,12 @@ class DailyMediaAccumulator(
                     playCount = bucket.playCount,
                     watchDurationSec = bucket.watchDurationSec,
                     users = viewers,
-                    mediaAvailable = availability[resolvedServerId to resolvedRatingKey],
+                    mediaAvailable =
+                        if (MediaPlaybackSemantics.tracksCanonicalMediaEntity(bucket.mediaType)) {
+                            availability[resolvedServerId to resolvedRatingKey]
+                        } else {
+                            null
+                        },
                     serverId = resolvedServerId,
                 )
             }
@@ -352,6 +364,7 @@ fun buildDailyPlayStatsFromRollup(
     dailyMedia: DailyMediaAccumulator? = null,
     mediaAvailability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
+    excludedRawUserIds: Set<String> = emptySet(),
 ): List<DailyPlayStat> {
     if (dailyBuckets.isEmpty()) return emptyList()
 
@@ -406,7 +419,11 @@ fun buildDailyPlayStatsFromRollup(
                 slots[offset] = slot
                 activeDays++
             }
-            val viewerIdx = bucket.userId?.let { viewerTable.indexFor(it) } ?: -1
+            val viewerIdx =
+                bucket.userId
+                    ?.takeUnless { it in excludedRawUserIds }
+                    ?.let { viewerTable.indexFor(it) }
+                    ?: -1
             slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
         }
         val result = ArrayList<DailyPlayStat>(activeDays)
@@ -418,7 +435,10 @@ fun buildDailyPlayStatsFromRollup(
                     date = LocalDate.ofEpochDay(epochDay).toString(),
                     playCount = slot.playCount,
                     watchDurationSec = slot.watchDurationSec,
-                    media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
+                    media =
+                        dailyMedia
+                            ?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId, excludedRawUserIds)
+                            .orEmpty(),
                     users = slot.buildUsers(viewerTable, metric),
                 )
         }
@@ -428,7 +448,11 @@ fun buildDailyPlayStatsFromRollup(
     val slotsByDay = TreeMap<Long, DaySlot>()
     for (bucket in dailyBuckets) {
         val slot = slotsByDay.getOrPut(bucket.utcDay) { DaySlot() }
-        val viewerIdx = bucket.userId?.let { viewerTable.indexFor(it) } ?: -1
+        val viewerIdx =
+            bucket.userId
+                ?.takeUnless { it in excludedRawUserIds }
+                ?.let { viewerTable.indexFor(it) }
+                ?: -1
         slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
     }
     return slotsByDay.entries.map { (epochDay, slot) ->
@@ -436,7 +460,10 @@ fun buildDailyPlayStatsFromRollup(
             date = LocalDate.ofEpochDay(epochDay).toString(),
             playCount = slot.playCount,
             watchDurationSec = slot.watchDurationSec,
-            media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
+            media =
+                dailyMedia
+                    ?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId, excludedRawUserIds)
+                    .orEmpty(),
             users = slot.buildUsers(viewerTable, metric),
         )
     }

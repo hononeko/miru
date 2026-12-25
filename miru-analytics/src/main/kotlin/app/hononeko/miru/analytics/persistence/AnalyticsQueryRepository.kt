@@ -287,7 +287,8 @@ interface AnalyticsQueryRepository {
         var completionExcludedPlays = 0L
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val watchSec = row.watchedDurationSec.toLong()
-            if (!MediaPlaybackSemantics.supportsCompletionPercent(row.mediaType)) {
+            val supportsCompletion = MediaPlaybackSemantics.supportsCompletionPercent(row.mediaType)
+            if (!supportsCompletion) {
                 completionExcludedPlays++
             }
             val effective =
@@ -305,7 +306,9 @@ interface AnalyticsQueryRepository {
             dArr[0] += 1L
             dArr[1] += watchSec
             if (row.isWatched) dArr[2] += 1L
-            dArr[3] += completionPercentToBp(row.completionPercent)
+            if (supportsCompletion) {
+                dArr[3] += completionPercentToBp(row.completionPercent)
+            }
 
             if (includeDailyBuckets) {
                 val dayKey = rollupUtcDay(row.stoppedAtMs) to if (includePerDayUsers) row.userId else null
@@ -371,8 +374,9 @@ interface AnalyticsQueryRepository {
                 cArr[0] += 1L
                 cArr[1] += watchSec
             }
-            if (includeLibraries) {
-                val libKey = row.serverId to row.librarySectionKey?.takeIf { it.isNotBlank() }
+            val sectionKey = if (includeLibraries) row.librarySectionKey?.takeIf { it.isNotBlank() } else null
+            if (includeLibraries && !(MediaPlaybackSemantics.isLiveTv(row.mediaType) && sectionKey == null)) {
+                val libKey = row.serverId to sectionKey
                 val lArr = libraries.getOrPut(libKey) { LongArray(2) }
                 lArr[0] += 1L
                 lArr[1] += watchSec
@@ -462,18 +466,20 @@ interface AnalyticsQueryRepository {
                         bucket.latestThumbPath = row.thumbPath
                     }
                 } else if (rankingStrategy == TopMediaRankingStrategy.OVERVIEW && MediaPlaybackSemantics.isLiveTv(row.mediaType)) {
-                    val channelTitle = normalizeLiveTvChannelTitle(row.grandparentTitle, row.title)
-                    val channelKey = channelTitle.lowercase()
-                    val bucket = channels.getOrPut(channelKey) { RawShowRollupBucket(channelTitle, row.ratingKey, row.serverId) }
-                    bucket.title = channelTitle
-                    bucket.lastRatingKey = row.ratingKey
-                    bucket.lastServerId = row.serverId
-                    bucket.playCount++
-                    bucket.watchDurationSec += row.watchedDurationSec.coerceAtLeast(0).toLong()
-                    if (!row.thumbPath.isNullOrBlank()) {
-                        bucket.latestThumbRatingKey = row.ratingKey
-                        bucket.latestThumbServerId = row.serverId
-                        bucket.latestThumbPath = row.thumbPath
+                    val channelKey = MediaPlaybackSemantics.rollupGroupKey(row.mediaType, row.title, row.grandparentTitle, row.year)
+                    if (channelKey != null) {
+                        val channelTitle = normalizeLiveTvChannelTitle(row.grandparentTitle, row.title)
+                        val bucket = channels.getOrPut(channelKey) { RawShowRollupBucket(channelTitle, row.ratingKey, row.serverId) }
+                        bucket.title = channelTitle
+                        bucket.lastRatingKey = row.ratingKey
+                        bucket.lastServerId = row.serverId
+                        bucket.playCount++
+                        bucket.watchDurationSec += row.watchedDurationSec.coerceAtLeast(0).toLong()
+                        if (!row.thumbPath.isNullOrBlank()) {
+                            bucket.latestThumbRatingKey = row.ratingKey
+                            bucket.latestThumbServerId = row.serverId
+                            bucket.latestThumbPath = row.thumbPath
+                        }
                     }
                 }
             }.bind()
@@ -773,12 +779,15 @@ interface AnalyticsQueryRepository {
      */
     suspend fun queryTopStats(
         query: TopStatsQuery,
+        anonymousServerIds: Set<String> = emptySet(),
     ): Either<MiruError.PersistenceError, TopStatsPageRecord> =
         either {
             if (query.userIds?.isEmpty() == true) {
                 return@either TopStatsPageRecord.EMPTY
             }
-            val needsLinks = (query.entity == TopStatsEntity.USERS && query.serverId == null) || query.includeUniqueViewers
+            val needsLinks =
+                (query.entity == TopStatsEntity.USERS && (query.serverId == null || anonymousServerIds.isNotEmpty())) ||
+                    query.includeUniqueViewers
             val viewerLinks = if (needsLinks) loadCanonicalViewerLinks().bind() else emptyMap()
             val buckets = HashMap<String, RawTopStatsBucket>()
 
@@ -788,7 +797,7 @@ interface AnalyticsQueryRepository {
                 fromMs = query.fromMs,
                 toMs = query.toMs,
             ) { row ->
-                accumulateRawTopStatsRow(buckets, query, viewerLinks, row)
+                accumulateRawTopStatsRow(buckets, query, anonymousServerIds, viewerLinks, row)
             }.bind()
 
             paginateRawTopStatsBuckets(buckets, query)
@@ -798,6 +807,7 @@ interface AnalyticsQueryRepository {
 private fun accumulateRawTopStatsRow(
     buckets: MutableMap<String, RawTopStatsBucket>,
     query: TopStatsQuery,
+    anonymousServerIds: Set<String>,
     viewerLinks: Map<String, String>,
     row: PlaybackHistoryStatsRow,
 ) {
@@ -815,6 +825,10 @@ private fun accumulateRawTopStatsRow(
     if (expectedMediaType != null && !row.mediaType.equals(expectedMediaType, ignoreCase = true)) {
         return
     }
+    val isUnlinkedAnonymousViewer = row.serverId in anonymousServerIds && row.userId !in viewerLinks
+    if (query.entity == TopStatsEntity.USERS && isUnlinkedAnonymousViewer) {
+        return
+    }
     val canonicalViewer = viewerLinks[row.userId] ?: row.userId
     val (groupKey, displayTitle) = resolveRawTopStatsGroupKey(query, row, canonicalViewer)
     val bucket =
@@ -830,7 +844,8 @@ private fun accumulateRawTopStatsRow(
                 userId = row.userId,
             )
         }
-    bucket.updateFrom(displayTitle, row, canonicalViewer, query.includeUniqueViewers && query.entity != TopStatsEntity.USERS)
+    val trackViewers = query.includeUniqueViewers && query.entity != TopStatsEntity.USERS && !isUnlinkedAnonymousViewer
+    bucket.updateFrom(displayTitle, row, canonicalViewer, trackViewers)
 }
 
 private fun resolveRawTopStatsGroupKey(

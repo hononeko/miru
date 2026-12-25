@@ -33,6 +33,7 @@ import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsPageRecord
 import app.hononeko.miru.persistence.model.TopStatsQuery
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
@@ -55,11 +56,13 @@ import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.TopStatsQueryParams
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.analytics.service.accountViewerScopeKey
@@ -76,9 +79,11 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.longs.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -406,6 +411,12 @@ private class RawRowReference(
         onBucket: (DailyMediaBucketRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
         super<PlaybackHistoryRepository>.forEachDailyMediaBucket(bucketWidthMs, serverId, userIds, fromMs, toMs, onBucket)
+
+    override suspend fun queryTopStats(
+        query: TopStatsQuery,
+        anonymousServerIds: Set<String>,
+    ): Either<MiruError.PersistenceError, TopStatsPageRecord> =
+        super<PlaybackHistoryRepository>.queryTopStats(query, anonymousServerIds)
 }
 
 /** Proves on SQLite and PostgreSQL that SQL/rollup aggregations answer identically to folding raw rows in Kotlin. */
@@ -448,6 +459,18 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
                 "rolls up live_tv channels, excludes live_tv from completion/rewatches/patterns/media_entities, and omits synthetic users",
             ) {
                 assertLiveTvRollupAndCompletionParity(handleProvider())
+            }
+
+            test("excludes non-zero live_tv completionPercent from rollups, partial months, rebuilds, and state sync") {
+                assertLiveTvNonZeroCompletionPercentParity(handleProvider())
+            }
+
+            test("resolves scoped Wrapped topTracks metadata when graph lookup matches only an out-of-scope server dim") {
+                assertScopedTrackMetadataCrossServerFallbackParity(handleProvider())
+            }
+
+            test("maintains SQLite/PostgreSQL and fallback parity for section-less and blank-title live_tv plays") {
+                assertLiveTvBlankTitleAndSectionlessLibraryParity(handleProvider())
             }
         }
     }
@@ -2327,11 +2350,45 @@ private suspend fun assertLiveTvRollupAndCompletionParity(handle: DatabaseHandle
     enabledOverview.totalPlays shouldBe 6L
     enabledOverview.activeUsers shouldBe 1
     enabledOverview.topChannels.map { it.title to it.playCount } shouldBe listOf("ESPN HD" to 3L, "BBC News" to 1L)
+    enabledOverview.playsPerDay.flatMap { it.users }.none { it.userId == "u-synth-tivimate" } shouldBe true
+    enabledOverview.playsPerDay.flatMap { it.media }.flatMap { it.users }.none { it == "TiviMate" } shouldBe true
+    enabledOverview.playsPerDay
+        .flatMap { it.media }
+        .filter { it.mediaType == "live_tv" }
+        .forEach { it.mediaAvailable.shouldBeNull() }
 
     val dispOnlyOverview = enabledOverviewSvc.getOverviewStats(admin, rangeRaw = "90d", serverId = "srv-disp").shouldBeRight()
     dispOnlyOverview.totalPlays shouldBe 3L
     dispOnlyOverview.activeUsers shouldBe 0
     dispOnlyOverview.topChannels.map { it.title } shouldBe listOf("ESPN HD", "BBC News")
+    dispOnlyOverview.playsPerDay shouldHaveSize 3
+    dispOnlyOverview.playsPerDay.forEach { day ->
+        day.users.shouldBeEmpty()
+        day.media.forEach { m ->
+            m.users.shouldBeEmpty()
+            m.mediaAvailable.shouldBeNull()
+        }
+    }
+
+    // Top stats exclude synthetic Dispatcharr users from entity=users and from uniqueViewers on channels
+    val topUsers =
+        enabledOverviewSvc.getTopStats(admin, TopStatsQueryParams(entityRaw = "users", daysRaw = "90")).shouldBeRight()
+    topUsers.totalCount shouldBe 1L
+    topUsers.items.map { it.userId } shouldBe listOf("u-alice")
+
+    val dispTopUsers =
+        enabledOverviewSvc
+            .getTopStats(admin, TopStatsQueryParams(entityRaw = "users", serverId = "srv-disp", daysRaw = "90"))
+            .shouldBeRight()
+    dispTopUsers.totalCount shouldBe 0L
+    dispTopUsers.items.shouldBeEmpty()
+
+    val topChannelsStats =
+        enabledOverviewSvc
+            .getTopStats(admin, TopStatsQueryParams(entityRaw = "channels", sortByRaw = "duration", daysRaw = "90"))
+            .shouldBeRight()
+    topChannelsStats.items.map { Triple(it.title, it.playCount, it.uniqueViewers) } shouldBe
+        listOf(Triple("ESPN HD", 3L, 1), Triple("BBC News", 1L, 0))
 
     val disabledOverviewSvc =
         StatsOverviewService(
@@ -2349,4 +2406,297 @@ private suspend fun assertLiveTvRollupAndCompletionParity(handle: DatabaseHandle
     aliceStats.totalPlays shouldBe 3L
     aliceStats.averageCompletionPercent shouldBe 85.0
     aliceStats.libraryBreakdown.map { it.librarySectionKey to it.playCount } shouldBe listOf("1" to 2L)
+}
+
+private suspend fun assertLiveTvNonZeroCompletionPercentParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    val reference = RawRowReference(history)
+
+    servers.upsert(
+        MediaServerRecord("srv-1", "Plex", "plex", "mach-1", "http://plex.local", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+    ).shouldBeRight()
+    users.upsert(UserRecord("u-1", "srv-1", "10", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+    val mayMovie =
+        PlaybackHistoryRecord(
+            id = "c-mov-1",
+            serverId = "srv-1",
+            userId = "u-1",
+            media = MediaMetadataRecord("rk-m1", "movie", "Blade Runner", year = 1982, librarySectionKey = "1", durationMs = 7_000_000L),
+            viewOffsetMs = 2_100_000L,
+            watchedDurationSec = 2_100,
+            completionPercent = 30.0,
+            isWatched = false,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = Instant.parse("2026-05-10T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-05-10T18:35:00Z").toEpochMilli(),
+        )
+    // Simulates a 2.10->2.11 upgraded or imported live_tv row with non-zero completionPercent (50.0)
+    val mayLiveTv =
+        PlaybackHistoryRecord(
+            id = "c-ltv-1",
+            serverId = "srv-1",
+            userId = "u-1",
+            media = MediaMetadataRecord("rk-tv1", "live_tv", "Evening News", grandparentTitle = "NBC HD", durationMs = 3_600_000L),
+            viewOffsetMs = 1_800_000L,
+            watchedDurationSec = 1_800,
+            completionPercent = 50.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = Instant.parse("2026-05-12T18:00:00Z").toEpochMilli(),
+            stoppedAtMs = Instant.parse("2026-05-12T18:30:00Z").toEpochMilli(),
+        )
+    history.insert(mayMovie).shouldBeRight()
+    history.insert(mayLiveTv).shouldBeRight()
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+
+    fun assertAvg30(rollup: DailyPlaybackStatsRollup) {
+        val totalPlays = rollup.decisions.sumOf { it.playCount }
+        val sumBp = rollup.decisions.sumOf { it.completionPercentBp }
+        rollup.completionExcludedPlays shouldBe 1L
+        averageCompletionPercentFromBp(sumBp, totalPlays - rollup.completionExcludedPlays) shouldBe 30.0
+    }
+
+    // 1. Full-rollup path & RawRowReference fallback both yield 30.0% (NOT 80.0%)
+    val fullSql = history.aggregateDailyPlaybackStats().shouldBeRight()
+    val fullRaw = reference.aggregateDailyPlaybackStats().shouldBeRight()
+    assertAvg30(fullSql)
+    assertAvg30(fullRaw)
+
+    // 2. Partial-month path (mid-May start) exercises foldPartialDecisionsSql and also yields 30.0%
+    val partialFrom = Instant.parse("2026-05-05T00:00:00Z").toEpochMilli()
+    val partialTo = Instant.parse("2026-05-20T00:00:00Z").toEpochMilli()
+    val partialSql = history.aggregateDailyPlaybackStats(fromMs = partialFrom, toMs = partialTo).shouldBeRight()
+    val partialRaw = reference.aggregateDailyPlaybackStats(fromMs = partialFrom, toMs = partialTo).shouldBeRight()
+    assertAvg30(partialSql)
+    assertAvg30(partialRaw)
+
+    // 3. Updating a live_tv play's completionPercent via merge keeps rollups & state in sync
+    history
+        .updateMergedSession(mayLiveTv.copy(watchedDurationSec = 2_400, completionPercent = 75.0))
+        .shouldBeRight() shouldBe true
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAvg30(history.aggregateDailyPlaybackStats().shouldBeRight())
+
+    // 4. Full rebuild and chunked rebuild both preserve 30.0% and state sync
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+    }
+    transaction(handle.database) { reconcileStatsRollupsInTransaction(nowMs = partialTo) } shouldBe true
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAvg30(history.aggregateDailyPlaybackStats().shouldBeRight())
+
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+    }
+    history.reconcileStatsRollupsChunked(nowMs = partialTo + 1_000L, chunkSize = 1).shouldBeRight().rebuilt shouldBe true
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAvg30(history.aggregateDailyPlaybackStats().shouldBeRight())
+}
+
+private suspend fun assertScopedTrackMetadataCrossServerFallbackParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    val reference = RawRowReference(history)
+
+    servers.upsert(
+        MediaServerRecord("srv-a", "Plex A", "plex", "mach-a", "http://plex-a.local", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+    ).shouldBeRight()
+    servers.upsert(
+        MediaServerRecord("srv-b", "Navidrome B", "navidrome", "mach-b", "http://navi-b.local", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+    ).shouldBeRight()
+    users.upsert(UserRecord("u-a", "srv-a", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+    users.upsert(UserRecord("u-b", "srv-b", "2", "bob", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+    val stopA = Instant.parse("2026-03-10T12:00:00Z").toEpochMilli()
+    val stopB = Instant.parse("2026-03-15T12:00:00Z").toEpochMilli()
+    history.insert(
+        PlaybackHistoryRecord(
+            id = "trk-a",
+            serverId = "srv-a",
+            userId = "u-a",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-trk-a",
+                    mediaType = "track",
+                    title = "Aruarian Dance",
+                    parentTitle = "Departure",
+                    grandparentTitle = "Nujabes",
+                    thumbPath = "/thumb/a",
+                    durationMs = 250_000L,
+                ),
+            viewOffsetMs = 250_000L,
+            watchedDurationSec = 250,
+            completionPercent = 100.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "iPhone", playerProduct = "Plexamp", playerPlatform = "iOS"),
+            startedAtMs = stopA - 250_000L,
+            stoppedAtMs = stopA,
+        ),
+    ).shouldBeRight()
+    history.insert(
+        PlaybackHistoryRecord(
+            id = "trk-b",
+            serverId = "srv-b",
+            userId = "u-b",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-trk-b",
+                    mediaType = "track",
+                    title = "Aruarian Dance",
+                    parentTitle = "Samurai Champloo",
+                    grandparentTitle = "Nujabes",
+                    thumbPath = "/thumb/b",
+                    durationMs = 250_000L,
+                ),
+            viewOffsetMs = 250_000L,
+            watchedDurationSec = 250,
+            completionPercent = 100.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Web", playerProduct = "Feishin", playerPlatform = "Web"),
+            startedAtMs = stopB - 250_000L,
+            stoppedAtMs = stopB,
+        ),
+    ).shouldBeRight()
+
+    // Unlink srv-b's history_media_dim so graph lookup by norm_title matches ONLY srv-a's linked dim
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.executeUpdate("UPDATE history_media_dim SET media_entity_id = NULL WHERE server_id = 'srv-b'")
+            stmt.executeUpdate("UPDATE monthly_media_rollups SET media_entity_id = NULL WHERE server_id = 'srv-b'")
+            stmt.executeUpdate("UPDATE server_monthly_media_rollups SET media_entity_id = NULL WHERE server_id = 'srv-b'")
+            stmt.executeUpdate("UPDATE yearly_media_rollups SET media_entity_id = NULL WHERE server_id = 'srv-b'")
+        }
+    }
+
+    val fullFrom = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
+    val fullTo = Instant.parse("2026-12-31T23:59:59Z").toEpochMilli()
+    val scopedByServer = history.aggregateTopMusicStats(serverId = "srv-b", fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+    scopedByServer.uniqueTracksCount shouldBe 1
+    scopedByServer.topTracks shouldHaveSize 1
+    scopedByServer.topTracks.single().let { track ->
+        track.title shouldBe "Aruarian Dance"
+        track.artist shouldBe "Nujabes"
+        track.album shouldBe "Samurai Champloo"
+        track.ratingKey shouldBe "rk-trk-b"
+        track.serverId shouldBe "srv-b"
+        track.playCount shouldBe 1L
+    }
+    scopedByServer shouldBe reference.aggregateTopMusicStats(serverId = "srv-b", fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+
+    // Also verify unscoped-server query scoped only to user u-b (exercises post-resolve fallback without server_id)
+    val scopedByUser = history.aggregateTopMusicStats(userIds = setOf("u-b"), fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+    scopedByUser.topTracks shouldHaveSize 1
+    scopedByUser.topTracks.single().ratingKey shouldBe "rk-trk-b"
+    scopedByUser shouldBe reference.aggregateTopMusicStats(userIds = setOf("u-b"), fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+
+    // Also exercise the all-track-dims fallback when srv-b's dim points to an entity whose norm_title does not match
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.executeUpdate(
+                "INSERT INTO media_entities " +
+                    "(media_type, canonical_key, title, norm_title, last_synced_at_ms) VALUES " +
+                    "('track', 'track:mismatched-norm-title', 'Mismatched', 'mismatched title', 1000)",
+            )
+            stmt.executeUpdate(
+                "UPDATE history_media_dim " +
+                    "SET media_entity_id = (SELECT id FROM media_entities WHERE canonical_key = 'track:mismatched-norm-title') " +
+                    "WHERE server_id = 'srv-b'",
+            )
+        }
+    }
+    history.aggregateTopMusicStats(serverId = "srv-b", fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+        .topTracks.single().ratingKey shouldBe "rk-trk-b"
+    history.aggregateTopMusicStats(userIds = setOf("u-b"), fromMs = fullFrom, toMs = fullTo).shouldBeRight()
+        .topTracks.single().ratingKey shouldBe "rk-trk-b"
+}
+
+private suspend fun assertLiveTvBlankTitleAndSectionlessLibraryParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    val reference = RawRowReference(history)
+
+    servers.upsert(
+        MediaServerRecord("srv-1", "Plex", "plex", "mach-50", "http://plex.local", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+    ).shouldBeRight()
+    users.upsert(UserRecord("u-1", "srv-1", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+    val movieStop = Instant.parse("2026-05-10T18:00:00Z").toEpochMilli()
+    val namedLiveStop = Instant.parse("2026-05-12T18:00:00Z").toEpochMilli()
+    val blankLiveStop = Instant.parse("2026-05-14T18:00:00Z").toEpochMilli()
+    listOf(
+        PlaybackHistoryRecord(
+            id = "p50-mov",
+            serverId = "srv-1",
+            userId = "u-1",
+            media = MediaMetadataRecord("rk-m", "movie", "Dune", year = 2021, librarySectionKey = "1", durationMs = 7_200_000L),
+            viewOffsetMs = 7_200_000L,
+            watchedDurationSec = 7_200,
+            completionPercent = 100.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = movieStop - 7_200_000L,
+            stoppedAtMs = movieStop,
+        ),
+        PlaybackHistoryRecord(
+            id = "p50-named",
+            serverId = "srv-1",
+            userId = "u-1",
+            media = MediaMetadataRecord("rk-espn", "live_tv", "SportsCenter", grandparentTitle = "ESPN HD", durationMs = 0L),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 1_800,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = namedLiveStop - 1_800_000L,
+            stoppedAtMs = namedLiveStop,
+        ),
+        PlaybackHistoryRecord(
+            id = "p50-blank",
+            serverId = "srv-1",
+            userId = "u-1",
+            media = MediaMetadataRecord("rk-blank", "live_tv", "   ", grandparentTitle = null, durationMs = 0L),
+            viewOffsetMs = 0L,
+            watchedDurationSec = 900,
+            completionPercent = 0.0,
+            isWatched = true,
+            streamTech = StreamTechRecord("direct_play"),
+            player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+            startedAtMs = blankLiveStop - 900_000L,
+            stoppedAtMs = blankLiveStop,
+        ),
+    ).forEach { history.insert(it).shouldBeRight() }
+
+    // Section-less live_tv rows must be excluded from library breakdown on BOTH SQL rollup and raw-row fallback
+    val dimsSql = history.aggregateDailyDimensionStats(includeLibraries = true).shouldBeRight()
+    val dimsRaw = reference.aggregateDailyDimensionStats(includeLibraries = true).shouldBeRight()
+    dimsSql.libraries.keys shouldBe setOf("srv-1" to "1")
+    dimsRaw.libraries shouldBe dimsSql.libraries
+
+    // Blank-title live_tv rows must be excluded from topChannels across full-month, partial-month, and raw-row fallback
+    val fullMediaSql = history.aggregateTopMediaStats().shouldBeRight()
+    val fullMediaRaw = reference.aggregateTopMediaStats().shouldBeRight()
+    fullMediaSql.uniqueChannelsCount shouldBe 1
+    fullMediaSql.topChannels.map { it.title } shouldBe listOf("ESPN HD")
+    fullMediaRaw.uniqueChannelsCount shouldBe fullMediaSql.uniqueChannelsCount
+    fullMediaRaw.topChannels.map { it.title } shouldBe fullMediaSql.topChannels.map { it.title }
+
+    val partialFrom = Instant.parse("2026-05-05T00:00:00Z").toEpochMilli()
+    val partialTo = Instant.parse("2026-05-20T00:00:00Z").toEpochMilli()
+    val partialMediaSql = history.aggregateTopMediaStats(fromMs = partialFrom, toMs = partialTo).shouldBeRight()
+    val partialMediaRaw = reference.aggregateTopMediaStats(fromMs = partialFrom, toMs = partialTo).shouldBeRight()
+    partialMediaSql.uniqueChannelsCount shouldBe 1
+    partialMediaSql.topChannels.map { it.title } shouldBe listOf("ESPN HD")
+    partialMediaRaw.uniqueChannelsCount shouldBe partialMediaSql.uniqueChannelsCount
+    partialMediaRaw.topChannels.map { it.title } shouldBe partialMediaSql.topChannels.map { it.title }
 }

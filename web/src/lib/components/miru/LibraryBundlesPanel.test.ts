@@ -6,6 +6,8 @@ import type {
 	AdminServerStatusDto,
 	LibraryBundleSuggestionDto
 } from '$api/types';
+import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
+import { clearRouteCache } from '$lib/routeCache';
 import LibraryBundlesPanel from './LibraryBundlesPanel.svelte';
 
 function makeServer(id: string, name: string, serverType: string): AdminServerStatusDto {
@@ -39,6 +41,7 @@ describe('LibraryBundlesPanel', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
 	});
 
 	it('accepts >=80% suggestion with Undo + View on Libraries, previews <80% suggestion in modal, and displays degraded bundles', async () => {
@@ -370,5 +373,70 @@ describe('LibraryBundlesPanel', () => {
 
 		const newBtn = (await screen.findByRole('button', { name: 'New Bundle' })) as HTMLButtonElement;
 		expect(newBtn.disabled).toBe(true);
+	});
+
+	it('refetches bundles and suggestions automatically on admin:bundles query invalidation', async () => {
+		let bundles: AdminLibraryBundleDto[] = [];
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({
+					data: { bundles },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { suggestions: [] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibraryBundlesPanel, {
+			servers: [makeServer('srv-plex', 'Home Plex', 'plex'), makeServer('srv-jf', 'Studio Jellyfin', 'jellyfin')]
+		});
+
+		await screen.findByText('No library bundles yet');
+
+		bundles = [
+			{
+				id: 'b-refreshed',
+				name: '4K Movies',
+				sectionType: 'movie',
+				activeMemberCount: 2,
+				degraded: false,
+				createdAtMs: 1_000,
+				updatedAtMs: 1_000,
+				members: [
+					{
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '1',
+						title: '4K Movies',
+						itemCount: 50,
+						totalSizeBytes: 500_000_000_000,
+						status: 'ACTIVE'
+					},
+					{
+						serverId: 'srv-jf',
+						serverName: 'Studio Jellyfin',
+						serverType: 'jellyfin',
+						sectionKey: 'jf-1',
+						title: '4K Movies',
+						itemCount: 50,
+						totalSizeBytes: 500_000_000_000,
+						status: 'ACTIVE'
+					}
+				]
+			}
+		];
+
+		await invalidateMiruQueries(queryKeys.adminLibraryBundles());
+		await screen.findByRole('button', { name: 'Remove 4K Movies bundle' });
+		expect(
+			(getSpy.mock.calls as unknown[][]).filter(([url]) => url === '/api/v1/admin/library-bundles').length
+		).toBe(2);
+		expect(
+			(getSpy.mock.calls as unknown[][]).filter(([url]) => url === '/api/v1/admin/library-bundles/suggestions').length
+		).toBe(2);
 	});
 });

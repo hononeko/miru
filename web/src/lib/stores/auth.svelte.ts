@@ -1,9 +1,17 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse, ProblemDetails } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { clearRouteCache, type RouteCacheScope } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 import { preferencesStore } from './preferences.svelte';
+
+function computeRouteCacheScopeFingerprint(principal: PrincipalResponse | null): string | null {
+	if (principal === null) return null;
+	const isUnlinked = principal.role !== 'ADMIN' && principal.linkedMediaUserIds.length === 0;
+	if (isUnlinked) return null;
+	const sortedLinked = Array.from(new Set(principal.linkedMediaUserIds ?? [])).sort().join('\u0000');
+	return `${principal.accountId}\u0001${principal.role}\u00010\u0001${sortedLinked}`;
+}
 
 export class AuthStore {
 	loading = $state(true);
@@ -15,23 +23,45 @@ export class AuthStore {
 	oidcLogoutUrl = $state<string | null>(null);
 	setupRequired = $state(false);
 	serverVersion = $state<string | null>(null);
-	principal = $state<PrincipalResponse | null>(null);
+	#principal = $state<PrincipalResponse | null>(null);
+	#scopeFingerprint: string | null = null;
+	#routeCacheScope = $state.raw<RouteCacheScope | null>(null);
 	loggingOut = $state(false);
 	error = $state<string | null>(null);
 
+	get principal(): PrincipalResponse | null {
+		return this.#principal;
+	}
+
+	set principal(next: PrincipalResponse | null) {
+		this.#principal = next;
+		const nextFingerprint = computeRouteCacheScopeFingerprint(next);
+		if (nextFingerprint === null) {
+			this.#scopeFingerprint = null;
+			this.#routeCacheScope = null;
+		} else if (nextFingerprint !== this.#scopeFingerprint || this.#routeCacheScope === null) {
+			this.#scopeFingerprint = nextFingerprint;
+			this.#routeCacheScope = Object.freeze({ id: Symbol('RouteCacheScope') });
+		}
+	}
+
+	get routeCacheScope(): RouteCacheScope | null {
+		return this.#routeCacheScope;
+	}
+
 	get authenticated(): boolean {
-		return this.principal !== null;
+		return this.#principal !== null;
 	}
 
 	get isAdmin(): boolean {
-		return this.principal?.role === 'ADMIN';
+		return this.#principal?.role === 'ADMIN';
 	}
 
 	get isUnlinkedUser(): boolean {
 		return (
-			this.principal !== null &&
-			this.principal.role !== 'ADMIN' &&
-			this.principal.linkedMediaUserIds.length === 0
+			this.#principal !== null &&
+			this.#principal.role !== 'ADMIN' &&
+			this.#principal.linkedMediaUserIds.length === 0
 		);
 	}
 

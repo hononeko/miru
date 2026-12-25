@@ -1,3 +1,8 @@
+<script lang="ts" module>
+	const loadCreateAccountSheet = () => import('$components/miru/CreateAccountSheet.svelte');
+	const loadManageAccountSheet = () => import('$components/miru/ManageAccountSheet.svelte');
+</script>
+
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
@@ -16,6 +21,7 @@
 		WrappedStatsResponse
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
@@ -23,11 +29,9 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
 	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
 	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
-	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
@@ -47,6 +51,7 @@
 		setPendingUsersNotice
 	} from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -115,10 +120,24 @@
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
 	let manageInitialTab = $state<ManageTab>('profile');
+	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let createOpen = $state(false);
+	const createAccountSheet = createLazyComponent(loadCreateAccountSheet);
 	let createUnclaimedOpen = $state(false);
 	let linkSheetOpen = $state(false);
 	let redirectedAfterDelete = $state(false);
+
+	$effect(() => {
+		if (manageOpen) {
+			void manageAccountSheet.load();
+		}
+	});
+
+	$effect(() => {
+		if (authStore.localEnabled && createOpen) {
+			void createAccountSheet.load();
+		}
+	});
 
 	const accountsEnabled = $derived(authStore.isAdmin);
 
@@ -1139,25 +1158,53 @@
 
 {#if accountsEnabled && detail}
 	{#if manageOpen}
-		<ManageAccountSheet
-			bind:open={manageOpen}
-			account={manageAccount}
-			{accounts}
-			mediaUsers={unmergedMediaUsers}
-			{emailLinkingEnabled}
-			preselectMediaUserId={managePreselectMediaUserId}
-			initialTab={manageInitialTab}
-			onupdated={handleAccountUpdated}
-			ondeleted={handleAccountDeleted}
-		/>
+		{#if manageAccountSheet.Component}
+			{@const ManageAccountSheet = manageAccountSheet.Component}
+			<ManageAccountSheet
+				bind:open={manageOpen}
+				account={manageAccount}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
+				{emailLinkingEnabled}
+				preselectMediaUserId={managePreselectMediaUserId}
+				initialTab={manageInitialTab}
+				onupdated={handleAccountUpdated}
+				ondeleted={handleAccountDeleted}
+			/>
+		{:else if manageAccountSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="account manager"
+				error={manageAccountSheet.error}
+				onretry={() => void manageAccountSheet.retry()}
+				ondismiss={() => {
+					manageOpen = false;
+					manageAccountSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
 	{#if authStore.localEnabled && createOpen}
-		<CreateAccountSheet
-			bind:open={createOpen}
-			initialLinkedMediaUser={detail.user}
-			oncreated={handleAccountCreated}
-		/>
+		{#if createAccountSheet.Component}
+			{@const CreateAccountSheet = createAccountSheet.Component}
+			<CreateAccountSheet
+				bind:open={createOpen}
+				initialLinkedMediaUser={detail.user}
+				oncreated={handleAccountCreated}
+			/>
+		{:else if createAccountSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="account creation sheet"
+				error={createAccountSheet.error}
+				onretry={() => void createAccountSheet.retry()}
+				ondismiss={() => {
+					createOpen = false;
+					createAccountSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
 	{#if createUnclaimedOpen}

@@ -1,7 +1,5 @@
 <script lang="ts" module>
-	let cachedManageAccountSheet:
-		| typeof import('$components/miru/ManageAccountSheet.svelte').default
-		| null = null;
+	const loadManageAccountSheet = () => import('$components/miru/ManageAccountSheet.svelte');
 </script>
 
 <script lang="ts">
@@ -31,6 +29,7 @@
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -47,6 +46,7 @@
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -183,7 +183,7 @@
 
 	// Admin self-service media links sheet state (for quick onboarding from empty state)
 	let mediaLinksSheetOpen = $state(false);
-	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
+	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let mediaLinksLoading = $state(false);
 	let mediaLinksError = $state<string | null>(null);
 	let mediaLinksNotice = $state<string | null>(null);
@@ -450,16 +450,14 @@
 		mediaLinksError = null;
 		mediaLinksNotice = null;
 		try {
-			const [accRes, usersRes, sheetMod] = await Promise.all([
+			const [accRes, usersRes, sheetComponent] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
 				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } }),
-				ManageAccountSheetComponent
-					? Promise.resolve(null)
-					: import('$components/miru/ManageAccountSheet.svelte')
+				manageAccountSheet.retry()
 			]);
-			if (sheetMod) {
-				cachedManageAccountSheet = sheetMod.default;
-				ManageAccountSheetComponent = sheetMod.default;
+			if (!sheetComponent) {
+				mediaLinksError = manageAccountSheet.error ?? 'Failed to load account manager.';
+				return;
 			}
 			const accData = unwrap(accRes);
 			const usersData = unwrap(usersRes);
@@ -1153,8 +1151,9 @@
 	{/if}
 </div>
 
-{#if authStore.isAdmin && ManageAccountSheetComponent}
-	<ManageAccountSheetComponent
+{#if authStore.isAdmin && manageAccountSheet.Component}
+	{@const ManageAccountSheet = manageAccountSheet.Component}
+	<ManageAccountSheet
 		bind:open={mediaLinksSheetOpen}
 		account={mediaLinksAccount}
 		accounts={mediaLinksAccounts}
@@ -1162,5 +1161,16 @@
 		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
 		linksOnly
 		onupdated={handleMediaLinksUpdated}
+	/>
+{:else if authStore.isAdmin && mediaLinksSheetOpen && manageAccountSheet.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="account manager"
+		error={manageAccountSheet.error}
+		onretry={() => void manageAccountSheet.retry()}
+		ondismiss={() => {
+			mediaLinksSheetOpen = false;
+			manageAccountSheet.reset();
+		}}
 	/>
 {/if}

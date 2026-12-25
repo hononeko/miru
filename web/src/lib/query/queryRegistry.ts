@@ -2,6 +2,7 @@ import {
 	activeRouteCacheScope,
 	deleteRouteCacheKey,
 	invalidateRouteCachePrefix,
+	matchesRouteCachePrefix,
 	onRouteCacheClear,
 	readRouteCache,
 	writeRouteCache,
@@ -138,11 +139,11 @@ export function releaseInFlight(entry: InFlightEntry): void {
 	}
 }
 
-/** Evicts cached entries matching any prefix, aborts matching in-flight fetches, and refetches mounted subscribers. */
+/** Evicts cached entries matching any segment-boundary prefix, aborts matching in-flight fetches, and refetches mounted subscribers. */
 export async function invalidateMiruQueries(...prefixes: string[]): Promise<void> {
 	if (prefixes.length === 0) return;
 	const matches = (key: string | null): key is string =>
-		key !== null && prefixes.some((p) => key.startsWith(p));
+		key !== null && prefixes.some((p) => matchesRouteCachePrefix(key, p));
 
 	for (const prefix of prefixes) {
 		invalidateRouteCachePrefix(prefix);

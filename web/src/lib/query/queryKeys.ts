@@ -156,8 +156,6 @@ export const queryKeys = {
 
 	liveRecent: (serverId: string | null) => `live:recent:${serverId ?? 'all'}`,
 
-	liveAdminServers: () => 'live:adminServers',
-
 	adminConsole: () => 'admin:console',
 
 	adminServers: () => 'admin:console:servers',
@@ -191,6 +189,6 @@ export const queryKeys = {
 	adminJobRuns: (jobId: string) => `admin:jobs:runs:${jobId}`,
 
 	adminBackups: () => 'admin:backups',
-	adminBackupsS3: () => 'admin:backups:s3',
+	adminBackupsS3: () => 'admin:backups-s3',
 	adminSeerrIntegration: () => 'admin:integrations:seerr'
 } as const;

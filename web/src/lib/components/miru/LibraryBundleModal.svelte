@@ -21,6 +21,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn, formatBytes, pluralize } from '$lib/utils';
 
 	type Props = {
@@ -67,8 +68,6 @@
 		onOpenChangeComplete?.(next);
 	}
 
-	let loading = $state(false);
-	let loadError = $state<string | null>(null);
 	let saveError = $state<string | null>(null);
 	let submitting = $state(false);
 	let confirmDiscard = $state(false);
@@ -76,8 +75,59 @@
 	let initialName = $state('');
 	let selectedKeys = $state<Set<string>>(new Set());
 	let initialSelectedKeys = $state<Set<string>>(new Set());
-	let serverGroups = $state.raw<ServerSectionGroup[]>([]);
-	let requestSeq = 0;
+	let wasOpen = false;
+
+	const targetServers = $derived(
+		servers.filter((srv) => Boolean(srv.id) && srv.capabilities?.supportsLibraries !== false)
+	);
+
+	const serverLibrariesQuery = createMiruQuery<ServerSectionGroup[]>(() => {
+		const targets = targetServers;
+		const idsKey = targets
+			.map((srv) => srv.id!)
+			.sort()
+			.join(',');
+		return {
+			key: open && targets.length > 0 ? queryKeys.adminServerLibraries(`bundle:${idsKey}`) : null,
+			enabled: open && targets.length > 0,
+			keepPreviousData: (prev, next) => prev === next,
+			fallbackError: 'Failed to load server libraries',
+			fetcher: (signal) =>
+				Promise.all(
+					targets.map(async (srv): Promise<ServerSectionGroup> => {
+						const serverId = srv.id!;
+						try {
+							const data = unwrap(
+								await api.GET('/api/v1/admin/servers/{id}/libraries', {
+									params: { path: { id: serverId } },
+									signal
+								})
+							);
+							return {
+								serverId,
+								serverName: data.serverName,
+								serverType: data.serverType,
+								libraries: data.libraries,
+								failed: false
+							};
+						} catch (err) {
+							if (signal.aborted) throw err;
+							return {
+								serverId,
+								serverName: srv.name,
+								serverType: srv.serverType,
+								libraries: [],
+								failed: true
+							};
+						}
+					})
+				)
+		};
+	});
+
+	const serverGroups = $derived(targetServers.length === 0 ? [] : (serverLibrariesQuery.data ?? []));
+	const loading = $derived(targetServers.length > 0 && serverLibrariesQuery.loading);
+	const loadError = $derived(serverLibrariesQuery.error);
 
 	const isEditing = $derived(displayEditingBundle != null);
 
@@ -166,83 +216,38 @@
 		return null;
 	}
 
-	async function loadAllServerLibraries() {
-		const seq = ++requestSeq;
-		loading = true;
-		loadError = null;
-		saveError = null;
-		confirmDiscard = false;
-
-		const targetServers = servers.filter(
-			(srv) => srv.id && srv.capabilities?.supportsLibraries !== false
-		);
-		if (editingBundle) {
-			name = editingBundle.name;
-			initialName = editingBundle.name;
-			const keys = new Set(editingBundle.members.map((m) => memberKey(m.serverId, m.sectionKey)));
-			selectedKeys = new Set(keys);
-			initialSelectedKeys = new Set(keys);
-		} else if (prefillSuggestion) {
-			name = prefillSuggestion.suggestedName;
-			initialName = '';
-			const keys = new Set(prefillSuggestion.members.map((m) => memberKey(m.serverId, m.sectionKey)));
-			selectedKeys = new Set(keys);
-			initialSelectedKeys = new Set();
-		} else {
-			name = '';
-			initialName = '';
-			selectedKeys = new Set();
-			initialSelectedKeys = new Set();
-		}
-
-		try {
-			const settled = await Promise.all(
-				targetServers.map(async (srv): Promise<ServerSectionGroup> => {
-					const serverId = srv.id!;
-					try {
-						const data = unwrap(
-							await api.GET('/api/v1/admin/servers/{id}/libraries', {
-								params: { path: { id: serverId } }
-							})
-						);
-						return {
-							serverId,
-							serverName: data.serverName,
-							serverType: data.serverType,
-							libraries: data.libraries,
-							failed: false
-						};
-					} catch {
-						return {
-							serverId,
-							serverName: srv.name,
-							serverType: srv.serverType,
-							libraries: [],
-							failed: true
-						};
-					}
-				})
-			);
-			if (seq !== requestSeq) return;
-			serverGroups = settled;
-		} catch (err) {
-			if (seq !== requestSeq) return;
-			loadError = err instanceof MiruApiError ? err.detail : 'Failed to load server libraries';
-		} finally {
-			if (seq === requestSeq) {
-				loading = false;
-			}
-		}
-	}
-
 	$effect(() => {
-		if (open) {
-			void loadAllServerLibraries();
-		} else {
-			requestSeq++;
-			confirmDiscard = false;
-			saveError = null;
-		}
+		const isOpen = open;
+		const bundle = editingBundle;
+		const suggestion = prefillSuggestion;
+		untrack(() => {
+			if (isOpen && !wasOpen) {
+				saveError = null;
+				confirmDiscard = false;
+				if (bundle) {
+					name = bundle.name;
+					initialName = bundle.name;
+					const keys = new Set(bundle.members.map((m) => memberKey(m.serverId, m.sectionKey)));
+					selectedKeys = new Set(keys);
+					initialSelectedKeys = new Set(keys);
+				} else if (suggestion) {
+					name = suggestion.suggestedName;
+					initialName = '';
+					const keys = new Set(suggestion.members.map((m) => memberKey(m.serverId, m.sectionKey)));
+					selectedKeys = new Set(keys);
+					initialSelectedKeys = new Set();
+				} else {
+					name = '';
+					initialName = '';
+					selectedKeys = new Set();
+					initialSelectedKeys = new Set();
+				}
+			} else if (!isOpen && wasOpen) {
+				confirmDiscard = false;
+				saveError = null;
+			}
+			wasOpen = isOpen;
+		});
 	});
 
 	function toggleLibrary(serverId: string, lib: AdminServerLibraryDto) {

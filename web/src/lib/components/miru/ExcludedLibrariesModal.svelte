@@ -13,6 +13,7 @@
 	import Modal from '$components/ui/Modal.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatCount, pluralize } from '$lib/utils';
 
 	type Props = {
@@ -41,15 +42,34 @@
 		onOpenChangeComplete?.(next);
 	}
 
-	let loading = $state(false);
-	let loadError = $state<string | null>(null);
 	let saveError = $state<string | null>(null);
 	let submitting = $state(false);
 	let confirmDiscard = $state(false);
-	let response = $state.raw<AdminServerLibrariesResponse | null>(null);
 	let excludedKeys = $state<Set<string>>(new Set());
 	let initialExcludedKeys = $state<Set<string>>(new Set());
-	let requestSeq = 0;
+	let draftServerId: string | null = null;
+	let draftHydrated = false;
+
+	const serverLibrariesQuery = createMiruQuery<AdminServerLibrariesResponse>(() => {
+		const serverId = open ? server?.id ?? null : null;
+		return {
+			key: serverId ? queryKeys.adminServerLibraries(serverId) : null,
+			enabled: serverId !== null,
+			keepPreviousData: (prev, next) => prev === next,
+			fallbackError: 'Failed to load server libraries',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/admin/servers/{id}/libraries', {
+						params: { path: { id: serverId! } },
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const response = $derived(serverLibrariesQuery.data);
+	const loading = $derived(serverLibrariesQuery.loading);
+	const loadError = $derived(serverLibrariesQuery.error);
 
 	const libraries = $derived(response?.libraries ?? []);
 	const liveFetchUnavailable = $derived(response?.liveFetchUnavailable ?? false);
@@ -92,45 +112,36 @@
 		return [...countsByBundle.values()].filter((entry) => entry.remaining < 2);
 	});
 
-	async function loadLibraries(serverId: string) {
-		const seq = ++requestSeq;
-		loading = true;
-		loadError = null;
-		saveError = null;
-		confirmDiscard = false;
-		response = null;
-		excludedKeys = new Set();
-		initialExcludedKeys = new Set();
-		try {
-			const data = unwrap(
-				await api.GET('/api/v1/admin/servers/{id}/libraries', {
-					params: { path: { id: serverId } }
-				})
-			);
-			if (seq !== requestSeq) return;
-			response = data;
-			const initial = new Set(data.libraries.filter((lib) => lib.excluded).map((lib) => lib.sectionKey));
-			excludedKeys = new Set(initial);
-			initialExcludedKeys = new Set(initial);
-		} catch (err) {
-			if (seq !== requestSeq) return;
-			loadError = err instanceof MiruApiError ? err.detail : 'Failed to load server libraries';
-		} finally {
-			if (seq === requestSeq) {
-				loading = false;
-			}
-		}
+	function hydrateDraftFromData(data: AdminServerLibrariesResponse) {
+		const initial = new Set(data.libraries.filter((lib) => lib.excluded).map((lib) => lib.sectionKey));
+		excludedKeys = new Set(initial);
+		initialExcludedKeys = new Set(initial);
+		draftHydrated = true;
 	}
 
 	$effect(() => {
 		const serverId = open ? server?.id ?? null : null;
-		if (serverId) {
-			void loadLibraries(serverId);
-		} else {
-			requestSeq++;
-			confirmDiscard = false;
-			saveError = null;
-		}
+		const data = serverLibrariesQuery.data;
+		untrack(() => {
+			if (!serverId) {
+				draftServerId = null;
+				draftHydrated = false;
+				confirmDiscard = false;
+				saveError = null;
+				return;
+			}
+			if (serverId !== draftServerId) {
+				draftServerId = serverId;
+				draftHydrated = false;
+				confirmDiscard = false;
+				saveError = null;
+				excludedKeys = new Set();
+				initialExcludedKeys = new Set();
+			}
+			if (data && data.serverId === serverId && (!draftHydrated || !isDirty)) {
+				hydrateDraftFromData(data);
+			}
+		});
 	});
 
 	function handleExcludedKeysChange(next: Set<string>) {
@@ -174,12 +185,8 @@
 					}
 				})
 			);
-			const syncedExcluded = new Set(
-				updated.libraries.filter((lib) => lib.excluded).map((lib) => lib.sectionKey)
-			);
-			response = updated;
-			excludedKeys = new Set(syncedExcluded);
-			initialExcludedKeys = new Set(syncedExcluded);
+			serverLibrariesQuery.setData(updated);
+			hydrateDraftFromData(updated);
 			await onSaved(updated);
 			onOpenChange(false);
 		} catch (err) {
@@ -295,7 +302,7 @@
 						variant="outline"
 						size="sm"
 						onclick={() => {
-							if (server?.id) void loadLibraries(server.id);
+							void serverLibrariesQuery.refetch();
 						}}
 					>
 						Retry

@@ -1,3 +1,8 @@
+<script lang="ts" module>
+	const loadCreateAccountSheet = () => import('$components/miru/CreateAccountSheet.svelte');
+	const loadManageAccountSheet = () => import('$components/miru/ManageAccountSheet.svelte');
+</script>
+
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -21,6 +26,7 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
@@ -28,10 +34,8 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
 	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
 	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
-	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -48,6 +52,7 @@
 		queryKeys,
 		setMiruQueryData
 	} from '$lib/query/createMiruQuery.svelte';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -164,6 +169,7 @@
 	let createOpen = $state(false);
 	let createMounted = $state(false);
 	let createInitialMediaUser = $state<UserSummaryDto | null>(null);
+	const createAccountSheet = createLazyComponent(loadCreateAccountSheet);
 	let createUnclaimedOpen = $state(false);
 	let createUnclaimedMounted = $state(false);
 	let createUnclaimedInitialMediaUser = $state<UserSummaryDto | null>(null);
@@ -172,9 +178,22 @@
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
 	let manageInitialTab = $state<ManageTab>('profile');
+	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let linkSheetOpen = $state(false);
 	let linkSheetMounted = $state(false);
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
+
+	$effect(() => {
+		if (authStore.localEnabled && (createMounted || createOpen)) {
+			void createAccountSheet.load();
+		}
+	});
+
+	$effect(() => {
+		if (manageMounted || manageOpen) {
+			void manageAccountSheet.load();
+		}
+	});
 
 	const usersQuery = createMiruQuery<UserSummaryDto[]>(() => {
 		const sid = selectedServerId;
@@ -1236,13 +1255,27 @@
 
 {#if authStore.isAdmin}
 	{#if authStore.localEnabled && (createMounted || createOpen)}
-		<CreateAccountSheet
-			bind:open={createOpen}
-			initialLinkedMediaUser={createInitialMediaUser}
-			{accounts}
-			mediaUsers={unmergedMediaUsers}
-			oncreated={handleAccountCreated}
-		/>
+		{#if createAccountSheet.Component}
+			{@const CreateAccountSheet = createAccountSheet.Component}
+			<CreateAccountSheet
+				bind:open={createOpen}
+				initialLinkedMediaUser={createInitialMediaUser}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
+				oncreated={handleAccountCreated}
+			/>
+		{:else if createOpen && createAccountSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="account creation sheet"
+				error={createAccountSheet.error}
+				onretry={() => void createAccountSheet.retry()}
+				ondismiss={() => {
+					createOpen = false;
+					createAccountSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
 	{#if createUnclaimedMounted || createUnclaimedOpen}
@@ -1256,17 +1289,31 @@
 	{/if}
 
 	{#if manageMounted || manageOpen}
-		<ManageAccountSheet
-			bind:open={manageOpen}
-			account={manageAccount}
-			{accounts}
-			mediaUsers={unmergedMediaUsers}
-			{emailLinkingEnabled}
-			preselectMediaUserId={managePreselectMediaUserId}
-			initialTab={manageInitialTab}
-			onupdated={handleAccountUpdated}
-			ondeleted={handleAccountDeleted}
-		/>
+		{#if manageAccountSheet.Component}
+			{@const ManageAccountSheet = manageAccountSheet.Component}
+			<ManageAccountSheet
+				bind:open={manageOpen}
+				account={manageAccount}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
+				{emailLinkingEnabled}
+				preselectMediaUserId={managePreselectMediaUserId}
+				initialTab={manageInitialTab}
+				onupdated={handleAccountUpdated}
+				ondeleted={handleAccountDeleted}
+			/>
+		{:else if manageOpen && manageAccountSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="account manager"
+				error={manageAccountSheet.error}
+				onretry={() => void manageAccountSheet.retry()}
+				ondismiss={() => {
+					manageOpen = false;
+					manageAccountSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
 	{#if linkSheetMounted || linkSheetOpen}

@@ -1,13 +1,15 @@
 <script lang="ts" module>
-	let cachedAddServerModal: typeof import('$components/miru/AddServerModal.svelte').default | null = null;
-	let cachedWebhooksPanel: typeof import('$components/miru/WebhooksPanel.svelte').default | null = null;
-	let cachedScheduledTasksPanel:
-		| typeof import('$components/miru/ScheduledTasksPanel.svelte').default
-		| null = null;
-	let cachedBackupsPanel: typeof import('$components/miru/BackupsPanel.svelte').default | null = null;
-	let cachedIntegrationsPanel:
-		| typeof import('$components/miru/IntegrationsPanel.svelte').default
-		| null = null;
+	const loadAddServerModal = () => import('$components/miru/AddServerModal.svelte');
+	const loadWebhooksPanel = () => import('$components/miru/WebhooksPanel.svelte');
+	const loadScheduledTasksPanel = () => import('$components/miru/ScheduledTasksPanel.svelte');
+	const loadBackupsPanel = () => import('$components/miru/BackupsPanel.svelte');
+	const loadIntegrationsPanel = () => import('$components/miru/IntegrationsPanel.svelte');
+	const loadServerHistoryImportPanel = () =>
+		import('$components/miru/ServerHistoryImportPanel.svelte');
+	const loadTautulliImportPanel = () => import('$components/miru/TautulliImportPanel.svelte');
+	const loadTracearrImportPanel = () => import('$components/miru/TracearrImportPanel.svelte');
+	const loadDuplicateReconciliationPanel = () =>
+		import('$components/miru/DuplicateReconciliationPanel.svelte');
 </script>
 
 <script lang="ts">
@@ -65,6 +67,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Modal from '$components/ui/Modal.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
@@ -78,6 +81,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration, prefersReducedMotion } from '$lib/motion';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -93,10 +97,6 @@
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
-	import DuplicateReconciliationPanel from '$components/miru/DuplicateReconciliationPanel.svelte';
-	import ServerHistoryImportPanel from '$components/miru/ServerHistoryImportPanel.svelte';
-	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
-	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -199,11 +199,15 @@
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
 	let importMounted = $state(initialSection === 'import');
-	let AddServerModalComponent = $state.raw(cachedAddServerModal);
-	let WebhooksPanelComponent = $state.raw(cachedWebhooksPanel);
-	let IntegrationsPanelComponent = $state.raw(cachedIntegrationsPanel);
-	let ScheduledTasksPanelComponent = $state.raw(cachedScheduledTasksPanel);
-	let BackupsPanelComponent = $state.raw(cachedBackupsPanel);
+	const addServerModal = createLazyComponent(loadAddServerModal);
+	const webhooksPanel = createLazyComponent(loadWebhooksPanel);
+	const integrationsPanel = createLazyComponent(loadIntegrationsPanel);
+	const scheduledTasksPanel = createLazyComponent(loadScheduledTasksPanel);
+	const backupsPanel = createLazyComponent(loadBackupsPanel);
+	const serverHistoryImportPanel = createLazyComponent(loadServerHistoryImportPanel);
+	const tautulliImportPanel = createLazyComponent(loadTautulliImportPanel);
+	const tracearrImportPanel = createLazyComponent(loadTracearrImportPanel);
+	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
 
 	$effect(() => {
 		if (activeSection === 'guardrails') {
@@ -235,47 +239,56 @@
 	});
 
 	$effect(() => {
-		if (integrationsMounted && !IntegrationsPanelComponent) {
-			void import('$components/miru/IntegrationsPanel.svelte').then((mod) => {
-				cachedIntegrationsPanel = mod.default;
-				IntegrationsPanelComponent = mod.default;
-			});
+		if (integrationsMounted) {
+			void integrationsPanel.load();
 		}
 	});
 
 	$effect(() => {
-		if (addServerOpen && !AddServerModalComponent) {
-			void import('$components/miru/AddServerModal.svelte').then((mod) => {
-				cachedAddServerModal = mod.default;
-				AddServerModalComponent = mod.default;
-			});
+		if (addServerOpen) {
+			void addServerModal.load();
 		}
 	});
 
 	$effect(() => {
-		if (webhooksMounted && !WebhooksPanelComponent) {
-			void import('$components/miru/WebhooksPanel.svelte').then((mod) => {
-				cachedWebhooksPanel = mod.default;
-				WebhooksPanelComponent = mod.default;
-			});
+		if (webhooksMounted) {
+			void webhooksPanel.load();
 		}
 	});
 
 	$effect(() => {
-		if (tasksMounted && !ScheduledTasksPanelComponent) {
-			void import('$components/miru/ScheduledTasksPanel.svelte').then((mod) => {
-				cachedScheduledTasksPanel = mod.default;
-				ScheduledTasksPanelComponent = mod.default;
-			});
+		if (tasksMounted) {
+			void scheduledTasksPanel.load();
 		}
 	});
 
 	$effect(() => {
-		if (backupsMounted && !BackupsPanelComponent) {
-			void import('$components/miru/BackupsPanel.svelte').then((mod) => {
-				cachedBackupsPanel = mod.default;
-				BackupsPanelComponent = mod.default;
-			});
+		if (backupsMounted) {
+			void backupsPanel.load();
+		}
+	});
+
+	$effect(() => {
+		if (visitedImportSources.server) {
+			void serverHistoryImportPanel.load();
+		}
+	});
+
+	$effect(() => {
+		if (visitedImportSources.tautulli) {
+			void tautulliImportPanel.load();
+		}
+	});
+
+	$effect(() => {
+		if (visitedImportSources.tracearr) {
+			void tracearrImportPanel.load();
+		}
+	});
+
+	$effect(() => {
+		if (visitedImportSources.reconcile) {
+			void duplicateReconciliationPanel.load();
 		}
 	});
 
@@ -791,7 +804,6 @@
 		return items;
 	}
 
-	let bundlesPanelRef = $state<LibraryBundlesPanel | null>(null);
 	const highlightBundlesPanel = $derived(
 		typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('manage') === 'bundles'
 	);
@@ -825,8 +837,7 @@
 		await Promise.all([
 			serversStore.refresh(true),
 			streamsStore.refresh(),
-			bundlesPanelRef?.refresh(),
-			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:bundles')
+			invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:server-libraries:')
 		]);
 	}
 
@@ -1130,7 +1141,7 @@
 		void streamsStore.refresh();
 		await Promise.all([
 			serversStore.refresh(true),
-			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console')
+			invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:server-libraries:')
 		]);
 	}
 
@@ -1519,8 +1530,8 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				invalidateMiruQueries(
-					'live:adminServers',
 					'admin:console',
+					'admin:bundles',
 					'libraries:',
 					'history:',
 					'live:recent:'
@@ -1588,7 +1599,7 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:audit:')
+				invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:audit:')
 			]);
 		} catch (err) {
 			disconnectError = err instanceof MiruApiError ? err.detail : 'Failed to disconnect server';
@@ -1633,7 +1644,7 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:audit:')
+				invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:audit:')
 			]);
 		} catch (err) {
 			removeError = err instanceof MiruApiError ? err.detail : 'Failed to remove server';
@@ -2227,7 +2238,6 @@
 			<!-- Cross-Server Library Bundles -->
 			{#if libraryCapableAdminServers.length >= 2}
 				<LibraryBundlesPanel
-					bind:this={bundlesPanelRef}
 					servers={adminServers}
 					highlighted={highlightBundlesPanel}
 				/>
@@ -3015,14 +3025,31 @@
 					hidden={importSource !== 'server'}
 					class={importSource === 'server' ? '' : 'hidden'}
 				>
-					<ServerHistoryImportPanel
-						servers={adminServers}
-						initialServerRef={importServerRef}
-						onServerRefChange={handleImportServerRefChange}
-						onSwitchSource={(next) => selectImportSource(next)}
-						onImportCompleted={invalidatePostImportQueries}
-						onActivityChange={(active) => setImportSourceActivity('server', active)}
-					/>
+					{#if serverHistoryImportPanel.Component}
+						{@const ServerHistoryImportPanel = serverHistoryImportPanel.Component}
+						<ServerHistoryImportPanel
+							servers={adminServers}
+							initialServerRef={importServerRef}
+							onServerRefChange={handleImportServerRefChange}
+							onSwitchSource={(next) => selectImportSource(next)}
+							onImportCompleted={invalidatePostImportQueries}
+							onActivityChange={(active) => setImportSourceActivity('server', active)}
+						/>
+					{:else if serverHistoryImportPanel.error}
+						<LazyLoadFallback
+							variant="panel"
+							label="Media Server history import"
+							error={serverHistoryImportPanel.error}
+							onretry={() => void serverHistoryImportPanel.retry()}
+						/>
+					{:else}
+						<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+							<span class="sr-only">Loading Media Server import…</span>
+							<Skeleton class="h-4 w-44" />
+							<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+							<Skeleton tone="muted" class="h-9 w-64" />
+						</div>
+					{/if}
 				</div>
 			{/if}
 
@@ -3034,11 +3061,28 @@
 					hidden={importSource !== 'tautulli'}
 					class={importSource === 'tautulli' ? '' : 'hidden'}
 				>
-					<TautulliImportPanel
-						servers={adminServers}
-						onImportCompleted={invalidatePostImportQueries}
-						onActivityChange={(active) => setImportSourceActivity('tautulli', active)}
-					/>
+					{#if tautulliImportPanel.Component}
+						{@const TautulliImportPanel = tautulliImportPanel.Component}
+						<TautulliImportPanel
+							servers={adminServers}
+							onImportCompleted={invalidatePostImportQueries}
+							onActivityChange={(active) => setImportSourceActivity('tautulli', active)}
+						/>
+					{:else if tautulliImportPanel.error}
+						<LazyLoadFallback
+							variant="panel"
+							label="Tautulli import"
+							error={tautulliImportPanel.error}
+							onretry={() => void tautulliImportPanel.retry()}
+						/>
+					{:else}
+						<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+							<span class="sr-only">Loading Tautulli import…</span>
+							<Skeleton class="h-4 w-44" />
+							<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+							<Skeleton tone="muted" class="h-9 w-64" />
+						</div>
+					{/if}
 				</div>
 			{/if}
 
@@ -3050,19 +3094,36 @@
 					hidden={importSource !== 'tracearr'}
 					class={importSource === 'tracearr' ? '' : 'hidden'}
 				>
-					<TracearrImportPanel
-						onImportCompleted={async (report) => {
-							if (
-								!report ||
-								report.historyImported > 0 ||
-								(report.historyUpgraded ?? 0) > 0 ||
-								report.servers.some((srv) => srv.createdPlaceholder)
-							) {
-								await invalidatePostImportQueries();
-							}
-						}}
-						onActivityChange={(active) => setImportSourceActivity('tracearr', active)}
-					/>
+					{#if tracearrImportPanel.Component}
+						{@const TracearrImportPanel = tracearrImportPanel.Component}
+						<TracearrImportPanel
+							onImportCompleted={async (report) => {
+								if (
+									!report ||
+									report.historyImported > 0 ||
+									(report.historyUpgraded ?? 0) > 0 ||
+									report.servers.some((srv) => srv.createdPlaceholder)
+								) {
+									await invalidatePostImportQueries();
+								}
+							}}
+							onActivityChange={(active) => setImportSourceActivity('tracearr', active)}
+						/>
+					{:else if tracearrImportPanel.error}
+						<LazyLoadFallback
+							variant="panel"
+							label="Tracearr import"
+							error={tracearrImportPanel.error}
+							onretry={() => void tracearrImportPanel.retry()}
+						/>
+					{:else}
+						<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+							<span class="sr-only">Loading Tracearr import…</span>
+							<Skeleton class="h-4 w-44" />
+							<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+							<Skeleton tone="muted" class="h-9 w-64" />
+						</div>
+					{/if}
 				</div>
 			{/if}
 
@@ -3074,18 +3135,35 @@
 					hidden={importSource !== 'reconcile'}
 					class={importSource === 'reconcile' ? '' : 'hidden'}
 				>
-					<DuplicateReconciliationPanel
-						servers={adminServers}
-						onReconcileCompleted={invalidatePostImportQueries}
-						onNavigateToBackups={() => selectSection('backups')}
-						onActivityChange={(active) => setImportSourceActivity('reconcile', active)}
-					/>
+					{#if duplicateReconciliationPanel.Component}
+						{@const DuplicateReconciliationPanel = duplicateReconciliationPanel.Component}
+						<DuplicateReconciliationPanel
+							servers={adminServers}
+							onReconcileCompleted={invalidatePostImportQueries}
+							onNavigateToBackups={() => selectSection('backups')}
+							onActivityChange={(active) => setImportSourceActivity('reconcile', active)}
+						/>
+					{:else if duplicateReconciliationPanel.error}
+						<LazyLoadFallback
+							variant="panel"
+							label="Duplicate Reconciliation"
+							error={duplicateReconciliationPanel.error}
+							onretry={() => void duplicateReconciliationPanel.retry()}
+						/>
+					{:else}
+						<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+							<span class="sr-only">Loading Duplicate Reconciliation…</span>
+							<Skeleton class="h-4 w-44" />
+							<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+							<Skeleton tone="muted" class="h-9 w-64" />
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</div>
 	{/if}
 
-	{#if webhooksMounted && WebhooksPanelComponent}
+	{#if webhooksMounted}
 		<div
 			role="tabpanel"
 			id="admin-panel-webhooks"
@@ -3098,11 +3176,28 @@
 				: 'hidden'}
 		>
 			<!-- Outbound Webhooks -->
-			<WebhooksPanelComponent servers={adminServers} />
+			{#if webhooksPanel.Component}
+				{@const WebhooksPanel = webhooksPanel.Component}
+				<WebhooksPanel servers={adminServers} />
+			{:else if webhooksPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Outbound Webhooks"
+					error={webhooksPanel.error}
+					onretry={() => void webhooksPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Outbound Webhooks…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
-	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted && IntegrationsPanelComponent}
+	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted}
 		<div
 			role="tabpanel"
 			id="admin-panel-integrations"
@@ -3115,11 +3210,28 @@
 				: 'hidden'}
 		>
 			<!-- External Integrations -->
-			<IntegrationsPanelComponent onOpenTasks={() => selectSection('tasks')} />
+			{#if integrationsPanel.Component}
+				{@const IntegrationsPanel = integrationsPanel.Component}
+				<IntegrationsPanel onOpenTasks={() => selectSection('tasks')} />
+			{:else if integrationsPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Integrations"
+					error={integrationsPanel.error}
+					onretry={() => void integrationsPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Integrations…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
-	{#if tasksMounted && ScheduledTasksPanelComponent}
+	{#if tasksMounted}
 		<div
 			role="tabpanel"
 			id="admin-panel-tasks"
@@ -3132,11 +3244,28 @@
 				: 'hidden'}
 		>
 			<!-- Scheduled Tasks -->
-			<ScheduledTasksPanelComponent />
+			{#if scheduledTasksPanel.Component}
+				{@const ScheduledTasksPanel = scheduledTasksPanel.Component}
+				<ScheduledTasksPanel />
+			{:else if scheduledTasksPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Scheduled Tasks"
+					error={scheduledTasksPanel.error}
+					onretry={() => void scheduledTasksPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Scheduled Tasks…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
-	{#if backupsMounted && BackupsPanelComponent}
+	{#if backupsMounted}
 		<div
 			role="tabpanel"
 			id="admin-panel-backups"
@@ -3149,14 +3278,32 @@
 				: 'hidden'}
 		>
 			<!-- Database Backups -->
-			<BackupsPanelComponent />
+			{#if backupsPanel.Component}
+				{@const BackupsPanel = backupsPanel.Component}
+				<BackupsPanel />
+			{:else if backupsPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Database Backups"
+					error={backupsPanel.error}
+					onretry={() => void backupsPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Database Backups…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>
 
 <!-- Add / Reconnect Media Server Modal -->
-{#if AddServerModalComponent}
-	<AddServerModalComponent
+{#if addServerModal.Component}
+	{@const AddServerModal = addServerModal.Component}
+	<AddServerModal
 		bind:open={addServerOpen}
 		mode={addServerMode}
 		existingServers={adminServers}
@@ -3172,6 +3319,17 @@
 		}}
 		onConnected={handleServerConnected}
 		onOpenHistoryImport={openServerHistoryImport}
+	/>
+{:else if addServerOpen && addServerModal.error}
+	<LazyLoadFallback
+		variant="floating"
+		label="server setup modal"
+		error={addServerModal.error}
+		onretry={() => void addServerModal.retry()}
+		ondismiss={() => {
+			addServerOpen = false;
+			addServerModal.reset();
+		}}
 	/>
 {/if}
 

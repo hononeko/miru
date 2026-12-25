@@ -34,7 +34,6 @@ object S3SigV4Signer {
     const val EMPTY_PAYLOAD_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     const val UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
 
-    @Suppress("LongParameterList")
     fun sign(
         method: String,
         canonicalPath: String,

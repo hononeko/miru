@@ -66,7 +66,7 @@ private const val BYTES_PER_MIB = 1024.0 * 1024.0
 const val MAX_MULTIPART_FORM_FIELD_LENGTH: Int = 1_024
 private const val MAX_MULTIPART_PARTS = 16
 
-@Suppress("LongMethod", "LongParameterList")
+@Suppress("LongMethod")
 fun Route.adminImportRoutes(
     tautulliImporterService: TautulliDirectImporter? = null,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
@@ -181,7 +181,7 @@ fun Route.adminImportRoutes(
                         } finally {
                             lease?.release()
                             tempFile?.let { path ->
-                                runCatching { Files.deleteIfExists(path) }
+                                Either.catch { Files.deleteIfExists(path) }
                             }
                         }
                     }
@@ -679,7 +679,7 @@ private data class ParsedMultipartUpload(
  * Reads the multipart body part by part. It stops at a size error, so that an oversized file is not
  * drained to its end before Miru answers.
  */
-@Suppress("CyclomaticComplexMethod", "NestedBlockDepth", "LongMethod")
+@Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
 private suspend fun readMultipartUpload(
     multipart: MultiPartData,
     maxUploadBytes: Long,

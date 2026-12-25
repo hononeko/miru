@@ -15,7 +15,6 @@ import java.nio.file.Path
  * starting the HTTP server or opening a database.
  */
 object BackupCli {
-    @Suppress("ReturnCount")
     fun run(
         args: List<String>,
         env: Map<String, String> = System.getenv(),
@@ -37,7 +36,6 @@ object BackupCli {
         return runDecrypt(args.drop(1), env, stdout, stderr)
     }
 
-    @Suppress("ReturnCount")
     private fun runDecrypt(
         args: List<String>,
         env: Map<String, String>,

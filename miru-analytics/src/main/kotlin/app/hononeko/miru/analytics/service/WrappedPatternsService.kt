@@ -140,7 +140,6 @@ data class WrappedPatternsSnapshotPayload(
  * - Current year (`year == currentYear`) serves from snapshot while `nowMs - computedAtMs < 24h`,
  *   otherwise recomputes and upserts (lazy-materialize on first visit, plus nightly cron refresh).
  */
-@Suppress("LongParameterList")
 class WrappedPatternsService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
@@ -161,7 +160,6 @@ class WrappedPatternsService(
     private val inFlight =
         ConcurrentHashMap<FlightKey, CompletableDeferred<Either<MiruError, List<StoredWrappedPattern>>>>()
 
-    @Suppress("LongParameterList")
     suspend fun getOrComputePatterns(
         viewerScopeKey: String,
         userIds: Set<String>,
@@ -211,7 +209,6 @@ class WrappedPatternsService(
             }.bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun loadUsableSnapshot(
         viewerScopeKey: String,
         year: Int,
@@ -263,7 +260,6 @@ class WrappedPatternsService(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun computeAndPersistPatterns(
         viewerScopeKey: String,
         userIds: Set<String>,

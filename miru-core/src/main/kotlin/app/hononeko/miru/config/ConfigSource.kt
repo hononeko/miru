@@ -45,7 +45,7 @@ private class MapConfigSource(
  * nested `key { ... }` blocks, `key = value` (or `key: value`) scalar entries, double-quoted
  * strings with standard escapes, and `#` / `//` comments outside quotes.
  */
-@Suppress("CyclomaticComplexMethod", "LoopWithTooManyJumpStatements", "NestedBlockDepth")
+@Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
 internal fun parseSimpleHocon(content: String): Map<String, String> {
     val result = linkedMapOf<String, String>()
     val pathStack = ArrayDeque<String>()

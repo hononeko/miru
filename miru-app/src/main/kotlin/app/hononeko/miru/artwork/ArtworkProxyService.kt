@@ -110,7 +110,6 @@ sealed interface AvatarTarget {
  * Proxies media artwork from the configured [MediaServerAdapter] and user avatars from either
  * the media server or an SSRF-allowlisted external HTTPS host, backed by [BoundedArtworkCache].
  */
-@Suppress("LongParameterList")
 class ArtworkProxyService(
     private val adapterResolver: ServerAdapterResolver,
     private val userRepository: UserRepository,
@@ -131,7 +130,6 @@ class ArtworkProxyService(
     val isLocalTranscodingEnabled: Boolean
         get() = imageTranscoder.isAvailable
 
-    @Suppress("LongParameterList")
     constructor(
         adapter: MediaServerAdapter,
         userRepository: UserRepository,
@@ -163,7 +161,6 @@ class ArtworkProxyService(
         tieredCache = tieredCache,
     )
 
-    @Suppress("LongParameterList")
     constructor(
         adapter: MediaServerAdapter,
         userRepository: UserRepository,
@@ -786,7 +783,7 @@ class ArtworkProxyService(
             }
 
             val uri =
-                runCatching { URI(trimmed) }.getOrElse {
+                Either.catch { URI(trimmed) }.getOrElse {
                     raise(invalidAvatarTargetError("Avatar URL is malformed"))
                 }
 
@@ -924,7 +921,8 @@ class ArtworkProxyService(
     ): Either<MiruError, ExternalAvatarHttpResponse> =
         either {
             val host =
-                runCatching { URI(url).host?.lowercase()?.trimEnd('.') }
+                Either
+                    .catch { URI(url).host?.lowercase()?.trimEnd('.') }
                     .getOrNull()
                     ?.takeIf { it.isNotEmpty() }
                     ?: raise(
@@ -961,7 +959,7 @@ class ArtworkProxyService(
             }
 
             val resolvedUrl =
-                runCatching { URI(currentUrl).resolve(location).toString() }.getOrElse { e ->
+                Either.catch { URI(currentUrl).resolve(location).toString() }.getOrElse { e ->
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = EXTERNAL_AVATAR_PROVIDER,

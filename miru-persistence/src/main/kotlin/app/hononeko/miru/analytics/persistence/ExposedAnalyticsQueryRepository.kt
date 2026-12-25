@@ -73,7 +73,13 @@ class ExposedAnalyticsQueryRepository(
     private val readDatabase: Database,
     private val dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
 ) : AnalyticsQueryRepository {
-    constructor(handle: DatabaseHandle) : this(readDatabase = handle.readDatabase)
+    constructor(
+        handle: DatabaseHandle,
+        dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
+    ) : this(
+        readDatabase = handle.readDatabase,
+        dimensionStore = dimensionStore,
+    )
 
     override suspend fun listForStats(
         serverId: String?,
@@ -573,7 +579,6 @@ class ExposedAnalyticsQueryRepository(
         }
     }
 
-    @Suppress("LongParameterList")
     override suspend fun forEachDailyMediaBucket(
         bucketWidthMs: Long,
         serverId: String?,
@@ -966,7 +971,6 @@ private fun buildTopStatsSqlSpec(
     )
 }
 
-@Suppress("LongParameterList")
 private fun buildTopStatsPageSql(
     groupKeyExpr: String,
     displayTitleExpr: String,

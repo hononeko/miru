@@ -15,6 +15,14 @@ import io.ktor.server.routing.RoutingRoot
 private val READ_ONLY_HTTP_METHODS = setOf("GET", "HEAD")
 
 /**
+ * A leaf HTTP or SSE handler mounted under `/api` or `/tautulli` discovered by walking Ktor's [RoutingRoot] tree.
+ */
+data class MountedApiRoute(
+    val method: String,
+    val path: String,
+)
+
+/**
  * An audited leaf HTTP or SSE handler mounted under `/api` together with its resolved [RouteAuthPolicy].
  */
 data class AuditedApiRoute(
@@ -67,76 +75,63 @@ data class RouteLeadershipAuditReport(
 )
 
 /**
+ * Walks Ktor's [RoutingRoot] tree and returns every leaf HTTP and SSE handler mounted under `/api` or `/tautulli`.
+ */
+fun inspectMountedApiRoutes(application: Application): List<MountedApiRoute> {
+    val routes = mutableListOf<MountedApiRoute>()
+    walkAuditedApiRoutes(
+        application = application,
+        extractPolicy = { null as Unit? },
+    ) { method, path, _ ->
+        routes += MountedApiRoute(method = method, path = path)
+    }
+    return routes
+}
+
+/**
  * Walks Ktor's [RoutingRoot] tree and collects every leaf HTTP and SSE handler under `/api`,
  * reporting any handler missing an explicit [RouteAuthPolicy] or carrying nested/conflicting policies.
  */
 fun inspectApiRouteAuthPolicies(application: Application): RouteAuthAuditReport {
-    val routingRoot = application.pluginOrNull(RoutingRoot) ?: return RouteAuthAuditReport(emptyList(), emptyList())
     val audited = mutableListOf<AuditedApiRoute>()
     val violations = mutableListOf<RouteAuthPolicyViolation>()
 
-    fun walk(
-        node: RoutingNode,
-        pathSegments: List<RoutePathComponent>,
-        method: String?,
-        policies: List<RouteAuthPolicy>,
-    ) {
-        val selector = node.selector
-        val nextSegments =
-            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
-                pathSegments + selector
-            } else {
-                pathSegments
+    walkAuditedApiRoutes(
+        application = application,
+        extractPolicy = { node ->
+            (node.selector as? AuthPolicyRouteSelector)?.policy ?: node.attributes.getOrNull(RouteAuthPolicyKey)
+        },
+    ) { formattedMethod, formattedPath, policies ->
+        when (policies.size) {
+            0 -> {
+                violations +=
+                    RouteAuthPolicyViolation(
+                        method = formattedMethod,
+                        path = formattedPath,
+                        reason = "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, or requireApiKey)",
+                    )
             }
-        val nextMethod = (selector as? HttpMethodRouteSelector)?.method?.value ?: method
-        val nodePolicy = (selector as? AuthPolicyRouteSelector)?.policy ?: node.attributes.getOrNull(RouteAuthPolicyKey)
-        val nextPolicies = if (nodePolicy != null) policies + nodePolicy else policies
 
-        if (node.hasHandler() && isAuditedPath(nextSegments)) {
-            val formattedPath = formatPath(nextSegments)
-            val formattedMethod = nextMethod ?: "ANY"
-            when (nextPolicies.size) {
-                0 -> {
-                    violations +=
-                        RouteAuthPolicyViolation(
-                            method = formattedMethod,
-                            path = formattedPath,
-                            reason = "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, or requireApiKey)",
-                        )
-                }
-
-                1 -> {
-                    audited +=
-                        AuditedApiRoute(
-                            method = formattedMethod,
-                            path = formattedPath,
-                            policy = nextPolicies.single(),
-                        )
-                }
-
-                else -> {
-                    val chain = nextPolicies.joinToString(" -> ") { it.describe() }
-                    violations +=
-                        RouteAuthPolicyViolation(
-                            method = formattedMethod,
-                            path = formattedPath,
-                            reason = "conflicting/nested RouteAuthPolicy declarations ($chain)",
-                        )
-                }
+            1 -> {
+                audited +=
+                    AuditedApiRoute(
+                        method = formattedMethod,
+                        path = formattedPath,
+                        policy = policies.single(),
+                    )
             }
-        }
 
-        for (child in node.children) {
-            walk(child, nextSegments, nextMethod, nextPolicies)
+            else -> {
+                val chain = policies.joinToString(" -> ") { it.describe() }
+                violations +=
+                    RouteAuthPolicyViolation(
+                        method = formattedMethod,
+                        path = formattedPath,
+                        reason = "conflicting/nested RouteAuthPolicy declarations ($chain)",
+                    )
+            }
         }
     }
-
-    walk(
-        node = routingRoot,
-        pathSegments = emptyList(),
-        method = null,
-        policies = emptyList(),
-    )
 
     return RouteAuthAuditReport(auditedRoutes = audited, violations = violations)
 }
@@ -163,71 +158,43 @@ fun verifyApiRouteAuthPolicies(application: Application): List<AuditedApiRoute> 
  * conflicting nested leadership policies on any `/api` handler.
  */
 fun inspectApiRouteLeadershipPolicies(application: Application): RouteLeadershipAuditReport {
-    val routingRoot = application.pluginOrNull(RoutingRoot) ?: return RouteLeadershipAuditReport(emptyList(), emptyList())
     val audited = mutableListOf<AuditedMutatingApiRoute>()
     val violations = mutableListOf<RouteLeadershipPolicyViolation>()
 
-    fun walk(
-        node: RoutingNode,
-        pathSegments: List<RoutePathComponent>,
-        method: String?,
-        policies: List<RouteLeadershipPolicy>,
-    ) {
-        val selector = node.selector
-        val nextSegments =
-            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
-                pathSegments + selector
-            } else {
-                pathSegments
-            }
-        val nextMethod = (selector as? HttpMethodRouteSelector)?.method?.value ?: method
-        val nodePolicy =
-            (selector as? LeadershipPolicyRouteSelector)?.policy
+    walkAuditedApiRoutes(
+        application = application,
+        extractPolicy = { node ->
+            (node.selector as? LeadershipPolicyRouteSelector)?.policy
                 ?: node.attributes.getOrNull(RouteLeadershipPolicyKey)
-        val nextPolicies = if (nodePolicy != null) policies + nodePolicy else policies
-
-        if (node.hasHandler() && isAuditedPath(nextSegments)) {
-            val formattedPath = formatPath(nextSegments)
-            val formattedMethod = nextMethod?.uppercase() ?: "ANY"
-            val requiresLeadershipPolicy = formattedMethod !in READ_ONLY_HTTP_METHODS
-            if (nextPolicies.size > 1) {
-                val chain = nextPolicies.joinToString(" -> ") { it.name }
+        },
+    ) { formattedMethod, formattedPath, policies ->
+        val requiresLeadershipPolicy = formattedMethod !in READ_ONLY_HTTP_METHODS
+        if (policies.size > 1) {
+            val chain = policies.joinToString(" -> ") { it.name }
+            violations +=
+                RouteLeadershipPolicyViolation(
+                    method = formattedMethod,
+                    path = formattedPath,
+                    reason = "conflicting/nested RouteLeadershipPolicy declarations ($chain)",
+                )
+        } else if (requiresLeadershipPolicy) {
+            if (policies.isEmpty()) {
                 violations +=
                     RouteLeadershipPolicyViolation(
                         method = formattedMethod,
                         path = formattedPath,
-                        reason = "conflicting/nested RouteLeadershipPolicy declarations ($chain)",
+                        reason = "missing explicit RouteLeadershipPolicy on mutating/probe route (wrap in leaderOnly or followerSafe)",
                     )
-            } else if (requiresLeadershipPolicy) {
-                if (nextPolicies.isEmpty()) {
-                    violations +=
-                        RouteLeadershipPolicyViolation(
-                            method = formattedMethod,
-                            path = formattedPath,
-                            reason = "missing explicit RouteLeadershipPolicy on mutating/probe route (wrap in leaderOnly or followerSafe)",
-                        )
-                } else {
-                    audited +=
-                        AuditedMutatingApiRoute(
-                            method = formattedMethod,
-                            path = formattedPath,
-                            policy = nextPolicies.single(),
-                        )
-                }
+            } else {
+                audited +=
+                    AuditedMutatingApiRoute(
+                        method = formattedMethod,
+                        path = formattedPath,
+                        policy = policies.single(),
+                    )
             }
         }
-
-        for (child in node.children) {
-            walk(child, nextSegments, nextMethod, nextPolicies)
-        }
     }
-
-    walk(
-        node = routingRoot,
-        pathSegments = emptyList(),
-        method = null,
-        policies = emptyList(),
-    )
 
     return RouteLeadershipAuditReport(auditedRoutes = audited, violations = violations)
 }
@@ -247,6 +214,51 @@ fun verifyApiRouteLeadershipPolicies(application: Application): List<AuditedMuta
         throw IllegalStateException("API route leadership policy audit failed:\n$details")
     }
     return report.auditedRoutes
+}
+
+private fun <P : Any> walkAuditedApiRoutes(
+    application: Application,
+    extractPolicy: (RoutingNode) -> P?,
+    onLeafHandler: (method: String, path: String, policies: List<P>) -> Unit,
+) {
+    val routingRoot = application.pluginOrNull(RoutingRoot) ?: return
+
+    fun walk(
+        node: RoutingNode,
+        pathSegments: List<RoutePathComponent>,
+        method: String?,
+        policies: List<P>,
+    ) {
+        val selector = node.selector
+        val nextSegments =
+            if (selector is RoutePathComponent && selector !is RootRouteSelector) {
+                pathSegments + selector
+            } else {
+                pathSegments
+            }
+        val nextMethod = (selector as? HttpMethodRouteSelector)?.method?.value ?: method
+        val nodePolicy = extractPolicy(node)
+        val nextPolicies = if (nodePolicy != null) policies + nodePolicy else policies
+
+        if (node.hasHandler() && isAuditedPath(nextSegments)) {
+            onLeafHandler(
+                nextMethod?.uppercase() ?: "ANY",
+                formatPath(nextSegments),
+                nextPolicies,
+            )
+        }
+
+        for (child in node.children) {
+            walk(child, nextSegments, nextMethod, nextPolicies)
+        }
+    }
+
+    walk(
+        node = routingRoot,
+        pathSegments = emptyList(),
+        method = null,
+        policies = emptyList(),
+    )
 }
 
 private fun isAuditedPath(segments: List<RoutePathComponent>): Boolean {

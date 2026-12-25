@@ -6,7 +6,6 @@ import arrow.core.Either
 import java.io.InputStream
 import java.nio.file.Path
 
-@Suppress("LongParameterList")
 data class S3TargetSettings(
     val enabled: Boolean,
     val envManaged: Boolean,

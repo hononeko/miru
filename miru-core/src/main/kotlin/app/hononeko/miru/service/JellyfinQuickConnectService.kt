@@ -84,7 +84,6 @@ data class JellyfinQuickConnectPollResult(
  * temporary session logout, optional pre-save library probing (`deferSave`), AES-256-GCM
  * credential persistence, reconnect cleanup, and live [ServerInstanceRuntime] hot-reload.
  */
-@Suppress("LongParameterList")
 class JellyfinQuickConnectService(
     private val encryptionKey: String?,
     private val quickConnectClient: JellyfinQuickConnectClientPort,

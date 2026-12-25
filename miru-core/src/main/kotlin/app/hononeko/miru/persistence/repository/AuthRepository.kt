@@ -75,7 +75,6 @@ interface AuthAccountRepository {
      * display name, avatar, and linked media users. Returns `null` if the row does not exist or is no
      * longer `UNCLAIMED`.
      */
-    @Suppress("LongParameterList")
     suspend fun activateUnclaimedAccount(
         id: String,
         username: String,
@@ -91,7 +90,6 @@ interface AuthAccountRepository {
      * display name, avatar, preferences, API keys, linked media users, and snapshots. Returns `null` if the
      * row does not exist or is no longer `NONE`.
      */
-    @Suppress("LongParameterList")
     suspend fun promoteNoAuthToLocal(
         id: String,
         username: String,
@@ -106,7 +104,6 @@ interface AuthAccountRepository {
      * display name, avatar, preferences, API keys, linked media users, and snapshots. Returns `null` if the
      * row does not exist or is no longer `NONE`.
      */
-    @Suppress("LongParameterList")
     suspend fun promoteNoAuthToOidc(
         id: String,
         username: String,

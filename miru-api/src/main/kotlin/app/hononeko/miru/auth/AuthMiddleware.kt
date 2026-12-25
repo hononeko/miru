@@ -106,7 +106,6 @@ fun Application.installMiruAuth(
 /**
  * Lightweight test helper for isolated route tests that mount individual route modules without booting [miruModule].
  */
-@Suppress("LongParameterList")
 fun Application.installMiruAuthForTests(
     authService: AuthService,
     authMode: AuthMode = AuthMode.LOCAL,
@@ -289,7 +288,6 @@ fun Route.requireAdmin(
  * `X-Api-Key` header, enforcing [role] (defaults to [MiruRole.ADMIN]), optional auth-mode [capabilities],
  * and optional [features].
  */
-@Suppress("LongParameterList")
 fun Route.requireApiKey(
     role: MiruRole = MiruRole.ADMIN,
     vararg capabilities: AuthCapability,
@@ -320,7 +318,6 @@ fun Route.requireApiKey(
     )
 }
 
-@Suppress("LongParameterList")
 private fun Route.applyAuthPolicy(
     policy: RouteAuthPolicy,
     apiKeyOnly: Boolean = false,

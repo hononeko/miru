@@ -932,7 +932,6 @@ class PlexMediaServerAdapter(
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend inline fun executeRequest(
         url: String,
         acceptHeader: String,
@@ -1002,7 +1001,6 @@ class PlexMediaServerAdapter(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend inline fun <T> executeStreamingRequest(
         url: String,
         acceptHeader: String,

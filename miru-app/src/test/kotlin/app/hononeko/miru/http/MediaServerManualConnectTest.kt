@@ -156,7 +156,6 @@ private class ManualConnectHarness(
     }
 }
 
-@Suppress("LongParameterList")
 private fun createManualConnectHarness(
     encryptionKey: String? = CONNECT_ENC_KEY,
     plexConfig: PlexConfig = PlexConfig(websocketEnabled = false),

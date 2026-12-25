@@ -67,7 +67,6 @@ class DailyMediaAccumulator(
         )
     }
 
-    @Suppress("LongParameterList")
     private fun recordEntry(
         userId: String,
         mediaType: String,
@@ -263,7 +262,6 @@ class DailyMediaAccumulator(
         }
     }
 
-    @Suppress("LongParameterList")
     fun buildForDay(
         epochDay: Long,
         usersById: Map<String, UserRecord>,
@@ -354,7 +352,6 @@ class DailyMediaAccumulator(
     }
 }
 
-@Suppress("LongParameterList")
 fun buildDailyPlayStatsFromRollup(
     dailyBuckets: List<DailyUserRollupBucket>,
     usersById: Map<String, UserRecord>,
@@ -704,7 +701,6 @@ private class DaySlot {
     }
 }
 
-@Suppress("LongParameterList")
 private fun isUserBefore(
     metric: AnalyticsMetric,
     playsA: Long,
@@ -715,7 +711,6 @@ private fun isUserBefore(
     sortKeyB: String,
 ): Boolean = compareUsers(metric, playsA, durA, sortKeyA, playsB, durB, sortKeyB) < 0
 
-@Suppress("LongParameterList")
 private fun compareUsers(
     metric: AnalyticsMetric,
     playsA: Long,

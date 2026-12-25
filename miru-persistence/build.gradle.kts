@@ -20,5 +20,5 @@ dependencies {
     testImplementation(testFixtures(project(":miru-core")))
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)
-    testRuntimeOnly(libs.logback.classic)
+    testImplementation(libs.logback.classic)
 }

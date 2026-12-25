@@ -27,7 +27,6 @@ import java.util.concurrent.ConcurrentHashMap
  * `ADMIN` principals always bypass section restrictions; `USER` principals fail closed when unlinked
  * or when their linked Plex shares omit the media item's library section.
  */
-@Suppress("LongParameterList")
 class MediaSectionAccessChecker(
     private val libraryRepository: LibraryRepository?,
     private val adapterResolver: ServerAdapterResolver,
@@ -38,7 +37,6 @@ class MediaSectionAccessChecker(
     private val userRepository: UserRepository? = null,
     private val ownsLiveTvRatingKey: (suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean)? = null,
 ) {
-    @Suppress("LongParameterList")
     constructor(
         libraryRepository: LibraryRepository?,
         adapter: MediaServerAdapter,

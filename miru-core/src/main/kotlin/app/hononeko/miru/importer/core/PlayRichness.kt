@@ -171,7 +171,6 @@ object PlayRichness {
      * timestamps and duration rather than a single synthesized point-in-time scrobble, so upgrades
      * are accepted without a brittle score-inversion gate.
      */
-    @Suppress("LongParameterList")
     fun canUpgrade(
         existingServerId: String,
         existingUserId: String,

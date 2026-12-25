@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -36,13 +37,13 @@ interface HistoryReadRepository {
 
     suspend fun summarizeByRatingKey(
         ratingKey: String,
-        allowedUserIds: Set<String>? = null,
+        tenantScope: TenantScope,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, MediaPlaySummary>
 
     suspend fun summarizeSeriesByTitle(
         seriesTitle: String,
-        allowedUserIds: Set<String>? = null,
+        tenantScope: TenantScope,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, MediaPlaySummary>
 
@@ -52,31 +53,31 @@ interface HistoryReadRepository {
      */
     suspend fun summarizeAndListRecent(
         criteria: MediaPlayMatchCriteria,
-        allowedUserIds: Set<String>? = null,
+        tenantScope: TenantScope,
         serverId: String? = null,
         recentLimit: Int = 5,
     ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> = Either.Right(MediaPlaySummaryWithRecent.EMPTY)
 
     /**
      * Computes rolling day-window totals ([windowDays], where `0` = all time) and per-user breakdown
-     * for a leaf item or container matching [criteria], strictly scoped by [allowedUserIds] and [serverId].
+     * for a leaf item or container matching [criteria], strictly scoped by [tenantScope] and [serverId].
      */
     suspend fun summarizeMediaDetailedStats(
         criteria: MediaPlayMatchCriteria,
         windowDays: List<Int>,
         nowMs: Long,
-        allowedUserIds: Set<String>? = null,
+        tenantScope: TenantScope,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord> =
         Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
 
     /**
-     * Most recent recorded play matching [ratingKey] (optionally scoped to [serverId] and [allowedUserIds]),
+     * Most recent recorded play matching [ratingKey] (scoped to [tenantScope] and optionally [serverId]),
      * used to build archived media details when the item is no longer on the media server.
      */
     suspend fun findLatestByRatingKey(
         ratingKey: String,
-        allowedUserIds: Set<String>? = null,
+        tenantScope: TenantScope,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> = Either.Right(null)
 
@@ -104,14 +105,14 @@ interface HistoryReadRepository {
     ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> = Either.Right(emptyMap())
 
     /**
-     * Per-`(serverId, librarySectionKey)` play totals and latest play metadata, optionally scoped to [serverId]
-     * and [allowedUserIds] (for RBAC-scoped `USER` queries).
+     * Per-`(serverId, librarySectionKey)` play totals and latest play metadata, strictly scoped to [tenantScope]
+     * and optionally filtered by [serverId].
      */
     suspend fun summarizeByLibrarySections(
+        tenantScope: TenantScope,
         serverId: String? = null,
-        allowedUserIds: Set<String>? = null,
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>> =
-        if (serverId != null && allowedUserIds == null) {
+        if (serverId != null && tenantScope is TenantScope.AllUsers) {
             summarizeByLibrarySection(serverId).map { bySection ->
                 bySection.mapKeys { (sectionKey, _) -> serverId to sectionKey }
             }

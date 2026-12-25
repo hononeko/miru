@@ -93,7 +93,6 @@ data class PlexSelectServerResult(
  * Raw Plex OAuth tokens and per-server access tokens remain strictly in server memory or AES-256-GCM
  * encrypted database storage and are never returned in HTTP DTOs or logs.
  */
-@Suppress("LongParameterList")
 class PlexOAuthService(
     private val oauthClient: PlexOAuthClientPort,
     private val onboarding: MediaServerOnboardingService,
@@ -254,7 +253,6 @@ class PlexOAuthService(
                 "validatedUri=$validatedUri, explicitSlug=$explicitSlug, plaintextToken=***)"
     }
 
-    @Suppress("LongParameterList")
     suspend fun probeServerLibraries(
         pinId: Long?,
         machineId: String,
@@ -299,7 +297,6 @@ class PlexOAuthService(
             )
         }
 
-    @Suppress("LongParameterList")
     suspend fun selectServer(
         pinId: Long?,
         machineId: String,
@@ -324,7 +321,6 @@ class PlexOAuthService(
             persistAndActivateSelection(resolved).bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveSelectionTarget(
         pinId: Long?,
         machineId: String,

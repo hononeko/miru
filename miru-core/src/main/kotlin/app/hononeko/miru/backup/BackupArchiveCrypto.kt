@@ -159,7 +159,6 @@ object BackupArchiveCrypto {
             }.bind()
         }
 
-    @Suppress("LongMethod")
     suspend fun decryptFile(
         inputPath: Path,
         outputPath: Path,

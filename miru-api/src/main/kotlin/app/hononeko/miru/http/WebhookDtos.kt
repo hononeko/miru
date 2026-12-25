@@ -116,7 +116,6 @@ data class UpdateWebhookTargetRequest(
             "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
-@Suppress("LongParameterList")
 @Serializable
 data class TestWebhookDraftRequest(
     val targetId: String? = null,

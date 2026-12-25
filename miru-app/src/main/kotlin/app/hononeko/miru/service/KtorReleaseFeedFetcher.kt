@@ -86,7 +86,6 @@ fun ktorReleaseFeedFetcher(
         } catch (e: CancellationException) {
             throw e
         } catch (
-            @Suppress("TooGenericExceptionCaught")
             e: Exception,
         ) {
             val message = "GitHub release check failed: ${e.message ?: e::class.simpleName}"
@@ -123,7 +122,6 @@ private suspend fun readBoundedReleaseBody(
     return Either.Right(output.toString(Charsets.UTF_8))
 }
 
-@Suppress("LongParameterList")
 fun ReleaseCheckService(
     currentVersion: String,
     enabled: Boolean,

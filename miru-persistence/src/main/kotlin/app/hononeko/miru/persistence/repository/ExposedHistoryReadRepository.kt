@@ -5,6 +5,7 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.analytics.persistence.getNullableInt
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.domain.MediaPlaybackSemantics
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.classifyStreamDecision
@@ -1119,7 +1120,7 @@ class ExposedHistoryReadRepository(
 
     override suspend fun summarizeByRatingKey(
         ratingKey: String,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String?,
     ): Either<MiruError.PersistenceError, MediaPlaySummary> {
         if (ratingKey.isBlank()) {
@@ -1127,7 +1128,7 @@ class ExposedHistoryReadRepository(
         }
         return summarizeMatching(
             operation = "playback_history_summarize_by_rating_key",
-            allowedUserIds = allowedUserIds,
+            tenantScope = tenantScope,
             serverId = serverId,
             recentLimit = 0,
             mediaDimIdsResolver = {
@@ -1144,7 +1145,7 @@ class ExposedHistoryReadRepository(
 
     override suspend fun summarizeSeriesByTitle(
         seriesTitle: String,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String?,
     ): Either<MiruError.PersistenceError, MediaPlaySummary> {
         val trimmed = seriesTitle.trim()
@@ -1153,7 +1154,7 @@ class ExposedHistoryReadRepository(
         }
         return summarizeMatching(
             operation = "playback_history_summarize_series_by_title",
-            allowedUserIds = allowedUserIds,
+            tenantScope = tenantScope,
             serverId = serverId,
             recentLimit = 0,
             mediaDimIdsResolver = {
@@ -1171,14 +1172,14 @@ class ExposedHistoryReadRepository(
 
     override suspend fun summarizeAndListRecent(
         criteria: MediaPlayMatchCriteria,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String?,
         recentLimit: Int,
     ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> {
         val predicate = buildMediaMatchPredicate(criteria) ?: return Either.Right(MediaPlaySummaryWithRecent.EMPTY)
         return summarizeMatching(
             operation = "playback_history_summarize_and_list_recent",
-            allowedUserIds = allowedUserIds,
+            tenantScope = tenantScope,
             serverId = serverId,
             recentLimit = recentLimit,
             mediaDimIdsResolver = {
@@ -1195,10 +1196,10 @@ class ExposedHistoryReadRepository(
         criteria: MediaPlayMatchCriteria,
         windowDays: List<Int>,
         nowMs: Long,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String?,
     ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord> {
-        if (allowedUserIds != null && allowedUserIds.isEmpty()) {
+        if (tenantScope.isFailClosedEmpty) {
             return Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
         }
         val predicate = buildMediaMatchPredicate(criteria) ?: return Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
@@ -1223,15 +1224,18 @@ class ExposedHistoryReadRepository(
                     windowDays = windowDays,
                     windowCutoffs = windowCutoffs,
                     serverId = serverId,
-                    allowedUserIds = allowedUserIds,
+                    tenantScope = tenantScope,
                 )
             } else {
                 var condition = predicate
                 if (serverId != null) {
                     condition = condition and (PlaybackHistoryTable.serverId eq serverId)
                 }
-                if (allowedUserIds != null) {
-                    condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
+                when (tenantScope) {
+                    TenantScope.AllUsers -> Unit
+                    is TenantScope.Users -> {
+                        condition = condition and (PlaybackHistoryTable.userId inList tenantScope.userIds)
+                    }
                 }
                 val windowPlays = LongArray(windowDays.size)
                 val windowSec = LongArray(windowDays.size)
@@ -1294,10 +1298,14 @@ class ExposedHistoryReadRepository(
         windowDays: List<Int>,
         windowCutoffs: List<Long>,
         serverId: String?,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
     ): MediaItemDetailedStatsRecord {
+        if (tenantScope.isFailClosedEmpty) {
+            return MediaItemDetailedStatsRecord.empty(windowDays)
+        }
+        val scopedUsers = tenantScope.toUserIdsOrNull()
         val predicates = ArrayList<String>(3)
-        val params = ArrayList<Any>(mediaDimIds.size + (allowedUserIds?.size ?: 0) + 1)
+        val params = ArrayList<Any>(mediaDimIds.size + (scopedUsers?.size ?: 0) + 1)
         val dimPlaceholders = mediaDimIds.joinToString(",") { "?" }
         predicates += "media_dim_id IN ($dimPlaceholders)"
         params.addAll(mediaDimIds)
@@ -1305,10 +1313,10 @@ class ExposedHistoryReadRepository(
             predicates += "server_id = ?"
             params += serverId
         }
-        if (allowedUserIds != null) {
-            val userPlaceholders = allowedUserIds.joinToString(",") { "?" }
+        if (scopedUsers != null) {
+            val userPlaceholders = scopedUsers.joinToString(",") { "?" }
             predicates += "user_id IN ($userPlaceholders)"
-            params.addAll(allowedUserIds)
+            params.addAll(scopedUsers)
         }
         val whereClause = predicates.joinToString(" AND ")
 
@@ -1396,10 +1404,10 @@ class ExposedHistoryReadRepository(
 
     override suspend fun findLatestByRatingKey(
         ratingKey: String,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String?,
     ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> {
-        if (ratingKey.isBlank() || (allowedUserIds != null && allowedUserIds.isEmpty())) {
+        if (ratingKey.isBlank() || tenantScope.isFailClosedEmpty) {
             return Either.Right(null)
         }
         return readDatabase.exposedReadQuery("playback_history_find_latest_by_rating_key") {
@@ -1421,8 +1429,11 @@ class ExposedHistoryReadRepository(
             if (serverId != null) {
                 condition = condition and (PlaybackHistoryTable.serverId eq serverId)
             }
-            if (allowedUserIds != null) {
-                condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
+            when (tenantScope) {
+                TenantScope.AllUsers -> Unit
+                is TenantScope.Users -> {
+                    condition = condition and (PlaybackHistoryTable.userId inList tenantScope.userIds)
+                }
             }
             playbackHistoryWithDimensions()
                 .selectAll()
@@ -1436,13 +1447,13 @@ class ExposedHistoryReadRepository(
 
     private suspend fun summarizeMatching(
         operation: String,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         serverId: String? = null,
         recentLimit: Int = 0,
         mediaDimIdsResolver: (() -> List<Long>?)? = null,
         predicate: () -> Op<Boolean>,
     ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> {
-        if (allowedUserIds != null && allowedUserIds.isEmpty()) {
+        if (tenantScope.isFailClosedEmpty) {
             return Either.Right(MediaPlaySummaryWithRecent.EMPTY)
         }
         val safeRecentLimit = recentLimit.coerceAtLeast(0)
@@ -1463,7 +1474,7 @@ class ExposedHistoryReadRepository(
                     jdbc = connection.connection as Connection,
                     mediaDimIds = resolvedMediaIds,
                     serverId = serverId,
-                    allowedUserIds = allowedUserIds,
+                    tenantScope = tenantScope,
                     onRow = acc::recordRow,
                 )
             } else {
@@ -1471,8 +1482,11 @@ class ExposedHistoryReadRepository(
                 if (serverId != null) {
                     condition = condition and (PlaybackHistoryTable.serverId eq serverId)
                 }
-                if (allowedUserIds != null) {
-                    condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
+                when (tenantScope) {
+                    TenantScope.AllUsers -> Unit
+                    is TenantScope.Users -> {
+                        condition = condition and (PlaybackHistoryTable.userId inList tenantScope.userIds)
+                    }
                 }
                 PlaybackHistoryTable
                     .join(
@@ -1543,7 +1557,6 @@ class ExposedHistoryReadRepository(
         private var audioTranscodeCount = 0L
         private var lastWatchedAtMs: Long? = null
 
-        @Suppress("LongParameterList")
         fun recordRow(
             id: String,
             uid: String,
@@ -1913,15 +1926,15 @@ class ExposedHistoryReadRepository(
     override suspend fun summarizeByLibrarySection(
         serverId: String,
     ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> =
-        summarizeByLibrarySections(serverId = serverId, allowedUserIds = null).map { byServerAndSection ->
+        summarizeByLibrarySections(tenantScope = TenantScope.AllUsers, serverId = serverId).map { byServerAndSection ->
             byServerAndSection.entries.associate { (key, summary) -> key.second to summary }
         }
 
     override suspend fun summarizeByLibrarySections(
+        tenantScope: TenantScope,
         serverId: String?,
-        allowedUserIds: Set<String>?,
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>> {
-        if (allowedUserIds != null && allowedUserIds.isEmpty()) {
+        if (tenantScope.isFailClosedEmpty) {
             return Either.Right(emptyMap())
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_library_sections") {
@@ -1935,11 +1948,14 @@ class ExposedHistoryReadRepository(
                 predicates += "p.server_id = ?"
                 args += TextColumnType() to serverId
             }
-            if (allowedUserIds != null) {
-                val placeholders = allowedUserIds.joinToString(",") { "?" }
-                predicates += "p.user_id IN ($placeholders)"
-                for (uid in allowedUserIds) {
-                    args += TextColumnType() to uid
+            when (tenantScope) {
+                TenantScope.AllUsers -> Unit
+                is TenantScope.Users -> {
+                    val placeholders = tenantScope.userIds.joinToString(",") { "?" }
+                    predicates += "p.user_id IN ($placeholders)"
+                    for (uid in tenantScope.userIds) {
+                        args += TextColumnType() to uid
+                    }
                 }
             }
             val whereClause = predicates.joinToString("\n                      AND ")
@@ -2452,9 +2468,10 @@ private fun scanSummaryByMediaDimIdsJdbc(
     jdbc: Connection,
     mediaDimIds: List<Long>,
     serverId: String?,
-    allowedUserIds: Set<String>?,
+    tenantScope: TenantScope,
     onRow: (String, String, Int, Double, Long, String?, EffectiveStreamDecision) -> Unit,
 ) {
+    if (tenantScope.isFailClosedEmpty) return
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
     appendLongInClause(clauses, params, "ph.media_dim_id", mediaDimIds)
@@ -2462,7 +2479,7 @@ private fun scanSummaryByMediaDimIdsJdbc(
         clauses += "ph.server_id = ?"
         params += it
     }
-    appendInClause(clauses, params, "ph.user_id", allowedUserIds)
+    appendInClause(clauses, params, "ph.user_id", tenantScope.toUserIdsOrNull())
     val sql =
         """
         SELECT ph.id,

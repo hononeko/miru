@@ -58,6 +58,7 @@ import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRep
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.createAnalyticsServices
+import app.hononeko.miru.runtime.testLifecycleBundle
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.session.ReconcileTrigger
@@ -506,7 +507,18 @@ class MultiServerWiringAndSecurityTest :
                 scrape shouldContain "Studio Jellyfin"
                 scrape shouldContain "Home Plex"
             } finally {
-                cleanupOnStartupFailure(syncServices, registry, handle, metricsRuntime)
+                cleanupOnStartupFailure(
+                    bundles =
+                        listOf(
+                            testLifecycleBundle(
+                                name = "multi-server-guardrail",
+                                syncServices = syncServices,
+                                realtime = registry,
+                                metricsRuntime = metricsRuntime,
+                                databaseHandle = handle,
+                            ),
+                        ),
+                )
                 dir.toFile().deleteRecursively()
             }
         }
@@ -552,17 +564,28 @@ class MultiServerWiringAndSecurityTest :
                     sessionRepository = sessionRepo,
                     emailLinker = emailLinker,
                 )
+            val wiringBundle =
+                testLifecycleBundle(
+                    name = "core-wiring",
+                    syncServices = wiring.syncServices,
+                    realtime = wiring.mediaServerRegistry,
+                    databaseHandle = handle,
+                    extraCloseables =
+                        listOf(
+                            wiring.plexOAuthHttpClient,
+                            wiring.jellyfinQuickConnectHttpClient,
+                            wiring.mediaServerHttpEngine,
+                            wiring.releaseCheckHttpClient,
+                            wiring.telemetryHttpClient,
+                            wiring.artworkCache,
+                        ),
+                )
 
             try {
                 val adminCookie = authService.login("admin", "AdminPass-123!").shouldBeRight().signedToken
                 testApplication {
                     application {
-                        registerLifecycleHandlers(
-                            wiring.syncServices,
-                            handle,
-                            wiring.plexOAuthHttpClient,
-                            wiring.jellyfinQuickConnectHttpClient,
-                        )
+                        registerLifecycleHandlers(bundles = listOf(wiringBundle))
                         miruModule(
                             config = appConfig,
                             appVersion = "test-1.0",
@@ -598,13 +621,7 @@ class MultiServerWiringAndSecurityTest :
                     wiring.mediaServerRegistry.runtimes shouldHaveSize 0
                 }
             } finally {
-                cleanupOnStartupFailure(
-                    wiring.syncServices,
-                    wiring.mediaServerRegistry,
-                    handle,
-                    wiring.plexOAuthHttpClient,
-                    wiring.jellyfinQuickConnectHttpClient,
-                )
+                cleanupOnStartupFailure(bundles = listOf(wiringBundle))
                 dir.toFile().deleteRecursively()
             }
         }

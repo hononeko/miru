@@ -3,26 +3,20 @@ package app.hononeko.miru
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
-import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
-import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.importer.TautulliImportJobManager
-import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -34,7 +28,8 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.runtime.buildAllShutdownTasks
+import app.hononeko.miru.runtime.testLifecycleBundle
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -164,68 +159,26 @@ class ApplicationShutdownTest :
             }
         }
 
-        test("buildBackgroundShutdownTasks includes realtime pipelines, multi-server syncs, runners, and metrics") {
+        test("buildAllShutdownTasks across runtime bundles includes realtime, runners, metrics, and import managers") {
             val dir = Files.createTempDirectory("miru-shutdown-tasks-")
             val dbPath = dir.resolve("tasks.db").toString()
+            val stagingDir = dir.resolve("import-staging")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
             try {
-                val mediaServerRepo = ExposedMediaServerRepository(handle)
-                val libraryRepo = ExposedLibraryRepository(handle)
-                val userRepo = ExposedUserRepository(handle)
-                val historyRepo = ExposedPlaybackHistoryRepository(handle)
-                val sessionRepo = ExposedAuthSessionRepository(handle)
-                val plexRuntime =
-                    ServerInstanceRuntime(
-                        provider = PlexMediaServerProvider(),
-                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
-                        databaseHandle = handle,
-                        mediaServerRepository = mediaServerRepo,
-                    )
-                val jellyfinRuntime =
-                    ServerInstanceRuntime(
-                        provider = JellyfinMediaServerProvider(),
-                        options = JellyfinConfig(baseUrl = "", apiKey = "").toRuntimeOptions(),
-                        databaseHandle = handle,
-                        mediaServerRepository = mediaServerRepo,
-                    )
                 val config =
                     AppConfig(
-                        server = ServerConfig("127.0.0.1", 8080),
+                        server = ServerConfig("127.0.0.1", 0),
                         database = DatabaseConfig.Sqlite(dbPath),
                         session = SessionConfig(),
                         auth = AuthConfig(mode = AuthMode.NONE),
-                        metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
+                        metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 0),
+                        tautulliImport = TautulliImportConfig(tmpDir = stagingDir.toString()),
                     )
-                val wiring =
-                    createCoreServiceWiring(
-                        appConfig = config,
-                        appVersion = "test",
-                        databaseHandle = handle,
-                        mediaServerRepository = mediaServerRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        sessionRepository = sessionRepo,
-                        emailLinker = EmailMediaUserLinker(ExposedAuthAccountRepository(handle), userRepo, config.auth),
-                    )
-                val metricsRuntime =
-                    createMetricsRuntime(
-                        appConfig = config,
-                        libraryRepository = libraryRepo,
-                        mediaServerRepository = mediaServerRepo,
-                        mediaServerRegistry = wiring.mediaServerRegistry,
-                    )
-
-                val tasks =
-                    buildBackgroundShutdownTasks(
-                        syncServices = wiring.syncServices,
-                        realtimes = listOf(plexRuntime, jellyfinRuntime),
-                        metricsRuntime = metricsRuntime,
-                    )
-                val names = tasks.map { it.name }
+                val runtime = createServerRuntime(appConfig = config, appVersion = "test", databaseHandle = handle)
+                val names = buildAllShutdownTasks(runtime.bundles).map { it.name }
                 names shouldContainExactlyInAnyOrder
                     listOf(
-                        "realtime-pipeline-1",
-                        "realtime-pipeline-2",
+                        "realtime-pipeline",
                         "stream-guardrail-runner",
                         "webhook-sources",
                         "webhook-rail",
@@ -233,47 +186,21 @@ class ApplicationShutdownTest :
                         "auth-session-cleanup",
                         "scheduled-jobs",
                         "metrics-service",
+                        "tautulli-import-jobs",
+                        "tracearr-import-jobs",
+                        "server-history-import-jobs",
+                        "duplicate-reconciliation-jobs",
                     )
 
-                // Exercise stopping all tasks under budget via cleanupOnStartupFailure too.
-                val stagingDir = dir.resolve("import-staging")
-                val importJobManager =
-                    TautulliImportJobManager(
-                        tautulliImporterService =
-                            TautulliImporterService(
-                                importPort =
-                                    MiruCanonicalHistoryImportPort(
-                                        mediaServerRepository = mediaServerRepo,
-                                        userRepository = userRepo,
-                                        playbackHistoryRepository = historyRepo,
-                                    ),
-                            ),
-                        stagingDir = stagingDir,
-                    )
-                importJobManager.createUpload("tautulli.db", "identity", 1024L).shouldBeRight()
+                // Exercise stopping all tasks under budget via bundle-driven cleanupOnStartupFailure too.
+                runtime.tautulliImportJobManager.createUpload("tautulli.db", "identity", 1024L).shouldBeRight()
                 Files.list(stagingDir).use { it.count() } shouldBe 1L
 
-                val tasksWithImporter =
-                    buildBackgroundShutdownTasks(
-                        syncServices = wiring.syncServices,
-                        realtimes = listOf(plexRuntime, jellyfinRuntime),
-                        metricsRuntime = metricsRuntime,
-                        tautulliImportJobManager = importJobManager,
-                    )
-                tasksWithImporter.map { it.name } shouldContainExactlyInAnyOrder
-                    (names + "tautulli-import-jobs")
-
                 cleanupOnStartupFailure(
-                    syncServices = wiring.syncServices,
-                    plexRuntimeManager = wiring.mediaServerRegistry,
-                    databaseHandle = handle,
-                    metricsRuntime = metricsRuntime,
-                    tautulliImportJobManager = importJobManager,
-                    wiring.plexOAuthHttpClient,
-                    wiring.jellyfinQuickConnectHttpClient,
-                    wiring.mediaServerHttpEngine,
+                    bundles = runtime.bundles,
+                    leaderElectionCoordinator = runtime.leaderElectionCoordinator,
                 )
-                wiring.mediaServerHttpEngine.isClosed shouldBe true
+                runtime.coreRuntime.mediaServerHttpEngine.isClosed shouldBe true
                 Files.list(stagingDir).use { it.count() } shouldBe 0L
             } finally {
                 dir.toFile().deleteRecursively()
@@ -319,15 +246,11 @@ class ApplicationShutdownTest :
                     )
 
                 // Order 1: miruModule called first, then registerLifecycleHandlers with same realtime instance.
+                val bundle1 = testLifecycleBundle(name = "coord-1", syncServices = syncServices, realtime = fakeRealtime)
                 testApplication {
                     application {
                         miruModule(config = config, realtime = fakeRealtime)
-                        registerLifecycleHandlers(
-                            syncServices = syncServices,
-                            databaseHandle = handle,
-                            metricsRuntime = null,
-                            realtime = fakeRealtime,
-                        )
+                        registerLifecycleHandlers(bundles = listOf(bundle1))
                     }
                     startApplication()
                     started.get() shouldBe 1
@@ -339,14 +262,10 @@ class ApplicationShutdownTest :
 
                 // Order 2 (production order): registerLifecycleHandlers first, then miruModule with same realtime.
                 val syncServices2 = createSyncServices(registry, libraryRepo, userRepo)
+                val bundle2 = testLifecycleBundle(name = "coord-2", syncServices = syncServices2, realtime = fakeRealtime)
                 testApplication {
                     application {
-                        registerLifecycleHandlers(
-                            syncServices = syncServices2,
-                            databaseHandle = handle,
-                            metricsRuntime = null,
-                            realtime = fakeRealtime,
-                        )
+                        registerLifecycleHandlers(bundles = listOf(bundle2))
                         miruModule(config = config, realtime = fakeRealtime)
                     }
                     startApplication()
@@ -357,6 +276,7 @@ class ApplicationShutdownTest :
                 started.get() shouldBe 2
                 stopped.get() shouldBe 2
             } finally {
+                handle.close()
                 dir.toFile().deleteRecursively()
             }
         }
@@ -462,60 +382,10 @@ class ApplicationShutdownTest :
                         session = SessionConfig(),
                         auth = authConfig,
                         metrics = MetricsConfig(enabled = false),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
                     )
-                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
-                val mediaServerRepo = ExposedMediaServerRepository(handle)
-                val userRepo = ExposedUserRepository(handle)
-                val playbackHistoryRepo = ExposedPlaybackHistoryRepository(handle)
-                val accountRepo = ExposedAuthAccountRepository(handle)
-                val sessionRepo = ExposedAuthSessionRepository(handle)
-                val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
-                val authService =
-                    AuthService(
-                        accountRepository = accountRepo,
-                        sessionRepository = sessionRepo,
-                        apiKeyRepository = ExposedApiKeyRepository(handle),
-                        userRepository = userRepo,
-                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
-                        authConfig = authConfig,
-                        emailLinker = emailLinker,
-                    )
-                val wiring =
-                    createCoreServiceWiring(
-                        appConfig = appConfig,
-                        appVersion = appVersion,
-                        databaseHandle = handle,
-                        mediaServerRepository = mediaServerRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = playbackHistoryRepo,
-                        sessionRepository = sessionRepo,
-                        emailLinker = emailLinker,
-                        accountRepository = accountRepo,
-                    )
-                val server =
-                    buildMainServer(
-                        appConfig = appConfig,
-                        appVersion = appVersion,
-                        databaseHandle = handle,
-                        wiring = wiring,
-                        authService = authService,
-                        oidcClient = null,
-                        oidcAuthService = null,
-                        tautulliImporterService =
-                            createTautulliImporterService(mediaServerRepo, userRepo, playbackHistoryRepo, appConfig, accountRepo) {},
-                        analyticsServices =
-                            createAnalyticsServices(
-                                playbackHistoryRepo,
-                                userRepo,
-                                mediaServerRepo,
-                                accountRepo,
-                                statsCache,
-                                wiring.libraryRepository,
-                            ),
-                        metricsRuntime = null,
-                        mediaServerManagementService =
-                            createMediaServerManagementService(appConfig, wiring, mediaServerRepo, null, authService),
-                    )
+                val runtime = createServerRuntime(appConfig = appConfig, appVersion = appVersion, databaseHandle = handle)
+                val server = runtime.server
 
                 server.engineConfig.shutdownGracePeriod shouldBe NETTY_SHUTDOWN_GRACE_PERIOD_MS
                 server.engineConfig.shutdownTimeout shouldBe NETTY_SHUTDOWN_TIMEOUT_MS
@@ -558,7 +428,7 @@ class ApplicationShutdownTest :
                 val stopElapsedMs = System.currentTimeMillis() - stopStartMs
                 // SSE stream closes on ApplicationStopPreparing, so Netty shuts down within grace+budget rather than hanging.
                 stopElapsedMs shouldBeLessThan 4_000L
-                wiring.mediaServerHttpEngine.isClosed shouldBe true
+                runtime.coreRuntime.mediaServerHttpEngine.isClosed shouldBe true
             } finally {
                 httpClient.close()
                 handle.close()

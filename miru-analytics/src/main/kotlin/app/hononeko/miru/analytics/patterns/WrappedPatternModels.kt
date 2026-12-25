@@ -504,7 +504,6 @@ internal fun buildPriorHistorySummaryFromRows(
     )
 }
 
-@Suppress("LongParameterList")
 private fun recordPriorPlayTitleAndGenres(
     play: PriorMediaPlayRow,
     isMovie: Boolean,

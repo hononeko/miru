@@ -260,7 +260,6 @@ private enum class HourlyRollupTable(
     USER("hourly_playback_rollups"),
 }
 
-@Suppress("LongParameterList")
 private inline fun forEachFullHourlyPlaybackSql(
     jdbc: Connection,
     cast: String,
@@ -653,7 +652,6 @@ private fun queryDailyBucketsRollup(
     }
 }
 
-@Suppress("LongParameterList")
 private inline fun forEachFullDailyBucketSql(
     jdbc: Connection,
     cast: String,
@@ -774,7 +772,6 @@ internal fun queryDailyDimensionRollup(
     )
 }
 
-@Suppress("LongParameterList")
 private fun queryMonthlyDimensionsSql(
     jdbc: Connection,
     cast: String,
@@ -842,7 +839,6 @@ private fun queryMonthlyDimensionsSql(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldPartialMonthlyDimensionsSql(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -891,7 +887,6 @@ private fun foldPartialMonthlyDimensionsSql(
     }
 }
 
-@Suppress("LongParameterList")
 internal fun queryTopMediaRollup(
     tx: JdbcTransaction,
     scope: StatsQueryScope,
@@ -946,7 +941,6 @@ private data class RankedTopMediaOutcome(
     val channelComparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>> = showComparator,
 )
 
-@Suppress("LongParameterList")
 private fun queryTopMediaOverview(
     jdbc: Connection,
     cast: String,
@@ -1022,7 +1016,6 @@ private fun queryTopMediaOverview(
     )
 }
 
-@Suppress("LongParameterList")
 private fun queryTopMediaWrappedPersonal(
     jdbc: Connection,
     cast: String,
@@ -1089,7 +1082,6 @@ private fun queryTopMediaWrappedPersonal(
     )
 }
 
-@Suppress("LongParameterList")
 private fun queryTopMediaWrappedServerWide(
     jdbc: Connection,
     cast: String,
@@ -1167,7 +1159,7 @@ private fun queryTopMediaWrappedServerWide(
     )
 }
 
-@Suppress("LongParameterList", "LongMethod")
+@Suppress("LongMethod")
 private fun queryTopMediaWrappedServerWideFullMonthsSql(
     jdbc: Connection,
     cast: String,
@@ -1597,7 +1589,6 @@ private fun collectRewatchedMovies(
     return buildRewatchKeysFromViewerMap(movieByKeyAndViewer, isMovie = true, isPersonal = isPersonal, watchedThresholdPercent)
 }
 
-@Suppress("LongParameterList")
 private fun foldFullMonthlyRewatchMoviesSql(
     jdbc: Connection,
     cast: String,
@@ -1849,7 +1840,6 @@ private fun readNonMovieDimRows(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldRewatchedNonMovieChunk(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -1954,7 +1944,6 @@ private data class RankedMediaRollupResult(
     val channels: List<RankedMediaKey> = emptyList(),
 )
 
-@Suppress("LongParameterList")
 private fun queryYearlyRollupsRankedSql(
     jdbc: Connection,
     cast: String,
@@ -1994,7 +1983,6 @@ private fun queryYearlyRollupsRankedSql(
     )
 }
 
-@Suppress("LongParameterList")
 private fun queryMonthlyRollupsRankedSql(
     jdbc: Connection,
     cast: String,
@@ -2030,7 +2018,6 @@ private enum class RankedMediaRollupTable(
     USER_MONTHLY("monthly_media_rollups"),
 }
 
-@Suppress("LongParameterList")
 private fun executeRankedMediaRollupQuery(
     jdbc: Connection,
     cast: String,
@@ -2134,7 +2121,6 @@ private fun executeRankedMediaRollupQuery(
     return RankedMediaRollupResult(uniqueMovies, uniqueShows, movies, shows, uniqueChannels, channels)
 }
 
-@Suppress("LongParameterList")
 private fun foldFullMonthlyMediaSql(
     jdbc: Connection,
     cast: String,
@@ -2231,7 +2217,6 @@ private fun foldPartialMonthlyMediaRow(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldFullMonthlyMediaByViewerSql(
     jdbc: Connection,
     cast: String,
@@ -2285,7 +2270,6 @@ private fun foldFullMonthlyMediaByViewerSql(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldPartialMonthlyMediaByViewerSql(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -2450,7 +2434,6 @@ private fun fillMissingScopedThumbs(
     }
 }
 
-@Suppress("LongParameterList")
 private fun lookupLatestScopedRatingKeysLateralPg(
     jdbc: Connection,
     decodedKeys: List<Pair<String, Pair<String, String>>>,
@@ -2573,7 +2556,6 @@ private data class RecentScanTracker(
     }
 }
 
-@Suppress("LongParameterList")
 private fun scanRecentMediaMetadataFromDims(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -2665,7 +2647,6 @@ private fun applyRecentDimMetaRow(
     }
 }
 
-@Suppress("LongParameterList")
 private fun resolveUnresolvedWithThumbFallback(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -2699,7 +2680,6 @@ private fun resolveUnresolvedWithThumbFallback(
     }
 }
 
-@Suppress("LongParameterList")
 private fun resolveUnresolvedBatchPg(
     jdbc: Connection,
     scope: StatsQueryScope,
@@ -3633,7 +3613,6 @@ internal fun queryTopMusicTracks(
     )
 }
 
-@Suppress("LongParameterList")
 private fun queryFullMonthlyTracksRankedSql(
     jdbc: Connection,
     cast: String,
@@ -3743,7 +3722,6 @@ private fun queryFullMonthlyTracksRankedSql(
     return RankedTrackRollupResult(totalPlays, totalDuration, uniqueCount, candidates)
 }
 
-@Suppress("LongParameterList")
 private fun queryMixedMonthlyTracksRollup(
     jdbc: Connection,
     cast: String,
@@ -3786,7 +3764,6 @@ private fun queryMixedMonthlyTracksRollup(
     return RankedTrackRollupResult(totalPlays, totalDuration, totals.size, top)
 }
 
-@Suppress("LongParameterList")
 private fun foldFullMonthlyTracksSql(
     jdbc: Connection,
     cast: String,
@@ -3840,7 +3817,6 @@ private fun foldFullMonthlyTracksSql(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldPartialMonthlyTracksSql(
     jdbc: Connection,
     scope: StatsQueryScope,

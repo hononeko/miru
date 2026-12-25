@@ -28,7 +28,6 @@ import java.sql.ResultSet
  * `media_items_cache`, `server_excluded_libraries`, `auth_account_media_users`,
  * `history_media_dim`, and `playback_history` using existing indexes with zero full-table scans.
  */
-@Suppress("TooManyFunctions")
 internal class ExposedZombieRequestQueries(
     private val readDatabase: Database,
 ) {
@@ -292,7 +291,6 @@ internal class ExposedZombieRequestQueries(
         return result
     }
 
-    @Suppress("LongParameterList")
     private fun JdbcTransaction.resolveWindowPlayCount(
         rootId: Long,
         entityIds: Set<Long>,

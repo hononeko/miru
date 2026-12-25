@@ -146,7 +146,7 @@ class SecurityDefenseInDepthTest :
             val dbConfig = DatabaseConfig.Sqlite(path = ":memory:")
             val handle = DatabaseFactory.createAndMigrate(dbConfig).shouldBeRight()
             try {
-                val tx = ExposedTransactionRunner(handle.database, handle.readDatabase)
+                val tx = ExposedTransactionRunner(handle)
                 val authConfig =
                     AuthConfig(
                         mode = AuthMode.LOCAL,
@@ -155,11 +155,11 @@ class SecurityDefenseInDepthTest :
                 val authService =
                     AuthService(
                         authConfig = authConfig,
-                        accountRepository = ExposedAuthAccountRepository(handle.database, handle.readDatabase),
-                        sessionRepository = ExposedAuthSessionRepository(handle.database, handle.readDatabase),
-                        apiKeyRepository = ExposedApiKeyRepository(handle.database, handle.readDatabase),
-                        preferencesRepository = ExposedUserPreferencesRepository(handle.database, handle.readDatabase),
-                        userRepository = ExposedUserRepository(handle.database, handle.readDatabase),
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        preferencesRepository = ExposedUserPreferencesRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
                         passwordHasher = fastHasher,
                         transactionRunner = tx,
                     )

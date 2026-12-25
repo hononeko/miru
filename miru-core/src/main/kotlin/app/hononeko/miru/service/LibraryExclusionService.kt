@@ -59,7 +59,6 @@ data class UpdateExcludedLibrariesResult(
  * Manages per-server library monitoring exclusions (MRU-246) for both UI-configured and
  * env-managed media servers.
  */
-@Suppress("LongParameterList")
 class LibraryExclusionService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,

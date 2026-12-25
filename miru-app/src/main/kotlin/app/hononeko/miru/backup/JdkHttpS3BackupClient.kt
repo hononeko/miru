@@ -61,7 +61,6 @@ private val MIRU_S3_ARCHIVE_FILENAME_REGEX =
  * [S3EndpointUrlSafety], uses XXE-hardened XML parsing, streams downloads, and switches to
  * S3 Multipart Upload (with automatic `AbortMultipartUpload` on failure) for large archives.
  */
-@Suppress("TooManyFunctions", "LongParameterList")
 class JdkHttpS3BackupClient(
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val allowLoopbackForTests: Boolean = false,
@@ -82,7 +81,6 @@ class JdkHttpS3BackupClient(
             .connectTimeout(Duration.ofSeconds(DEFAULT_CONNECT_TIMEOUT_SECONDS))
             .build()
 
-    @Suppress("ReturnCount")
     override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
         either {
             val startNanos = nanoClock()
@@ -373,7 +371,6 @@ class JdkHttpS3BackupClient(
             ).bind()
         }
 
-    @Suppress("LongMethod")
     private suspend fun uploadFileMultipart(
         target: S3TargetSettings,
         key: String,
@@ -495,7 +492,6 @@ class JdkHttpS3BackupClient(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun sendBytesRequest(
         target: S3TargetSettings,
         method: String,
@@ -542,7 +538,6 @@ class JdkHttpS3BackupClient(
             )
         }
 
-    @Suppress("LongParameterList")
     private fun buildSignedRequest(
         target: S3TargetSettings,
         method: String,

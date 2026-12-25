@@ -29,7 +29,6 @@ import io.ktor.client.HttpClient
  * [MediaServerAdapter] for any OpenSubsonic / Subsonic 1.16.1-compatible music server
  * (Gonic, Airsonic-Advanced, Ampache, LMS, Funkwhale, Koel, Subsonic-compatible Navidrome).
  */
-@Suppress("TooManyFunctions")
 class OpenSubsonicMediaServerAdapter(
     private val operations: SubsonicOperations,
 ) : MediaServerAdapter {

@@ -151,7 +151,7 @@ fun appPersistenceContractSpec(handleProvider: () -> DatabaseHandle): TestFactor
     funSpec {
         beforeEach {
             val handle = handleProvider()
-            handle.dataSource.connection.use { conn ->
+            handle.openWriteConnection().use { conn ->
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM media_servers")

@@ -93,7 +93,6 @@ fun ktorTelemetrySender(
         } catch (e: CancellationException) {
             throw e
         } catch (
-            @Suppress("TooGenericExceptionCaught")
             e: Exception,
         ) {
             val message = "Version telemetry request failed: ${e.message ?: e::class.simpleName}"
@@ -102,7 +101,6 @@ fun ktorTelemetrySender(
         }
     }
 
-@Suppress("LongParameterList")
 fun VersionTelemetryService(
     currentVersion: String,
     enabled: Boolean,

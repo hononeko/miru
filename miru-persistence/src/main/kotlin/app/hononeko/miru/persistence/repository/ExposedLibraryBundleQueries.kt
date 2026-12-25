@@ -32,7 +32,6 @@ import java.sql.ResultSet
  * so items matched across Plex/Jellyfin/Silo collapse onto one canonical disk footprint while plays across
  * all member servers sum cleanly with strictly zero play fan-out.
  */
-@Suppress("TooManyFunctions")
 internal class ExposedLibraryBundleQueries(
     private val readDatabase: Database,
 ) {

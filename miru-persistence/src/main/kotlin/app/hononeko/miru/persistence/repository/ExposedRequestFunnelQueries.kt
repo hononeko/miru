@@ -42,7 +42,6 @@ private const val P90_QUANTILE = 0.90
  * `history_media_dim`, and `playback_history` using existing indexes and pure Kotlin
  * percentile/bucket aggregation so SQLite and PostgreSQL produce 100% identical outputs.
  */
-@Suppress("TooManyFunctions")
 internal class ExposedRequestFunnelQueries(
     private val readDatabase: Database,
 ) {
@@ -705,7 +704,6 @@ internal class ExposedRequestFunnelQueries(
         return result
     }
 
-    @Suppress("LongParameterList")
     private fun JdbcTransaction.resolveWindowPlaySummary(
         rootId: Long,
         entityIds: Set<Long>,

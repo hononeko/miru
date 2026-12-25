@@ -946,7 +946,6 @@ private fun populateMergeUpdate(
     stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
 }
 
-@Suppress("LongParameterList")
 private fun populateSparseUpgradeUpdate(
     stmt: UpdateBuilder<*>,
     record: PlaybackHistoryRecord,

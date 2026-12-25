@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.MediaRatingKey
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
@@ -150,7 +151,6 @@ sealed interface MediaDetailsResult {
  * Application service serving rich media item details (including series and season context)
  * combined with RBAC-scoped Miru playback history summaries.
  */
-@Suppress("LongParameterList", "TooManyFunctions")
 class MediaDetailsService(
     private val adapterResolver: ServerAdapterResolver,
     private val playbackHistoryRepository: HistoryReadRepository,
@@ -165,7 +165,6 @@ class MediaDetailsService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
-    @Suppress("LongParameterList")
     constructor(
         mediaServerAdapter: MediaServerAdapter,
         playbackHistoryRepository: HistoryReadRepository,
@@ -299,13 +298,13 @@ class MediaDetailsService(
         details: MediaItemDetails,
     ): Either<MiruError, MediaDetailsResult.Live> =
         either {
-            val allowedUserIds = principal.scopedMediaUserIds()
+            val tenantScope = principal.tenantScope()
             val matchCriteria = buildMatchCriteria(details = details, fallbackRatingKey = ratingKey)
             val playResult =
                 playbackHistoryRepository
                     .summarizeAndListRecent(
                         criteria = matchCriteria,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         serverId = resolvedServerId,
                         recentLimit = RECENT_PLAYS_LIMIT,
                     ).bind()
@@ -328,7 +327,7 @@ class MediaDetailsService(
                             playbackHistoryRepository
                                 .summarizeSeriesByTitle(
                                     seriesTitle = seriesTitle,
-                                    allowedUserIds = allowedUserIds,
+                                    tenantScope = tenantScope,
                                     serverId = resolvedServerId,
                                 ).bind()
                                 .withShownLastWatcher(recentPlayUsers)
@@ -700,7 +699,7 @@ class MediaDetailsService(
                         criteria = matchCriteria,
                         windowDays = windowDays,
                         nowMs = clock(),
-                        allowedUserIds = principal.scopedMediaUserIds(),
+                        tenantScope = principal.tenantScope(),
                         serverId = detailsResult.serverId,
                     ).bind()
 
@@ -839,12 +838,12 @@ class MediaDetailsService(
         requestedServerId: String?,
     ): Either<MiruError, MediaDetailsResult?> =
         either {
-            val allowedUserIds = principal.scopedMediaUserIds()
+            val tenantScope = principal.tenantScope()
             val latest =
                 playbackHistoryRepository
                     .findLatestByRatingKey(
                         ratingKey = ratingKey,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         serverId = requestedServerId,
                     ).bind()
                     ?: return@either null
@@ -861,7 +860,7 @@ class MediaDetailsService(
                 principal = principal,
                 ratingKey = ratingKey,
                 latest = latest,
-                allowedUserIds = allowedUserIds,
+                tenantScope = tenantScope,
                 preloadedAccess = ResolvedLibraryAccess.EMPTY,
             ).bind()
         }
@@ -874,13 +873,13 @@ class MediaDetailsService(
         preloadedAccess: ResolvedLibraryAccess?,
     ): Either<MiruError, MediaDetailsResult?> =
         either {
-            val allowedUserIds = principal.scopedMediaUserIds()
+            val tenantScope = principal.tenantScope()
             if (details.mediaType == MediaType.CLIP || details.mediaType == MediaType.UNKNOWN) {
                 val latest =
                     playbackHistoryRepository
                         .findLatestByRatingKey(
                             ratingKey = ratingKey,
-                            allowedUserIds = allowedUserIds,
+                            tenantScope = tenantScope,
                             serverId = resolvedServerId,
                         ).bind()
                 if (latest != null && !latest.media.mediaType.equals("clip", ignoreCase = true)) {
@@ -888,7 +887,7 @@ class MediaDetailsService(
                         principal = principal,
                         ratingKey = ratingKey,
                         latest = latest,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         preloadedAccess = preloadedAccess,
                     ).bind()
                 }
@@ -908,7 +907,7 @@ class MediaDetailsService(
                 playbackHistoryRepository
                     .findLatestByRatingKey(
                         ratingKey = ratingKey,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         serverId = resolvedServerId,
                     ).bind()
             if (latest != null && !isCompatibleMediaType(latest.media.mediaType, details.mediaType)) {
@@ -916,7 +915,7 @@ class MediaDetailsService(
                     principal = principal,
                     ratingKey = ratingKey,
                     latest = latest,
-                    allowedUserIds = allowedUserIds,
+                    tenantScope = tenantScope,
                     preloadedAccess = preloadedAccess,
                 ).bind()
             }
@@ -968,12 +967,12 @@ class MediaDetailsService(
         preloadedAccess: ResolvedLibraryAccess?,
     ): Either<MiruError, MediaDetailsResult> =
         either {
-            val allowedUserIds = principal.scopedMediaUserIds()
+            val tenantScope = principal.tenantScope()
             val latest =
                 playbackHistoryRepository
                     .findLatestByRatingKey(
                         ratingKey = ratingKey,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         serverId = requestedServerId,
                     ).bind()
                     ?: raise(
@@ -988,7 +987,7 @@ class MediaDetailsService(
                 principal = principal,
                 ratingKey = ratingKey,
                 latest = latest,
-                allowedUserIds = allowedUserIds,
+                tenantScope = tenantScope,
                 preloadedAccess = preloadedAccess,
             ).bind()
         }
@@ -997,7 +996,7 @@ class MediaDetailsService(
         principal: MiruPrincipal,
         ratingKey: String,
         latest: PlaybackHistoryRecord,
-        allowedUserIds: Set<String>?,
+        tenantScope: TenantScope,
         preloadedAccess: ResolvedLibraryAccess?,
     ): Either<MiruError, MediaDetailsResult> =
         either {
@@ -1006,7 +1005,7 @@ class MediaDetailsService(
                 playbackHistoryRepository
                     .summarizeAndListRecent(
                         criteria = matchCriteria,
-                        allowedUserIds = allowedUserIds,
+                        tenantScope = tenantScope,
                         serverId = latest.serverId,
                         recentLimit = RECENT_PLAYS_LIMIT,
                     ).bind()
@@ -1026,7 +1025,7 @@ class MediaDetailsService(
                             playbackHistoryRepository
                                 .summarizeSeriesByTitle(
                                     seriesTitle = seriesTitle,
-                                    allowedUserIds = allowedUserIds,
+                                    tenantScope = tenantScope,
                                     serverId = latest.serverId,
                                 ).bind()
                                 .withShownLastWatcher(recentPlayUsers)

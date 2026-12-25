@@ -55,7 +55,6 @@ private const val API_KEYS_LEADER_ONLY_DETAIL =
     "API key management is temporarily unavailable while this instance is standing by " +
         "during a rolling update; please retry shortly."
 
-@Suppress("LongParameterList")
 fun Route.authRoutes(
     authService: AuthService,
     sessionMaxAgeSeconds: Int = DEFAULT_COOKIE_MAX_AGE_SECONDS,
@@ -175,7 +174,6 @@ fun Route.authRoutes(
     }
 }
 
-@Suppress("LongParameterList")
 private fun Route.passwordChangeRoutes(
     authService: AuthService,
     sessionMaxAgeSeconds: Int,
@@ -256,7 +254,6 @@ private fun WebhookEmitter.emitRateLimited(
     )
 }
 
-@Suppress("LongParameterList")
 private fun Route.publicAuthRoutes(
     authService: AuthService,
     sessionMaxAgeSeconds: Int,
@@ -374,7 +371,6 @@ private fun Route.publicAuthRoutes(
     )
 }
 
-@Suppress("LongParameterList")
 private fun Route.oidcRoutes(
     authService: AuthService,
     oidcAuthService: OidcAuthService?,

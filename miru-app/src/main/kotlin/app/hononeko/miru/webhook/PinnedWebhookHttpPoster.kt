@@ -1,6 +1,7 @@
 package app.hononeko.miru.webhook
 
 import app.hononeko.miru.artwork.PinnedIpSSLSocketFactory
+import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
@@ -228,7 +229,7 @@ class PinnedWebhookHttpPoster(
         val requestTarget = buildRequestTarget(uri)
 
         return Socket(Proxy.NO_PROXY).use { socket ->
-            withIoCancellationHook(onCancel = { runCatching { socket.close() } }) {
+            withIoCancellationHook(onCancel = { Either.catch { socket.close() } }) {
                 socket.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
                 socket.soTimeout = requestTimeoutMs
 

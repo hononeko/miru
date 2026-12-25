@@ -29,7 +29,6 @@ private data class MediaGraphUpgradeTarget(
  * with show grandparents, and music tracks), then runs `DatabaseFactory.createAndMigrate` through
  * `V57`–`V59` and verifies full Canonical Media Graph backfill and rollup linking on SQLite & PostgreSQL.
  */
-@Suppress("LongMethod")
 internal suspend fun assertMediaGraphUpgradeFromV56(config: DatabaseConfig) {
     val target =
         when (config) {
@@ -362,7 +361,6 @@ internal suspend fun assertEpisodeMetadataResetUpgradeFromV59(config: DatabaseCo
  * history/rollup rows, then upgrades through `V63`–`V64` and verifies deduplicated bundle storage,
  * secondary GUID indexing, and preserved conflicts on SQLite & PostgreSQL.
  */
-@Suppress("LongMethod")
 internal suspend fun assertMediaGraphReconciliationUpgradeFromV62(config: DatabaseConfig) {
     val target =
         when (config) {

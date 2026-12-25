@@ -510,7 +510,6 @@ object MediaGraphStore {
         }
     }
 
-    @Suppress("LongParameterList")
     internal fun resolveOrCreateEntities(
         conn: Connection,
         isPostgres: Boolean,
@@ -586,7 +585,6 @@ object MediaGraphStore {
         return resolved
     }
 
-    @Suppress("LongParameterList")
     private fun resolveByAnyProviderGuid(
         conn: Connection,
         isPostgres: Boolean,
@@ -652,7 +650,6 @@ object MediaGraphStore {
         )
     }
 
-    @Suppress("LongParameterList")
     private fun resolveByFallbackCanonicalKey(
         conn: Connection,
         hasGuidsTable: Boolean,
@@ -710,7 +707,6 @@ object MediaGraphStore {
         enrichExistingEntities(conn, enrichments, setProviderGuid = true, nowMs = nowMs)
     }
 
-    @Suppress("LongParameterList")
     private fun resolveByNormalizedTuple(
         conn: Connection,
         hasGuidsTable: Boolean,
@@ -884,7 +880,6 @@ object MediaGraphStore {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun collapseAndInsertRemainingEntities(
         conn: Connection,
         isPostgres: Boolean,
@@ -1123,7 +1118,6 @@ object MediaGraphStore {
         return FetchedGuidIndex(result, presentInGuidsTable)
     }
 
-    @Suppress("LongParameterList")
     private fun fetchEntityIdsByTypeAndGuidChunk(
         conn: Connection,
         hasGuidsTable: Boolean,
@@ -1211,7 +1205,6 @@ object MediaGraphStore {
         return NormalizedTupleCandidates(byFbKey, byEpParent, hasPrimaryGuid, allEntityIds)
     }
 
-    @Suppress("LongParameterList")
     private fun fetchNormalizedTupleChunk(
         conn: Connection,
         type: String,

@@ -867,7 +867,7 @@ class PerformanceHotPathOptimizationTest :
                     handle.optimizeQueryPlanner().shouldBeRight()
 
                     fun explainPlan(sql: String): String =
-                        handle.readDataSource.connection.use { conn ->
+                        handle.openReadConnection().use { conn ->
                             conn.createStatement().use { stmt ->
                                 stmt.executeQuery("EXPLAIN QUERY PLAN $sql").use { rs ->
                                     buildList {
@@ -899,7 +899,7 @@ class PerformanceHotPathOptimizationTest :
                     ).contains("COVERING INDEX") shouldBe true
 
                     val stat1Count =
-                        handle.readDataSource.connection.use { conn ->
+                        handle.openReadConnection().use { conn ->
                             conn.createStatement().use { stmt ->
                                 stmt.executeQuery("SELECT COUNT(*) FROM sqlite_stat1").use { rs ->
                                     if (rs.next()) rs.getInt(1) else 0
@@ -1206,7 +1206,7 @@ class PerformanceHotPathOptimizationTest :
                     handle.optimizeQueryPlanner().shouldBeRight()
 
                     fun explain(sql: String): String =
-                        handle.dataSource.connection.use { conn ->
+                        handle.openWriteConnection().use { conn ->
                             conn.createStatement().use { stmt ->
                                 stmt.executeQuery("EXPLAIN QUERY PLAN $sql").use { rs ->
                                     buildList {

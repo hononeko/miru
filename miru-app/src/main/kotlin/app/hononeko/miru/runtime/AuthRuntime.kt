@@ -13,6 +13,7 @@ import app.hononeko.miru.auth.installMiruAuth
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.initOidcServices
 import app.hononeko.miru.webhook.WebhookEmitter
 import io.ktor.server.application.Application
@@ -23,7 +24,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
-import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
 private val authRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.AuthRuntime")
@@ -34,7 +34,6 @@ private val AUTH_ACTIVITY_DRAIN_BUDGET = 2.seconds
  * client/service, [AuthRateLimiter], [SessionCleanupService], auth background scopes, and
  * [installAuth] Ktor plugin installation.
  */
-@Suppress("LongParameterList")
 class AuthRuntime internal constructor(
     private val appConfig: AppConfig,
     private val persistenceRuntime: PersistenceRuntime,
@@ -122,6 +121,9 @@ internal fun createAuthRuntime(
     principalCacheActive: () -> Boolean,
     enablePeriodicSessionCleanupLoop: Boolean = false,
     adapterResolverProvider: () -> ServerAdapterResolver? = { null },
+    onBootstrapFailure: (MiruError) -> Nothing = { error ->
+        throw IllegalStateException("Initial admin bootstrap failed: ${error.message}")
+    },
 ): AuthRuntime {
     val emailLinker =
         EmailMediaUserLinker(
@@ -152,7 +154,7 @@ internal fun createAuthRuntime(
     }.onLeft { error ->
         authRuntimeLogger.error("Initial admin bootstrap failed: {}", error.message)
         persistenceRuntime.close()
-        exitProcess(1)
+        onBootstrapFailure(error)
     }
     val sessionCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
     val sessionCleanupService =

@@ -63,7 +63,6 @@ data class PersonalHighlightsSnapshotPayload(
  * Computes, caches (24h TTL snapshot in `personal_highlights_snapshots`), and refreshes
  * calendar-gated Timely Personal Highlights for the authenticated viewer.
  */
-@Suppress("LongParameterList")
 class PersonalHighlightsService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val snapshotRepository: PersonalHighlightsSnapshotRepository? = null,
@@ -251,7 +250,6 @@ class PersonalHighlightsService(
             "Refreshed $refreshed personal highlights $noun"
         }
 
-    @Suppress("LongParameterList")
     internal suspend fun getOrComputePayload(
         viewerScopeKey: String,
         userIds: Set<String>,
@@ -344,7 +342,6 @@ class PersonalHighlightsService(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun computeAndPersistPayload(
         viewerScopeKey: String,
         userIds: Set<String>,

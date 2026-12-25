@@ -1,15 +1,17 @@
 package app.hononeko.miru.leadership
 
-import app.hononeko.miru.adapter.runtime.MediaServerRegistry
-import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
-import app.hononeko.miru.auth.Argon2Params
-import app.hononeko.miru.auth.Argon2idPasswordHasher
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -23,37 +25,20 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliImportConfig
 import app.hononeko.miru.createCacheInvalidator
-import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createLeaderElectionCoordinator
 import app.hononeko.miru.createServerRuntime
 import app.hononeko.miru.ensureSseShutdownJob
-import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
-import app.hononeko.miru.analytics.cache.StatsCacheKey
-import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.service.AnalyticsMetric
-import app.hononeko.miru.analytics.service.DecisionBreakdown
-import app.hononeko.miru.analytics.service.OverviewStats
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
-import ch.qos.logback.classic.Level
-import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -61,14 +46,8 @@ import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldNotContain
 import io.ktor.server.application.Application
 import io.ktor.server.testing.testApplication
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.verify
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,13 +58,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import org.slf4j.LoggerFactory
-import java.net.ServerSocket
 import java.nio.file.Files
-import java.sql.Connection
-import java.sql.PreparedStatement
-import java.sql.ResultSet
-import java.sql.SQLException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -145,189 +118,6 @@ class LeaderElectionCoordinatorTest :
         test("LeadershipState.ALWAYS_LEADER reports true") {
             LeadershipState.ALWAYS_LEADER.isLeader shouldBe true
             LeadershipState.ALWAYS_LEADER.state.value shouldBe true
-        }
-
-        test("PostgresAdvisoryLeaderLock acquires once without re-entrant lock call, verifies, and releases") {
-            val tryRs =
-                mockk<ResultSet> {
-                    every { next() } returnsMany listOf(true, true)
-                    every { getBoolean(1) } returnsMany listOf(false, true)
-                    every { close() } returns Unit
-                }
-            val tryStmt =
-                mockk<PreparedStatement> {
-                    every { setLong(1, 999L) } returns Unit
-                    every { executeQuery() } returns tryRs
-                    every { close() } returns Unit
-                }
-            val verifyRs =
-                mockk<ResultSet> {
-                    every { next() } returnsMany listOf(true, true)
-                    every { getBoolean(1) } returnsMany listOf(true, false)
-                    every { close() } returns Unit
-                }
-            val verifyStmt =
-                mockk<PreparedStatement> {
-                    every { executeQuery() } returns verifyRs
-                    every { close() } returns Unit
-                }
-            val unlockRs =
-                mockk<ResultSet> {
-                    every { next() } returns true
-                    every { close() } returns Unit
-                }
-            val unlockStmt =
-                mockk<PreparedStatement> {
-                    every { setLong(1, 999L) } returns Unit
-                    every { executeQuery() } returns unlockRs
-                    every { close() } returns Unit
-                }
-
-            var closed = false
-            val conn =
-                mockk<Connection> {
-                    every { isClosed } answers { closed }
-                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } returns tryStmt
-                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_VERIFY_LOCK_HELD) } returns verifyStmt
-                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_ADVISORY_UNLOCK) } returns unlockStmt
-                    every { close() } answers { closed = true }
-                }
-
-            val lock = PostgresAdvisoryLeaderLock(lockKey = 999L, connectionFactory = { conn })
-
-            lock.verifyHeld().shouldBeFalse()
-            lock.tryAcquire().shouldBeFalse()
-            lock.tryAcquire().shouldBeTrue()
-            // Re-entrant guard: calling tryAcquire() while already acquired must NOT call pg_try_advisory_lock again.
-            lock.tryAcquire().shouldBeTrue()
-            verify(exactly = 2) { conn.prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) }
-
-            lock.verifyHeld().shouldBeTrue()
-            lock.release()
-            closed.shouldBeTrue()
-            verify(exactly = 1) { conn.prepareStatement(PostgresAdvisoryLeaderLock.SQL_ADVISORY_UNLOCK) }
-            // Idempotent second release
-            lock.release()
-            verify(exactly = 1) { conn.prepareStatement(PostgresAdvisoryLeaderLock.SQL_ADVISORY_UNLOCK) }
-
-            // Re-acquire after release on a new open connection
-            closed = false
-            val tryRs2 =
-                mockk<ResultSet> {
-                    every { next() } returns true
-                    every { getBoolean(1) } returns true
-                    every { close() } returns Unit
-                }
-            val tryStmt2 =
-                mockk<PreparedStatement> {
-                    every { setLong(1, 999L) } returns Unit
-                    every { executeQuery() } returns tryRs2
-                    every { close() } returns Unit
-                }
-            every { conn.prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } returns tryStmt2
-            lock.tryAcquire().shouldBeTrue()
-            // verifyHeld returns false from pg_locks -> marks unacquired & closes connection
-            lock.verifyHeld().shouldBeFalse()
-            closed.shouldBeTrue()
-            lock.verifyHeld().shouldBeFalse()
-        }
-
-        test("PostgresAdvisoryLeaderLock handles closed connection and SQLExceptions with password redaction") {
-            val secret = "super-secret-pg-password"
-            val appender = ListAppender<ILoggingEvent>().apply { start() }
-            val logger = LoggerFactory.getLogger(PostgresAdvisoryLeaderLock::class.java) as Logger
-            val prevLevel = logger.level
-            logger.level = Level.DEBUG
-            logger.addAppender(appender)
-
-            try {
-                var failFactory = true
-                var isClosedFlag = false
-                val conn =
-                    mockk<Connection> {
-                        every { isClosed } answers { isClosedFlag }
-                        every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } throws
-                            SQLException("auth failed for password=inline-pw and $secret")
-                        every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_VERIFY_LOCK_HELD) } throws
-                            SQLException("connection reset for $secret")
-                        every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_ADVISORY_UNLOCK) } throws
-                            SQLException("unlock failed for $secret")
-                        every { close() } answers { isClosedFlag = true }
-                    }
-
-                val lock =
-                    PostgresAdvisoryLeaderLock(
-                        lockKey = 42L,
-                        connectionFactory = {
-                            if (failFactory) {
-                                throw SQLException("connect failed: $secret")
-                            }
-                            conn
-                        },
-                        passwordToRedact = secret,
-                    )
-
-                // Factory failure
-                lock.tryAcquire().shouldBeFalse()
-
-                // Statement SQLException during tryAcquire
-                failFactory = false
-                lock.tryAcquire().shouldBeFalse()
-                isClosedFlag.shouldBeTrue()
-
-                // Successful acquire followed by isClosed == true on verifyHeld
-                isClosedFlag = false
-                val okTryRs =
-                    mockk<ResultSet> {
-                        every { next() } returns true
-                        every { getBoolean(1) } returns true
-                        every { close() } returns Unit
-                    }
-                val okTryStmt =
-                    mockk<PreparedStatement> {
-                        every { setLong(1, 42L) } returns Unit
-                        every { executeQuery() } returns okTryRs
-                        every { close() } returns Unit
-                    }
-                every { conn.prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } returns okTryStmt
-                lock.tryAcquire().shouldBeTrue()
-                isClosedFlag = true
-                lock.verifyHeld().shouldBeFalse()
-
-                // Acquire again, then SQLException in verifyHeld
-                isClosedFlag = false
-                lock.tryAcquire().shouldBeTrue()
-                lock.verifyHeld().shouldBeFalse()
-                isClosedFlag.shouldBeTrue()
-
-                // Acquire again, then SQLException in release
-                isClosedFlag = false
-                lock.tryAcquire().shouldBeTrue()
-                lock.release()
-                isClosedFlag.shouldBeTrue()
-
-                // Exercise forConfig against a closed ephemeral port
-                val closedPort = ServerSocket(0).use { it.localPort }
-                val configLock =
-                    PostgresAdvisoryLeaderLock.forConfig(
-                        config =
-                            DatabaseConfig.Postgres(
-                                url = "jdbc:postgresql://127.0.0.1:$closedPort/miru",
-                                user = "miru",
-                                password = secret,
-                            ),
-                        lockKey = 77L,
-                    )
-                configLock.tryAcquire().shouldBeFalse()
-            } finally {
-                logger.detachAppender(appender)
-                logger.level = prevLevel
-            }
-
-            val logText = appender.list.joinToString("\n") { it.formattedMessage }
-            logText shouldNotContain secret
-            logText shouldNotContain "inline-pw"
-            logText shouldContain "***"
         }
 
         test("LeaderElectionCoordinator enforces mutual exclusion, transition ordering, health-check recovery, and error handling") {
@@ -559,52 +349,23 @@ class LeaderElectionCoordinatorTest :
             val dbPath = dir.resolve("wiring.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
             try {
-                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
-                val mediaServerRepo = CachingMediaServerRepository(ExposedMediaServerRepository(handle))
-                val userRepo = ExposedUserRepository(handle)
-                val historyRepo = ExposedPlaybackHistoryRepository(handle)
-                val accountRepo = ExposedAuthAccountRepository(handle)
-                val sessionRepo = ExposedAuthSessionRepository(handle)
-                val targetRepo = CachingWebhookTargetRepository(ExposedWebhookTargetRepository(handle))
-                val authConfig = AuthConfig(mode = AuthMode.NONE)
-                val authService =
-                    AuthService(
-                        accountRepository = accountRepo,
-                        sessionRepository = sessionRepo,
-                        apiKeyRepository = ExposedApiKeyRepository(handle),
-                        userRepository = userRepo,
-                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
-                        authConfig = authConfig,
-                    )
                 val appConfig =
                     AppConfig(
-                        server = ServerConfig("127.0.0.1", 8080),
+                        server = ServerConfig("127.0.0.1", 0),
                         database = DatabaseConfig.Sqlite(dbPath),
                         session = SessionConfig(),
-                        auth = authConfig,
+                        auth = AuthConfig(mode = AuthMode.NONE),
                         metrics = MetricsConfig(enabled = false),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("imports").toString()),
                         leaderElection = LeaderElectionConfig(enabled = false),
                     )
-                val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
-                val wiring =
-                    createCoreServiceWiring(
-                        appConfig = appConfig,
-                        appVersion = "test",
-                        databaseHandle = handle,
-                        mediaServerRepository = mediaServerRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        sessionRepository = sessionRepo,
-                        emailLinker = emailLinker,
-                        accountRepository = accountRepo,
-                    )
+                val runtime = createServerRuntime(appConfig = appConfig, appVersion = "test", databaseHandle = handle)
+                val bundles = runtime.bundles
 
                 // Disabled config returns null coordinator
                 createLeaderElectionCoordinator(
                     appConfig = appConfig,
-                    wiring = wiring,
-                    tautulliImportJobManager = null,
-                    invalidateAllCaches = {},
+                    bundles = bundles,
                     applicationProvider = { null },
                 ) shouldBe null
 
@@ -612,19 +373,17 @@ class LeaderElectionCoordinatorTest :
                 shouldThrow<IllegalArgumentException> {
                     createLeaderElectionCoordinator(
                         appConfig = appConfig.copy(leaderElection = LeaderElectionConfig(enabled = true)),
-                        wiring = wiring,
-                        tautulliImportJobManager = null,
-                        invalidateAllCaches = {},
+                        bundles = bundles,
                         applicationProvider = { null },
                     )
                 }
 
-                // Exercise createCacheInvalidator across all 5 caches
+                // Exercise bundle-driven createCacheInvalidator across all runtime caches
                 val now = System.currentTimeMillis()
-                statsCache.getOrCompute(
+                runtime.statsCache.getOrCompute(
                     key =
                         StatsCacheKey(
-                            generation = statsCache.currentGeneration(),
+                            generation = runtime.statsCache.currentGeneration(),
                             endpoint = StatsCacheEndpoint.Overview,
                             serverId = null,
                             scopedUserIds = null,
@@ -660,43 +419,33 @@ class LeaderElectionCoordinatorTest :
                         ),
                     )
                 }.shouldBeRight()
-                statsCache.entryCount() shouldBe 1
-                mediaServerRepo.findAll().shouldBeRight()
-                targetRepo.findAll().shouldBeRight()
-                val prevServerGen = mediaServerRepo.snapshotGeneration()
+                runtime.statsCache.entryCount() shouldBe 1
+                runtime.mediaServerRepository.findAll().shouldBeRight()
+                runtime.wiring.webhookBundle.targetRepository.findAll().shouldBeRight()
+                val prevServerGen = runtime.mediaServerRepository.snapshotGeneration()
 
-                val invalidator =
-                    createCacheInvalidator(
-                        authService = authService,
-                        statsCache = statsCache,
-                        mediaServerRepository = mediaServerRepo,
-                        webhookTargetRepository = targetRepo,
-                        liveActiveSessionRepository = wiring.liveActiveSessionRepository,
-                    )
+                val invalidator = createCacheInvalidator(bundles)
                 invalidator()
-                statsCache.entryCount() shouldBe 0
-                mediaServerRepo.snapshotGeneration() shouldBe prevServerGen + 1
+                runtime.statsCache.entryCount() shouldBe 0
+                runtime.mediaServerRepository.snapshotGeneration() shouldBe prevServerGen + 1
 
-                // Exercise registerLifecycleHandlers + miruModule with leaderElectionCoordinator != null
+                // Exercise bundle-driven registerLifecycleHandlers + miruModule with leaderElectionCoordinator != null
                 val fakeToken = FakeSharedLeaderLock().newToken()
                 val pgAppConfig =
                     appConfig.copy(
-                        database = DatabaseConfig.Postgres("jdbc:postgresql://127.0.0.1:5432/miru", "miru", "pw"),
+                        database =
+                            DatabaseConfig.Postgres(
+                                url = "jdbc:postgresql://127.0.0.1:5432/miru",
+                                user = "miru",
+                                password = TestCredentials.password(seed = "leader-wiring"),
+                            ),
                         leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
                     )
                 val appRef = AtomicReference<Application?>(null)
-                val importManager =
-                    TautulliImportJobManager(
-                        tautulliImporterService =
-                        TautulliImporterService(MiruCanonicalHistoryImportPort(mediaServerRepo, userRepo, historyRepo)),
-                        stagingDir = dir.resolve("imports"),
-                    )
                 val coordinator =
                     createLeaderElectionCoordinator(
                         appConfig = pgAppConfig,
-                        wiring = wiring,
-                        tautulliImportJobManager = importManager,
-                        invalidateAllCaches = invalidator,
+                        bundles = bundles,
                         applicationProvider = { appRef.get() },
                         leaderLockFactory = { _, _ -> fakeToken },
                     )!!
@@ -705,19 +454,13 @@ class LeaderElectionCoordinatorTest :
                     application {
                         appRef.set(this)
                         registerLifecycleHandlers(
-                            syncServices = wiring.syncServices,
-                            databaseHandle = handle,
-                            metricsRuntime = null,
-                            realtime = wiring.mediaServerRegistry,
-                            tautulliImportJobManager = importManager,
-                            wiring.plexOAuthHttpClient,
-                            wiring.jellyfinQuickConnectHttpClient,
+                            bundles = bundles,
                             leaderElectionCoordinator = coordinator,
                         )
                         miruModule(
                             config = pgAppConfig,
-                            realtime = wiring.mediaServerRegistry,
-                            authService = authService,
+                            realtime = runtime.coreRuntime.mediaServerRegistry,
+                            authService = runtime.authService,
                             leadershipState = coordinator,
                         )
                     }
@@ -729,55 +472,22 @@ class LeaderElectionCoordinatorTest :
                 coordinator.isLeader.shouldBeFalse()
                 fakeToken.releaseCalls.get() shouldBe 1
 
-                // Also exercise cleanupOnStartupFailure with leaderElectionCoordinator != null
+                // Also exercise bundle-driven cleanupOnStartupFailure with leaderElectionCoordinator != null
                 val handle2 = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("cleanup.db").toString())).shouldBeRight()
-                val wiring2 =
-                    createCoreServiceWiring(
-                        appConfig = appConfig,
+                val fakeToken2 = FakeSharedLeaderLock().newToken()
+                val runtime2 =
+                    createServerRuntime(
+                        appConfig =
+                            pgAppConfig.copy(
+                                tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("imports2").toString()),
+                            ),
                         appVersion = "test",
                         databaseHandle = handle2,
-                        mediaServerRepository = ExposedMediaServerRepository(handle2),
-                        userRepository = ExposedUserRepository(handle2),
-                        playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle2),
-                        sessionRepository = ExposedAuthSessionRepository(handle2),
-                        emailLinker =
-                            EmailMediaUserLinker(
-                                ExposedAuthAccountRepository(handle2),
-                                ExposedUserRepository(handle2),
-                                authConfig,
-                            ),
-                    )
-                val fakeToken2 = FakeSharedLeaderLock().newToken()
-                val importManager2 =
-                    TautulliImportJobManager(
-                        tautulliImporterService =
-                            TautulliImporterService(
-                                MiruCanonicalHistoryImportPort(
-                                    ExposedMediaServerRepository(handle2),
-                                    ExposedUserRepository(handle2),
-                                    ExposedPlaybackHistoryRepository(handle2),
-                                ),
-                            ),
-                        stagingDir = dir.resolve("imports2"),
-                    )
-                val coordinator2 =
-                    createLeaderElectionCoordinator(
-                        appConfig = pgAppConfig,
-                        wiring = wiring2,
-                        tautulliImportJobManager = importManager2,
-                        invalidateAllCaches = {},
-                        applicationProvider = { null },
                         leaderLockFactory = { _, _ -> fakeToken2 },
-                    )!!
+                    )
                 cleanupOnStartupFailure(
-                    syncServices = wiring2.syncServices,
-                    plexRuntimeManager = wiring2.mediaServerRegistry,
-                    databaseHandle = handle2,
-                    metricsRuntime = null,
-                    tautulliImportJobManager = importManager2,
-                    wiring2.plexOAuthHttpClient,
-                    wiring2.jellyfinQuickConnectHttpClient,
-                    leaderElectionCoordinator = coordinator2,
+                    bundles = runtime2.bundles,
+                    leaderElectionCoordinator = runtime2.leaderElectionCoordinator,
                 )
                 fakeToken2.releaseCalls.get() shouldBe 1
             } finally {
@@ -793,7 +503,7 @@ class LeaderElectionCoordinatorTest :
                 val authConfig =
                     AuthConfig(
                         mode = AuthMode.LOCAL,
-                        sessionSecret = "0123456789abcdef0123456789abcdef",
+                        sessionSecret = TestCredentials.sessionSecret(seed = "server-runtime"),
                     )
                 val leaderConfig =
                     AppConfig(
@@ -802,7 +512,7 @@ class LeaderElectionCoordinatorTest :
                             DatabaseConfig.Postgres(
                                 url = "jdbc:postgresql://localhost:5432/miru",
                                 user = "miru",
-                                password = "pw",
+                                password = TestCredentials.password(seed = "server-runtime"),
                             ),
                         session = SessionConfig(),
                         auth = authConfig,
@@ -902,62 +612,6 @@ class LeaderElectionCoordinatorTest :
             } finally {
                 coord.stop()
                 externalScope.cancel()
-            }
-        }
-
-        test("PostgresAdvisoryLeaderLock cancels active JDBC query and propagates CancellationException") {
-            val enteredQuery = CompletableDeferred<Unit>()
-            val queryCancelled = AtomicBoolean(false)
-            val connClosed = AtomicBoolean(false)
-            val cancelLatch = java.util.concurrent.CountDownLatch(1)
-
-            val blockingStmt =
-                mockk<PreparedStatement> {
-                    every { setLong(1, 777L) } returns Unit
-                    every { cancel() } answers {
-                        queryCancelled.set(true)
-                        cancelLatch.countDown()
-                    }
-                    every { executeQuery() } answers {
-                        enteredQuery.complete(Unit)
-                        while (cancelLatch.count > 0) {
-                            runCatching { cancelLatch.await() }
-                        }
-                        throw SQLException("canceling statement due to user request")
-                    }
-                    every { close() } returns Unit
-                }
-
-            val conn =
-                mockk<Connection> {
-                    every { isClosed } answers { connClosed.get() }
-                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } returns blockingStmt
-                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_VERIFY_LOCK_HELD) } returns blockingStmt
-                    every { close() } answers { connClosed.set(true) }
-                }
-
-            val lock = PostgresAdvisoryLeaderLock(lockKey = 777L, connectionFactory = { conn })
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val caughtCancellation = AtomicBoolean(false)
-                val job =
-                    scope.launch {
-                        try {
-                            lock.tryAcquire()
-                        } catch (e: CancellationException) {
-                            caughtCancellation.set(true)
-                            throw e
-                        }
-                    }
-                withTimeout(5.seconds) { enteredQuery.await() }
-                job.cancel()
-                withTimeout(2.seconds) { job.join() }
-
-                queryCancelled.get().shouldBeTrue()
-                caughtCancellation.get().shouldBeTrue()
-                connClosed.get().shouldBeTrue()
-            } finally {
-                scope.cancel()
             }
         }
     })

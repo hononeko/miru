@@ -79,7 +79,6 @@ data class LibraryBundleSuggestion(
 /**
  * Manages opt-in Cross-Server Library Bundles for admins running multiple media servers over shared storage.
  */
-@Suppress("LongParameterList")
 class LibraryBundleService(
     private val libraryBundleRepository: LibraryBundleRepository,
     private val libraryRepository: LibraryRepository,

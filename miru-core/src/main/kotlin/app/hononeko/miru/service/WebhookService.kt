@@ -34,7 +34,6 @@ private const val ASCII_DEL = 0x7F
  * Manages outbound webhook targets (CRUD, validation, encryption at rest), synthetic test deliveries,
  * and paginated delivery logs.
  */
-@Suppress("LongParameterList")
 class WebhookService(
     private val targetRepository: WebhookTargetRepository,
     private val deliveryRepository: WebhookDeliveryRepository,
@@ -477,7 +476,6 @@ class WebhookService(
             WebhookEventType.entries.filter { it in resolved }
         }
 
-    @Suppress("LongParameterList")
     private fun validateThresholds(
         cooldownSeconds: Int,
         concurrentStreamThreshold: Int,
@@ -685,7 +683,6 @@ class WebhookService(
             effectiveName to effectiveEncryptedValue
         }
 
-    @Suppress("LongParameterList")
     private fun validateCrossOriginCredentialReuse(
         existing: WebhookTargetRecord,
         targetUrl: String,

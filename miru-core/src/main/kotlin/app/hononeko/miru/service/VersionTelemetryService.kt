@@ -17,7 +17,6 @@ private const val MINUTES_PER_DAY = 1_440
 private const val MINUTES_PER_HOUR = 60
 private val REPORTABLE_VERSION_REGEX = Regex("^[0-9A-Za-z._-]{1,64}$")
 
-@Suppress("LongParameterList")
 class VersionTelemetryService(
     private val currentVersion: String,
     private val enabled: Boolean,
@@ -67,7 +66,6 @@ class VersionTelemetryService(
      * (manual Run Now), bypasses the cooldown while still respecting opt-out, in-memory DB, and
      * reportable-version guards.
      */
-    @Suppress("ReturnCount")
     suspend fun reportVersion(force: Boolean = false): Either<MiruError, String> {
         if (!enabled) {
             return Either.Right("Anonymous version telemetry is disabled")

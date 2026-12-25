@@ -61,7 +61,6 @@ fun moreConverted(
 /**
  * Reconciles active stream snapshots into persisted `active_sessions` and finalized `playback_history` records.
  */
-@Suppress("LongParameterList")
 class SessionStateEngine(
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val userRepository: UserRepository,
@@ -843,7 +842,6 @@ class SessionStateEngine(
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.handleMissingSession(
         serverId: String,
         prev: TrackedSession,
@@ -956,7 +954,6 @@ class SessionStateEngine(
         )
     }
 
-    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.finalizeSession(
         serverId: String,
         record: ActiveSessionRecord,
@@ -1186,7 +1183,6 @@ class SessionStateEngine(
             ratingKey = snapshot.media.ratingKey,
         )
 
-    @Suppress("LongParameterList")
     private fun buildActiveSessionRecord(
         serverId: String,
         key: ActiveSessionKey,

@@ -113,7 +113,6 @@ private class BundleRoutesHarness(
     }
 }
 
-@Suppress("LongMethod")
 private fun createBundleRoutesHarness(): BundleRoutesHarness {
     val dir = Files.createTempDirectory("miru-bundle-routes-test-")
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()

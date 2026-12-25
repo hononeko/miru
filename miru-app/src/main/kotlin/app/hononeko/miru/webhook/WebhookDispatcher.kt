@@ -68,7 +68,6 @@ fun createWebhookHttpClient(
  * HMAC-SHA256 payload signing, SSRF host resolution validation, exponential backoff retries,
  * and persistent delivery logging.
  */
-@Suppress("LongParameterList")
 class WebhookDispatcher(
     httpClientProvider: (() -> HttpClient)? = null,
     private val deliveryRepository: WebhookDeliveryRepository,
@@ -163,7 +162,6 @@ class WebhookDispatcher(
      * Executes a single synchronous test delivery for an unsaved webhook draft without persisting
      * a delivery log row.
      */
-    @Suppress("LongParameterList")
     override suspend fun dispatchDraftTest(
         url: String,
         targetName: String,
@@ -379,7 +377,6 @@ class WebhookDispatcher(
         return fallback
     }
 
-    @Suppress("LongParameterList")
     private fun buildDeliveryRecord(
         deliveryId: String,
         target: WebhookTargetRecord,

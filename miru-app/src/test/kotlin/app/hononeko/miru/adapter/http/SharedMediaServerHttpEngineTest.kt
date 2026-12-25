@@ -25,6 +25,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.job
@@ -300,9 +301,12 @@ class SharedMediaServerHttpEngineTest :
                 streamErr.message shouldContain "exceeds maximum size"
             }
 
-            // Truncated response from a real socket exercises I/O error sanitization without attaching cause
+            // Truncated response from a real socket exercises I/O error sanitization without attaching cause.
+            // Hold the socket open until HttpStatement.execute enters its body block so Ktor's Java engine
+            // does not race and abort fetchStreamingResponse before readBoundedBodyText is invoked.
             val brokenServer = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
             brokenServer.soTimeout = 5_000
+            val allowTruncateClose = CompletableDeferred<Unit>()
             val serveBroken =
                 async(Dispatchers.IO) {
                     brokenServer.accept().use { socket ->
@@ -321,6 +325,7 @@ class SharedMediaServerHttpEngineTest :
                         socket.getOutputStream().write(headersBlock.toByteArray(Charsets.US_ASCII))
                         socket.getOutputStream().write("partial".toByteArray(Charsets.US_ASCII))
                         socket.getOutputStream().flush()
+                        withTimeout(5_000) { allowTruncateClose.await() }
                     }
                 }
             try {
@@ -334,6 +339,7 @@ class SharedMediaServerHttpEngineTest :
                         realClient
                             .prepareGet("http://127.0.0.1:${brokenServer.localPort}/truncated")
                             .execute { resp ->
+                                allowTruncateClose.complete(Unit)
                                 readBoundedBodyText(
                                     response = resp,
                                     provider = "test",
@@ -348,6 +354,7 @@ class SharedMediaServerHttpEngineTest :
                 }
                 serveBroken.await()
             } finally {
+                allowTruncateClose.complete(Unit)
                 brokenServer.close()
             }
         }

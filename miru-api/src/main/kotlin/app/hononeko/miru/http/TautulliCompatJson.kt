@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -414,7 +412,6 @@ internal fun StreamingJsonWriter.writeTautulliActivity(activity: TautulliActivit
     }
 }
 
-@Suppress("LongMethod")
 private fun StreamingJsonWriter.writeTautulliActivitySession(item: TautulliActivitySession) {
     val session = item.session
     val media = session.media

@@ -35,7 +35,7 @@ object MediaServerExternalUrl {
 
             val normalized = trimmed.trimEnd('/')
             val uri =
-                runCatching { URI(normalized) }.getOrNull()
+                Either.catch { URI(normalized) }.getOrNull()
                     ?: raise(validationError("must be a valid http:// or https:// URL"))
 
             val scheme = uri.scheme?.lowercase()

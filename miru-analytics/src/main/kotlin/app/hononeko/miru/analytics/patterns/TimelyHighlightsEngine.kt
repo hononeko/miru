@@ -356,7 +356,6 @@ private fun <T> canonicalizeItems(
  * - Uses score-weighted sampling without replacement when [rotationSeed] is non-null and a choice
  *   exists, ordering each tier's chosen cards by `surpriseScore desc, id asc`.
  */
-@Suppress("LongParameterList")
 internal fun <T> selectStratifiedHighlights(
     seasonalCandidates: List<T>,
     evergreenCandidates: List<T>,
@@ -411,7 +410,6 @@ internal fun <T> selectStratifiedHighlights(
     return selectedSeasonal + selectedEvergreen
 }
 
-@Suppress("LongParameterList")
 private fun <T> selectFromTier(
     candidates: List<T>,
     slots: Int,
@@ -496,7 +494,6 @@ private fun <T> allFitWithoutConflict(
     return true
 }
 
-@Suppress("LongParameterList")
 private fun <T> selectDeterministicallyFromTier(
     eligible: List<T>,
     slots: Int,
@@ -592,7 +589,6 @@ private fun resolvePlayEnrichedMetadata(
     return enrichedMetadata[MediaItemKey(play.serverId, play.ratingKey)]
 }
 
-@Suppress("LongParameterList")
 private fun detectRecurringWindowRitual(
     datedPlays: List<DatedPlay>,
     idPrefix: String,

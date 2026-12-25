@@ -49,7 +49,6 @@ private data class WrappedStatsQueryResults(
     val localDailyBuckets: Either<MiruError.PersistenceError, List<DailyUserRollupBucket>>?,
 )
 
-@Suppress("LongParameterList")
 class WrappedStatsService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val userRepository: UserRepository,
@@ -90,7 +89,6 @@ class WrappedStatsService(
             mediaServerRepository = mediaServerRepository,
         )
 
-    @Suppress("LongParameterList")
     suspend fun getWrappedStats(
         principal: MiruPrincipal,
         yearRaw: String?,
@@ -107,7 +105,6 @@ class WrappedStatsService(
             resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun getWrappedStatsEncoded(
         principal: MiruPrincipal,
         yearRaw: String?,
@@ -124,7 +121,6 @@ class WrappedStatsService(
             resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveWrappedCacheKey(
         principal: MiruPrincipal,
         yearRaw: String?,
@@ -166,7 +162,7 @@ class WrappedStatsService(
             )
         }
 
-    @Suppress("LongParameterList", "LongMethod")
+    @Suppress("LongMethod")
     private suspend fun computeWrappedStats(
         principal: MiruPrincipal,
         yearRaw: String?,
@@ -360,7 +356,6 @@ class WrappedStatsService(
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun fetchWrappedStatsBundle(
         serverId: String?,
         userIds: Set<String>?,

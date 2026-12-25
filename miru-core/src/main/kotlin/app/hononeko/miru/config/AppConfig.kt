@@ -75,7 +75,6 @@ data class CorsOrigin(
          * Rejects wildcards (`*`), userinfo (`@`), paths/trailing slashes, queries, fragments,
          * whitespace, control characters, and backslashes.
          */
-        @Suppress("ReturnCount")
         fun parse(raw: String): CorsOrigin? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || containsDisallowedOriginChar(trimmed)) return null
@@ -117,7 +116,6 @@ data class CorsOrigin(
         }
 
         /** Returns `0` when no explicit port is present, `1..65535` when valid, or `null` when malformed. */
-        @Suppress("ReturnCount")
         private fun parseAuthorityPort(
             rawAuthority: String,
             normalizedHost: String,
@@ -441,7 +439,6 @@ data class TautulliImportConfig(
     }
 }
 
-@Suppress("LongParameterList")
 data class BackupS3Config(
     val enabled: Boolean = false,
     val endpoint: String? = null,
@@ -735,7 +732,6 @@ sealed interface BackupDirResolution {
  * `read_only: true` deployments), creates the directory with POSIX `0700`, and probes writability
  * with POSIX `0600`.
  */
-@Suppress("ReturnCount")
 fun resolveBackupDir(
     config: AppConfig,
     fileStoreTypeResolver: (Path) -> String? = ::defaultFileStoreType,
@@ -2040,7 +2036,6 @@ object AppConfigLoader {
             .trim()
             .lowercase()
 
-    @Suppress("ReturnCount")
     private fun validateSqlitePath(path: String): String? {
         val trimmed = path.trim()
         if (trimmed.isEmpty()) {
@@ -2079,7 +2074,6 @@ object AppConfigLoader {
         }
     }
 
-    @Suppress("ReturnCount")
     private fun validatePostgresJdbcUrl(
         url: String,
         isReadUrl: Boolean,

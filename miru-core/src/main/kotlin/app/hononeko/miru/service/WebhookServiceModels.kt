@@ -104,7 +104,6 @@ data class UpdateWebhookTargetCommand(
             "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
-@Suppress("LongParameterList")
 data class TestWebhookDraftCommand(
     val targetId: String? = null,
     val name: String? = null,

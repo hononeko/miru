@@ -745,7 +745,6 @@ class JellyfinMediaServerAdapter(
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend inline fun executeRequest(
         url: String,
         acceptHeader: String,
@@ -798,7 +797,6 @@ class JellyfinMediaServerAdapter(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend inline fun <T> executeStreamingRequest(
         url: String,
         acceptHeader: String,

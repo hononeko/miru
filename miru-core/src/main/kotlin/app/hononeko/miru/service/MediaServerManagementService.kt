@@ -256,7 +256,6 @@ class MediaServerManagementService(
                 ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
         }
 
-    @Suppress("LongParameterList")
     private fun logServerUpdate(
         principal: MiruPrincipal,
         previous: MediaServerRecord,

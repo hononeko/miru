@@ -1472,7 +1472,6 @@ private suspend fun loadInheritedShowMetadata(
     return libraryRepository.findShowEnrichedMetadata(missingShowKeys).getOrNull().orEmpty()
 }
 
-@Suppress("LongParameterList")
 private fun buildIncrementalPageItems(
     serverId: String,
     section: LibrarySectionInfo,

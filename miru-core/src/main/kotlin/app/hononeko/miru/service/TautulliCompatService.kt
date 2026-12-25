@@ -222,7 +222,6 @@ data class TautulliItemUserStat(
  * ask, from Miru's own history and live telemetry, strictly scoped to a single Plex server resolved by persistent
  * `slug` or immutable `id`.
  */
-@Suppress("LongParameterList")
 class TautulliCompatService(
     private val playbackHistoryRepository: HistoryReadRepository,
     private val userRepository: UserRepository,

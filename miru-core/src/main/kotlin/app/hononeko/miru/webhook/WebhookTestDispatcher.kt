@@ -15,7 +15,6 @@ interface WebhookTestDispatcher {
         payload: WebhookPayload,
     ): Either<MiruError, WebhookDeliveryRecord>
 
-    @Suppress("LongParameterList")
     suspend fun dispatchDraftTest(
         url: String,
         targetName: String,

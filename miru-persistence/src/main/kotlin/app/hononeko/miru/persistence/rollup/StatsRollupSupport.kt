@@ -656,7 +656,6 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun addDimensionsForRow(
         utcMonth: Int,
         serverId: String,
@@ -687,7 +686,6 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun addMediaRollupDeltas(
         utcMonth: Int,
         utcYear: Int,
@@ -724,7 +722,6 @@ internal class StatsRollupDeltaBatch {
         if (factor > 0L && mediaEntityId != null) yearlyDelta.mediaEntityId = mediaEntityId
     }
 
-    @Suppress("LongParameterList")
     private fun addDimensionDelta(
         utcMonth: Int,
         serverId: String,
@@ -1433,7 +1430,6 @@ internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
     }
 }
 
-@Suppress("LongParameterList")
 internal fun applyRollupMerge(
     previous: PlaybackHistoryRecord,
     previousDeviceDimId: Int,
@@ -1479,7 +1475,6 @@ internal fun applyRollupMerge(
     }
 }
 
-@Suppress("LongParameterList")
 private fun applyRollupMergeDuringRebuild(
     currentState: ResultRow,
     previous: PlaybackHistoryRecord,

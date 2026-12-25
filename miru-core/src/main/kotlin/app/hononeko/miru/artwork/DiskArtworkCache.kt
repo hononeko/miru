@@ -57,7 +57,6 @@ private val CREATE_NEW_WRITE_OPTIONS = setOf(StandardOpenOption.CREATE_NEW, Stan
  * Construct via [open] so directory initialization, orphan cleanup, and startup indexing complete
  * safely before serving requests.
  */
-@Suppress("TooManyFunctions")
 class DiskArtworkCache private constructor(
     private val rootDir: Path,
     private val maxBytes: Long,
@@ -363,7 +362,6 @@ class DiskArtworkCache private constructor(
          * and LRU indexing. Returns `null` (fail-open) if [maxBytes] <= 0 or the directory cannot be
          * created/written.
          */
-        @Suppress("LongParameterList")
         fun open(
             rootDir: Path,
             maxBytes: Long = DEFAULT_DISK_MAX_BYTES,

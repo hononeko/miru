@@ -118,7 +118,6 @@ private data class ResolvedHistoryKeyFilters(
     val grandparentExtraRatingKeys: Set<String>? = null,
 )
 
-@Suppress("LongParameterList", "TooManyFunctions")
 class HistoryQueryService(
     private val historyReadRepository: HistoryReadRepository,
     private val analyticsQueryRepository: AnalyticsQueryRepository,

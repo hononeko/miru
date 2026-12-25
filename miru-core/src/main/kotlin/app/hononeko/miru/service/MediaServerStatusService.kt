@@ -40,7 +40,6 @@ import java.util.concurrent.ConcurrentHashMap
  * Projects public and admin media server status DTOs from [MediaServerRegistry] runtimes and
  * persisted [MediaServerRecord]s, keeping HTTP/auth DTO projection out of the `adapter/` layer.
  */
-@Suppress("LongParameterList")
 class MediaServerStatusService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
@@ -330,7 +329,6 @@ class MediaServerStatusService(
         return ProbeHandle(deferred = fresh, startedNow = true)
     }
 
-    @Suppress("LongParameterList")
     private fun buildRuntimeAdminStatus(
         runtime: ManagedMediaServerRuntime,
         matchedRecord: MediaServerRecord?,
@@ -415,7 +413,6 @@ class MediaServerStatusService(
         )
     }
 
-    @Suppress("LongParameterList")
     private fun resolveRuntimeStatusMessage(
         configured: Boolean,
         displayName: String,

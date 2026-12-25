@@ -43,7 +43,6 @@ import java.util.concurrent.atomic.AtomicReference
  * - In [ServerCredentials.Token] mode (OpenSubsonic API key), operates cleanly via shared
  *   [SubsonicOperations] without calling `/auth/login`.
  */
-@Suppress("TooManyFunctions")
 class NavidromeMediaServerAdapter(
     private val authSession: NavidromeAuthSession,
     private val subsonicOps: SubsonicOperations,

@@ -59,6 +59,8 @@ describe('StreamCard active stream animation classes', () => {
 		const playing = render(StreamCard, { props: { stream: makeStream('playing') } });
 		const playingArticle = playing.container.querySelector('article');
 		expect(playingArticle?.className).toContain('stream-card-live');
+		// Do not pair @layer utilities `border-border` with @layer components `stream-card-live`
+		expect(playingArticle?.className.split(/\s+/)).not.toContain('border-border');
 		expect(playing.container.querySelector('.stream-progress-live')).toBeNull();
 		playing.unmount();
 
@@ -88,6 +90,7 @@ describe('StreamCard active stream animation classes', () => {
 		const { container } = render(StreamCard, { props: { stream: makeStream('paused') } });
 		const article = container.querySelector('article');
 		expect(article?.className).not.toContain('stream-card-live');
+		expect(article?.className.split(/\s+/)).toContain('border-border');
 		expect(container.querySelector('.stream-progress-live')).toBeNull();
 	});
 });

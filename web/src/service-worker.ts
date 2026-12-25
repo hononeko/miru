@@ -17,19 +17,75 @@ const STATIC_ASSET_PATHS = new Set(
 	assets.map((entry) => normalizePath(entry.path)).filter((path) => path !== '/index.html')
 );
 const IMMUTABLE_PATHS = new Set(immutable.map((entry) => normalizePath(entry.path)));
-const PRECACHE_URLS = Array.from(new Set(['/index.html', ...STATIC_ASSET_PATHS]));
+
+const CORE_BOOT_IMMUTABLE_PATTERNS = [
+	/^\/_app\/immutable\/entry\//,
+	/^\/_app\/immutable\/nodes\/[01]\./,
+	/^\/_app\/immutable\/assets\/(?:0|app-core|bits-ui)\./,
+	/^\/_app\/immutable\/chunks\/app-core[.-]/
+];
+
+const IMMUTABLE_HTML_REF_RE = /["'](?:\.?\/)?(_app\/immutable\/[^"'\s<>?#]+)["']/g;
 
 function isImmutablePath(pathname: string): boolean {
 	return IMMUTABLE_PATHS.has(pathname) || pathname.startsWith('/_app/immutable/');
 }
 
-sw.addEventListener('install', (event) => {
-	event.waitUntil(
-		caches
-			.open(CACHE)
-			.then((cache) => cache.addAll(PRECACHE_URLS))
-			.then(() => sw.skipWaiting())
+function isCoreBootImmutablePath(pathname: string): boolean {
+	return CORE_BOOT_IMMUTABLE_PATTERNS.some((pattern) => pattern.test(pathname));
+}
+
+function extractHtmlImmutablePaths(html: string): string[] {
+	const found = new Set<string>();
+	IMMUTABLE_HTML_REF_RE.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = IMMUTABLE_HTML_REF_RE.exec(html)) !== null) {
+		found.add(normalizePath(match[1]));
+	}
+	return Array.from(found);
+}
+
+function isHtmlCompatibleWithManifest(html: string): boolean {
+	const refs = extractHtmlImmutablePaths(html);
+	return refs.every((path) => IMMUTABLE_PATHS.has(path));
+}
+
+const CORE_BOOT_IMMUTABLE_PATHS = Array.from(IMMUTABLE_PATHS).filter(isCoreBootImmutablePath);
+const PRECACHE_URLS = Array.from(
+	new Set(['/index.html', ...STATIC_ASSET_PATHS, ...CORE_BOOT_IMMUTABLE_PATHS])
+);
+const PRECACHE_URL_SET = new Set(PRECACHE_URLS);
+
+async function precacheAppShell(): Promise<void> {
+	const cache = await caches.open(CACHE);
+	await cache.addAll(PRECACHE_URLS);
+
+	const indexRes = await cache.match('/index.html');
+	if (!indexRes) return;
+
+	const html = await indexRes.text();
+	const extraBootUrls = extractHtmlImmutablePaths(html).filter(
+		(path) => IMMUTABLE_PATHS.has(path) && !PRECACHE_URL_SET.has(path)
 	);
+	if (extraBootUrls.length > 0) {
+		await cache.addAll(extraBootUrls);
+	}
+}
+
+function cacheFirst(event: FetchEvent, req: Request): Promise<Response> {
+	return caches.open(CACHE).then(async (cache) => {
+		const cached = await cache.match(req);
+		if (cached) return cached;
+		const res = await fetch(req);
+		if (res.ok) {
+			event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
+		}
+		return res;
+	});
+}
+
+sw.addEventListener('install', (event) => {
+	event.waitUntil(precacheAppShell().then(() => sw.skipWaiting()));
 });
 
 sw.addEventListener('activate', (event) => {
@@ -58,35 +114,13 @@ sw.addEventListener('fetch', (event) => {
 		return;
 	}
 
-	// Cache-first with runtime populate for immutable hashed chunks (preserves route code-splitting)
-	if (isImmutablePath(url.pathname)) {
-		event.respondWith(
-			caches.open(CACHE).then(async (cache) => {
-				const cached = await cache.match(req);
-				if (cached) return cached;
-				const res = await fetch(req);
-				if (res.ok) {
-					event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
-				}
-				return res;
-			})
-		);
-		return;
-	}
-
-	// Cache-first for precached static shell assets (icons, manifest)
-	if (STATIC_ASSET_PATHS.has(url.pathname) && req.mode !== 'navigate') {
-		event.respondWith(
-			caches.open(CACHE).then(async (cache) => {
-				const cached = await cache.match(req);
-				if (cached) return cached;
-				const res = await fetch(req);
-				if (res.ok) {
-					event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
-				}
-				return res;
-			})
-		);
+	// Cache-first with runtime populate for immutable hashed chunks (preserves lazy route code-splitting)
+	// and precached static shell assets (icons, manifest)
+	if (
+		isImmutablePath(url.pathname) ||
+		(STATIC_ASSET_PATHS.has(url.pathname) && req.mode !== 'navigate')
+	) {
+		event.respondWith(cacheFirst(event, req));
 		return;
 	}
 
@@ -97,11 +131,16 @@ sw.addEventListener('fetch', (event) => {
 				.then((res) => {
 					const contentType = res.headers.get('content-type') ?? '';
 					if (res.ok && !res.redirected && contentType.includes('text/html')) {
-						const clone = res.clone();
+						const cloneForCheck = res.clone();
+						const cloneForCache = res.clone();
 						event.waitUntil(
-							caches
-								.open(CACHE)
-								.then((cache) => cache.put('/index.html', clone))
+							cloneForCheck
+								.text()
+								.then(async (html) => {
+									if (!isHtmlCompatibleWithManifest(html)) return;
+									const cache = await caches.open(CACHE);
+									await cache.put('/index.html', cloneForCache);
+								})
 								.catch(() => {})
 						);
 					}

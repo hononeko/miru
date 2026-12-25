@@ -172,6 +172,10 @@ describe('Users page', () => {
 			const card = screen.getByRole('heading', { name: username }).closest('article')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
+		const liveAdminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('article')!;
+		expect(liveAdminCard.className).toContain('miru-card-hover');
+		// Ensure Tailwind @layer utilities `transition-[...]` does not clobber `.miru-card-hover`
+		expect(liveAdminCard.className).not.toContain('transition-[');
 		expect(badges('live-admin')).toEqual(['Playing · 2', 'Admin']);
 		expect(badges('live-user')).toEqual(['Paused', 'User']);
 		expect(badges('buffering-user')).toEqual(['Buffering', 'User']);

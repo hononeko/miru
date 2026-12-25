@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
@@ -77,23 +78,32 @@
 	const envManaged = $derived(config?.envManaged === true);
 	const hasSavedCredentials = $derived(config?.hasCredentials === true);
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured === true);
+	let wasOpen = false;
 
 	$effect(() => {
-		if (!open) return;
-		enabled = config?.configured ? config.enabled : true;
-		endpoint = config?.endpoint ?? '';
-		region = config?.region ?? 'us-east-1';
-		bucket = config?.bucket ?? '';
-		prefix = config?.prefix ?? 'miru/backups/';
-		accessKeyId = '';
-		secretAccessKey = '';
-		forcePathStyle = config?.forcePathStyle ?? false;
-		storageMode = config?.storageMode === 'upload_only' ? 'upload_only' : 'mirror';
-		clientEncryption = config?.clientEncryption ?? false;
-		retentionCountInput = config?.retentionCount != null ? String(config.retentionCount) : '';
-		retentionDaysInput = config?.retentionDays != null ? String(config.retentionDays) : '';
-		formError = null;
-		testResult = null;
+		if (open && !wasOpen) {
+			wasOpen = true;
+			untrack(() => {
+				enabled = config?.configured ? config.enabled : true;
+				endpoint = config?.endpoint ?? '';
+				region = config?.region ?? 'us-east-1';
+				bucket = config?.bucket ?? '';
+				prefix = config?.prefix ?? 'miru/backups/';
+				accessKeyId = '';
+				secretAccessKey = '';
+				forcePathStyle = config?.forcePathStyle ?? false;
+				storageMode = config?.storageMode === 'upload_only' ? 'upload_only' : 'mirror';
+				clientEncryption = config?.clientEncryption ?? false;
+				retentionCountInput = config?.retentionCount != null ? String(config.retentionCount) : '';
+				retentionDaysInput = config?.retentionDays != null ? String(config.retentionDays) : '';
+				formError = null;
+				testResult = null;
+			});
+		} else if (!open && wasOpen) {
+			wasOpen = false;
+			formError = null;
+			testResult = null;
+		}
 	});
 
 	function applyPreset(preset: (typeof PROVIDER_PRESETS)[number]) {

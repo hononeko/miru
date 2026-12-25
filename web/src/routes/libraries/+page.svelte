@@ -4,6 +4,8 @@
 </script>
 
 <script lang="ts">
+	import { replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -161,7 +163,14 @@
 					url.hash = '';
 				}
 			}
-			window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+			const targetUrl = `${url.pathname}${url.search}${url.hash}`;
+			let state: App.PageState = {};
+			try {
+				state = page.state ?? {};
+			} catch {
+				// Router may be inactive in isolated unit tests
+			}
+			void Promise.resolve(replaceState(targetUrl, state)).catch(() => {});
 		} catch {
 			// Best-effort URL sync
 		}

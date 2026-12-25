@@ -152,6 +152,10 @@ export class PreferencesStore {
 	loadFailed = $state(false);
 	loadedAccountId = $state<string | null>(null);
 
+	get loaded(): boolean {
+		return this.loadedAccountId !== null;
+	}
+
 	private loadPromise: Promise<UserPreferencesResponse> | null = null;
 	private loadingAccountId: string | null = null;
 	private writeQueue: Promise<unknown> = Promise.resolve();

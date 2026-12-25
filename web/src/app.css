@@ -635,17 +635,21 @@
 }
 
 /* ==========================================================================
+   Pre-paint Anti-FOUC Override (intentionally unlayered to beat Tailwind @layer utilities `.w-60`)
+   ========================================================================== */
+
+/* Honor app.html's pre-paint desktop sidebar state to prevent width flash before JS hydration */
+@media (min-width: 1024px) {
+	:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
+		width: 68px;
+	}
+}
+
+/* ==========================================================================
    Shared Component Styles (@layer components so Tailwind v4 utilities always win cleanly)
    ========================================================================== */
 
 @layer components {
-	/* Honor app.html's pre-paint desktop sidebar state to prevent width flash on load */
-	@media (min-width: 1024px) {
-		:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
-			width: 68px;
-		}
-	}
-
 	/* Primary / CTA button diagonal warm sheen sweep on hover */
 	.btn-sheen {
 		position: relative;

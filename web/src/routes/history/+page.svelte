@@ -150,6 +150,7 @@
 
 	const filters = new HistoryFilterState({
 		getDefaultStatsRange: () => preferencesStore.prefs.defaultStatsRange,
+		getPreferencesLoaded: () => preferencesStore.loaded,
 		getIsAdmin: () => authStore.isAdmin,
 		getDateTimePrefs: () => preferencesStore.prefs,
 		canSyncUrl: () => !authStore.loading,
@@ -368,8 +369,17 @@
 		`${filters.selectedServerId ?? ''}|${effectiveQ}|${effectiveUserIds.join(',')}|${effectiveMediaTypes.join(',')}|${effectiveDecisions.join(',')}|${filters.fromIso ?? ''}|${filters.toIso ?? ''}|${effectiveTranscodeCauses.join(',')}|${effectivePlayers.join(',')}|${effectivePlatforms.join(',')}|${filters.sortBy}|${filters.sortDir}`
 	);
 
-	let cursorFilterSignature = '';
+	const cursorFilterSignature = $derived(`${historyLogScopeSignature}|${filters.pageSize}`);
 	const cursorByPage = new Map<number, string>();
+	let lastCursorFilterSignature = '';
+
+	$effect.pre(() => {
+		const sig = cursorFilterSignature;
+		if (sig !== lastCursorFilterSignature) {
+			lastCursorFilterSignature = sig;
+			cursorByPage.clear();
+		}
+	});
 
 	const historyLogQuery = createMiruQuery<HistoryLogSnapshot>(() => {
 		const sid = filters.selectedServerId;
@@ -387,11 +397,7 @@
 		const curSortDir = filters.sortDir;
 		const curPage = filters.pageNum;
 		const curPageSize = filters.pageSize;
-		const filterSignature = `${historyLogScopeSignature}|${curPageSize}`;
-		if (filterSignature !== cursorFilterSignature) {
-			cursorFilterSignature = filterSignature;
-			cursorByPage.clear();
-		}
+		const filterSignature = cursorFilterSignature;
 		const activeCursor =
 			curSortBy === 'stopped_at' && curPage > 1 ? cursorByPage.get(curPage) : undefined;
 		const key = isDefault

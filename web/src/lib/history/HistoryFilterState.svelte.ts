@@ -147,6 +147,7 @@ export type ReadonlyUrlLike = Pick<URL, 'pathname' | 'search' | 'hash'>;
 
 export interface HistoryFilterStateOptions {
 	getDefaultStatsRange: () => StatsRange;
+	getPreferencesLoaded?: () => boolean;
 	getIsAdmin: () => boolean;
 	getDateTimePrefs: () => UserDateTimePrefs;
 	canSyncUrl?: () => boolean;
@@ -159,6 +160,10 @@ export interface HistoryFilterStateOptions {
 
 export function normalizeOverviewRange(range: StatsRange): StatsRange {
 	return range === 'all' ? '30d' : range;
+}
+
+function makeHydrationKey(canonical: string, isAdmin: boolean): string {
+	return `${canonical}|${isAdmin ? '1' : '0'}`;
 }
 
 export function canonicalizeSearchParams(params: Pick<URLSearchParams, 'entries'>): string {
@@ -315,19 +320,22 @@ export class HistoryFilterState {
 	jumpError = $state<string | null>(null);
 	highlightedJumpDate = $state<string | null>(null);
 
-	// Tracks an explicit overview-range override scoped to the active default preference so
-	// profile default changes apply cleanly via `$derived` without an `$effect` mirror.
-	private overviewRangeOverride = $state<{
-		value: StatsRange;
-		forDefault: StatsRange;
-	} | null>(null);
-
 	private readonly options: HistoryFilterStateOptions;
+	private readonly normalizedDefaultRange = $derived.by(() =>
+		normalizeOverviewRange(this.options.getDefaultStatsRange())
+	);
+	// Explicit URL `?overviewRange=...` or range changes made before async preferences resolve are
+	// preserved across initial preference hydration; post-load user picks write to a writable
+	// `$derived` anchored on `normalizedDefaultRange` so `'all' <-> '30d'` preserves overrides while
+	// genuine preference changes reset cleanly without resurrecting stale overrides.
+	private explicitOverviewRange = $state<StatsRange | null>(null);
+	private postLoadOverviewRange = $derived<StatsRange>(this.normalizedDefaultRange);
+
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 	private urlHydrated = false;
 	private lastHydratedKey: string | null = null;
-	private lastSyncedCanonical: string | null = null;
+	private lastSyncedHydrationKey: string | null = null;
 
 	constructor(options: HistoryFilterStateOptions) {
 		this.options = options;
@@ -337,16 +345,17 @@ export class HistoryFilterState {
 		return this.options.now ? this.options.now() : Date.now();
 	}
 
-	get defaultOverviewRange(): StatsRange {
-		return normalizeOverviewRange(this.options.getDefaultStatsRange());
+	private isPreferencesLoaded(): boolean {
+		return this.options.getPreferencesLoaded ? this.options.getPreferencesLoaded() : true;
 	}
 
-	readonly overviewRange = $derived.by<StatsRange>(() => {
-		const rawDefault = this.options.getDefaultStatsRange();
-		return this.overviewRangeOverride?.forDefault === rawDefault
-			? this.overviewRangeOverride.value
-			: normalizeOverviewRange(rawDefault);
-	});
+	get defaultOverviewRange(): StatsRange {
+		return this.normalizedDefaultRange;
+	}
+
+	readonly overviewRange = $derived<StatsRange>(
+		this.explicitOverviewRange ?? this.postLoadOverviewRange
+	);
 
 	get customWindowLabel(): string | null {
 		return this.rangePreset === 'custom' && (this.fromIso || this.toIso)
@@ -424,10 +433,12 @@ export class HistoryFilterState {
 
 	setOverviewRange(next: StatsRange) {
 		const normalized = normalizeOverviewRange(next);
-		const rawDefault = this.options.getDefaultStatsRange();
-		const def = normalizeOverviewRange(rawDefault);
-		this.overviewRangeOverride =
-			normalized === def ? null : { value: normalized, forDefault: rawDefault };
+		if (!this.isPreferencesLoaded()) {
+			this.explicitOverviewRange = normalized;
+		} else {
+			this.explicitOverviewRange = null;
+			this.postLoadOverviewRange = normalized;
+		}
 		this.syncUrl();
 	}
 
@@ -1028,13 +1039,12 @@ export class HistoryFilterState {
 		if (this.options.canSyncUrl && !this.options.canSyncUrl()) return;
 		if (!this.options.getUrl || !this.options.replaceUrl) return;
 		const currentUrl = this.options.getUrl();
-		const nextParams = this.buildManagedSearchParams(
-			currentUrl.search,
-			this.options.getIsAdmin()
-		);
+		const isAdmin = this.options.getIsAdmin();
+		const nextParams = this.buildManagedSearchParams(currentUrl.search, isAdmin);
 		const nextCanonical = canonicalizeSearchParams(nextParams);
-		if (nextCanonical === this.lastSyncedCanonical) return;
-		this.lastSyncedCanonical = nextCanonical;
+		const nextKey = makeHydrationKey(nextCanonical, isAdmin);
+		if (nextKey === this.lastSyncedHydrationKey) return;
+		this.lastSyncedHydrationKey = nextKey;
 		const qs = nextParams.toString();
 		const targetPath = `${currentUrl.pathname}${qs ? `?${qs}` : ''}${currentUrl.hash}`;
 		this.options.replaceUrl(targetPath);
@@ -1045,31 +1055,35 @@ export class HistoryFilterState {
 	 * observer does not needlessly re-hydrate.
 	 */
 	recordExternalUrlSync(searchParams: ReadonlySearchParamsLike) {
-		const canonical = canonicalizeSearchParams(searchParams);
-		this.lastSyncedCanonical = canonical;
-		this.lastHydratedKey = `${canonical}|${this.options.getIsAdmin() ? '1' : '0'}`;
+		const key = makeHydrationKey(
+			canonicalizeSearchParams(searchParams),
+			this.options.getIsAdmin()
+		);
+		this.lastSyncedHydrationKey = key;
+		this.lastHydratedKey = key;
 	}
 
 	/**
 	 * Hydrates state from an incoming URL (initial load or SvelteKit navigation).
-	 * No-ops when the incoming query string matches the last URL this controller wrote.
+	 * No-ops when the incoming query string and admin scope match the last URL this controller wrote.
 	 */
 	hydrateFromUrl(searchParams: ReadonlySearchParamsLike, isAdmin: boolean): { jumpToLog: boolean } {
 		const incomingCanonical = canonicalizeSearchParams(searchParams);
-		const hydrationKey = `${incomingCanonical}|${isAdmin ? '1' : '0'}`;
+		const hydrationKey = makeHydrationKey(incomingCanonical, isAdmin);
 
 		if (
 			this.urlHydrated &&
-			(hydrationKey === this.lastHydratedKey || incomingCanonical === this.lastSyncedCanonical)
+			(hydrationKey === this.lastHydratedKey || hydrationKey === this.lastSyncedHydrationKey)
 		) {
 			this.lastHydratedKey = hydrationKey;
 			return { jumpToLog: false };
 		}
 
+		this.clearDebounce();
 		const isSubsequentNavigation = this.urlHydrated;
 		this.urlHydrated = true;
 		this.lastHydratedKey = hydrationKey;
-		this.lastSyncedCanonical = incomingCanonical;
+		this.lastSyncedHydrationKey = hydrationKey;
 
 		let jumpToLog = false;
 
@@ -1208,13 +1222,10 @@ export class HistoryFilterState {
 
 		const rawOverviewRange = searchParams.get('overviewRange')?.trim().toLowerCase() ?? '';
 		if (VALID_HISTORY_OVERVIEW_RANGES.has(rawOverviewRange as StatsRange)) {
-			const rawDefault = this.options.getDefaultStatsRange();
-			const def = normalizeOverviewRange(rawDefault);
-			const parsed = rawOverviewRange as StatsRange;
-			this.overviewRangeOverride =
-				parsed === def ? null : { value: parsed, forDefault: rawDefault };
+			this.explicitOverviewRange = normalizeOverviewRange(rawOverviewRange as StatsRange);
 		} else if (isSubsequentNavigation) {
-			this.overviewRangeOverride = null;
+			this.explicitOverviewRange = null;
+			this.postLoadOverviewRange = this.normalizedDefaultRange;
 		}
 
 		const rawHeatmapRange = searchParams.get('heatmapRange')?.trim().toLowerCase() ?? '';

@@ -21,6 +21,9 @@ vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
 	pushState: vi.fn((url: string | URL) => {
 		window.history.pushState(null, '', url);
+	}),
+	replaceState: vi.fn((url: string | URL) => {
+		window.history.replaceState(null, '', url);
 	})
 }));
 
@@ -2311,6 +2314,21 @@ describe('Admin console API key revocation', () => {
 			body: { expiresAtMs: expect.any(Number) }
 		});
 		await waitFor(() => expect(screen.getByText('miru_new1_super_secret_value')).toBeTruthy());
+		expect(screen.getByText(/API key rotated — copy the new secret now/i)).toBeTruthy();
+
+		// Switching tabs (#api-keys -> #servers -> #api-keys) keeps AdminApiKeysPanel mounted so the one-time raw key banner survives
+		await fireEvent.click(screen.getByRole('tab', { name: 'Servers' }));
+		await waitFor(() => {
+			expect(screen.getByRole('tab', { name: 'Servers' }).getAttribute('aria-selected')).toBe('true');
+			expect(document.getElementById('admin-panel-api-keys')?.hasAttribute('hidden')).toBe(true);
+		});
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
+		await waitFor(() => {
+			expect(screen.getByRole('tab', { name: 'API Keys' }).getAttribute('aria-selected')).toBe('true');
+			expect(document.getElementById('admin-panel-api-keys')?.hasAttribute('hidden')).toBe(false);
+		});
+		expect(screen.getByText('miru_new1_super_secret_value')).toBeTruthy();
 		expect(screen.getByText(/API key rotated — copy the new secret now/i)).toBeTruthy();
 	});
 });

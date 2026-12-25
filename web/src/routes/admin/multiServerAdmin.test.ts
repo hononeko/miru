@@ -9,7 +9,10 @@ import AdminPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
-	pushState: vi.fn()
+	pushState: vi.fn(),
+	replaceState: vi.fn((url: string | URL) => {
+		window.history.replaceState(null, '', url);
+	})
 }));
 
 function makeServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {

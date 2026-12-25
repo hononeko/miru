@@ -75,12 +75,9 @@
 	}
 
 	const defaultRange = $derived(normalizeRange(preferencesStore.prefs.defaultStatsRange));
-	let localRangeOverride = $state<{ forDefault: StatsRange; value: StatsRange } | null>(null);
-	const localRange = $derived<StatsRange>(
-		localRangeOverride !== null && localRangeOverride.forDefault === defaultRange
-			? localRangeOverride.value
-			: defaultRange
-	);
+	let coldRangeOverride = $state<StatsRange | null>(null);
+	let localRangeOverride = $derived<StatsRange>(defaultRange);
+	const localRange = $derived<StatsRange>(coldRangeOverride ?? localRangeOverride);
 	let localHeatmapRange = $state<HeatmapRange>('7d');
 	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
 
@@ -90,8 +87,11 @@
 	function setOverviewRange(next: StatsRange) {
 		if (onOverviewRangeChange) {
 			onOverviewRangeChange(next);
+		} else if (!preferencesStore.loaded) {
+			coldRangeOverride = normalizeRange(next);
 		} else {
-			localRangeOverride = { forDefault: defaultRange, value: next };
+			coldRangeOverride = null;
+			localRangeOverride = normalizeRange(next);
 		}
 	}
 

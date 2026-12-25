@@ -10,6 +10,7 @@ import type {
 } from '$api/types';
 import { filterStreamsByCapabilities, streamKey } from '$lib/format/streams';
 import { capabilitiesStore } from './capabilities.svelte';
+import { terminationsStore } from './terminations.svelte';
 
 export type SseStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
@@ -46,6 +47,10 @@ export const HEARTBEAT_INTERVAL_MS = 15_000;
  */
 export const STALL_AFTER_MS = 2 * HEARTBEAT_INTERVAL_MS + 2_000;
 
+export interface StreamsStoreOptions {
+	onStreamsChange?: (streams: ReadonlyArray<ActiveStreamDto>) => void;
+}
+
 export class StreamsStore {
 	streams = $state<ActiveStreamDto[]>([]);
 	status = $state<SseStatus>('offline');
@@ -62,6 +67,11 @@ export class StreamsStore {
 	private attempt = 0;
 	private active = false;
 	private serverStatusListeners = new Set<(payload: MediaServersResponse) => void>();
+	private readonly onStreamsChange?: (streams: ReadonlyArray<ActiveStreamDto>) => void;
+
+	constructor(options?: StreamsStoreOptions) {
+		this.onStreamsChange = options?.onStreamsChange;
+	}
 
 	/** Subscribes to `server_status` events pushed over the SSE stream; returns an unsubscribe function. */
 	onServerStatus(listener: (payload: MediaServersResponse) => void): () => void {
@@ -204,6 +214,7 @@ export class StreamsStore {
 		this.streams = [...payload.streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
 		this.serverName = payload.serverName?.trim() || null;
 		this.lastUpdatedAtMs = Date.now();
+		this.onStreamsChange?.(this.streams);
 	}
 
 	applyStarted(payload: SessionStartedEventDto): void {
@@ -220,6 +231,7 @@ export class StreamsStore {
 		const targetKey = `${payload.serverId}:${payload.sessionKey}:${payload.ratingKey}`;
 		this.streams = this.streams.filter((s) => streamKey(s) !== targetKey);
 		this.lastUpdatedAtMs = Date.now();
+		this.onStreamsChange?.(this.streams);
 	}
 
 	private upsertStream(stream: ActiveStreamDto): void {
@@ -374,7 +386,12 @@ export class StreamsStore {
 	}
 }
 
-export const streamsStore = new StreamsStore();
+export const streamsStore = new StreamsStore({
+	onStreamsChange: (streams) => {
+		if (terminationsStore.items.length === 0) return;
+		terminationsStore.sync(new Set(streams.map((s) => streamKey(s))));
+	}
+});
 
 function patchFlatFields<T extends Record<string, unknown>>(target: T, source: T): void {
 	for (const k in source) {

@@ -192,6 +192,7 @@
 				stream.startedAtMs
 		)
 	);
+	const isLiveCard = $derived(!isPaused && !isBuffering && !stale);
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const progressValueText = $derived(
 		`${formatClockMs(displayedOffsetMs)} of ${formatClockMs(stream.media.durationMs)}, ${Math.round(displayedProgressPct)}%`
@@ -210,8 +211,8 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'stream-card-shell flex flex-col rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
-		!isPaused && !isBuffering && !stale && 'stream-card-live',
+		'stream-card-shell flex flex-col rounded-2xl border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
+		isLiveCard ? 'stream-card-live' : 'border-border',
 		isBuffering && !stale && 'border-warning bg-warning-soft/20',
 		stale && 'border-dashed border-border-strong bg-canvas',
 		className

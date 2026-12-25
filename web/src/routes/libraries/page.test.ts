@@ -14,6 +14,12 @@ import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import LibrariesPage from './+page.svelte';
 
+vi.mock('$app/navigation', () => ({
+	replaceState: vi.fn((url: string | URL) => {
+		window.history.replaceState(null, '', url);
+	})
+}));
+
 function makeLibrary(
 	serverId: string,
 	sectionKey: string,

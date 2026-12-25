@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from 'vitest';
 
-const mockVersion = 'test-v1';
+let mockVersion = 'test-v1';
 const mockAssets = [
 	{ path: 'apple-touch-icon.png' },
 	{ path: 'favicon.svg' },
@@ -9,19 +9,47 @@ const mockAssets = [
 	{ path: 'manifest.webmanifest' },
 	{ path: '/favicon.svg' }
 ];
-const mockImmutable = [
-	{ path: '_app/immutable/entry/app.abc123.js' },
+let mockImmutable = [
+	{ path: '_app/immutable/entry/start.start1.js' },
+	{ path: '_app/immutable/entry/app.app1.js' },
+	{ path: '_app/immutable/entry/payload.pay1.js' },
+	{ path: '_app/immutable/nodes/0.root0.js' },
+	{ path: '_app/immutable/nodes/1.err1.js' },
 	{ path: '_app/immutable/nodes/3.admin123.js' },
+	{ path: '_app/immutable/assets/0.root0.css' },
+	{ path: '_app/immutable/assets/app-core.core1.css' },
+	{ path: '_app/immutable/assets/bits-ui.bits1.css' },
+	{ path: '_app/immutable/assets/MediaDetailsModal.modal1.css' },
+	{ path: '_app/immutable/assets/2.dashboard.css' },
+	{ path: '_app/immutable/chunks/svelte-rt.boot1.js' },
+	{ path: '_app/immutable/chunks/layout-dep.boot2.js' },
 	{ path: '_app/immutable/chunks/webhooks.def456.js' }
 ];
+let mockIndexHtml = `<!doctype html>
+<html>
+<head>
+	<link href="/_app/immutable/entry/start.start1.js" rel="modulepreload">
+	<link href="/_app/immutable/chunks/svelte-rt.boot1.js" rel="modulepreload">
+	<link href="/_app/immutable/entry/app.app1.js" rel="modulepreload">
+	<link href="/_app/immutable/nodes/0.root0.js" rel="modulepreload">
+	<link href="/_app/immutable/chunks/layout-dep.boot2.js" rel="modulepreload">
+	<link href="/_app/immutable/assets/0.root0.css" rel="stylesheet">
+	<link href="/_app/immutable/assets/MediaDetailsModal.modal1.css" rel="stylesheet">
+</head>
+<body><script>import("/_app/immutable/entry/start.start1.js");</script></body>
+</html>`;
 
 vi.mock('$app/env', () => ({
-	version: mockVersion
+	get version() {
+		return mockVersion;
+	}
 }));
 
 vi.mock('$app/manifest', () => ({
 	assets: mockAssets,
-	immutable: mockImmutable
+	get immutable() {
+		return mockImmutable;
+	}
 }));
 
 interface MockCache {
@@ -31,7 +59,7 @@ interface MockCache {
 	put: Mock<(req: RequestInfo | URL, res: Response) => Promise<void>>;
 }
 
-function createMockCacheStorage() {
+function createMockCacheStorage(getIndexHtml: () => string) {
 	const store = new Map<string, MockCache>();
 
 	function requestKey(input: RequestInfo | URL): string {
@@ -50,12 +78,20 @@ function createMockCacheStorage() {
 				entries,
 				addAll: vi.fn(async (urls: string[]) => {
 					for (const url of urls) {
+						const key = requestKey(url);
+						const body = key === '/index.html' ? getIndexHtml() : `precached:${url}`;
 						entries.set(
-							requestKey(url),
-							new Response(`precached:${url}`, {
+							key,
+							new Response(body, {
 								status: 200,
 								headers: {
-									'content-type': url.endsWith('.html') ? 'text/html' : 'application/octet-stream'
+									'content-type': key.endsWith('.html')
+										? 'text/html'
+										: key.endsWith('.css')
+											? 'text/css'
+											: key.endsWith('.js')
+												? 'application/javascript'
+												: 'application/octet-stream'
 								}
 							})
 						);
@@ -111,6 +147,14 @@ describe('service-worker', () => {
 		};
 	}
 
+	async function runLifecycle(type: 'install' | 'activate') {
+		const ev = createExtendableEvent();
+		for (const handler of listeners.get(type) ?? []) {
+			handler(ev);
+		}
+		await ev.flush();
+	}
+
 	function dispatchFetch(request: Request) {
 		let responsePromise: Promise<Response> | null = null;
 		const waitUntilPromises: Promise<unknown>[] = [];
@@ -144,12 +188,47 @@ describe('service-worker', () => {
 		return req;
 	}
 
-	beforeEach(async () => {
+	async function loadServiceWorker() {
 		vi.resetModules();
 		listeners.clear();
+		await import('./service-worker');
+	}
+
+	beforeEach(async () => {
+		mockVersion = 'test-v1';
+		mockImmutable = [
+			{ path: '_app/immutable/entry/start.start1.js' },
+			{ path: '_app/immutable/entry/app.app1.js' },
+			{ path: '_app/immutable/entry/payload.pay1.js' },
+			{ path: '_app/immutable/nodes/0.root0.js' },
+			{ path: '_app/immutable/nodes/1.err1.js' },
+			{ path: '_app/immutable/nodes/3.admin123.js' },
+			{ path: '_app/immutable/assets/0.root0.css' },
+			{ path: '_app/immutable/assets/app-core.core1.css' },
+			{ path: '_app/immutable/assets/bits-ui.bits1.css' },
+			{ path: '_app/immutable/assets/MediaDetailsModal.modal1.css' },
+			{ path: '_app/immutable/assets/2.dashboard.css' },
+			{ path: '_app/immutable/chunks/svelte-rt.boot1.js' },
+			{ path: '_app/immutable/chunks/layout-dep.boot2.js' },
+			{ path: '_app/immutable/chunks/webhooks.def456.js' }
+		];
+		mockIndexHtml = `<!doctype html>
+<html>
+<head>
+	<link href="/_app/immutable/entry/start.start1.js" rel="modulepreload">
+	<link href="/_app/immutable/chunks/svelte-rt.boot1.js" rel="modulepreload">
+	<link href="/_app/immutable/entry/app.app1.js" rel="modulepreload">
+	<link href="/_app/immutable/nodes/0.root0.js" rel="modulepreload">
+	<link href="/_app/immutable/chunks/layout-dep.boot2.js" rel="modulepreload">
+	<link href="/_app/immutable/assets/0.root0.css" rel="stylesheet">
+	<link href="/_app/immutable/assets/MediaDetailsModal.modal1.css" rel="stylesheet">
+</head>
+<body><script>import("/_app/immutable/entry/start.start1.js");</script></body>
+</html>`;
+
 		skipWaiting.mockClear();
 		clientsClaim.mockClear();
-		mockCaches = createMockCacheStorage();
+		mockCaches = createMockCacheStorage(() => mockIndexHtml);
 		fetchSpy = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
 
 		vi.stubGlobal('caches', mockCaches);
@@ -169,7 +248,7 @@ describe('service-worker', () => {
 				listeners.set(type, list);
 			});
 
-		await import('./service-worker');
+		await loadServiceWorker();
 	});
 
 	afterEach(() => {
@@ -178,38 +257,146 @@ describe('service-worker', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('precaches /index.html and deduplicated static assets in install without downloading immutable chunks', async () => {
-		const installEvent = createExtendableEvent();
-		for (const handler of listeners.get('install') ?? []) {
-			handler(installEvent);
-		}
-		await installEvent.flush();
+	it('precaches /index.html, static assets, and core + index-linked boot chunks while leaving lazy route chunks runtime-cached', async () => {
+		await runLifecycle('install');
 
 		const cache = mockCaches.store.get(`miru-shell-${mockVersion}`);
 		expect(cache).toBeDefined();
-		expect(cache!.addAll).toHaveBeenCalledTimes(1);
-		const precached = cache!.addAll.mock.calls[0][0] as string[];
-		expect(precached).toEqual([
-			'/index.html',
-			'/apple-touch-icon.png',
-			'/favicon.svg',
-			'/icon-192.png',
-			'/icon-512.png',
-			'/manifest.webmanifest'
-		]);
-		expect(precached.some((url) => url.includes('/_app/immutable/'))).toBe(false);
+		const cachedPaths = Array.from(cache!.entries.keys());
+
+		// Shell HTML + static assets
+		expect(cachedPaths).toContain('/index.html');
+		expect(cachedPaths).toContain('/apple-touch-icon.png');
+		expect(cachedPaths).toContain('/favicon.svg');
+		expect(cachedPaths).toContain('/icon-192.png');
+		expect(cachedPaths).toContain('/icon-512.png');
+		expect(cachedPaths).toContain('/manifest.webmanifest');
+
+		// Core boot immutable assets (entry/*, root layout 0, error boundary 1, root CSS)
+		expect(cachedPaths).toContain('/_app/immutable/entry/start.start1.js');
+		expect(cachedPaths).toContain('/_app/immutable/entry/app.app1.js');
+		expect(cachedPaths).toContain('/_app/immutable/entry/payload.pay1.js');
+		expect(cachedPaths).toContain('/_app/immutable/nodes/0.root0.js');
+		expect(cachedPaths).toContain('/_app/immutable/nodes/1.err1.js');
+		expect(cachedPaths).toContain('/_app/immutable/assets/0.root0.css');
+		expect(cachedPaths).toContain('/_app/immutable/assets/app-core.core1.css');
+		expect(cachedPaths).toContain('/_app/immutable/assets/bits-ui.bits1.css');
+
+		// Opaque-hashed chunks & stylesheets modulepreloaded by /index.html
+		expect(cachedPaths).toContain('/_app/immutable/chunks/svelte-rt.boot1.js');
+		expect(cachedPaths).toContain('/_app/immutable/chunks/layout-dep.boot2.js');
+		expect(cachedPaths).toContain('/_app/immutable/assets/MediaDetailsModal.modal1.css');
+
+		// Heavy lazy route/admin/chart chunks remain runtime-cached to preserve code-splitting
+		expect(cachedPaths).not.toContain('/_app/immutable/nodes/3.admin123.js');
+		expect(cachedPaths).not.toContain('/_app/immutable/chunks/webhooks.def456.js');
+		expect(cachedPaths).not.toContain('/_app/immutable/assets/2.dashboard.css');
+
 		expect(skipWaiting).toHaveBeenCalledTimes(1);
+	});
+
+	it('serves /index.html and every boot JS/CSS asset offline immediately after first-visit install', async () => {
+		const origin = self.location.origin;
+		await runLifecycle('install');
+		await runLifecycle('activate');
+
+		// Simulate going offline right after first visit with zero prior runtime fetches
+		fetchSpy.mockRejectedValue(new TypeError('Network offline'));
+
+		const nav = dispatchFetch(makeRequest(`${origin}/history`, { mode: 'navigate' }));
+		const navRes = await nav.response();
+		expect(navRes?.status).toBe(200);
+		expect(await navRes?.text()).toContain('/_app/immutable/entry/start.start1.js');
+
+		for (const bootPath of [
+			'/_app/immutable/entry/start.start1.js',
+			'/_app/immutable/entry/app.app1.js',
+			'/_app/immutable/nodes/0.root0.js',
+			'/_app/immutable/nodes/1.err1.js',
+			'/_app/immutable/chunks/svelte-rt.boot1.js',
+			'/_app/immutable/chunks/layout-dep.boot2.js',
+			'/_app/immutable/assets/0.root0.css',
+			'/_app/immutable/assets/MediaDetailsModal.modal1.css'
+		]) {
+			const res = await dispatchFetch(makeRequest(`${origin}${bootPath}`)).response();
+			expect(res?.status).toBe(200);
+			expect(await res?.text()).toBe(`precached:${bootPath}`);
+		}
+
+		// Navigation attempted network-first once, while every boot asset hit cache directly
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('completes version upgrade rollover cleanly so v2 offline boot succeeds immediately after v1 cache purge', async () => {
+		const origin = self.location.origin;
+
+		// Install and activate v1
+		await runLifecycle('install');
+		await runLifecycle('activate');
+		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(true);
+
+		// Simulate deploying v2 with new hashed boot chunks
+		mockVersion = 'test-v2';
+		mockImmutable = [
+			{ path: '_app/immutable/entry/start.start2.js' },
+			{ path: '_app/immutable/entry/app.app2.js' },
+			{ path: '_app/immutable/nodes/0.root2.js' },
+			{ path: '_app/immutable/nodes/1.err2.js' },
+			{ path: '_app/immutable/assets/0.root2.css' },
+			{ path: '_app/immutable/chunks/svelte-rt.boot2v2.js' },
+			{ path: '_app/immutable/nodes/3.adminv2.js' }
+		];
+		mockIndexHtml = `<!doctype html>
+<html>
+<head>
+	<link href="/_app/immutable/entry/start.start2.js" rel="modulepreload">
+	<link href="/_app/immutable/chunks/svelte-rt.boot2v2.js" rel="modulepreload">
+	<link href="/_app/immutable/entry/app.app2.js" rel="modulepreload">
+	<link href="/_app/immutable/nodes/0.root2.js" rel="modulepreload">
+	<link href="/_app/immutable/assets/0.root2.css" rel="stylesheet">
+</head>
+<body><script>import("/_app/immutable/entry/start.start2.js");</script></body>
+</html>`;
+
+		await loadServiceWorker();
+		await runLifecycle('install');
+
+		// During install, v1 cache is untouched while v2 boot shell is fully precached
+		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(true);
+		expect(mockCaches.store.has('miru-shell-test-v2')).toBe(true);
+
+		// Activate purges v1 and claims clients
+		await runLifecycle('activate');
+		expect(mockCaches.delete).toHaveBeenCalledWith('miru-shell-test-v1');
+		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(false);
+		expect(clientsClaim).toHaveBeenCalledTimes(2);
+
+		// Immediately going offline after v2 activation serves v2 HTML and every v2 boot asset from cache
+		fetchSpy.mockRejectedValue(new TypeError('Network offline'));
+		const navRes = await dispatchFetch(makeRequest(`${origin}/`, { mode: 'navigate' })).response();
+		expect(navRes?.status).toBe(200);
+		expect(await navRes?.text()).toContain('start.start2.js');
+
+		for (const v2Boot of [
+			'/_app/immutable/entry/start.start2.js',
+			'/_app/immutable/entry/app.app2.js',
+			'/_app/immutable/nodes/0.root2.js',
+			'/_app/immutable/nodes/1.err2.js',
+			'/_app/immutable/chunks/svelte-rt.boot2v2.js',
+			'/_app/immutable/assets/0.root2.css'
+		]) {
+			const res = await dispatchFetch(makeRequest(`${origin}${v2Boot}`)).response();
+			expect(res?.status).toBe(200);
+			expect(await res?.text()).toBe(`precached:${v2Boot}`);
+		}
+		expect(mockCaches.store.get('miru-shell-test-v2')?.entries.has('/_app/immutable/nodes/3.adminv2.js')).toBe(false);
 	});
 
 	it('purges stale caches in activate and claims clients', async () => {
 		await mockCaches.open('miru-shell-old-v0');
 		await mockCaches.open(`miru-shell-${mockVersion}`);
 
-		const activateEvent = createExtendableEvent();
-		for (const handler of listeners.get('activate') ?? []) {
-			handler(activateEvent);
-		}
-		await activateEvent.flush();
+		await runLifecycle('activate');
 
 		expect(mockCaches.delete).toHaveBeenCalledWith('miru-shell-old-v0');
 		expect(mockCaches.delete).not.toHaveBeenCalledWith(`miru-shell-${mockVersion}`);
@@ -261,15 +448,9 @@ describe('service-worker', () => {
 		expect(cache?.entries.has('/_app/immutable/chunks/stale.000000.js')).toBe(false);
 	});
 
-	it('uses network-first for navigations, updates cached /index.html on ok HTML, and falls back to /index.html offline', async () => {
+	it('uses network-first for navigations, updates cached /index.html only for manifest-compatible HTML, and falls back offline', async () => {
 		const origin = self.location.origin;
-
-		// Install precaches /index.html
-		const installEvent = createExtendableEvent();
-		for (const handler of listeners.get('install') ?? []) {
-			handler(installEvent);
-		}
-		await installEvent.flush();
+		await runLifecycle('install');
 
 		// Offline navigation immediately falls back to precached /index.html
 		fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -277,9 +458,32 @@ describe('service-worker', () => {
 		expect(offline1.intercepted).toBe(true);
 		const offlineRes1 = await offline1.response();
 		expect(offlineRes1?.status).toBe(200);
-		expect(await offlineRes1?.text()).toBe('precached:/index.html');
+		expect(await offlineRes1?.text()).toContain('start.start1.js');
 
-		// Online navigation returns fresh HTML and updates cached /index.html
+		// Online navigation returning a newer deploy's HTML (referencing unknown v2 chunks) does NOT poison v1 cache
+		fetchSpy.mockResolvedValueOnce(
+			new Response(
+				'<!doctype html><link href="/_app/immutable/entry/start.future999.js" rel="modulepreload">',
+				{
+					status: 200,
+					headers: { 'content-type': 'text/html; charset=utf-8' }
+				}
+			)
+		);
+		const newerDeploy = dispatchFetch(makeRequest(`${origin}/admin`, { mode: 'navigate' }));
+		const newerDeployRes = await newerDeploy.response();
+		expect(newerDeployRes?.status).toBe(200);
+		expect(await newerDeployRes?.text()).toContain('start.future999.js');
+
+		// Cached /index.html in v1 remains intact so offline boot still matches v1 cached chunks
+		fetchSpy.mockRejectedValueOnce(new TypeError('Network offline'));
+		const afterMismatched = await dispatchFetch(
+			makeRequest(`${origin}/history`, { mode: 'navigate' })
+		).response();
+		expect(afterMismatched?.status).toBe(200);
+		expect(await afterMismatched?.text()).toContain('start.start1.js');
+
+		// Online navigation with manifest-compatible HTML updates cached /index.html
 		fetchSpy.mockResolvedValueOnce(
 			new Response('<!doctype html><title>Miru Fresh</title>', {
 				status: 200,

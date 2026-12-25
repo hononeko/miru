@@ -368,9 +368,6 @@
 
 	let prevVideoStreamKeys = new Set<string>();
 	$effect(() => {
-		const allKeys = new Set(streamsStore.streams.map((s) => streamKey(s)));
-		terminations.sync(allKeys);
-
 		const includeLiveTv = capabilitiesStore.liveTvEnabled;
 		const videoKeys = new Set(
 			streamsStore.streams

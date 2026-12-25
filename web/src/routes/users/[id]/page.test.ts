@@ -1866,4 +1866,49 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		expect(within(filterGroup).getByRole('button', { name: /Studio Jellyfin/ })).toBeTruthy();
 		expect(within(filterGroup).queryByRole('button', { name: /Dispatcharr/ })).toBeNull();
 	});
+
+	it('preserves an early range tab selection when async preferences finish loading', async () => {
+		preferencesStore.clearLoadedAccount();
+		expect(preferencesStore.loaded).toBe(false);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			opts?: { params?: { query?: { range?: string } } }
+		) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				const requestedRange = opts?.params?.query?.range ?? '30d';
+				return {
+					data: { ...sampleStats, range: requestedRange },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Most Rewatched (30d)' });
+
+		// User clicks 90d before preferences finish loading
+		await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+		await screen.findByRole('heading', { name: 'Most Rewatched (90d)' });
+
+		// Async preferences finish loading with saved defaultStatsRange = '7d'
+		preferencesStore.prefs = { ...preferencesStore.prefs, defaultStatsRange: '7d' };
+		preferencesStore.loadedAccountId = 'acc-1';
+
+		// The user's explicit 90d selection must NOT be clobbered by cold preference hydration
+		await waitFor(() => {
+			expect(screen.getByRole('radio', { name: '90d' }).getAttribute('aria-checked')).toBe('true');
+			expect(screen.getByRole('heading', { name: 'Most Rewatched (90d)' })).toBeTruthy();
+		});
+	});
 });

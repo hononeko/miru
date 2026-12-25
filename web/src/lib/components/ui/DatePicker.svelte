@@ -7,7 +7,12 @@
 	import type { DateFormatPreference } from '$api/types';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
-	import { cn, dateFormatPlaceholder, formatCalendarDate, parseCalendarDateInput } from '$lib/utils';
+	import {
+		dateFormatPlaceholder,
+		formatCalendarDate,
+		parseCalendarDateInput
+	} from '$lib/format/datetime';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		/** Selected calendar date in `YYYY-MM-DD` format, or `''` when unset. */

@@ -138,6 +138,21 @@ export class AuthStore {
 		this.principal = principal;
 	}
 
+	reset(): void {
+		this.loading = true;
+		this.authMode = 'local';
+		this.localEnabled = true;
+		this.oidcEnabled = false;
+		this.oidcDisplayName = 'SSO';
+		this.oidcLoginUrl = null;
+		this.oidcLogoutUrl = null;
+		this.setupRequired = false;
+		this.serverVersion = null;
+		this.principal = null;
+		this.loggingOut = false;
+		this.error = null;
+	}
+
 	async refreshPrincipal(): Promise<PrincipalResponse | null> {
 		if (this.setupRequired) return null;
 		const meRes = await api.GET('/api/v1/auth/me');

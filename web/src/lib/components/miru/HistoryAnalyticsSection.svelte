@@ -21,13 +21,9 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import {
-		cn,
-		formatCount,
-		formatDurationSec,
-		formatStatPercent,
-		statBarWidth
-	} from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount, formatStatPercent, statBarWidth } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 	import ClientsCodecsPanel, { type ClientBreakdownDrilldown } from './ClientsCodecsPanel.svelte';
 	import DailyActivityPanel from './DailyActivityPanel.svelte';
 	import TopWatchedPanel from './TopWatchedPanel.svelte';

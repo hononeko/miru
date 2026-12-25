@@ -1,10 +1,5 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import Film from '@lucide/svelte/icons/film';
-	import Folder from '@lucide/svelte/icons/folder';
-	import Image from '@lucide/svelte/icons/image';
-	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminLibraryBundleDto,
@@ -21,8 +16,10 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { sectionIcon, sectionTypeLabel } from '$lib/mediaTypes';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
-	import { cn, formatBytes, pluralize } from '$lib/utils';
+	import { formatBytes, pluralize } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		open: boolean;
@@ -164,36 +161,6 @@
 
 	function memberKey(serverId: string, sectionKey: string): string {
 		return `${serverId}::${sectionKey}`;
-	}
-
-	function sectionIcon(sectionType: string) {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return Film;
-			case 'show':
-				return Tv;
-			case 'artist':
-				return Disc3;
-			case 'photo':
-				return Image;
-			default:
-				return Folder;
-		}
-	}
-
-	function sectionTypeLabel(sectionType: string): string {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return 'movie';
-			case 'show':
-				return 'TV show';
-			case 'artist':
-				return 'music';
-			case 'photo':
-				return 'photo';
-			default:
-				return sectionType.toLowerCase();
-		}
 	}
 
 	function ineligibleReason(serverId: string, lib: AdminServerLibraryDto): string | null {

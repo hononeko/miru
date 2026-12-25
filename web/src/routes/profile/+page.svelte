@@ -53,7 +53,9 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
-	import { cn, formatDurationSec, formatMediaTitle } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatMediaTitle } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 	import {
 		clearDismissedHighlightsWindowKey,
 		formatPatternEyebrow,

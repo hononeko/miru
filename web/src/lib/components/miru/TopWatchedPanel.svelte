@@ -4,7 +4,9 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { cn, formatCount, formatDurationSec, statBarScale } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount, statBarScale } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
 	export type TopWatchedTab = 'shows' | 'movies' | 'channels';

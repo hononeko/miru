@@ -40,9 +40,8 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { formatDurationSec } from '$lib/format/datetime';
 	import {
-		cn,
-		formatDurationSec,
 		formatMediaTitle,
 		formatViewerPlayerSuffix,
 		getDecisionMeta,
@@ -50,7 +49,8 @@
 		isLiveTvMedia,
 		isTrackMedia,
 		mediaUserLabel
-	} from '$lib/utils';
+	} from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 
 	/**

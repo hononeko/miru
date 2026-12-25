@@ -19,7 +19,8 @@
 		formatFunnelPercent,
 		formatFunnelRangeLabel
 	} from '$lib/requestFunnel';
-	import { cn, formatDateTime, formatRelativeTime } from '$lib/utils';
+	import { formatDateTime, formatRelativeTime } from '$lib/format/datetime';
+	import { cn } from '$lib/utils';
 	import { clock } from '$stores/clock.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';

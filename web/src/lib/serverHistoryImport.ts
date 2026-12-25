@@ -6,6 +6,7 @@ import type {
 	ServerHistoryPreflightResponse,
 	StartServerHistoryImportRequest
 } from './api/types';
+import { DEFAULT_MAX_TRANSIENT_POLL_RETRIES, pollAsyncJob } from './asyncJobPoller';
 
 export interface PollServerHistoryImportJobOptions {
 	serverRef: string;
@@ -19,52 +20,6 @@ export interface PollServerHistoryImportJobOptions {
 export interface FormatServerHistoryErrorOptions {
 	serverType?: string | null;
 	isPreflight?: boolean;
-}
-
-const DEFAULT_MAX_TRANSIENT_POLL_RETRIES = 5;
-const TRANSIENT_POLL_STATUSES = new Set([502, 503, 504]);
-
-function isTransientPollError(err: unknown): boolean {
-	if (err instanceof Error && err.name === 'AbortError') return false;
-	if (err instanceof MiruApiError) return TRANSIENT_POLL_STATUSES.has(err.status);
-	return true;
-}
-
-function createAbortError(): Error {
-	if (typeof DOMException !== 'undefined') {
-		return new DOMException('The operation was aborted.', 'AbortError');
-	}
-	const err = new Error('The operation was aborted.');
-	err.name = 'AbortError';
-	return err;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-	if (signal?.aborted) {
-		throw createAbortError();
-	}
-}
-
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-	if (ms <= 0) {
-		throwIfAborted(signal);
-		return Promise.resolve();
-	}
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(createAbortError());
-			return;
-		}
-		const timer = setTimeout(() => {
-			signal?.removeEventListener('abort', onAbort);
-			resolve();
-		}, ms);
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(createAbortError());
-		};
-		signal?.addEventListener('abort', onAbort, { once: true });
-	});
 }
 
 /** Returns true when a server is connected/configured and advertises native watch-history export. */
@@ -193,36 +148,18 @@ export async function pollServerHistoryImportJob({
 	intervalMs = 1000,
 	maxTransientRetries = DEFAULT_MAX_TRANSIENT_POLL_RETRIES
 }: PollServerHistoryImportJobOptions): Promise<ServerHistoryImportJobResponse> {
-	let consecutiveTransientErrors = 0;
-	while (true) {
-		throwIfAborted(signal);
-		let job: ServerHistoryImportJobResponse;
-		try {
-			job = unwrap(
-				await api.GET('/api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}', {
+	return pollAsyncJob({
+		fetchJob: (pollSignal) =>
+			api
+				.GET('/api/v1/admin/imports/servers/{serverRef}/jobs/{jobId}', {
 					params: { path: { serverRef, jobId } },
-					signal
+					signal: pollSignal
 				})
-			);
-			consecutiveTransientErrors = 0;
-		} catch (err) {
-			if (isTransientPollError(err) && consecutiveTransientErrors < maxTransientRetries) {
-				consecutiveTransientErrors += 1;
-				await abortableDelay(intervalMs * Math.min(4, consecutiveTransientErrors), signal);
-				continue;
-			}
-			throw err;
-		}
-		onProgress?.(job);
-		if (job.status === 'COMPLETED') {
-			return job;
-		}
-		if (job.status === 'FAILED') {
-			throw new MiruApiError(
-				job.error?.status ?? 500,
-				job.error ?? { title: 'Import Failed', detail: 'Media server history import failed.' }
-			);
-		}
-		await abortableDelay(intervalMs, signal);
-	}
+				.then(unwrap),
+		onProgress,
+		signal,
+		intervalMs,
+		maxTransientRetries,
+		fallbackError: { title: 'Import Failed', detail: 'Media server history import failed.' }
+	});
 }

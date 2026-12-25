@@ -34,7 +34,9 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount, formatStatPercent } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 	import {
 		buildDuplicateTitleSet,
 		buildWrappedHistoryHref,

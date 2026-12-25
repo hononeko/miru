@@ -5,12 +5,8 @@ import type {
 	TopTrackStatDto,
 	WrappedStatsResponse
 } from '$api/types';
-import {
-	formatCount,
-	formatDurationSec,
-	formatStatPercent,
-	zonedDateRangeBoundsMs
-} from '$lib/utils';
+import { formatDurationSec, zonedDateRangeBoundsMs } from '$lib/format/datetime';
+import { formatCount, formatStatPercent } from '$lib/format/numbers';
 
 export type TopMoviesRankingMode = 'viewers' | 'watches' | 'longest';
 

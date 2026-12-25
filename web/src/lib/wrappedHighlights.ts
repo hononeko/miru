@@ -8,7 +8,8 @@ import type {
 	WrappedStandoutPickDto,
 	WrappedStatsResponse
 } from '$api/types';
-import { formatCount, formatDurationSec } from '$lib/utils';
+import { formatDurationSec } from '$lib/format/datetime';
+import { formatCount } from '$lib/format/numbers';
 
 export type WrappedHighlightKind =
 	| 'instantWatch'

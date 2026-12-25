@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { clock } from '$stores/clock.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
-	import { cn, formatDateTime, formatTimestamp } from '$lib/utils';
+	import { formatDateTime, formatTimestamp } from '$lib/format/datetime';
+	import { cn } from '$lib/utils';
 
 	/**
 	 * When something happened, shown the same way everywhere and in the user's own formats: relative within the last

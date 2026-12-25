@@ -1,5 +1,6 @@
 import { api } from '$api/client';
 import type { MediaServerCapabilitiesDto, MediaServerSummaryDto } from '$api/types';
+import { getProviderFallbackCapability } from '$lib/providers/registry';
 import { formatDisambiguatedServerName } from '$lib/serverLabels';
 
 /** How often the shell refreshes server status while the app is visible */
@@ -58,56 +59,6 @@ function sameServerList(
 		if (!sameServerSummary(prev[i], next[i])) return false;
 	}
 	return true;
-}
-
-/** Fallback capability hints used only when a stream/play renders before `/api/v1/servers` resolves. */
-const FALLBACK_CAPS_BY_TYPE: Record<
-	string,
-	Partial<
-		Pick<
-			MediaServerCapabilitiesDto,
-			| 'supportsTermination'
-			| 'supportsLibraries'
-			| 'supportsRealtime'
-			| 'supportsMediaDetails'
-			| 'supportsPlaybackProgress'
-			| 'supportsUserIdentity'
-		>
-	>
-> = {
-	navidrome: {
-		supportsTermination: false,
-		supportsPlaybackProgress: false
-	},
-	opensubsonic: {
-		supportsTermination: false,
-		supportsPlaybackProgress: false
-	},
-	dispatcharr: {
-		supportsTermination: false,
-		supportsLibraries: false,
-		supportsRealtime: false,
-		supportsMediaDetails: false,
-		supportsPlaybackProgress: false,
-		supportsUserIdentity: false
-	},
-	nodecasttv: {
-		supportsTermination: false,
-		supportsLibraries: false,
-		supportsRealtime: false,
-		supportsMediaDetails: false,
-		supportsPlaybackProgress: false,
-		supportsUserIdentity: false
-	}
-};
-
-function fallbackCapability(
-	serverType: string | null | undefined,
-	key: keyof (typeof FALLBACK_CAPS_BY_TYPE)[string]
-): boolean {
-	const type = serverType?.trim().toLowerCase();
-	if (!type) return true;
-	return FALLBACK_CAPS_BY_TYPE[type]?.[key] ?? true;
 }
 
 export class ServersStore {
@@ -176,37 +127,37 @@ export class ServersStore {
 	supportsTermination(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsTermination;
-		return fallbackCapability(serverType, 'supportsTermination');
+		return getProviderFallbackCapability(serverType, 'supportsTermination');
 	}
 
 	supportsLibraries(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsLibraries;
-		return fallbackCapability(serverType, 'supportsLibraries');
+		return getProviderFallbackCapability(serverType, 'supportsLibraries');
 	}
 
 	supportsRealtime(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsRealtime;
-		return fallbackCapability(serverType, 'supportsRealtime');
+		return getProviderFallbackCapability(serverType, 'supportsRealtime');
 	}
 
 	supportsMediaDetails(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsMediaDetails;
-		return fallbackCapability(serverType, 'supportsMediaDetails');
+		return getProviderFallbackCapability(serverType, 'supportsMediaDetails');
 	}
 
 	supportsPlaybackProgress(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsPlaybackProgress;
-		return fallbackCapability(serverType, 'supportsPlaybackProgress');
+		return getProviderFallbackCapability(serverType, 'supportsPlaybackProgress');
 	}
 
 	supportsUserIdentity(serverId: string | null | undefined, serverType?: string | null): boolean {
 		const srv = this.byId(serverId);
 		if (srv?.capabilities) return srv.capabilities.supportsUserIdentity;
-		return fallbackCapability(serverType, 'supportsUserIdentity');
+		return getProviderFallbackCapability(serverType, 'supportsUserIdentity');
 	}
 
 	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */

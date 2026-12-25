@@ -31,7 +31,8 @@
 		type PaletteDefinition,
 		type PaletteId
 	} from '$lib/theme/palettes';
-	import { cn, formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/utils';
+	import { formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/format/datetime';
+	import { cn } from '$lib/utils';
 	import { useMediaQuery } from '$lib/viewport';
 	import {
 		clearDismissedHighlightsWindowKey,

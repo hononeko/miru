@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { HeatmapCellDto, HeatmapRange, HeatmapStatsResponse, HistoryItemDto } from '$api/types';
-import { formatDurationSec } from '$lib/utils';
+import { formatDurationSec } from '$lib/format/datetime';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import ViewingHeatmap from './ViewingHeatmap.svelte';
 

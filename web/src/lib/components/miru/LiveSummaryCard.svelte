@@ -1,7 +1,9 @@
 <script lang="ts">
 	import type { ActiveStreamDto } from '$api/types';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { cn, formatBandwidthKbps, formatStatPercent, getDecisionMeta, statBarWidth } from '$lib/utils';
+	import { formatBandwidthKbps, formatStatPercent, statBarWidth } from '$lib/format/numbers';
+	import { getDecisionMeta } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 	import Gauge from '@lucide/svelte/icons/gauge';
 	import Radio from '@lucide/svelte/icons/radio';
 

@@ -13,7 +13,9 @@
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatBytes, formatCount } from '$lib/utils';
+	import { formatBytes } from '$lib/format/numbers';
+	import { formatSectionCatalogParts } from '$lib/mediaTypes';
+	import { cn } from '$lib/utils';
 
 	interface LibrarySectionSnapshot {
 		stats: LibraryStatsResponse;
@@ -81,29 +83,7 @@
 	const sectionSubtitle = $derived.by(() => {
 		if (!stats) return '';
 		const sec = stats.section;
-		const parts: string[] = [];
-		switch (sec.sectionType.toLowerCase()) {
-			case 'movie':
-				parts.push(formatCount(sec.itemCount, 'movie', 'movies'));
-				break;
-			case 'show':
-				parts.push(formatCount(sec.itemCount, 'show', 'shows'));
-				if (sec.leafCount > 0) parts.push(formatCount(sec.leafCount, 'episode', 'episodes'));
-				break;
-			case 'artist':
-				parts.push(formatCount(sec.itemCount, 'artist', 'artists'));
-				if (sec.childCount > 0) parts.push(formatCount(sec.childCount, 'album', 'albums'));
-				if (sec.leafCount > 0) parts.push(formatCount(sec.leafCount, 'track', 'tracks'));
-				break;
-			case 'photo':
-				parts.push(formatCount(sec.itemCount, 'photo', 'photos'));
-				break;
-			default:
-				parts.push(formatCount(sec.itemCount, 'item', 'items'));
-				break;
-		}
-		parts.push(formatBytes(sec.totalSizeBytes));
-		return parts.join(' · ');
+		return [...formatSectionCatalogParts(sec), formatBytes(sec.totalSizeBytes)].join(' · ');
 	});
 </script>
 

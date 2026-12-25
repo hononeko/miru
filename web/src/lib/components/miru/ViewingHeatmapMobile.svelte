@@ -37,14 +37,14 @@
 		type HeatmapHourBlock
 	} from '$lib/heatmap';
 	import {
-		cn,
 		formatCalendarDate,
 		formatCalendarMonthDay,
-		formatCount,
 		formatDurationSec,
-		formatHourOfDay,
-		formatMediaTitle
-	} from '$lib/utils';
+		formatHourOfDay
+	} from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
+	import { formatMediaTitle } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		heatmap: HeatmapStatsResponse | null;

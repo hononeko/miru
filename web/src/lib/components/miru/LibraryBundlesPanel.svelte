@@ -1,14 +1,9 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import Film from '@lucide/svelte/icons/film';
-	import Folder from '@lucide/svelte/icons/folder';
-	import Image from '@lucide/svelte/icons/image';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
-	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminLibraryBundleDto,
@@ -23,12 +18,13 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { sectionIcon } from '$lib/mediaTypes';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
-	import { formatCount, pluralize } from '$lib/utils';
+	import { formatCount, pluralize } from '$lib/format/numbers';
 
 	type Props = {
 		servers: AdminServerStatusDto[];
@@ -78,21 +74,6 @@
 	const canCreate = $derived(
 		servers.filter((s) => Boolean(s.id) && s.capabilities?.supportsLibraries !== false).length >= 2
 	);
-
-	function sectionIcon(sectionType: string) {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return Film;
-			case 'show':
-				return Tv;
-			case 'artist':
-				return Disc3;
-			case 'photo':
-				return Image;
-			default:
-				return Folder;
-		}
-	}
 
 	function suggestionKey(s: LibraryBundleSuggestionDto): string {
 		return `${s.sectionType}:${s.members.map((m) => `${m.serverId}:${m.sectionKey}`).join('|')}`;

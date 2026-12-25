@@ -55,8 +55,11 @@
 		invalidateMiruQueries,
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
+	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
-	import { cn, formatBytes, formatTimeZoneShortLabel } from '$lib/utils';
+	import { formatTimeZoneShortLabel } from '$lib/format/datetime';
+	import { formatBytes } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	const badgePulses = createBadgePulseTracker();
 	const DISK_HEADROOM_BYTES = 32 * 1024 * 1024;
@@ -157,46 +160,42 @@ docker compose start miru`;
 	}));
 
 	const RUN_HISTORY_PAGE_SIZE = 25;
-	let extraHistoryRuns = $state<ScheduledJobRunDto[]>([]);
-	let extraHistoryCursor = $state<string | null>(null);
-	let extraHistoryHasMore = $state<boolean | null>(null);
-	let loadingMoreHistory = $state(false);
-	let loadMoreHistoryError = $state<string | null>(null);
 	let historyLoadMoreEl = $state<HTMLDivElement | null>(null);
-	let historyLoadMoreController: AbortController | null = null;
-
-	function resetHistoryPagination() {
-		historyLoadMoreController?.abort();
-		historyLoadMoreController = null;
-		extraHistoryRuns = [];
-		extraHistoryCursor = null;
-		extraHistoryHasMore = null;
-		loadingMoreHistory = false;
-		loadMoreHistoryError = null;
-	}
 
 	onDestroy(() => {
-		historyLoadMoreController?.abort();
-		historyLoadMoreController = null;
 		if (copiedTimer) {
 			clearTimeout(copiedTimer);
 			copiedTimer = null;
 		}
 	});
 
-	const historyQuery = createMiruQuery<ScheduledJobRunsResponse>(() => ({
+	const historyQuery = createMiruPaginatedQuery<
+		ScheduledJobRunsResponse,
+		ScheduledJobRunDto,
+		string
+	>(() => ({
 		key: historySheetOpen ? queryKeys.adminJobRuns(DATABASE_BACKUP_JOB_ID) : null,
 		enabled: historySheetOpen,
 		cache: false,
 		keepPreviousData: false,
 		fallbackError: 'Failed to load backup run history.',
-		fetcher: (signal) =>
+		loadMoreFallbackError: 'Failed to load older runs.',
+		fetchPage: (cursor, signal) =>
 			api
 				.GET('/api/v1/admin/jobs/{id}/runs', {
-					params: { path: { id: DATABASE_BACKUP_JOB_ID }, query: { limit: RUN_HISTORY_PAGE_SIZE } },
+					params: {
+						path: { id: DATABASE_BACKUP_JOB_ID },
+						query: {
+							limit: RUN_HISTORY_PAGE_SIZE,
+							...(cursor ? { cursor } : {})
+						}
+					},
 					signal
 				})
-				.then(unwrap)
+				.then(unwrap),
+		getItems: (page) => page.runs,
+		getItemKey: (run) => run.id,
+		getNextCursor: (page) => (page.hasMore && page.nextCursor ? page.nextCursor : null)
 	}));
 
 	const overview = $derived(backupsQuery.data);
@@ -209,65 +208,19 @@ docker compose start miru`;
 	const schedule = $derived(overview?.schedule ?? null);
 	const retention = $derived(overview?.retention ?? null);
 	const isBusy = $derived(creating || overview?.backupInProgress === true || schedule?.isRunning === true);
-	const historyRuns = $derived.by<ScheduledJobRunDto[]>(() => {
-		const firstPage = historyQuery.data?.runs ?? [];
-		if (extraHistoryRuns.length === 0) return firstPage;
-		const seen = new Set(firstPage.map((run) => run.id));
-		const merged = [...firstPage];
-		for (const run of extraHistoryRuns) {
-			if (!seen.has(run.id)) {
-				seen.add(run.id);
-				merged.push(run);
-			}
-		}
-		return merged;
-	});
-	const historyNextCursor = $derived(
-		extraHistoryHasMore !== null ? extraHistoryCursor : (historyQuery.data?.nextCursor ?? null)
-	);
-	const historyHasMore = $derived(
-		extraHistoryHasMore !== null
-			? extraHistoryHasMore
-			: Boolean(historyQuery.data?.hasMore && historyQuery.data?.nextCursor)
-	);
+	const historyRuns = $derived(historyQuery.items);
+	const historyHasMore = $derived(historyQuery.hasMore);
 	const historyLoading = $derived(historyQuery.loading);
 	const historyError = $derived(historyQuery.error);
+	const loadingMoreHistory = $derived(historyQuery.loadingMore);
+	const loadMoreHistoryError = $derived(historyQuery.loadMoreError);
+
+	function resetHistoryPagination() {
+		historyQuery.resetPagination();
+	}
 
 	async function loadMoreHistory() {
-		const cursor = historyNextCursor;
-		if (!historySheetOpen || !cursor || !historyHasMore || loadingMoreHistory) return;
-
-		historyLoadMoreController?.abort();
-		const controller = new AbortController();
-		historyLoadMoreController = controller;
-		loadingMoreHistory = true;
-		loadMoreHistoryError = null;
-
-		try {
-			const page = unwrap(
-				await api.GET('/api/v1/admin/jobs/{id}/runs', {
-					params: {
-						path: { id: DATABASE_BACKUP_JOB_ID },
-						query: { limit: RUN_HISTORY_PAGE_SIZE, cursor }
-					},
-					signal: controller.signal
-				})
-			);
-			if (historyLoadMoreController !== controller || controller.signal.aborted) return;
-			const existingIds = new Set(historyRuns.map((run) => run.id));
-			const appended = page.runs.filter((run) => !existingIds.has(run.id));
-			extraHistoryRuns = [...extraHistoryRuns, ...appended];
-			extraHistoryCursor = page.nextCursor ?? null;
-			extraHistoryHasMore = Boolean(page.hasMore && page.nextCursor);
-		} catch (err) {
-			if (historyLoadMoreController !== controller || controller.signal.aborted) return;
-			loadMoreHistoryError = err instanceof MiruApiError ? err.detail : 'Failed to load older runs.';
-		} finally {
-			if (historyLoadMoreController === controller) {
-				historyLoadMoreController = null;
-				loadingMoreHistory = false;
-			}
-		}
+		await historyQuery.loadMore();
 	}
 
 	$effect(() => {

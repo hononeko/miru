@@ -45,46 +45,53 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 	});
 
 	it('disables file input during active import and preserves server-side import on unmount (B-18)', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
-			response: new Response(null, { status: 200 })
-		} as never);
-
 		const deletedUploadIds: string[] = [];
 		let pollStarted!: () => void;
 		const pollStartedPromise = new Promise<void>((resolve) => {
 			pollStarted = resolve;
 		});
 
-		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = String(input);
-			const method = init?.method ?? 'GET';
-			if (url.endsWith('/uploads') && method === 'POST') {
-				return new Response(
-					JSON.stringify({
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { signal?: AbortSignal }) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+				pollStarted();
+				return new Promise((_resolve, reject) => {
+					opts?.signal?.addEventListener(
+						'abort',
+						() => reject(new DOMException('Aborted', 'AbortError')),
+						{ once: true }
+					);
+				});
+			}
+			throw new Error(`Unexpected api.GET ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/tautulli/uploads') {
+				return {
+					data: {
 						uploadId: 'up-active',
 						maxChunkBytes: 8 * 1024 * 1024,
 						maxUncompressedBytes: 1024 * 1024 * 1024,
 						expiresAtMs: Date.now() + 60_000
-					}),
-					{ status: 201 }
-				);
+					},
+					response: new Response(null, { status: 201 })
+				};
 			}
-			if (url.includes('/chunks/') && method === 'PUT') {
-				return new Response(
-					JSON.stringify({ uploadId: 'up-active', chunkIndex: 0, receivedBytes: 16 }),
-					{ status: 200 }
-				);
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize') {
+				return {
+					data: { uploadId: 'up-active', ready: true, uncompressedBytes: 16 },
+					response: new Response(null, { status: 200 })
+				};
 			}
-			if (url.endsWith('/finalize') && method === 'POST') {
-				return new Response(
-					JSON.stringify({ uploadId: 'up-active', ready: true, uncompressedBytes: 16 }),
-					{ status: 200 }
-				);
-			}
-			if (url.endsWith('/run') && method === 'POST') {
-				return new Response(
-					JSON.stringify({
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/run') {
+				return {
+					data: {
 						jobId: 'job-active',
 						uploadId: 'up-active',
 						dryRun: false,
@@ -97,23 +104,31 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 							malformedRows: 0
 						},
 						startedAtMs: 1_000
-					}),
-					{ status: 202 }
+					},
+					response: new Response(null, { status: 202 })
+				};
+			}
+			throw new Error(`Unexpected api.POST ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockImplementation((async (
+			path: string,
+			opts?: { params?: { path?: { uploadId?: string } } }
+		) => {
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}' && opts?.params?.path?.uploadId) {
+				deletedUploadIds.push(opts.params.path.uploadId);
+			}
+			return { response: new Response(null, { status: 204 }) };
+		}) as never);
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
+			if (url.includes('/chunks/') && method === 'PUT') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-active', chunkIndex: 0, receivedBytes: 16 }),
+					{ status: 200 }
 				);
-			}
-			if (url.includes('/jobs/job-active') && method === 'GET') {
-				pollStarted();
-				return new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener(
-						'abort',
-						() => reject(new DOMException('Aborted', 'AbortError')),
-						{ once: true }
-					);
-				});
-			}
-			if (url.includes('/uploads/up-active') && method === 'DELETE') {
-				deletedUploadIds.push('up-active');
-				return new Response(null, { status: 204 });
 			}
 			throw new Error(`Unexpected fetch ${method} ${url}`);
 		}) as never);
@@ -139,101 +154,80 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 	});
 
 	it('clears previous dry-run report when selecting a different valid database file (B-27)', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
-			response: new Response(null, { status: 200 })
-		} as never);
+		const completedJob = {
+			jobId: 'job-dry',
+			uploadId: 'up-dry',
+			dryRun: true,
+			status: 'COMPLETED',
+			progress: {
+				phase: 'DONE',
+				rowsRead: 12,
+				historyImported: 9,
+				historySkippedDuplicate: 3,
+				malformedRows: 0
+			},
+			report: {
+				dryRun: true,
+				serverId: 'srv-plex-1',
+				usersDiscovered: 2,
+				usersUpserted: 0,
+				historyRowsRead: 12,
+				historyImported: 9,
+				historySkippedDuplicate: 3,
+				malformedRows: 0,
+				warnings: []
+			},
+			startedAtMs: 1_000,
+			finishedAtMs: 1_500
+		};
 
-		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = String(input);
-			const method = init?.method ?? 'GET';
-			if (url.endsWith('/uploads') && method === 'POST') {
-				return new Response(
-					JSON.stringify({
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+				return { data: completedJob, response: new Response(null, { status: 200 }) };
+			}
+			throw new Error(`Unexpected api.GET ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/tautulli/uploads') {
+				return {
+					data: {
 						uploadId: 'up-dry',
 						maxChunkBytes: 8 * 1024 * 1024,
 						maxUncompressedBytes: 1024 * 1024 * 1024,
 						expiresAtMs: Date.now() + 60_000
-					}),
-					{ status: 201 }
-				);
+					},
+					response: new Response(null, { status: 201 })
+				};
 			}
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize') {
+				return {
+					data: { uploadId: 'up-dry', ready: true, uncompressedBytes: 16 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/run') {
+				return { data: completedJob, response: new Response(null, { status: 202 }) };
+			}
+			throw new Error(`Unexpected api.POST ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockResolvedValue({ response: new Response(null, { status: 204 }) } as never);
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? 'GET';
 			if (url.includes('/chunks/') && method === 'PUT') {
 				return new Response(
 					JSON.stringify({ uploadId: 'up-dry', chunkIndex: 0, receivedBytes: 4 }),
 					{ status: 200 }
 				);
-			}
-			if (url.endsWith('/finalize') && method === 'POST') {
-				return new Response(
-					JSON.stringify({ uploadId: 'up-dry', ready: true, uncompressedBytes: 16 }),
-					{ status: 200 }
-				);
-			}
-			if (url.endsWith('/run') && method === 'POST') {
-				return new Response(
-					JSON.stringify({
-						jobId: 'job-dry',
-						uploadId: 'up-dry',
-						dryRun: true,
-						status: 'COMPLETED',
-						progress: {
-							phase: 'DONE',
-							rowsRead: 12,
-							historyImported: 9,
-							historySkippedDuplicate: 3,
-							malformedRows: 0
-						},
-						report: {
-							dryRun: true,
-							serverId: 'srv-plex-1',
-							usersDiscovered: 2,
-							usersUpserted: 0,
-							historyRowsRead: 12,
-							historyImported: 9,
-							historySkippedDuplicate: 3,
-							malformedRows: 0,
-							warnings: []
-						},
-						startedAtMs: 1_000,
-						finishedAtMs: 1_500
-					}),
-					{ status: 202 }
-				);
-			}
-			if (url.includes('/jobs/job-dry') && method === 'GET') {
-				return new Response(
-					JSON.stringify({
-						jobId: 'job-dry',
-						uploadId: 'up-dry',
-						dryRun: true,
-						status: 'COMPLETED',
-						progress: {
-							phase: 'DONE',
-							rowsRead: 12,
-							historyImported: 9,
-							historySkippedDuplicate: 3,
-							malformedRows: 0
-						},
-						report: {
-							dryRun: true,
-							serverId: 'srv-plex-1',
-							usersDiscovered: 2,
-							usersUpserted: 0,
-							historyRowsRead: 12,
-							historyImported: 9,
-							historySkippedDuplicate: 3,
-							malformedRows: 0,
-							warnings: []
-						},
-						startedAtMs: 1_000,
-						finishedAtMs: 1_500
-					}),
-					{ status: 200 }
-				);
-			}
-			if (method === 'DELETE') {
-				return new Response(null, { status: 204 });
 			}
 			throw new Error(`Unexpected fetch ${method} ${url}`);
 		}) as never);
@@ -260,37 +254,19 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 	});
 
 	it('supports live Tautulli HTTP API import with trade-off notice, determinate progress, and final report', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
-			response: new Response(null, { status: 200 })
-		} as never);
-
-		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
-			data: {
-				jobId: 'job-api-99',
-				dryRun: false,
-				status: 'RUNNING',
-				progress: {
-					phase: 'IMPORTING_HISTORY',
-					rowsRead: 500,
-					totalRows: 1000,
-					historyImported: 480,
-					historySkippedDuplicate: 20,
-					malformedRows: 0
-				},
-				startedAtMs: 1_000
-			},
-			response: new Response(null, { status: 202 })
-		} as never);
-
 		let pollCalls = 0;
-		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL) => {
-			const url = String(input);
-			if (url.includes('/jobs/job-api-99')) {
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
 				pollCalls += 1;
 				if (pollCalls === 1) {
-					return new Response(
-						JSON.stringify({
+					return {
+						data: {
 							jobId: 'job-api-99',
 							dryRun: false,
 							status: 'RUNNING',
@@ -303,12 +279,12 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 								malformedRows: 0
 							},
 							startedAtMs: 1_000
-						}),
-						{ status: 200 }
-					);
+						},
+						response: new Response(null, { status: 200 })
+					};
 				}
-				return new Response(
-					JSON.stringify({
+				return {
+					data: {
 						jobId: 'job-api-99',
 						dryRun: false,
 						status: 'COMPLETED',
@@ -333,12 +309,30 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 						},
 						startedAtMs: 1_000,
 						finishedAtMs: 2_500
-					}),
-					{ status: 200 }
-				);
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
-			throw new Error(`Unexpected fetch ${url}`);
+			throw new Error(`Unexpected api.GET ${path}`);
 		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				jobId: 'job-api-99',
+				dryRun: false,
+				status: 'RUNNING',
+				progress: {
+					phase: 'IMPORTING_HISTORY',
+					rowsRead: 500,
+					totalRows: 1000,
+					historyImported: 480,
+					historySkippedDuplicate: 20,
+					malformedRows: 0
+				},
+				startedAtMs: 1_000
+			},
+			response: new Response(null, { status: 202 })
+		} as never);
 
 		const onImportCompleted = vi.fn();
 		render(TautulliImportPanel, {
@@ -411,12 +405,17 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 			response: new Response(null, { status: 202 })
 		} as never);
 
-		vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL) => {
-			const url = String(input);
-			if (url.includes('/jobs/job-dry-1')) {
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
 				await pollPaused;
-				return new Response(
-					JSON.stringify({
+				return {
+					data: {
 						jobId: 'job-dry-1',
 						dryRun: true,
 						status: 'COMPLETED',
@@ -441,11 +440,11 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 						},
 						startedAtMs: 1_000,
 						finishedAtMs: 1_500
-					}),
-					{ status: 200 }
-				);
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
-			throw new Error(`Unexpected fetch ${url}`);
+			throw new Error(`Unexpected api.GET ${path}`);
 		}) as never);
 
 		render(TautulliImportPanel, {

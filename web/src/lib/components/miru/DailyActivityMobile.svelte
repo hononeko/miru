@@ -12,14 +12,14 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
-		cn,
 		formatActivityBucketHeading,
 		formatActivityBucketShort,
-		formatCount,
 		formatDurationSec,
-		mediaUserLabel,
 		zonedDateRangeBoundsMs
-	} from '$lib/utils';
+	} from '$lib/format/datetime';
+	import { formatCount } from '$lib/format/numbers';
+	import { mediaUserLabel } from '$lib/format/streams';
+	import { cn } from '$lib/utils';
 
 	export interface ViewerLegendEntry {
 		id: string;

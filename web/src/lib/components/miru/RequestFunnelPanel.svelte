@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -12,7 +11,7 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import PauseCircle from '@lucide/svelte/icons/pause-circle';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type {
 		RequestFunnelRange,
 		RequestFunnelRequesterDto,
@@ -26,6 +25,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import {
 		bucketBarColorClass,
 		buildFunnelSteps,
@@ -34,7 +34,8 @@
 		formatFunnelRangeLabel,
 		type FunnelAudienceScope
 	} from '$lib/requestFunnel';
-	import { cn, formatBytes, statBarScale } from '$lib/utils';
+	import { formatBytes, statBarScale } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		serverId?: string | null;
@@ -80,9 +81,6 @@
 	let audienceScope = $state<FunnelAudienceScope>('anyone');
 	let sort = $state<RequestFunnelRequesterSort>('requests_desc');
 
-	let loadingMore = $state(false);
-	let loadMoreError = $state<string | null>(null);
-
 	const activeMediaType = $derived<ZombieRequestMediaType | null>(
 		mediaTypeFilter === 'all' ? null : mediaTypeFilter
 	);
@@ -113,7 +111,11 @@
 		};
 	});
 
-	const requestersQuery = createMiruQuery<RequestFunnelRequestersResponse>(() => {
+	const requestersQuery = createMiruPaginatedQuery<
+		RequestFunnelRequestersResponse,
+		RequestFunnelRequesterDto,
+		number
+	>(() => {
 		const sid = serverId?.trim() || null;
 		const currentRange = range;
 		const mType = activeMediaType;
@@ -124,7 +126,8 @@
 			cache: false,
 			keepPreviousData: true,
 			fallbackError: "Couldn't load requester breakdown. Check your connection and try again.",
-			fetcher: (signal) =>
+			loadMoreFallbackError: "Couldn't load more requesters. Try again.",
+			fetchPage: (offset, signal) =>
 				api
 					.GET('/api/v1/stats/request-funnel/requesters', {
 						params: {
@@ -134,21 +137,30 @@
 								...(mType ? { mediaType: mType } : {}),
 								sort: currentSort,
 								limit: PAGE_SIZE,
-								offset: 0
+								offset: offset ?? 0
 							}
 						},
 						signal
 					})
-					.then(unwrap)
+					.then(unwrap),
+			getItems: (page) => page.requesters,
+			getItemKey: (requester) => requester.requesterKey,
+			getNextCursor: (page, count) => (count < page.totalRequesters ? count : null)
 		};
 	});
 
 	const funnel = $derived(funnelQuery.data);
-	const requestersReport = $derived(requestersQuery.data);
+	const requestersReport = $derived<RequestFunnelRequestersResponse | null>(
+		requestersQuery.latestPage
+			? { ...requestersQuery.latestPage, requesters: [...requestersQuery.items] }
+			: null
+	);
 	const loadingFunnel = $derived(funnelQuery.fetching);
 	const loadingRequesters = $derived(requestersQuery.fetching);
 	const funnelError = $derived(funnelQuery.error);
 	const requestersError = $derived(requestersQuery.error);
+	const loadingMore = $derived(requestersQuery.loadingMore);
+	const loadMoreError = $derived(requestersQuery.loadMoreError);
 
 	const storageParts = $derived(splitFormattedUnit(formatBytes(funnel?.totalRequestedBytes ?? 0)));
 	const activeSteps = $derived(funnel ? buildFunnelSteps(funnel.stages, audienceScope) : []);
@@ -194,26 +206,6 @@
 				: funnel.requesterP90TimeToFirstPlaySec
 			: null
 	);
-
-	let loadMoreAbort: AbortController | null = null;
-	function abortLoadMore() {
-		if (loadMoreAbort) {
-			loadMoreAbort.abort();
-			loadMoreAbort = null;
-		}
-	}
-
-	onDestroy(abortLoadMore);
-
-	$effect(() => {
-		void serverId;
-		void range;
-		void mediaTypeFilter;
-		void sort;
-		abortLoadMore();
-		loadingMore = false;
-		loadMoreError = null;
-	});
 
 	const hasResettableFilters = $derived(range !== 'all' || mediaTypeFilter !== 'all');
 	const emptyWindowTitle = $derived.by(() => {
@@ -291,60 +283,7 @@
 	}
 
 	async function loadMoreRequesters() {
-		if (loadingRequesters || loadingMore || !requestersReport) return;
-		if (requestersReport.requesters.length >= requestersReport.totalRequesters) return;
-
-		const sid = serverId?.trim() || null;
-		const currentRange = range;
-		const mType = activeMediaType;
-		const currentSort = sort;
-		const expectedKey = queryKeys.statsRequestFunnelRequesters(currentRange, sid, mType, currentSort);
-		const offset = requestersReport.requesters.length;
-
-		abortLoadMore();
-		const controller = new AbortController();
-		loadMoreAbort = controller;
-		loadingMore = true;
-		loadMoreError = null;
-		try {
-			const page = unwrap(
-				await api.GET('/api/v1/stats/request-funnel/requesters', {
-					params: {
-						query: {
-							range: currentRange,
-							...(sid ? { serverId: sid } : {}),
-							...(mType ? { mediaType: mType } : {}),
-							sort: currentSort,
-							limit: PAGE_SIZE,
-							offset
-						}
-					},
-					signal: controller.signal
-				})
-			);
-			if (
-				loadMoreAbort !== controller ||
-				controller.signal.aborted ||
-				requestersQuery.dataKey !== expectedKey ||
-				!requestersReport
-			) {
-				return;
-			}
-			const existingKeys = new Set(requestersReport.requesters.map((r) => r.requesterKey));
-			const appended = page.requesters.filter((r) => !existingKeys.has(r.requesterKey));
-			requestersQuery.setData({
-				...page,
-				requesters: [...requestersReport.requesters, ...appended]
-			});
-		} catch (e) {
-			if (loadMoreAbort !== controller || controller.signal.aborted) return;
-			loadMoreError = e instanceof MiruApiError ? e.detail : "Couldn't load more requesters. Try again.";
-		} finally {
-			if (loadMoreAbort === controller) {
-				loadMoreAbort = null;
-				loadingMore = false;
-			}
-		}
+		await requestersQuery.loadMore();
 	}
 </script>
 

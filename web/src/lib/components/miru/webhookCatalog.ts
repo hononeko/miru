@@ -1,4 +1,5 @@
 import type { WebhookEventType, WebhookServerScope } from '$api/types';
+import { getProviderDisplayName } from '$lib/providers/registry';
 
 export type ScopeableServer = {
 	id?: string | null;
@@ -331,15 +332,7 @@ export function activeThresholdSummaries(values: WebhookThresholdValues): string
 }
 
 export function serverTypeLabel(serverType: string): string {
-	const lower = serverType.toLowerCase();
-	if (lower === 'plex') return 'Plex';
-	if (lower === 'jellyfin') return 'Jellyfin';
-	if (lower === 'silo') return 'Silo';
-	if (lower === 'navidrome') return 'Navidrome';
-	if (lower === 'opensubsonic') return 'OpenSubsonic';
-	if (lower === 'dispatcharr') return 'Dispatcharr';
-	if (lower === 'nodecasttv') return 'NodeCast TV';
-	return serverType;
+	return getProviderDisplayName(serverType);
 }
 
 const ALLOWED_CONTROL_KEYS = new Set([

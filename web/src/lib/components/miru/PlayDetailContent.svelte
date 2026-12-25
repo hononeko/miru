@@ -8,12 +8,11 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { formatClockMs, formatDurationSec } from '$lib/format/datetime';
+	import { formatBandwidthKbps, statBarScale } from '$lib/format/numbers';
 	import {
 		formatAudioStreamSummary,
-		formatBandwidthKbps,
-		formatClockMs,
 		formatCodecFlow,
-		formatDurationSec,
 		formatMediaTitle,
 		formatPlayerNetwork,
 		formatPlayerPlatformApp,
@@ -24,9 +23,8 @@
 		hasHistoricalCompletion,
 		isLiveTvMedia,
 		isTrackMedia,
-		mediaUserLabel,
-		statBarScale
-	} from '$lib/utils';
+		mediaUserLabel
+	} from '$lib/format/streams';
 
 	type OpenMediaMeta = {
 		serverId?: string | null;

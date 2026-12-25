@@ -726,82 +726,94 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				warnings: []
 			});
 
+			const baseGet = vi.mocked(api.GET).getMockImplementation()!;
+			vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { params?: { path?: { jobId?: string } } }) => {
+				if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+					const jobId = String(opts?.params?.path?.jobId ?? 'job-1');
+					const jobNum = Number(jobId.split('-').pop());
+					const dryRun = runCalls[jobNum - 1]?.dryRun ?? false;
+					return {
+						data: {
+							jobId,
+							uploadId: `up-${uploadCreates}`,
+							dryRun,
+							status: 'COMPLETED',
+							progress: {
+								phase: 'DONE',
+								rowsRead: 10,
+								historyImported: 10,
+								historySkippedDuplicate: 0,
+								malformedRows: 0
+							},
+							report: mockReport(dryRun),
+							startedAtMs: 100,
+							finishedAtMs: 120
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return (baseGet as (...args: unknown[]) => unknown)(path, opts);
+			}) as never);
+
+			vi.spyOn(api, 'POST').mockImplementation((async (
+				path: string,
+				opts?: { params?: { path?: { uploadId?: string } }; body?: { dryRun?: boolean } }
+			) => {
+				if (path === '/api/v1/admin/imports/tautulli/uploads') {
+					uploadCreates += 1;
+					return {
+						data: {
+							uploadId: `up-${uploadCreates}`,
+							maxChunkBytes: 8 * 1024 * 1024,
+							maxUncompressedBytes: 1024 * 1024 * 1024,
+							expiresAtMs: 999999
+						},
+						response: new Response(null, { status: 201 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize') {
+					return {
+						data: { uploadId: `up-${uploadCreates}`, ready: true, uncompressedBytes: 1024 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/run') {
+					const uploadId = String(opts?.params?.path?.uploadId ?? `up-${uploadCreates}`);
+					const dryRun = Boolean(opts?.body?.dryRun);
+					runCalls.push({ uploadId, dryRun });
+					return {
+						data: {
+							jobId: `job-${runCalls.length}`,
+							uploadId,
+							dryRun,
+							status: 'RUNNING',
+							progress: {
+								phase: 'OPENING',
+								rowsRead: 0,
+								historyImported: 0,
+								historySkippedDuplicate: 0,
+								malformedRows: 0
+							},
+							startedAtMs: 100
+						},
+						response: new Response(null, { status: 202 })
+					};
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			vi.spyOn(api, 'DELETE').mockResolvedValue({ response: new Response(null, { status: 204 }) } as never);
+
 			vi.stubGlobal(
 				'fetch',
 				vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 					const url = typeof input === 'string' ? input : input.toString();
-					if (url === '/api/v1/admin/imports/tautulli/uploads' && init?.method === 'POST') {
-						uploadCreates += 1;
-						return new Response(
-							JSON.stringify({
-								uploadId: `up-${uploadCreates}`,
-								maxChunkBytes: 8 * 1024 * 1024,
-								maxUncompressedBytes: 1024 * 1024 * 1024,
-								expiresAtMs: 999999
-							}),
-							{ status: 201 }
-						);
-					}
 					if (url.includes('/chunks/') && init?.method === 'PUT') {
 						chunkPuts += 1;
 						return new Response(
 							JSON.stringify({ uploadId: `up-${uploadCreates}`, chunkIndex: 0, receivedBytes: 1024 }),
 							{ status: 200 }
 						);
-					}
-					if (url.endsWith('/finalize') && init?.method === 'POST') {
-						return new Response(
-							JSON.stringify({ uploadId: `up-${uploadCreates}`, ready: true, uncompressedBytes: 1024 }),
-							{ status: 200 }
-						);
-					}
-					if (url.endsWith('/run') && init?.method === 'POST') {
-						const uploadId = url.split('/')[7];
-						const body = JSON.parse(String(init.body)) as { dryRun: boolean };
-						runCalls.push({ uploadId, dryRun: body.dryRun });
-						return new Response(
-							JSON.stringify({
-								jobId: `job-${runCalls.length}`,
-								uploadId,
-								dryRun: body.dryRun,
-								status: 'RUNNING',
-								progress: {
-									phase: 'OPENING',
-									rowsRead: 0,
-									historyImported: 0,
-									historySkippedDuplicate: 0,
-									malformedRows: 0
-								},
-								startedAtMs: 100
-							}),
-							{ status: 202 }
-						);
-					}
-					if (url.startsWith('/api/v1/admin/imports/tautulli/jobs/')) {
-						const jobNum = Number(url.split('-').pop());
-						const dryRun = runCalls[jobNum - 1]?.dryRun ?? false;
-						return new Response(
-							JSON.stringify({
-								jobId: `job-${jobNum}`,
-								uploadId: `up-${uploadCreates}`,
-								dryRun,
-								status: 'COMPLETED',
-								progress: {
-									phase: 'DONE',
-									rowsRead: 10,
-									historyImported: 10,
-									historySkippedDuplicate: 0,
-									malformedRows: 0
-								},
-								report: mockReport(dryRun),
-								startedAtMs: 100,
-								finishedAtMs: 120
-							}),
-							{ status: 200 }
-						);
-					}
-					if (init?.method === 'DELETE') {
-						return new Response(null, { status: 204 });
 					}
 					return new Response(JSON.stringify({}), { status: 200 });
 				})
@@ -855,23 +867,37 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			vi.stubGlobal('CompressionStream', undefined);
 			let deleteCalledFor: string | null = null;
 			let releaseChunkPut!: () => void;
+
+			vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+				if (path === '/api/v1/admin/imports/tautulli/uploads') {
+					return {
+						data: {
+							uploadId: 'up-cancel',
+							maxChunkBytes: 8 * 1024 * 1024,
+							maxUncompressedBytes: 1024 * 1024 * 1024,
+							expiresAtMs: 999999
+						},
+						response: new Response(null, { status: 201 })
+					};
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			vi.spyOn(api, 'DELETE').mockImplementation((async (
+				path: string,
+				opts?: { params?: { path?: { uploadId?: string } } }
+			) => {
+				if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}') {
+					deleteCalledFor = opts?.params?.path?.uploadId ?? null;
+				}
+				return { response: new Response(null, { status: 204 }) };
+			}) as never);
+
 			const chunkPutStarted = new Promise<void>((resolve) => {
-				// resolved inside fetch mock when PUT /chunks/0 begins
 				vi.stubGlobal(
 					'fetch',
 					vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 						const url = typeof input === 'string' ? input : input.toString();
-						if (url.endsWith('/uploads') && init?.method === 'POST') {
-							return new Response(
-								JSON.stringify({
-									uploadId: 'up-cancel',
-									maxChunkBytes: 8 * 1024 * 1024,
-									maxUncompressedBytes: 1024 * 1024 * 1024,
-									expiresAtMs: 999999
-								}),
-								{ status: 201 }
-							);
-						}
 						if (url.includes('/chunks/0') && init?.method === 'PUT') {
 							resolve();
 							await new Promise<void>((res, rej) => {
@@ -884,10 +910,6 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 								JSON.stringify({ uploadId: 'up-cancel', chunkIndex: 0, receivedBytes: 1024 }),
 								{ status: 200 }
 							);
-						}
-						if (url.endsWith('/uploads/up-cancel') && init?.method === 'DELETE') {
-							deleteCalledFor = 'up-cancel';
-							return new Response(null, { status: 204 });
 						}
 						return new Response(JSON.stringify({}), { status: 200 });
 					})
@@ -914,28 +936,18 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			vi.stubGlobal('CompressionStream', undefined);
 			const detail =
 				'The Tautulli database upload exceeds the maximum upload size of 1024 MiB.';
-			vi.stubGlobal(
-				'fetch',
-				vi.fn(
-					async () =>
-						new Response(JSON.stringify({ title: 'Payload Too Large', status: 413, detail }), {
-							status: 413,
-							headers: { 'Content-Type': 'application/problem+json' }
-						})
-				)
-			);
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+				data: undefined,
+				error: { title: 'Payload Too Large', status: 413, detail },
+				response: new Response(null, { status: 413 })
+			} as never);
 			render(AdminPage);
 			await openTautulliImport();
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
 			await waitFor(() => expect(within(importSection()).getByRole('alert').textContent).toContain(detail));
 
-			vi.stubGlobal(
-				'fetch',
-				vi.fn(async () => {
-					throw new TypeError('Failed to fetch');
-				})
-			);
+			postSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 			await fireEvent.click(importButtons()[1]);
 			await waitFor(() =>
 				expect(within(importSection()).getByRole('alert').textContent).toContain('Upload failed before Miru responded')

@@ -14,7 +14,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
-	import { formatCount, pluralize } from '$lib/utils';
+	import { formatCount, pluralize } from '$lib/format/numbers';
 
 	type Props = {
 		open: boolean;

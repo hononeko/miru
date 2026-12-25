@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -29,7 +29,8 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import {
 		buildZombieRequestsCsv,
 		zombieRequestsCsvFilename
@@ -37,16 +38,10 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import {
-		cn,
-		formatBytes,
-		formatCalendarDate,
-		formatCount,
-		formatDateTime,
-		formatIsoDateInTimeZone,
-		formatResolutionLabel,
-		safeHttpUrl
-	} from '$lib/utils';
+	import { formatCalendarDate, formatDateTime, formatIsoDateInTimeZone } from '$lib/format/datetime';
+	import { formatBytes, formatCount } from '$lib/format/numbers';
+	import { formatResolutionLabel } from '$lib/format/streams';
+	import { cn, safeHttpUrl } from '$lib/utils';
 
 	type Props = {
 		serverId?: string | null;
@@ -116,12 +111,6 @@
 		}
 	});
 
-	let loadingMore = $state(false);
-	let loadMoreError = $state<string | null>(null);
-	let extraItems = $state.raw<ZombieRequestItemResponse[]>([]);
-	let extraItemsKey = $state<string | null>(null);
-	let extraItemsBaseReport = $state.raw<ZombieRequestsResponse | null>(null);
-	let extraTotalCount = $state<number | null>(null);
 	let exportingCsv = $state(false);
 	let exportError = $state<string | null>(null);
 
@@ -129,7 +118,7 @@
 		mediaTypeFilter === 'all' ? null : mediaTypeFilter
 	);
 
-	const zombieQuery = createMiruQuery<ZombieRequestsResponse>(() => {
+	const zombieQuery = createMiruPaginatedQuery<ZombieRequestsResponse, ZombieRequestItemResponse, number>(() => {
 		const sid = serverId?.trim() || null;
 		const days = unwatchedDays;
 		const currentScope = scope;
@@ -141,7 +130,8 @@
 			enabled: true,
 			keepPreviousData: true,
 			fallbackError: "Couldn't load zombie requests. Check your connection and try again.",
-			fetcher: (signal) =>
+			loadMoreFallbackError: "Couldn't load more requests. Try again.",
+			fetchPage: (offset, signal) =>
 				api
 					.GET('/api/v1/libraries/zombie-requests', {
 						params: {
@@ -153,12 +143,15 @@
 								...(mType ? { mediaType: mType } : {}),
 								sort: currentSort,
 								limit: PAGE_SIZE,
-								offset: 0
+								offset: offset ?? 0
 							}
 						},
 						signal
 					})
-					.then(unwrap)
+					.then(unwrap),
+			getItems: (page) => page.items,
+			getItemKey: (item) => item.requestId,
+			getNextCursor: (page, count) => (count < page.totalZombieCount ? count : null)
 		};
 	});
 
@@ -167,29 +160,11 @@
 	const refreshing = $derived(zombieQuery.refreshing);
 	const fetching = $derived(zombieQuery.fetching);
 	const error = $derived(zombieQuery.error);
-
-	const activeExtraItems = $derived(
-		extraItemsKey !== null &&
-			extraItemsKey === zombieQuery.dataKey &&
-			extraItemsBaseReport !== null &&
-			extraItemsBaseReport === report
-			? extraItems
-			: []
-	);
-	const displayedItems = $derived.by(() => {
-		const base = report?.items ?? [];
-		if (activeExtraItems.length === 0) return base;
-		const seen = new Set(base.map((item) => item.requestId));
-		return [...base, ...activeExtraItems.filter((item) => !seen.has(item.requestId))];
-	});
+	const loadingMore = $derived(zombieQuery.loadingMore);
+	const loadMoreError = $derived(zombieQuery.loadMoreError);
+	const displayedItems = $derived(zombieQuery.items);
 	const totalZombieCount = $derived(
-		extraItemsKey !== null &&
-			extraItemsKey === zombieQuery.dataKey &&
-			extraItemsBaseReport !== null &&
-			extraItemsBaseReport === report &&
-			extraTotalCount !== null
-			? extraTotalCount
-			: (report?.totalZombieCount ?? 0)
+		zombieQuery.latestPage?.totalZombieCount ?? report?.totalZombieCount ?? 0
 	);
 
 	const selectedRequesterBreakdown = $derived(
@@ -256,16 +231,6 @@
 
 	const hasActiveFilters = $derived(selectedRequesterKey !== null || mediaTypeFilter !== 'all');
 
-	let loadMoreAbort: AbortController | null = null;
-	function abortLoadMore() {
-		if (loadMoreAbort) {
-			loadMoreAbort.abort();
-			loadMoreAbort = null;
-		}
-	}
-
-	onDestroy(abortLoadMore);
-
 	$effect(() => {
 		void serverId;
 		void unwatchedDays;
@@ -273,22 +238,7 @@
 		void mediaTypeFilter;
 		void selectedRequesterKey;
 		void sort;
-		abortLoadMore();
-		loadingMore = false;
-		loadMoreError = null;
 		exportError = null;
-	});
-
-	$effect(() => {
-		if (
-			extraItemsKey !== null &&
-			(zombieQuery.dataKey !== extraItemsKey || report !== extraItemsBaseReport)
-		) {
-			extraItems = [];
-			extraItemsKey = null;
-			extraItemsBaseReport = null;
-			extraTotalCount = null;
-		}
 	});
 
 	function toggleSort(column: 'size' | 'age') {
@@ -340,73 +290,7 @@
 	}
 
 	async function loadMore() {
-		if (fetching || loadingMore || !report) return;
-		if (displayedItems.length >= totalZombieCount) return;
-
-		const sid = serverId?.trim() || null;
-		const days = unwatchedDays;
-		const currentScope = scope;
-		const reqKey = selectedRequesterKey;
-		const mType = activeMediaType;
-		const currentSort = sort;
-		const expectedKey = queryKeys.librariesZombieRequests(
-			sid,
-			days,
-			currentScope,
-			reqKey,
-			mType,
-			currentSort
-		);
-		const offset = displayedItems.length;
-
-		abortLoadMore();
-		const controller = new AbortController();
-		loadMoreAbort = controller;
-		loadingMore = true;
-		loadMoreError = null;
-		try {
-			const page = unwrap(
-				await api.GET('/api/v1/libraries/zombie-requests', {
-					params: {
-						query: {
-							...(sid ? { serverId: sid } : {}),
-							unwatchedDays: days,
-							scope: currentScope,
-							...(reqKey ? { requesterId: reqKey } : {}),
-							...(mType ? { mediaType: mType } : {}),
-							sort: currentSort,
-							limit: PAGE_SIZE,
-							offset
-						}
-					},
-					signal: controller.signal
-				})
-			);
-			if (
-				loadMoreAbort !== controller ||
-				controller.signal.aborted ||
-				zombieQuery.dataKey !== expectedKey ||
-				!report
-			) {
-				return;
-			}
-			const existingIds = new Set(displayedItems.map((item) => item.requestId));
-			const appended = page.items.filter((item) => !existingIds.has(item.requestId));
-			extraItemsKey = expectedKey;
-			extraItemsBaseReport = report;
-			if (appended.length > 0) {
-				extraItems = [...activeExtraItems, ...appended];
-			}
-			extraTotalCount = page.totalZombieCount;
-		} catch (e) {
-			if (loadMoreAbort !== controller || controller.signal.aborted) return;
-			loadMoreError = e instanceof MiruApiError ? e.detail : "Couldn't load more requests. Try again.";
-		} finally {
-			if (loadMoreAbort === controller) {
-				loadMoreAbort = null;
-				loadingMore = false;
-			}
-		}
+		await zombieQuery.loadMore();
 	}
 
 	async function exportCsv() {

@@ -1,6 +1,6 @@
 import type { ZombieRequestItemResponse, ZombieRequestScope } from '$api/types';
 import { escapeCsvCell } from '$lib/staleMediaCsv';
-import { formatBytes, formatCount } from '$lib/utils';
+import { formatBytes, formatCount } from '$lib/format/numbers';
 
 const CSV_HEADERS = [
 	'Title',

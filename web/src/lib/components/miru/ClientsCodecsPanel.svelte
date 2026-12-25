@@ -13,7 +13,9 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
+	import { formatDurationSec } from '$lib/format/datetime';
+	import { formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
+	import { cn } from '$lib/utils';
 
 	export type ClientBreakdownDrilldown = {
 		name: string;

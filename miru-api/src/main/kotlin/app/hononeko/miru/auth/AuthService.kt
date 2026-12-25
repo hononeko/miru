@@ -1426,7 +1426,6 @@ class AuthService(
             resolvePrincipalResponse(updated.toPrincipal(linkedIds, principal.authSource)).bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun updateAccount(
         id: String,
         actingAccountId: String,
@@ -2226,7 +2225,6 @@ class AuthService(
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveProfileMutations(
         accountId: String,
         displayName: String?,
@@ -2461,7 +2459,7 @@ class AuthService(
                         val trimmed = request.timeZone.trim()
                         val validIana =
                             if (trimmed in AVAILABLE_IANA_ZONE_IDS) {
-                                runCatching { ZoneId.of(trimmed).id }.getOrNull()
+                                Either.catch { ZoneId.of(trimmed).id }.getOrNull()
                             } else {
                                 null
                             }

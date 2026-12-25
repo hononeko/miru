@@ -53,7 +53,6 @@ internal fun shouldEnforceCsrf(call: ApplicationCall): Boolean {
     return true
 }
 
-@Suppress("ReturnCount")
 internal fun isAllowedCsrfRequest(
     call: ApplicationCall,
     allowedOrigins: List<CorsOrigin>,

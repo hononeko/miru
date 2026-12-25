@@ -68,7 +68,6 @@ fun createSubsonicHttpClient(
  * Subsonic error codes to typed [MiruError]s, and scrubbing all auth query secrets (`apiKey`, `t`,
  * `s`, `p`, `jwt`) from every error message.
  */
-@Suppress("LongParameterList")
 class SubsonicHttpClient(
     val providerName: String,
     baseUrl: String,

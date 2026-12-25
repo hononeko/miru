@@ -158,7 +158,6 @@ data class MediaServersConfig(
     }
 }
 
-@Suppress("LongMethod")
 internal fun parseMediaServersConfig(
     env: Map<String, String>,
     get: (String, String, String?) -> String?,
@@ -273,7 +272,6 @@ private fun rejectRemovedV1ServerEnvVars(
     }
 }
 
-@Suppress("LongParameterList")
 private fun parseDeclaredServers(
     env: Map<String, String>,
     isValidHttpUrl: (String) -> Boolean,
@@ -328,7 +326,7 @@ private fun parseDeclaredServers(
     return parsedServers
 }
 
-@Suppress("LongParameterList", "CyclomaticComplexMethod")
+@Suppress("CyclomaticComplexMethod")
 private fun parseSingleDeclaredServer(
     serverKey: String,
     fields: Map<DeclaredServerField, String>,
@@ -421,7 +419,7 @@ private fun parseSingleDeclaredServer(
     }
 }
 
-@Suppress("ReturnCount", "CyclomaticComplexMethod")
+@Suppress("CyclomaticComplexMethod")
 private fun parseDeclaredCredentials(
     serverKey: String,
     serverType: String,

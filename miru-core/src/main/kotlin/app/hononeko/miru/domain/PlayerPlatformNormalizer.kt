@@ -150,7 +150,6 @@ object PlayerPlatformNormalizer {
      * When zero OS signals match, placeholder tokens (`"Generic"`, `"Unknown"`) return `null` so caller
      * fallbacks apply, while concrete framework tokens (e.g. `"Flutter"`) are preserved verbatim.
      */
-    @Suppress("LongParameterList")
     fun resolvePlatform(
         platform: String?,
         platformVersion: String? = null,
@@ -189,7 +188,6 @@ object PlayerPlatformNormalizer {
         return rawPlatform
     }
 
-    @Suppress("LongParameterList")
     private fun refineResolvedPlatform(
         resolved: String,
         platformVersion: String?,
@@ -210,7 +208,6 @@ object PlayerPlatformNormalizer {
             else -> resolved
         }
 
-    @Suppress("LongParameterList")
     private fun isAndroidTvContext(
         platformVersion: String?,
         device: String?,

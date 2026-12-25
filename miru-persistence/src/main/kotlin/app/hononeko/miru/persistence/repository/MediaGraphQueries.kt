@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.MediaProviderGuid
@@ -22,6 +20,7 @@ private val RESOLVABLE_GUID_MEDIA_TYPES = listOf("movie", "show", "episode", "ar
  * Indexed read queries over the Canonical Media Graph (`media_entities` + `media_entity_keys`),
  * replacing query-time `media_items_cache` scans and non-ASCII full-table reconciliation.
  */
+@Suppress("TooManyFunctions")
 internal object MediaGraphQueries {
     private data class KeyWithEntity(
         val serverId: String,
@@ -1219,7 +1218,6 @@ internal object MediaGraphQueries {
         }
     }
 
-    @Suppress("LongParameterList")
     private fun loadNormalizedTupleCandidatesChunk(
         conn: Connection,
         targetType: String,

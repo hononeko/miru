@@ -55,7 +55,7 @@ class AppPersistenceWiringTest :
                 val dimensionStore = HistoryDimensionStore()
                 val writeRepo = ExposedPlaybackWriteRepository(db, dimensionStore)
                 val readRepo = ExposedHistoryReadRepository(db, dimensionStore)
-                val analyticsRepo = ExposedAnalyticsQueryRepository(db.readDatabase, dimensionStore)
+                val analyticsRepo = ExposedAnalyticsQueryRepository(db, dimensionStore)
 
                 servers
                     .upsert(

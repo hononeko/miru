@@ -92,7 +92,6 @@ import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
@@ -240,7 +239,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.bridge.SLF4JBridgeHandler
@@ -365,6 +363,7 @@ private fun runServer() {
             appConfig = appConfig,
             appVersion = appVersion,
             databaseHandle = databaseHandle,
+            onBootstrapFailure = { exitProcess(1) },
         )
     try {
         runtime.metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
@@ -387,6 +386,9 @@ internal fun createServerRuntime(
     databaseHandle: DatabaseHandle,
     leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
         PostgresAdvisoryLeaderLock.forConfig(pg, key)
+    },
+    onBootstrapFailure: (MiruError) -> Nothing = { error ->
+        throw IllegalStateException("Initial admin bootstrap failed: ${error.message}")
     },
 ): ServerRuntime {
     val leadershipRef =
@@ -423,6 +425,7 @@ internal fun createServerRuntime(
             persistenceRuntime = persistenceRuntime,
             principalCacheActive = singleReplicaCacheActive,
             adapterResolverProvider = { adapterResolverRef.get() },
+            onBootstrapFailure = onBootstrapFailure,
         )
     val analyticsRuntime =
         createAnalyticsRuntime(
@@ -511,7 +514,6 @@ internal fun createServerRuntime(
     )
 }
 
-@Suppress("LongParameterList")
 internal fun buildMainServer(
     appConfig: AppConfig,
     appVersion: String,
@@ -544,148 +546,72 @@ internal fun buildMainServer(
             bundles = bundles,
             leaderElectionCoordinator = leaderElectionCoordinator,
         )
-        miruModule(
-            config = appConfig,
-            readinessChecks = readinessChecks,
+        installProductionMiruModule(
+            appConfig = appConfig,
             appVersion = appVersion,
-            realtime = coreRuntime.mediaServerRegistry,
+            readinessChecks = readinessChecks,
             authRuntime = authRuntime,
-            authService = authRuntime.authService,
-            oidcAuthService = authRuntime.oidcAuthService,
-            artworkProxyService = coreRuntime.artworkProxyService,
-            streamsAndUsersService = coreRuntime.streamsAndUsersService,
-            streamControlService = coreRuntime.streamControlService,
-            webhookService = coreRuntime.webhookBundle.service,
-            sessionEvents = coreRuntime.mediaServerRegistry.sessionEvents,
-            sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
-            analyticsServices = analyticsRuntime.services,
-            libraryQueryService = coreRuntime.libraryQueryService,
-            librarySyncTrigger = coreRuntime.syncServices.compositeLibrarySyncTrigger,
-            mediaDetailsService = coreRuntime.mediaDetailsService,
-            importRuntime = importRuntime.adminImportRuntime,
-            tautulliCompatService = coreRuntime.tautulliCompatService,
-            plexOAuthService = coreRuntime.plexOAuthService,
-            jellyfinQuickConnectService = coreRuntime.jellyfinQuickConnectService,
-            authRateLimiter = authRuntime.authRateLimiter,
-            metricsService = coreRuntime.metricsRuntime?.service,
-            mediaServerRegistry = coreRuntime.mediaServerRegistry,
-            mediaServerStatusService = coreRuntime.mediaServerStatusService,
-            mediaServerManagementService = coreRuntime.mediaServerManagementService,
-            mediaServerOnboardingService = coreRuntime.mediaServerOnboardingService,
-            libraryExclusionService = coreRuntime.libraryExclusionService,
-            libraryBundleService = coreRuntime.libraryBundleService,
-            syncServerUsers = { serverId -> coreRuntime.mediaServerRegistry.syncUsersOf(serverId) },
+            coreRuntime = coreRuntime,
+            analyticsRuntime = analyticsRuntime,
+            importRuntime = importRuntime,
+            integrationRuntime = integrationRuntime,
             leadershipState = leadershipState,
-            webhookEmitter = coreRuntime.webhookBundle.rail,
-            releaseCheckService = coreRuntime.releaseCheckService,
-            scheduledJobService = coreRuntime.scheduledJobService,
-            databaseBackupService = coreRuntime.databaseBackupService,
-            seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
-            zombieRequestService = integrationRuntime?.zombieRequestService,
-            requestFunnelService = integrationRuntime?.requestFunnelService,
-            integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
         )
     }
 }
 
-@Suppress("LongParameterList")
-internal fun buildMainServer(
+internal fun Application.installProductionMiruModule(
     appConfig: AppConfig,
     appVersion: String,
-    databaseHandle: DatabaseHandle,
-    wiring: CoreServiceWiring,
-    authService: AuthService,
-    oidcClient: OidcClient?,
-    oidcAuthService: OidcAuthService?,
-    tautulliImporterService: TautulliImporterService? = null,
-    analyticsServices: AnalyticsServices,
-    metricsRuntime: MetricsRuntime?,
-    mediaServerManagementService: MediaServerManagementService,
-    tautulliImportJobManager: TautulliImportJobManager? = null,
-    tracearrImportJobManager: TracearrImportJobManager? = null,
-    importRuntime: AdminImportRuntime? = null,
+    readinessChecks: List<NamedReadinessCheck> = emptyList(),
+    authRuntime: AuthRuntime,
+    coreRuntime: CoreRuntime,
+    analyticsRuntime: AnalyticsRuntime,
+    importRuntime: ImportRuntime,
+    integrationRuntime: IntegrationRuntime? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
-    leaderElectionCoordinator: LeaderElectionCoordinator? = null,
-    authActivityScope: CoroutineScope? = null,
-    onApplicationCreated: (Application) -> Unit = {},
-): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
-    val effectiveImportRuntime =
-        importRuntime
-            ?: AdminImportRuntime(
-                tautulliImporterService = tautulliImporterService,
-                tautulliImportJobManager = tautulliImportJobManager,
-                tracearrImportJobManager = tracearrImportJobManager,
-            )
-    val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
-    return embeddedServer(
-        factory = Netty,
-        configure = {
-            connector {
-                host = appConfig.server.host
-                port = appConfig.server.port
-            }
-            shutdownGracePeriod = NETTY_SHUTDOWN_GRACE_PERIOD_MS
-            shutdownTimeout = NETTY_SHUTDOWN_TIMEOUT_MS
-        },
-    ) {
-        onApplicationCreated(this)
-        registerLifecycleHandlers(
-            syncServices = wiring.syncServices,
-            databaseHandle = databaseHandle,
-            metricsRuntime = metricsRuntime,
-            realtime = wiring.mediaServerRegistry,
-            tautulliImportJobManager = null,
-            wiring.plexOAuthHttpClient,
-            AutoCloseable {
-                runBlocking {
-                    withTimeoutOrNull(3_000L) { wiring.jellyfinQuickConnectService.cleanupPendingAttempts() }
-                }
-            },
-            wiring.jellyfinQuickConnectHttpClient,
-            wiring.mediaServerHttpEngine,
-            wiring.releaseCheckHttpClient,
-            wiring.artworkCache,
-            oidcClient,
-            leaderElectionCoordinator = leaderElectionCoordinator,
-            authActivityScope = authActivityScope,
-            importJobManagers = effectiveImportRuntime.jobLifecycles,
-        )
-        miruModule(
-            config = appConfig,
-            readinessChecks = readinessChecks,
-            appVersion = appVersion,
-            realtime = wiring.mediaServerRegistry,
-            authService = authService,
-            oidcAuthService = oidcAuthService,
-            artworkProxyService = wiring.artworkProxyService,
-            streamsAndUsersService = wiring.streamsAndUsersService,
-            streamControlService = wiring.streamControlService,
-            webhookService = wiring.webhookBundle.service,
-            sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-            sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
-            analyticsServices = analyticsServices,
-            libraryQueryService = wiring.libraryQueryService,
-            librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-            mediaDetailsService = wiring.mediaDetailsService,
-            importRuntime = effectiveImportRuntime,
-            tautulliCompatService = wiring.tautulliCompatService,
-            plexOAuthService = wiring.plexOAuthService,
-            jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
-            metricsService = metricsRuntime?.service,
-            mediaServerRegistry = wiring.mediaServerRegistry,
-            mediaServerStatusService = wiring.mediaServerStatusService,
-            mediaServerManagementService = mediaServerManagementService,
-            mediaServerOnboardingService = wiring.mediaServerOnboardingService,
-            libraryExclusionService = wiring.libraryExclusionService,
-            libraryBundleService = wiring.libraryBundleService,
-            syncServerUsers = { serverId -> wiring.mediaServerRegistry.syncUsersOf(serverId) },
-            leadershipState = leadershipState,
-            webhookEmitter = wiring.webhookBundle.rail,
-            releaseCheckService = wiring.releaseCheckService,
-            scheduledJobService = wiring.syncServices.scheduledJobService,
-            databaseBackupService = wiring.databaseBackupService,
-        )
-    }
+) {
+    miruModule(
+        config = appConfig,
+        readinessChecks = readinessChecks,
+        appVersion = appVersion,
+        realtime = coreRuntime.mediaServerRegistry,
+        authRuntime = authRuntime,
+        authService = authRuntime.authService,
+        oidcAuthService = authRuntime.oidcAuthService,
+        artworkProxyService = coreRuntime.artworkProxyService,
+        streamsAndUsersService = coreRuntime.streamsAndUsersService,
+        streamControlService = coreRuntime.streamControlService,
+        webhookService = coreRuntime.webhookBundle.service,
+        sessionEvents = coreRuntime.mediaServerRegistry.sessionEvents,
+        sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
+        analyticsServices = analyticsRuntime.services,
+        libraryQueryService = coreRuntime.libraryQueryService,
+        librarySyncTrigger = coreRuntime.syncServices.compositeLibrarySyncTrigger,
+        mediaDetailsService = coreRuntime.mediaDetailsService,
+        importRuntime = importRuntime.adminImportRuntime,
+        tautulliCompatService = coreRuntime.tautulliCompatService,
+        plexOAuthService = coreRuntime.plexOAuthService,
+        jellyfinQuickConnectService = coreRuntime.jellyfinQuickConnectService,
+        authRateLimiter = authRuntime.authRateLimiter,
+        metricsService = coreRuntime.metricsRuntime?.service,
+        mediaServerRegistry = coreRuntime.mediaServerRegistry,
+        mediaServerStatusService = coreRuntime.mediaServerStatusService,
+        mediaServerManagementService = coreRuntime.mediaServerManagementService,
+        mediaServerOnboardingService = coreRuntime.mediaServerOnboardingService,
+        libraryExclusionService = coreRuntime.libraryExclusionService,
+        libraryBundleService = coreRuntime.libraryBundleService,
+        syncServerUsers = { serverId -> coreRuntime.mediaServerRegistry.syncUsersOf(serverId) },
+        leadershipState = leadershipState,
+        webhookEmitter = coreRuntime.webhookBundle.rail,
+        releaseCheckService = coreRuntime.releaseCheckService,
+        scheduledJobService = coreRuntime.scheduledJobService,
+        databaseBackupService = coreRuntime.databaseBackupService,
+        seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
+        zombieRequestService = integrationRuntime?.zombieRequestService,
+        requestFunnelService = integrationRuntime?.requestFunnelService,
+        integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
+    )
 }
 
 @Suppress("LongParameterList", "LongMethod")
@@ -1122,7 +1048,6 @@ internal fun createMediaServerManagementService(
         },
     )
 
-@Suppress("LongParameterList")
 private fun createMediaServerRegistry(
     appConfig: AppConfig,
     databaseHandle: DatabaseHandle,
@@ -1211,7 +1136,6 @@ private fun createMediaServerRegistry(
     )
 }
 
-@Suppress("LongParameterList")
 private fun createMediaDetailsService(
     adapterResolver: ServerAdapterResolver,
     playbackHistoryRepository: HistoryReadRepository,
@@ -1268,7 +1192,6 @@ internal data class WebhookServicesBundle(
     val service: WebhookService,
 )
 
-@Suppress("LongParameterList")
 private fun createWebhookServices(
     databaseHandle: DatabaseHandle,
     mediaServerRegistry: MediaServerRegistry,
@@ -1361,7 +1284,6 @@ private fun createWebhookServices(
     )
 }
 
-@Suppress("LongParameterList")
 internal fun createArtworkProxyService(
     adapterResolver: ServerAdapterResolver,
     userRepository: UserRepository,
@@ -1386,23 +1308,6 @@ internal fun createArtworkProxyService(
 internal fun createCacheInvalidator(
     bundles: List<RuntimeBundle>,
 ): () -> Unit = { invalidateRuntimeCaches(bundles) }
-
-internal fun createCacheInvalidator(
-    authService: AuthService,
-    statsCache: StatsResultCache,
-    mediaServerRepository: CachingMediaServerRepository,
-    webhookTargetRepository: CachingWebhookTargetRepository,
-    liveActiveSessionRepository: LiveActiveSessionRepository,
-    extraInvalidators: List<() -> Unit> = emptyList(),
-): () -> Unit =
-    {
-        authService.invalidateAll()
-        statsCache.invalidate()
-        mediaServerRepository.invalidateCache()
-        webhookTargetRepository.invalidateCache()
-        liveActiveSessionRepository.invalidateCache()
-        extraInvalidators.forEach { it() }
-    }
 
 /**
  * Creates a [LeaderElectionCoordinator] whose acquire/step-down callbacks iterate uniformly over
@@ -1448,60 +1353,6 @@ internal fun createLeaderElectionCoordinator(
     )
 }
 
-@Suppress("LongParameterList")
-internal fun createLeaderElectionCoordinator(
-    appConfig: AppConfig,
-    wiring: CoreServiceWiring,
-    tautulliImportJobManager: TautulliImportJobManager?,
-    invalidateAllCaches: () -> Unit,
-    applicationProvider: () -> Application?,
-    leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
-        PostgresAdvisoryLeaderLock.forConfig(pg, key)
-    },
-    onBeforeLeaderReady: suspend () -> Unit = {},
-    importJobManagers: List<ImportJobLifecycle> = emptyList(),
-): LeaderElectionCoordinator? {
-    if (!appConfig.leaderElection.enabled) {
-        return null
-    }
-    val pgConfig =
-        requireNotNull(appConfig.database as? DatabaseConfig.Postgres) {
-            "Leader election requires DB_ENGINE=postgres"
-        }
-    val allImportJobManagers = (importJobManagers + listOfNotNull(tautulliImportJobManager)).distinct()
-    val leaderLock = leaderLockFactory(pgConfig, appConfig.leaderElection.lockKey)
-    return LeaderElectionCoordinator(
-        leaderLock = leaderLock,
-        retryInterval = appConfig.leaderElection.retryIntervalSeconds.seconds,
-        healthCheckInterval = appConfig.leaderElection.healthCheckIntervalSeconds.seconds,
-        onBeforeBecomeLeader = {
-            applicationProvider()?.resetSseStreamsIfNotStopping()
-            onBeforeLeaderReady()
-            invalidateAllCaches()
-        },
-        onLeadershipAcquired = {
-            startLeaderBackgroundWorkers(
-                syncServices = wiring.syncServices,
-                realtimes = listOf(wiring.mediaServerRegistry),
-                importJobManagers = allImportJobManagers,
-            )
-        },
-        onLeadershipLost = {
-            applicationProvider()?.cancelSseStreams()
-            invalidateAllCaches()
-            val tasks =
-                buildLeaderShutdownTasks(
-                    syncServices = wiring.syncServices,
-                    realtimes = listOf(wiring.mediaServerRegistry),
-                    importJobManagers = allImportJobManagers,
-                )
-            val summary = stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks)
-            logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "leadership loss")
-        },
-    )
-}
-
-@Suppress("LongParameterList")
 private fun createStreamsAndUsersService(
     activeSessionRepository: ActiveSessionRepository,
     userRepository: UserRepository,
@@ -1529,7 +1380,6 @@ private fun createStreamsAndUsersService(
         capabilitiesForServer = { srvId -> mediaServerRegistry.capabilitiesForServer(srvId) },
     )
 
-@Suppress("LongParameterList")
 private fun createStreamControlService(
     adapterResolver: ServerAdapterResolver,
     activeSessionRepository: ExposedActiveSessionRepository,
@@ -1721,7 +1571,6 @@ internal data class MetricsRuntime(
     val dedicatedServer: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null,
 )
 
-@Suppress("LongParameterList")
 internal fun createMetricsRuntime(
     appConfig: AppConfig,
     libraryRepository: LibraryRepository,

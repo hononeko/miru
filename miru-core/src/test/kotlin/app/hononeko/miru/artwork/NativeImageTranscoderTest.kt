@@ -39,7 +39,7 @@ private class FakeFfmEndpoints(
 ) {
     val freeCalls = AtomicInteger(0)
 
-    @Suppress("LongParameterList", "UNUSED_PARAMETER")
+    @Suppress("UNUSED_PARAMETER")
     fun resize(
         inPtr: MemorySegment,
         inLen: Long,

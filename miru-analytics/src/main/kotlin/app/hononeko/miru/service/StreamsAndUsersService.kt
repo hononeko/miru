@@ -43,7 +43,6 @@ private val SHARED_LIBRARY_KEY_ORDER: Comparator<String> =
 /**
  * Application service backing the live streams and media users REST + SSE endpoints.
  */
-@Suppress("LongParameterList")
 class StreamsAndUsersService(
     private val activeSessionRepository: ActiveSessionRepository,
     private val userRepository: UserRepository,

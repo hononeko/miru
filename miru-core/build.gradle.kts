@@ -12,14 +12,3 @@ dependencies {
 
     testFixturesImplementation(libs.kotlinx.coroutines.core)
 }
-
-tasks.named<Test>("test") {
-    // Checked for env-var documentation parity by AppConfigLoaderTest
-    inputs.file(rootProject.layout.projectDirectory.file("docs/environment-variables.md")).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(rootProject.layout.projectDirectory.file(".env.example")).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs
-        .file(rootProject.layout.projectDirectory.file("miru-app/src/main/resources/logback.xml"))
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    // Checked against the payloads by WebhookRailTest
-    inputs.file(rootProject.layout.projectDirectory.file("docs/webhooks.md")).withPathSensitivity(PathSensitivity.RELATIVE)
-}

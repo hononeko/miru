@@ -258,7 +258,7 @@ internal fun createPersistenceRuntime(
     val dimensionStore = HistoryDimensionStore()
     val playbackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle, dimensionStore).invalidatingStats(statsCache)
     val historyReadRepository = ExposedHistoryReadRepository(databaseHandle, dimensionStore)
-    val analyticsQueryRepository = ExposedAnalyticsQueryRepository(databaseHandle.readDatabase, dimensionStore)
+    val analyticsQueryRepository = ExposedAnalyticsQueryRepository(databaseHandle, dimensionStore)
     val accountRepository =
         cachingAccountLinksRepository.invalidatingStats(
             cache = statsCache,

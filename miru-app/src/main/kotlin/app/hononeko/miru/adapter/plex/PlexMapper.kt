@@ -294,7 +294,6 @@ object PlexMapper {
      * Maps a `/status/sessions/history/all` page into [MediaServerHistoryPage], filtering unsupported
      * media types, excluded library sections, and entries older than [sinceMs].
      */
-    @Suppress("LongParameterList")
     fun mapHistoryPage(
         container: PlexHistoryContainer,
         offset: Int,
@@ -353,7 +352,6 @@ object PlexMapper {
         )
     }
 
-    @Suppress("LongParameterList")
     private fun mapHistoryEntry(
         row: PlexHistoryMetadataDto,
         mediaType: MediaType,
@@ -835,7 +833,6 @@ private fun mapStreamPlayer(
         isLocal = location == StreamLocation.LAN,
     )
 
-@Suppress("LongParameterList")
 private fun mapStreamTechnicalInfo(
     metadata: PlexMetadataDto,
     selectedMedia: PlexMediaDto?,

@@ -92,7 +92,7 @@ private val OWNER_ONLY_FILE_PERMS = PosixFilePermissions.fromString("rw-------")
  * -> streaming gzip + SHA-256 -> atomic sidecar publish), filesystem inventory listing, on-demand
  * verification, streaming download preparation, and safe deletion.
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("TooManyFunctions")
 class DatabaseBackupService(
     private val snapshotPort: DatabaseBackupSnapshotPort,
     private val backupDir: Path?,
@@ -614,7 +614,6 @@ class DatabaseBackupService(
             }
         }
 
-    @Suppress("LongParameterList", "LongMethod")
     private suspend fun performS3Upload(
         dir: Path,
         localArchivePath: Path,

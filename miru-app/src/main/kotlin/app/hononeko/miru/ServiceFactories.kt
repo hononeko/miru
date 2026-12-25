@@ -2,7 +2,6 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
-import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
@@ -28,7 +27,6 @@ import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
-import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -40,10 +38,8 @@ import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.runtime.createImportRuntime
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.TautulliCompatService
-import app.hononeko.miru.webhook.WebhookEmitter
 import org.slf4j.LoggerFactory
 
 private val serviceFactoryLogger = LoggerFactory.getLogger("app.hononeko.miru.ServiceFactories")
@@ -243,7 +239,6 @@ internal fun createAnalyticsServices(
         featurePolicy = featurePolicy,
     )
 
-@Suppress("LongParameterList")
 internal fun createTautulliImporterService(
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
@@ -276,36 +271,6 @@ internal fun createTautulliImporterService(
             ),
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
     )
-
-@Suppress("LongParameterList")
-internal fun createAdminImportRuntime(
-    appConfig: AppConfig,
-    databaseHandle: DatabaseHandle,
-    mediaServerHttpEngine: SharedMediaServerHttpEngine,
-    mediaServerRepository: MediaServerRepository,
-    userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackWriteRepository,
-    authAccountRepository: AuthAccountRepository,
-    wrappedSnapshotRepository: WrappedSnapshotRepository,
-    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
-    webhookEmitter: WebhookEmitter,
-    historyReadRepository: HistoryReadRepository? = null,
-    onAccountProfileChanged: (String) -> Unit,
-): AdminImportRuntime =
-    createImportRuntime(
-        appConfig = appConfig,
-        databaseHandle = databaseHandle,
-        mediaServerHttpEngine = mediaServerHttpEngine,
-        mediaServerRepository = mediaServerRepository,
-        userRepository = userRepository,
-        playbackHistoryRepository = playbackHistoryRepository,
-        authAccountRepository = authAccountRepository,
-        wrappedSnapshotRepository = wrappedSnapshotRepository,
-        personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-        webhookEmitter = webhookEmitter,
-        onAccountProfileChanged = onAccountProfileChanged,
-        historyReadRepository = historyReadRepository,
-    ).adminImportRuntime
 
 internal data class LegacyMusicDataPresence(
     val artistLibrarySectionCount: Int,

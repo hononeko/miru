@@ -43,6 +43,12 @@ class DatabaseHandle(
         telemetry.attachListener(listener)
     }
 
+    /** Borrows a JDBC connection from the write pool without exposing HikariCP types to callers. */
+    fun openWriteConnection(): java.sql.Connection = dataSource.connection
+
+    /** Borrows a JDBC connection from the read pool without exposing HikariCP types to callers. */
+    fun openReadConnection(): java.sql.Connection = readDataSource.connection
+
     /**
      * Runs SQLite's bounded `PRAGMA optimize(0x10002)` on the write connection so `sqlite_stat1`
      * stays accurate after startup/migrations or bulk imports. No-op for PostgreSQL.

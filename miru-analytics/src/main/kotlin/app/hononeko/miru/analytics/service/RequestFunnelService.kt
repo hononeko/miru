@@ -190,7 +190,6 @@ data class PersonalRequestFunnelResult(
  * admin requester leaderboards (MRU-167), and strictly personal viewer follow-through reports
  * (MRU-266) backed by [StatsResultCache].
  */
-@Suppress("LongParameterList", "TooManyFunctions")
 class RequestFunnelService(
     private val externalIntegrationRepository: ExternalIntegrationRepository,
     private val seerrRequestRepository: SeerrRequestRepository,
@@ -250,7 +249,6 @@ class RequestFunnelService(
             }.bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun getRequestFunnelRequesters(
         principal: MiruPrincipal,
         rangeRaw: String? = null,
@@ -277,7 +275,6 @@ class RequestFunnelService(
             }.bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun getRequestFunnelRequestersEncoded(
         principal: MiruPrincipal,
         rangeRaw: String? = null,

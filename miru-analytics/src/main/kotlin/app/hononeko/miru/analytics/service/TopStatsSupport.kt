@@ -132,7 +132,6 @@ internal fun validateTopStatsParams(
         )
     }
 
-@Suppress("LongParameterList")
 internal suspend fun executeTopStatsEncoded(
     principal: MiruPrincipal,
     params: TopStatsQueryParams,
@@ -218,7 +217,6 @@ internal suspend fun executeTopStatsEncoded(
             ).bind()
     }
 
-@Suppress("LongParameterList")
 private suspend fun computeTopStats(
     principal: MiruPrincipal,
     validated: ValidatedTopStatsParams,

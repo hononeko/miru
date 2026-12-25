@@ -97,7 +97,6 @@ class LoggingActiveSessionsSink : ActiveSessionsSink {
  * that vanish without emitting a `stopped` notification. `stopped` notifications are passed to the [sink] with the
  * next fetched sessions, so that it can tell a stream that ended from one that is briefly missing.
  */
-@Suppress("LongParameterList")
 class SessionReconciler(
     private val adapter: MediaServerAdapter,
     private val sink: ActiveSessionsSink,

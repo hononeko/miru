@@ -224,7 +224,6 @@ internal class CoreRuntime(
         }
 }
 
-@Suppress("LongParameterList")
 internal fun createCoreRuntime(
     appConfig: AppConfig,
     appVersion: String,

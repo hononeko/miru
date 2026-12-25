@@ -107,7 +107,6 @@ class ExternalIntegrationHttpClient internal constructor(
      * Executes an outbound HTTP call with strict redirect rejection, origin-violation mapping,
      * bounded HTTP `429 Retry-After` retries, and sanitized error messages.
      */
-    @Suppress("ReturnCount")
     suspend fun executeWithRateLimitBackoff(
         secretsToRedact: Collection<String> = emptyList(),
         onRateLimitWait: (Long) -> Unit = {},
@@ -189,7 +188,6 @@ class ExternalIntegrationHttpClient internal constructor(
      * error messages, passing the live unbuffered [HttpResponse] to [onResponse] so callers can
      * enforce streaming body byte caps before buffering payloads in memory.
      */
-    @Suppress("ReturnCount")
     suspend fun <T> executeStreamingWithRateLimitBackoff(
         secretsToRedact: Collection<String> = emptyList(),
         onRateLimitWait: (Long) -> Unit = {},
@@ -270,7 +268,6 @@ class ExternalIntegrationHttpClient internal constructor(
     }
 
     companion object {
-        @Suppress("LongParameterList")
         fun create(
             provider: String,
             rawBaseUrl: String,

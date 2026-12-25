@@ -47,7 +47,6 @@ data class SeerrSyncSummary(
  * Miru's Canonical Media Graph (`media_entities`) and viewer/account identities, persists into
  * `seerr_requests_cache`, prunes deleted requests, and invalidates analytics caches (ADR-003).
  */
-@Suppress("LongParameterList")
 class SeerrRequestSyncService(
     private val externalIntegrationService: ExternalIntegrationService,
     private val mediaRequestClient: MediaRequestClientPort,

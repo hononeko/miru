@@ -32,7 +32,6 @@ fun interface WebhookEmitter {
     }
 }
 
-@Suppress("LongParameterList")
 data class StaleMediaWebhookItem(
     val ratingKey: String,
     val mediaType: String,
@@ -629,7 +628,6 @@ sealed interface WebhookEvent {
             }
     }
 
-    @Suppress("LongParameterList")
     data class LibraryStaleMediaDetected(
         override val serverId: String,
         val sectionKey: String,
@@ -828,7 +826,6 @@ sealed interface WebhookEvent {
             }
     }
 
-    @Suppress("LongParameterList")
     data class BackupCompleted(
         val backupId: String,
         val filename: String,

@@ -29,7 +29,6 @@ import app.hononeko.miru.service.ZombieRequestService
  * When all external integration feature flags are disabled (the default), zero outbound clients,
  * leader-gated workers, or closeables are instantiated.
  */
-@Suppress("LongParameterList")
 internal class IntegrationRuntime(
     val enabledFeatures: Set<MiruFeature>,
     val externalIntegrationService: ExternalIntegrationService,
@@ -74,7 +73,6 @@ internal fun createIntegrationRuntime(
         onCacheInvalidated = onCacheInvalidated,
     )
 
-@Suppress("LongParameterList")
 internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     externalIntegrationRepository: ExternalIntegrationRepository,
@@ -185,7 +183,6 @@ internal fun createIntegrationRuntime(
     )
 }
 
-@Suppress("LongParameterList")
 private fun createRequestFunnelServiceOrNull(
     externalIntegrationRepository: ExternalIntegrationRepository,
     seerrRequestRepository: SeerrRequestRepository,
@@ -228,7 +225,6 @@ private fun createZombieRequestServiceOrNull(
         null
     }
 
-@Suppress("LongParameterList")
 private fun createSeerrRequestSyncServiceOrNull(
     externalIntegrationService: ExternalIntegrationService,
     seerrClient: MediaRequestClientPort,

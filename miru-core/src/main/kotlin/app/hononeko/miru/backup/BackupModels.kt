@@ -135,7 +135,6 @@ data class BackupS3ConfigView(
     val updatedAtMs: Long? = null,
 )
 
-@Suppress("LongParameterList")
 data class BackupS3ConfigUpdate(
     val enabled: Boolean,
     val endpoint: String,

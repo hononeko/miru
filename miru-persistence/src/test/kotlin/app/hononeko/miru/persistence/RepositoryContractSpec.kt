@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.rollup.StatsQueryScope
 import app.hononeko.miru.persistence.rollup.beginOrResumeRollupRebuildInTransaction
 import app.hononeko.miru.persistence.rollup.lookupLatestMovieMetadataFromDims
 import app.hononeko.miru.persistence.rollup.lookupLatestShowMetadataFromDims
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowKey
 import app.hononeko.miru.persistence.rollup.processRollupRebuildChunkInTransaction
@@ -261,6 +262,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     livePlayUniqueIndexAndConcurrencyTests(ctx)
     livePlayResumeMergeAndRecoveryTests(ctx)
     playbackHistorySummaryTests(ctx)
+    playbackHistoryDecisionClassificationTests(ctx)
     mediaPlaySummaryTests(ctx)
     mediaPlaySummaryTranscodeBreakdownTests(ctx)
     mediaRecentPlayTests(ctx)
@@ -1569,6 +1571,33 @@ private fun FunSpecRootScope.livePlayResumeMergeAndRecoveryTests(ctxProvider: ()
     }
 }
 
+private const val ROLLUP_ANCHOR_JAN15_MS = 1_768_435_200_000L // 2026-01-15T00:00:00Z
+
+private fun contractTechHistoryRecord(
+    id: String,
+    mediaType: String,
+    ratingKey: String,
+    tech: StreamTechRecord,
+    offsetMs: Long,
+): PlaybackHistoryRecord =
+    sampleHistory(
+        id = id,
+        serverId = "srv-1",
+        userId = "u-1",
+        ratingKey = ratingKey,
+        startedAtMs = ROLLUP_ANCHOR_JAN15_MS + offsetMs - 60_000L,
+        stoppedAtMs = ROLLUP_ANCHOR_JAN15_MS + offsetMs,
+    ).copy(
+        media =
+            MediaMetadataRecord(
+                ratingKey = ratingKey,
+                mediaType = mediaType,
+                title = "Item $id",
+                durationMs = 3_600_000L,
+            ),
+        streamTech = tech,
+    )
+
 private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> ContractContext) {
     context("PlaybackHistoryRepository aggregations") {
         test("summarizes and lists playback history per user") {
@@ -1625,49 +1654,44 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
             ctx.history.listRecentByUser("u-1", limit = 1).shouldBeRight().map { it.id } shouldContainExactly listOf("hist-2")
             ctx.history.listRecentByUser("u-1", limit = 0).shouldBeRight() shouldHaveSize 0
         }
+    }
+}
 
+private fun FunSpecRootScope.playbackHistoryDecisionClassificationTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository decision classification & rollups") {
         test("filters, summarizes, and rolls up video-copy audio transcodes as direct_stream and track transcodes as audio_transcode") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
 
             // Anchor in mid-month so we can test both full-month rollup queries and partial-month raw queries
-            val jan15Ms = 1_768_435_200_000L // 2026-01-15T00:00:00Z
-            fun rec(
-                id: String,
-                mediaType: String,
-                ratingKey: String,
-                tech: StreamTechRecord,
-                offsetMs: Long,
-            ): PlaybackHistoryRecord =
-                sampleHistory(
-                    id = id,
-                    serverId = "srv-1",
-                    userId = "u-1",
-                    ratingKey = ratingKey,
-                    startedAtMs = jan15Ms + offsetMs - 60_000L,
-                    stoppedAtMs = jan15Ms + offsetMs,
-                ).copy(
-                    media =
-                        MediaMetadataRecord(
-                            ratingKey = ratingKey,
-                            mediaType = mediaType,
-                            title = "Item $id",
-                            durationMs = 3_600_000L,
-                        ),
-                    streamTech = tech,
-                )
-
+            val jan15Ms = ROLLUP_ANCHOR_JAN15_MS
             val records =
                 listOf(
-                    rec("dp", "movie", "rk-1", StreamTechRecord("direct_play", "direct_play", "direct_play", false), 1_000L),
-                    rec("ds-remux", "movie", "rk-1", StreamTechRecord("direct_stream", "direct_stream", "direct_stream", false), 2_000L),
-                    rec("ds-audio", "movie", "rk-1", StreamTechRecord("transcode", "direct_stream", "transcode", false), 3_000L),
-                    rec("ds-copy-audio", "episode", "rk-2", StreamTechRecord("transcode", "copy", "transcode", true), 4_000L),
-                    rec("track-audio", "track", "rk-3", StreamTechRecord("transcode", null, "transcode", false), 5_000L),
-                    rec("vid-hw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "transcode", true), 6_000L),
-                    rec("vid-sw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "copy", false), 7_000L),
-                    rec("legacy-tc", "movie", "rk-4", StreamTechRecord("transcode", null, null, false), 8_000L),
+                    contractTechHistoryRecord(
+                        "dp", "movie", "rk-1", StreamTechRecord("direct_play", "direct_play", "direct_play", false), 1_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "ds-remux", "movie", "rk-1", StreamTechRecord("direct_stream", "direct_stream", "direct_stream", false), 2_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "ds-audio", "movie", "rk-1", StreamTechRecord("transcode", "direct_stream", "transcode", false), 3_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "ds-copy-audio", "episode", "rk-2", StreamTechRecord("transcode", "copy", "transcode", true), 4_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "track-audio", "track", "rk-3", StreamTechRecord("transcode", null, "transcode", false), 5_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "vid-hw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "transcode", true), 6_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "vid-sw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "copy", false), 7_000L,
+                    ),
+                    contractTechHistoryRecord(
+                        "legacy-tc", "movie", "rk-4", StreamTechRecord("transcode", null, null, false), 8_000L,
+                    ),
                 )
             records.forEach { ctx.history.insert(it).shouldBeRight() }
 
@@ -1714,7 +1738,10 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
             ctx.history.query(HistoryFilter(platforms = emptySet())).shouldBeRight().totalCount shouldBe 0L
 
             // Media summary on rk-1: 1 direct_play, 2 direct_stream (ds-remux + ds-audio), 2 transcode (vid-hw + vid-sw)
-            val summary = ctx.history.summarizeByRatingKey(ratingKey = "rk-1", serverId = "srv-1").shouldBeRight()
+            val summary =
+                ctx.history
+                    .summarizeByRatingKey(ratingKey = "rk-1", tenantScope = TenantScope.AllUsers, serverId = "srv-1")
+                    .shouldBeRight()
             summary.directPlayCount shouldBe 1L
             summary.directStreamCount shouldBe 2L
             summary.transcodeCount shouldBe 2L
@@ -1792,7 +1819,7 @@ private fun FunSpecRootScope.mediaPlaySummaryTranscodeBreakdownTests(ctxProvider
             ctx.history.insert(copyAudioPlay).shouldBeRight()
             ctx.history.insert(audioTrackPlay).shouldBeRight()
 
-            val mixedSummary = ctx.history.summarizeByRatingKey("mov-mix-tc").shouldBeRight()
+            val mixedSummary = ctx.history.summarizeByRatingKey("mov-mix-tc", TenantScope.AllUsers).shouldBeRight()
             mixedSummary.totalPlays shouldBe 3L
             mixedSummary.directStreamCount shouldBe 1L
             mixedSummary.transcodeCount shouldBe 2L
@@ -1800,7 +1827,7 @@ private fun FunSpecRootScope.mediaPlaySummaryTranscodeBreakdownTests(ctxProvider
             mixedSummary.swTranscodeCount shouldBe 1L
             mixedSummary.audioTranscodeCount shouldBe 0L
 
-            val trackSummary = ctx.history.summarizeByRatingKey("trk-aud-tc").shouldBeRight()
+            val trackSummary = ctx.history.summarizeByRatingKey("trk-aud-tc", TenantScope.AllUsers).shouldBeRight()
             trackSummary.totalPlays shouldBe 1L
             trackSummary.transcodeCount shouldBe 1L
             trackSummary.hwTranscodeCount shouldBe 0L
@@ -1824,10 +1851,10 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
                     .copy(displayName = "Bob Builder"),
             ).shouldBeRight()
 
-            ctx.history.summarizeByRatingKey("rk-missing").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.summarizeByRatingKey("").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.summarizeSeriesByTitle("Unknown Show").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.summarizeSeriesByTitle("  ").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.summarizeByRatingKey("rk-missing", TenantScope.AllUsers).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.summarizeByRatingKey("", TenantScope.AllUsers).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.summarizeSeriesByTitle("Unknown Show", TenantScope.AllUsers).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.summarizeSeriesByTitle("  ", TenantScope.AllUsers).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
 
             val ep1 = contractMediaPlay("ep-play-1", "u-1", "ep-54321", "episode", "Ozymandias", 1_000L, 2_000L, 1_200, 50.0, "direct_play")
             val ep2 = contractMediaPlay("ep-play-2", "u-2", "ep-54321", "episode", "Ozymandias", 3_000L, 5_000L, 2_400, 100.0, "transcode")
@@ -1839,7 +1866,7 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             ctx.history.insert(ep3).shouldBeRight()
             ctx.history.insert(trackNoise).shouldBeRight()
 
-            val byRatingAll = ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight()
+            val byRatingAll = ctx.history.summarizeByRatingKey("ep-54321", TenantScope.AllUsers).shouldBeRight()
             byRatingAll.totalPlays shouldBe 2L
             byRatingAll.uniqueUsers shouldBe 2
             byRatingAll.lastWatchedAtMs shouldBe 5_000L
@@ -1854,7 +1881,7 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             byRatingAll.audioTranscodeCount shouldBe 0L
             byRatingAll.totalWatchDurationSec shouldBe 3_600L
 
-            val byRatingScoped = ctx.history.summarizeByRatingKey("ep-54321", allowedUserIds = setOf("u-1")).shouldBeRight()
+            val byRatingScoped = ctx.history.summarizeByRatingKey("ep-54321", tenantScope = TenantScope.of("u-1")).shouldBeRight()
             byRatingScoped.totalPlays shouldBe 1L
             byRatingScoped.uniqueUsers shouldBe 1
             byRatingScoped.lastWatchedUsername shouldBe "alice"
@@ -1862,9 +1889,11 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             byRatingScoped.directPlayCount shouldBe 1L
             byRatingScoped.transcodeCount shouldBe 0L
 
-            ctx.history.summarizeByRatingKey("ep-54321", allowedUserIds = emptySet()).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history
+                .summarizeByRatingKey("ep-54321", tenantScope = TenantScope.Users(emptySet()))
+                .shouldBeRight() shouldBe MediaPlaySummary.EMPTY
 
-            val seriesAll = ctx.history.summarizeSeriesByTitle("breaking bad").shouldBeRight()
+            val seriesAll = ctx.history.summarizeSeriesByTitle("breaking bad", TenantScope.AllUsers).shouldBeRight()
             seriesAll.totalPlays shouldBe 3L
             seriesAll.uniqueUsers shouldBe 2
             seriesAll.lastWatchedAtMs shouldBe 7_000L
@@ -1875,17 +1904,19 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             seriesAll.transcodeCount shouldBe 1L
             seriesAll.totalWatchDurationSec shouldBe 6_600L
 
-            val seriesScoped = ctx.history.summarizeSeriesByTitle("Breaking Bad", allowedUserIds = setOf("u-2")).shouldBeRight()
+            val seriesScoped = ctx.history.summarizeSeriesByTitle("Breaking Bad", tenantScope = TenantScope.of("u-2")).shouldBeRight()
             seriesScoped.totalPlays shouldBe 1L
             seriesScoped.uniqueUsers shouldBe 1
             seriesScoped.lastWatchedUsername shouldBe "Bob Builder"
             seriesScoped.totalWatchDurationSec shouldBe 2_400L
 
-            ctx.history.summarizeSeriesByTitle("Breaking Bad", allowedUserIds = emptySet()).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history
+                .summarizeSeriesByTitle("Breaking Bad", tenantScope = TenantScope.Users(emptySet()))
+                .shouldBeRight() shouldBe MediaPlaySummary.EMPTY
 
             // An alias wins over the synced name.
             ctx.users.updateAlias("u-2", "Uncle Bob", updatedAtMs = 2_000L).shouldBeRight()
-            ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight().lastWatchedUsername shouldBe "Uncle Bob"
+            ctx.history.summarizeByRatingKey("ep-54321", TenantScope.AllUsers).shouldBeRight().lastWatchedUsername shouldBe "Uncle Bob"
 
             // Linked media users belonging to the same Miru account are deduplicated in uniqueUsers
             ctx.authAccounts
@@ -1904,11 +1935,11 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
                 .replaceLinkedMediaUserIds("acc-shared-person", setOf("u-1", "u-2"), createdAtMs = 2_000L)
                 .shouldBeRight()
 
-            val byRatingLinked = ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight()
+            val byRatingLinked = ctx.history.summarizeByRatingKey("ep-54321", TenantScope.AllUsers).shouldBeRight()
             byRatingLinked.totalPlays shouldBe 2L
             byRatingLinked.uniqueUsers shouldBe 1
 
-            val seriesLinked = ctx.history.summarizeSeriesByTitle("Breaking Bad").shouldBeRight()
+            val seriesLinked = ctx.history.summarizeSeriesByTitle("Breaking Bad", TenantScope.AllUsers).shouldBeRight()
             seriesLinked.totalPlays shouldBe 3L
             seriesLinked.uniqueUsers shouldBe 1
 
@@ -1916,8 +1947,8 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             ctx.authAccounts
                 .replaceLinkedMediaUserIds("acc-shared-person", setOf("u-1"), createdAtMs = 3_000L)
                 .shouldBeRight()
-            ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight().uniqueUsers shouldBe 2
-            ctx.history.summarizeSeriesByTitle("Breaking Bad").shouldBeRight().uniqueUsers shouldBe 2
+            ctx.history.summarizeByRatingKey("ep-54321", TenantScope.AllUsers).shouldBeRight().uniqueUsers shouldBe 2
+            ctx.history.summarizeSeriesByTitle("Breaking Bad", TenantScope.AllUsers).shouldBeRight().uniqueUsers shouldBe 2
         }
     }
 }
@@ -1966,6 +1997,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                 ctx.history
                     .summarizeAndListRecent(
                         criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                         recentLimit = 5,
                     ).shouldBeRight()
@@ -1976,7 +2008,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                 ctx.history
                     .summarizeAndListRecent(
                         criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
-                        allowedUserIds = setOf("u-1"),
+                        tenantScope = TenantScope.of("u-1"),
                         serverId = "srv-1",
                         recentLimit = 5,
                     ).shouldBeRight()
@@ -1986,7 +2018,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
             ctx.history
                 .summarizeAndListRecent(
                     criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
-                    allowedUserIds = emptySet(),
+                    tenantScope = TenantScope.Users(emptySet()),
                     serverId = "srv-1",
                 ).shouldBeRight() shouldBe MediaPlaySummaryWithRecent.EMPTY
 
@@ -2067,6 +2099,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                 ctx.history
                     .summarizeAndListRecent(
                         criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-andor", seriesTitle = "Andor"),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             showResult.summary.totalPlays shouldBe 3L
@@ -2083,6 +2116,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                                 seasonIndex = 1,
                                 seasonTitle = "Season 1",
                             ),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             season1Result.summary.totalPlays shouldBe 2L
@@ -2099,6 +2133,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                                 seasonIndex = null,
                                 seasonTitle = "Season 2",
                             ),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             seasonByTitleResult.summary.totalPlays shouldBe 1L
@@ -2187,6 +2222,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                                 artistRatingKey = "artist-nujabes",
                                 artistName = "Nujabes",
                             ),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             albumResult.summary.totalPlays shouldBe 1L
@@ -2200,6 +2236,7 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                                 artistRatingKey = "artist-nujabes",
                                 artistName = "Nujabes",
                             ),
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             artistResult.summary.totalPlays shouldBe 2L
@@ -2267,7 +2304,10 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
                     artistRatingKey = "art-va",
                     artistName = "Various Artists",
                 )
-            val compSummary = ctx.history.summarizeAndListRecent(compilationCriteria, serverId = "srv-1").shouldBeRight()
+            val compSummary =
+                ctx.history
+                    .summarizeAndListRecent(compilationCriteria, tenantScope = TenantScope.AllUsers, serverId = "srv-1")
+                    .shouldBeRight()
             compSummary.summary.totalPlays shouldBe 2L
             compSummary.summary.avgCompletionPercent shouldBe 90.0
             compSummary.recentPlays.map { it.id } shouldBe listOf("comp-2", "comp-1")
@@ -2311,8 +2351,11 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
             // Live TV summary returns avgCompletionPercent = null instead of 0.0 (even when row has completionPercent = 50.0)
             val liveSummary =
                 ctx.history
-                    .summarizeAndListRecent(MediaPlayMatchCriteria.ExactItem("channel:espn"), serverId = "srv-1")
-                    .shouldBeRight()
+                    .summarizeAndListRecent(
+                        MediaPlayMatchCriteria.ExactItem("channel:espn"),
+                        tenantScope = TenantScope.AllUsers,
+                        serverId = "srv-1",
+                    ).shouldBeRight()
             liveSummary.summary.totalPlays shouldBe 1L
             liveSummary.summary.totalWatchDurationSec shouldBe 1_800L
             liveSummary.summary.avgCompletionPercent.shouldBeNull()
@@ -2320,7 +2363,6 @@ private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractCon
     }
 }
 
-@Suppress("LongParameterList")
 private fun FunSpecRootScope.watchTimePlayTests(ctxProvider: () -> ContractContext) {
     context("PlaybackHistoryRepository plays for watch time") {
         test("streams the watch time plays of a user, or of an item by its key, its cached show, or its show's title") {
@@ -3655,7 +3697,7 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
                 )
         }
 
-        test("findLatestByRatingKey returns latest play respecting serverId and allowedUserIds") {
+        test("findLatestByRatingKey returns latest play respecting serverId and TenantScope") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-1")).shouldBeRight()
             ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
@@ -3663,8 +3705,8 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
             ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", externalUserId = "2", username = "bob")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-3", serverId = "srv-2", externalUserId = "3", username = "carol")).shouldBeRight()
 
-            ctx.history.findLatestByRatingKey("").shouldBeRight().shouldBeNull()
-            ctx.history.findLatestByRatingKey("rk-1", allowedUserIds = emptySet()).shouldBeRight().shouldBeNull()
+            ctx.history.findLatestByRatingKey("", TenantScope.AllUsers).shouldBeRight().shouldBeNull()
+            ctx.history.findLatestByRatingKey("rk-1", tenantScope = TenantScope.Users(emptySet())).shouldBeRight().shouldBeNull()
 
             ctx.history
                 .insert(
@@ -3700,14 +3742,14 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
                     ),
                 ).shouldBeRight()
 
-            ctx.history.findLatestByRatingKey("rk-1").shouldBeRight()?.id shouldBe "h-srv2"
-            ctx.history.findLatestByRatingKey("rk-1", serverId = "srv-1").shouldBeRight()?.id shouldBe "h-new"
+            ctx.history.findLatestByRatingKey("rk-1", TenantScope.AllUsers).shouldBeRight()?.id shouldBe "h-srv2"
+            ctx.history.findLatestByRatingKey("rk-1", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight()?.id shouldBe "h-new"
             ctx.history
-                .findLatestByRatingKey("rk-1", allowedUserIds = setOf("u-1"), serverId = "srv-1")
+                .findLatestByRatingKey("rk-1", tenantScope = TenantScope.of("u-1"), serverId = "srv-1")
                 .shouldBeRight()
                 ?.id shouldBe "h-old"
             ctx.history
-                .findLatestByRatingKey("rk-1", allowedUserIds = setOf("u-1"), serverId = "srv-2")
+                .findLatestByRatingKey("rk-1", tenantScope = TenantScope.of("u-1"), serverId = "srv-2")
                 .shouldBeRight()
                 .shouldBeNull()
         }
@@ -10874,6 +10916,17 @@ private fun FunSpecRootScope.librarySectionPlaySummaryTests(ctxProvider: () -> C
                             lastGrandparentTitle = "Severance",
                         ),
                 )
+
+            // Scoped and fail-closed empty TenantScope checks across both SQLite and PostgreSQL
+            ctx.history.summarizeByLibrarySections(tenantScope = TenantScope.Users(emptySet())).shouldBeRight() shouldBe emptyMap()
+            ctx.history
+                .summarizeByLibrarySections(tenantScope = TenantScope.of(u2.id))
+                .shouldBeRight()
+                .keys shouldBe setOf(srv2.id to "1")
+            ctx.history
+                .summarizeByLibrarySections(tenantScope = TenantScope.AllUsers)
+                .shouldBeRight()
+                .keys shouldBe setOf(srv1.id to "1", srv1.id to "2", srv2.id to "1")
         }
     }
 }
@@ -11304,21 +11357,23 @@ private fun FunSpecRootScope.historyMediaDimensionSearchAndLookupParityTests(ctx
             ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id } shouldContainExactly listOf("mp-ep")
             ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id } shouldContainExactly listOf("mp-trk")
             ctx.history.query(HistoryFilter(q = "no-such-title-xyz")).shouldBeRight().totalCount shouldBe 0L
-            ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
-            ctx.history.summarizeByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
-            ctx.history.summarizeSeriesByTitle("Missing Show", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()?.id shouldBe "mp-mov"
-            ctx.history.findLatestByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight().shouldBeNull()
-            ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5)
+            ctx.history.summarizeByRatingKey("rk-mov", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
+            ctx.history.summarizeByRatingKey("rk-missing", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight() shouldBe
+                MediaPlaySummary.EMPTY
+            ctx.history.summarizeSeriesByTitle("Severance", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
+            ctx.history.summarizeSeriesByTitle("Missing Show", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight() shouldBe
+                MediaPlaySummary.EMPTY
+            ctx.history.findLatestByRatingKey("rk-mov", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight()?.id shouldBe "mp-mov"
+            ctx.history.findLatestByRatingKey("rk-missing", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight().shouldBeNull()
+            ctx.history.summarizeAndListRecent(showCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5)
                 .shouldBeRight().summary.totalPlays shouldBe 1L
-            ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5)
+            ctx.history.summarizeAndListRecent(seasonCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5)
                 .shouldBeRight().summary.totalPlays shouldBe 1L
-            ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5)
+            ctx.history.summarizeAndListRecent(albumCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5)
                 .shouldBeRight().summary.totalPlays shouldBe 1L
-            ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5)
+            ctx.history.summarizeAndListRecent(artistCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5)
                 .shouldBeRight().summary.totalPlays shouldBe 1L
-            ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5)
+            ctx.history.summarizeAndListRecent(exactCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5)
                 .shouldBeRight().summary.totalPlays shouldBe 1L
         }
     }
@@ -11385,10 +11440,10 @@ private suspend fun captureStarSchemaReadSnapshot(
         recentByUser = history.listRecentByUser("u-1", limit = 10).shouldBeRight(),
         seenDevice = history.hasUserSeenDevice("u-1", "mach-atv").shouldBeRight(),
         mergeCandidate = history.findLatestMergeCandidate("srv-1", "u-1", "rk-mov", 0L, "mach-atv").shouldBeRight(),
-        byRatingKey = history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight(),
-        bySeries = history.summarizeSeriesByTitle("It\u2019s Always Sunny", serverId = "srv-1").shouldBeRight(),
-        latestByRk = history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight(),
-        showRecent = history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight(),
+        byRatingKey = history.summarizeByRatingKey("rk-mov", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight(),
+        bySeries = history.summarizeSeriesByTitle("It\u2019s Always Sunny", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight(),
+        latestByRk = history.findLatestByRatingKey("rk-mov", TenantScope.AllUsers, serverId = "srv-1").shouldBeRight(),
+        showRecent = history.summarizeAndListRecent(showCrit, TenantScope.AllUsers, serverId = "srv-1", recentLimit = 5).shouldBeRight(),
         breakdown = history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight().toSet(),
         bySection = history.summarizeByLibrarySection("srv-1").shouldBeRight(),
         watchTimePlays = watchTime.toSet(),
@@ -12153,6 +12208,81 @@ private fun FunSpecRootScope.cachedChildrenByGrandparentTests(ctxProvider: () ->
     }
 }
 
+private suspend fun seedMediaDetailedStatsFixture(
+    ctx: ContractContext,
+    nowMs: Long,
+    dayMs: Long,
+) {
+    ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+    ctx.library
+        .upsertSection(LibrarySectionRecord("srv-1", "2", "TV Shows", "show", 1, 1, 2, 0L, 0L, nowMs, nowMs))
+        .shouldBeRight()
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                MediaItemCacheRecord(
+                    serverId = "srv-1",
+                    ratingKey = "ep-1",
+                    sectionKey = "2",
+                    mediaType = "episode",
+                    title = "Pilot",
+                    grandparentTitle = "Severance",
+                    grandparentRatingKey = "show-1",
+                    addedAtMs = nowMs - 60 * dayMs,
+                    updatedAtMs = nowMs,
+                ),
+                MediaItemCacheRecord(
+                    serverId = "srv-1",
+                    ratingKey = "ep-2",
+                    sectionKey = "2",
+                    mediaType = "episode",
+                    title = "Half Loop",
+                    grandparentTitle = "Severance",
+                    grandparentRatingKey = "show-1",
+                    addedAtMs = nowMs - 60 * dayMs,
+                    updatedAtMs = nowMs,
+                ),
+            ),
+        ).shouldBeRight()
+    listOf(
+        sampleHistory(
+            id = "h-1",
+            serverId = "srv-1",
+            userId = "u-1",
+            ratingKey = "ep-1",
+            mediaType = "episode",
+            title = "Pilot",
+            grandparentTitle = "Severance",
+            startedAtMs = nowMs - 2 * 3_600_000L,
+            stoppedAtMs = nowMs - 3_600_000L,
+        ).copy(watchedDurationSec = 1_800),
+        sampleHistory(
+            id = "h-2",
+            serverId = "srv-1",
+            userId = "u-1",
+            ratingKey = "ep-2",
+            mediaType = "episode",
+            title = "Half Loop",
+            grandparentTitle = "Severance",
+            startedAtMs = nowMs - 5 * dayMs - 3_600_000L,
+            stoppedAtMs = nowMs - 5 * dayMs,
+        ).copy(watchedDurationSec = 2_000),
+        sampleHistory(
+            id = "h-3",
+            serverId = "srv-1",
+            userId = "u-2",
+            ratingKey = "ep-1",
+            mediaType = "episode",
+            title = "Pilot",
+            grandparentTitle = "Severance",
+            startedAtMs = nowMs - 45 * dayMs - 3_600_000L,
+            stoppedAtMs = nowMs - 45 * dayMs,
+        ).copy(watchedDurationSec = 1_500),
+    ).forEach { ctx.history.insert(it).shouldBeRight() }
+}
+
 private fun FunSpecRootScope.mediaDetailedStatsAndGrandparentTests(ctxProvider: () -> ContractContext) {
     context("Media detailed stats & grandparent lookup parity") {
         test("summarizes per-window and per-user stats for movies and shows, and resolves grandparent/leaf keys") {
@@ -12160,87 +12290,12 @@ private fun FunSpecRootScope.mediaDetailedStatsAndGrandparentTests(ctxProvider: 
             val nowMs = 1_750_000_000_000L
             val dayMs = 86_400_000L
 
-            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
-            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
-            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
-            ctx.library
-                .upsertSection(LibrarySectionRecord("srv-1", "2", "TV Shows", "show", 1, 1, 2, 0L, 0L, nowMs, nowMs))
-                .shouldBeRight()
-            ctx.library
-                .upsertMediaItems(
-                    listOf(
-                        MediaItemCacheRecord(
-                            serverId = "srv-1",
-                            ratingKey = "ep-1",
-                            sectionKey = "2",
-                            mediaType = "episode",
-                            title = "Pilot",
-                            grandparentTitle = "Severance",
-                            grandparentRatingKey = "show-1",
-                            addedAtMs = nowMs - 60 * dayMs,
-                            updatedAtMs = nowMs,
-                        ),
-                        MediaItemCacheRecord(
-                            serverId = "srv-1",
-                            ratingKey = "ep-2",
-                            sectionKey = "2",
-                            mediaType = "episode",
-                            title = "Half Loop",
-                            grandparentTitle = "Severance",
-                            grandparentRatingKey = "show-1",
-                            addedAtMs = nowMs - 60 * dayMs,
-                            updatedAtMs = nowMs,
-                        ),
-                    ),
-                ).shouldBeRight()
+            seedMediaDetailedStatsFixture(ctx, nowMs, dayMs)
 
             val gpMap = ctx.library.findGrandparentKeysForItems(setOf("srv-1" to "ep-1", "srv-1" to "ep-2")).shouldBeRight()
             gpMap shouldBe mapOf(("srv-1" to "ep-1") to "show-1", ("srv-1" to "ep-2") to "show-1")
             val leaves = ctx.library.findLeafRatingKeysByGrandparentKeys("srv-1", setOf("show-1")).shouldBeRight()
             leaves shouldBe setOf("ep-1", "ep-2")
-
-            ctx.history
-                .insert(
-                    sampleHistory(
-                        id = "h-1",
-                        serverId = "srv-1",
-                        userId = "u-1",
-                        ratingKey = "ep-1",
-                        mediaType = "episode",
-                        title = "Pilot",
-                        grandparentTitle = "Severance",
-                        startedAtMs = nowMs - 2 * 3_600_000L,
-                        stoppedAtMs = nowMs - 3_600_000L,
-                    ).copy(watchedDurationSec = 1_800),
-                ).shouldBeRight()
-            ctx.history
-                .insert(
-                    sampleHistory(
-                        id = "h-2",
-                        serverId = "srv-1",
-                        userId = "u-1",
-                        ratingKey = "ep-2",
-                        mediaType = "episode",
-                        title = "Half Loop",
-                        grandparentTitle = "Severance",
-                        startedAtMs = nowMs - 5 * dayMs - 3_600_000L,
-                        stoppedAtMs = nowMs - 5 * dayMs,
-                    ).copy(watchedDurationSec = 2_000),
-                ).shouldBeRight()
-            ctx.history
-                .insert(
-                    sampleHistory(
-                        id = "h-3",
-                        serverId = "srv-1",
-                        userId = "u-2",
-                        ratingKey = "ep-1",
-                        mediaType = "episode",
-                        title = "Pilot",
-                        grandparentTitle = "Severance",
-                        startedAtMs = nowMs - 45 * dayMs - 3_600_000L,
-                        stoppedAtMs = nowMs - 45 * dayMs,
-                    ).copy(watchedDurationSec = 1_500),
-                ).shouldBeRight()
 
             val showStats =
                 ctx.history
@@ -12248,6 +12303,7 @@ private fun FunSpecRootScope.mediaDetailedStatsAndGrandparentTests(ctxProvider: 
                         criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-1", seriesTitle = "Severance"),
                         windowDays = listOf(1, 7, 30, 0),
                         nowMs = nowMs,
+                        tenantScope = TenantScope.AllUsers,
                         serverId = "srv-1",
                     ).shouldBeRight()
             showStats.windows.associate { it.days to (it.totalPlays to it.totalWatchDurationSec) } shouldBe
@@ -12265,11 +12321,23 @@ private fun FunSpecRootScope.mediaDetailedStatsAndGrandparentTests(ctxProvider: 
                         criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-1", seriesTitle = "Severance"),
                         windowDays = listOf(1, 0),
                         nowMs = nowMs,
-                        allowedUserIds = setOf("u-2"),
+                        tenantScope = TenantScope.of("u-2"),
                         serverId = "srv-1",
                     ).shouldBeRight()
             scoped.windows.associate { it.days to it.totalPlays } shouldBe mapOf(1 to 0L, 0 to 1L)
             scoped.users.map { it.userId } shouldBe listOf("u-2")
+
+            val emptyScoped =
+                ctx.history
+                    .summarizeMediaDetailedStats(
+                        criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-1", seriesTitle = "Severance"),
+                        windowDays = listOf(1, 0),
+                        nowMs = nowMs,
+                        tenantScope = TenantScope.Users(emptySet()),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            emptyScoped.windows.associate { it.days to it.totalPlays } shouldBe mapOf(1 to 0L, 0 to 0L)
+            emptyScoped.users shouldBe emptyList()
         }
     }
 }

@@ -28,7 +28,6 @@ private const val UNSCOPED_KEY_LOOKUP_LIMIT = 5
  * canonical `media_entity_id`, TMDB ID, and non-declined/non-failed `seerr_requests_cache`
  * rows for `MediaDetailsModal` provenance & deep-links (MRU-264).
  */
-@Suppress("TooManyFunctions")
 internal class ExposedMediaSeerrContextQueries(
     private val readDatabase: Database,
 ) {
@@ -75,7 +74,6 @@ internal class ExposedMediaSeerrContextQueries(
             )
         }
 
-    @Suppress("LongParameterList")
     private fun JdbcTransaction.resolveCanonicalEntity(
         mediaType: ExternalMediaType,
         serverId: String?,

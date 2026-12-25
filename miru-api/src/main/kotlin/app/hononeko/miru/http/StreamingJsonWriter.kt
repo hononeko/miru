@@ -18,7 +18,6 @@ private val HEX_DIGITS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8'
  * Compact RFC 8259 streaming JSON writer that emits UTF-8 JSON directly to an [OutputStream] or [Writer]
  * using a fixed buffer, avoiding intermediate `JsonObject`/`JsonArray` AST graphs and full-payload `String`s.
  */
-@Suppress("TooManyFunctions")
 class StreamingJsonWriter(
     private val writer: Writer,
 ) {

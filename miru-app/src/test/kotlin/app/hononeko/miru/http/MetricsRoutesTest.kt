@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
+import app.hononeko.miru.runtime.testLifecycleBundle
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -167,13 +168,16 @@ class MetricsRoutesTest :
                 val dedicatedServer = dedicatedRuntime.dedicatedServer.shouldNotBeNull()
 
                 dedicatedServer.start(wait = false)
+                val metricsBundle =
+                    testLifecycleBundle(
+                        name = "dedicated-metrics",
+                        syncServices = syncServices,
+                        metricsRuntime = dedicatedRuntime,
+                        databaseHandle = handle,
+                    )
                 testApplication {
                     application {
-                        registerLifecycleHandlers(
-                            syncServices = syncServices,
-                            databaseHandle = handle,
-                            metricsRuntime = dedicatedRuntime,
-                        )
+                        registerLifecycleHandlers(bundles = listOf(metricsBundle))
                     }
                     startApplication()
 
@@ -220,12 +224,15 @@ class MetricsRoutesTest :
                         mediaServerRegistry = registry2,
                     ).shouldNotBeNull()
                 metricsRuntime2.dedicatedServer.shouldNotBeNull().start(wait = false)
-                cleanupOnStartupFailure(
-                    syncServices = syncServices2,
-                    plexRuntimeManager = registry2,
-                    databaseHandle = handle2,
-                    metricsRuntime = metricsRuntime2,
-                )
+                val metricsBundle2 =
+                    testLifecycleBundle(
+                        name = "dedicated-metrics-cleanup",
+                        syncServices = syncServices2,
+                        realtime = registry2,
+                        metricsRuntime = metricsRuntime2,
+                        databaseHandle = handle2,
+                    )
+                cleanupOnStartupFailure(bundles = listOf(metricsBundle2))
             } finally {
                 client.close()
                 dir.toFile().deleteRecursively()

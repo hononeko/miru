@@ -6,6 +6,7 @@ import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
@@ -112,7 +113,7 @@ class LibraryQueryServiceEdgeTest :
             coEvery { libRepo.summarizeBundledCatalog(any()) } returns
                 mapOf("b-1" to BundledLibrarySummaryRecord("b-1", 20, 0, 20, 1_000L, 100L, 0)).right()
             coEvery { libRepo.findBundledRecentlyAdded(any(), any(), any()) } returns emptyList<BundledRecentMediaItemRecord>().right()
-            coEvery { historyRepo.summarizeByLibrarySections(any(), any()) } returns
+            coEvery { historyRepo.summarizeByLibrarySections(TenantScope.AllUsers, any()) } returns
                 mapOf(
                     ("srv-1" to "1") to LibrarySectionPlaySummary("1", 5L, 500L, 1_000L, "rk-1", "episode", "Pilot", "Show X"),
                     ("srv-2" to "2") to LibrarySectionPlaySummary("2", 3L, 200L, 2_000L, "rk-2", "movie", "Dune", "  "),

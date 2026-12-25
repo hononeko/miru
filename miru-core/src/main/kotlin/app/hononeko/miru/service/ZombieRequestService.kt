@@ -76,7 +76,6 @@ data class ZombieRequestsResult(
  * Admin-only service surfacing Seerr-requested items that have sat unwatched past a configurable
  * threshold, enriched with canonical Miru viewer identities and media-server metadata (MRU-165).
  */
-@Suppress("LongParameterList")
 class ZombieRequestService(
     private val externalIntegrationRepository: ExternalIntegrationRepository,
     private val seerrRequestRepository: SeerrRequestRepository,
@@ -85,7 +84,6 @@ class ZombieRequestService(
     private val authAccountRepository: AuthAccountRepository,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    @Suppress("LongParameterList")
     suspend fun getZombieRequests(
         principal: MiruPrincipal,
         serverId: String? = null,
@@ -268,7 +266,6 @@ class ZombieRequestService(
             ?: UNKNOWN_REQUESTER_LABEL
     }
 
-    @Suppress("LongParameterList")
     private fun validateParams(
         unwatchedDays: Int,
         scopeRaw: String?,

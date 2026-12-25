@@ -386,7 +386,6 @@ object JellyfinMapper {
         )
     }
 
-    @Suppress("LongParameterList")
     private fun mapHistoryEntry(
         user: MediaUser,
         sectionKey: String,
@@ -925,7 +924,6 @@ private fun mapStreamPlayer(
         isLocal = isLocal,
     )
 
-@Suppress("LongParameterList")
 private fun mapStreamTechnicalInfo(
     playState: JellyfinPlayStateDto?,
     transcoding: JellyfinTranscodingInfoDto?,

@@ -208,7 +208,6 @@ object SemanticDeduplicator {
         return minOf(effectiveToleranceMs, halfSpanCap)
     }
 
-    @Suppress("LongParameterList")
     private fun matchesTwoSpans(
         aStart: Long,
         aStop: Long,
@@ -232,7 +231,6 @@ object SemanticDeduplicator {
             abs(aStop - bStop) <= boundaryToleranceMs
     }
 
-    @Suppress("LongParameterList")
     private fun matchesPointAndInterval(
         intStart: Long,
         intStop: Long,

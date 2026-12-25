@@ -617,7 +617,7 @@ class BuiltInScheduledJobsTest :
                 optimizeCalls shouldBe 1
 
                 // Stale enrichment_version bumps watermark without full rebuild
-                handle.dataSource.connection.use { conn ->
+                handle.openWriteConnection().use { conn ->
                     conn.createStatement().use { stmt ->
                         stmt.executeUpdate("UPDATE stats_rollup_state SET enrichment_version = 0")
                     }
@@ -627,7 +627,7 @@ class BuiltInScheduledJobsTest :
                 optimizeCalls shouldBe 2
 
                 // Drifted state triggers chunked rebuild
-                handle.dataSource.connection.use { conn ->
+                handle.openWriteConnection().use { conn ->
                     conn.createStatement().use { stmt ->
                         stmt.executeUpdate("DELETE FROM stats_rollup_state")
                     }

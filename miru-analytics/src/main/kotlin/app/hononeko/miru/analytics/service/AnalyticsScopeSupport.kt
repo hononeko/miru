@@ -26,6 +26,7 @@ import app.hononeko.miru.service.ResolvedViewer
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.raise.Raise
 import arrow.core.raise.either
 import java.time.Instant
@@ -170,7 +171,7 @@ internal fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, Zo
                 ),
             )
         }
-        runCatching { ZoneId.of(trimmed) }.getOrElse {
+        Either.catch { ZoneId.of(trimmed) }.getOrElse {
             raise(
                 MiruError.ValidationError(
                     message = "Invalid time zone",
@@ -307,7 +308,6 @@ internal fun isWholeHourZoneForQuery(
  * Uses SQL UTC-hour pushdown for whole-hour zones and streams raw `(stoppedAtMs, watchedSec)` samples
  * for fractional-hour zones (e.g. `Asia/Kolkata`, `Asia/Kathmandu`).
  */
-@Suppress("LongParameterList")
 internal suspend fun aggregateLocalDailyBuckets(
     analyticsQueryRepository: AnalyticsQueryRepository,
     serverId: String?,
@@ -357,7 +357,6 @@ internal suspend fun aggregateLocalDailyBuckets(
  * Uses SQL `GROUP BY utc_hour, user_id` pushdown for whole-hour zones and an unordered 3-column scan
  * for fractional-hour zones.
  */
-@Suppress("LongParameterList")
 internal suspend fun aggregateLocalDailyUserBuckets(
     analyticsQueryRepository: AnalyticsQueryRepository,
     serverId: String?,

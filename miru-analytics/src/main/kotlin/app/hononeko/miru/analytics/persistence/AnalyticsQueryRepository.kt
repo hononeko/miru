@@ -350,7 +350,6 @@ interface AnalyticsQueryRepository {
     }
 
     /** Platform, client, library, and `(player, platform)` breakdowns across the stats window. */
-    @Suppress("LongParameterList")
     suspend fun aggregateDailyDimensionStats(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -404,7 +403,6 @@ interface AnalyticsQueryRepository {
     suspend fun loadCanonicalViewerLinks(): Either<MiruError.PersistenceError, Map<String, String>> = Either.Right(emptyMap())
 
     /** Top movies, top shows, and unique movie/show counts across the stats window. */
-    @Suppress("LongParameterList")
     suspend fun aggregateTopMediaStats(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -699,7 +697,6 @@ interface AnalyticsQueryRepository {
      * [bucketWidthMs] (`86_400_000L` for UTC daily or `3_600_000L` for whole-hour local timezones),
      * preserving exact `(maxStoppedAtMs, maxId)` tie-breaking.
      */
-    @Suppress("LongParameterList")
     suspend fun forEachDailyMediaBucket(
         bucketWidthMs: Long,
         serverId: String? = null,
@@ -758,7 +755,6 @@ interface AnalyticsQueryRepository {
      * Bounded SQL-aggregated prior-history summary (`stopped_at_ms < beforeMs`) for Wrapped pattern detectors.
      * Returns `null` when unsupported by an in-memory test double so callers fall back to [listPersonalPriorHistoryForPatterns].
      */
-    @Suppress("LongParameterList")
     suspend fun summarizePersonalPriorHistoryForPatterns(
         userIds: Set<String>,
         beforeMs: Long,
@@ -1066,7 +1062,6 @@ private data class RawRankedTopMedia(
     val hybridScore: Double = 0.0,
 )
 
-@Suppress("LongParameterList")
 private fun buildRawTopMediaStatsRollup(
     movies: Map<String, RawMovieRollupBucket>,
     shows: Map<String, RawShowRollupBucket>,
@@ -1093,7 +1088,6 @@ private fun buildRawTopMediaStatsRollup(
     )
 }
 
-@Suppress("LongParameterList")
 private fun buildRawOverviewTopMedia(
     movies: Map<String, RawMovieRollupBucket>,
     shows: Map<String, RawShowRollupBucket>,

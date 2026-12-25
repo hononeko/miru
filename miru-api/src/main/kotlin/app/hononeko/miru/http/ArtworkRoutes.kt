@@ -8,6 +8,7 @@ import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
@@ -145,8 +146,9 @@ private suspend fun ApplicationCall.respondArtworkEither(
                 val isSafeRaster = ArtworkProxy.isSafeRasterImageContentType(cached.contentType)
                 val parsedContentType =
                     if (isSafeRaster) {
-                        runCatching { ContentType.parse(cached.contentType) }
-                            .getOrDefault(ContentType.Application.OctetStream)
+                        Either
+                            .catch { ContentType.parse(cached.contentType) }
+                            .getOrElse { ContentType.Application.OctetStream }
                     } else {
                         ContentType.Application.OctetStream
                     }

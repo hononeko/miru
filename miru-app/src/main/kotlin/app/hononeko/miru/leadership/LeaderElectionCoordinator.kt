@@ -29,7 +29,6 @@ import kotlin.time.Duration.Companion.seconds
  * Coordinates leader election via [LeaderLock], serializing transitions so leader-only workers
  * always stop before leadership is released.
  */
-@Suppress("LongParameterList")
 class LeaderElectionCoordinator(
     private val leaderLock: LeaderLock,
     private val retryInterval: Duration = 1.seconds,

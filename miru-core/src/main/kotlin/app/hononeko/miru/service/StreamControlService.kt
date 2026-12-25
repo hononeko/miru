@@ -54,7 +54,6 @@ internal fun formatAuditMediaTitle(media: MediaMetadataRecord): String {
  * Coordinates manual admin stream termination, automated guardrail rule configuration/evaluation,
  * and persistent audit logging.
  */
-@Suppress("LongParameterList")
 class StreamControlService(
     private val adapterResolver: ServerAdapterResolver,
     private val activeSessionRepository: ActiveSessionRepository,
@@ -69,7 +68,6 @@ class StreamControlService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
-    @Suppress("LongParameterList")
     constructor(
         adapter: MediaServerAdapter,
         activeSessionRepository: ActiveSessionRepository,
@@ -547,7 +545,6 @@ class StreamControlService(
         }
 
     /** [outcome] is null for a dry run, which does not ask the media server for anything. */
-    @Suppress("LongParameterList")
     private fun ActiveSessionRecord.toAuditRecord(
         source: TerminationAuditSource,
         outcome: Either<MiruError, Unit>?,

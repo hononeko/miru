@@ -55,7 +55,6 @@ private val SAFE_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
  *
  * Note: Dispatcharr's upstream `/proxy/ts/status` endpoint caps `clients` at 10 entries per channel.
  */
-@Suppress("TooManyFunctions")
 class DispatcharrMediaServerAdapter(
     private val authSession: DispatcharrAuthSession,
     private val clock: () -> Long = System::currentTimeMillis,

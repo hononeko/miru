@@ -51,7 +51,6 @@ private data class UserStatsQueryResults(
     val sectionTitleResolver: (String, String) -> String?,
 )
 
-@Suppress("LongParameterList")
 class StatsOverviewService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val userRepository: UserRepository,
@@ -81,7 +80,6 @@ class StatsOverviewService(
             mediaServerRepository = mediaServerRepository,
         )
 
-    @Suppress("LongParameterList")
     suspend fun getOverviewStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -101,7 +99,6 @@ class StatsOverviewService(
             },
         )
 
-    @Suppress("LongParameterList")
     suspend fun getOverviewStatsEncoded(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -151,7 +148,6 @@ class StatsOverviewService(
             }
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveOverviewKeyAndZone(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -183,7 +179,6 @@ class StatsOverviewService(
             key to effectiveZone
         }
 
-    @Suppress("LongParameterList")
     suspend fun getUserStats(
         principal: MiruPrincipal,
         userId: String,
@@ -223,7 +218,6 @@ class StatsOverviewService(
             },
         )
 
-    @Suppress("LongParameterList")
     suspend fun getUserStatsEncoded(
         principal: MiruPrincipal,
         userId: String,
@@ -263,7 +257,6 @@ class StatsOverviewService(
             },
         )
 
-    @Suppress("LongParameterList")
     private suspend fun resolveUserStatsKeyAndContext(
         principal: MiruPrincipal,
         userId: String,
@@ -297,7 +290,6 @@ class StatsOverviewService(
             key to (effectiveZone to resolvedViewer)
         }
 
-    @Suppress("LongParameterList")
     suspend fun getHeatmapStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -314,7 +306,6 @@ class StatsOverviewService(
             resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun getHeatmapStatsEncoded(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -331,7 +322,6 @@ class StatsOverviewService(
             resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveHeatmapCacheKey(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -387,7 +377,6 @@ class StatsOverviewService(
             resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveClientCacheKey(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -410,7 +399,6 @@ class StatsOverviewService(
             )
         }
 
-    @Suppress("LongParameterList")
     suspend fun getTranscodeCausesStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -427,7 +415,6 @@ class StatsOverviewService(
             resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     suspend fun getTranscodeCausesStatsEncoded(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -444,7 +431,6 @@ class StatsOverviewService(
             resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
         }
 
-    @Suppress("LongParameterList")
     private suspend fun resolveTranscodeCausesCacheKey(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -477,7 +463,7 @@ class StatsOverviewService(
             )
         }
 
-    @Suppress("LongMethod", "LongParameterList")
+    @Suppress("LongMethod")
     private suspend fun computeOverviewStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -680,7 +666,7 @@ class StatsOverviewService(
                 }.bind()
         }
 
-    @Suppress("LongParameterList", "LongMethod")
+    @Suppress("LongMethod")
     private suspend fun computeUserStats(
         principal: MiruPrincipal,
         userId: String,
@@ -844,7 +830,6 @@ class StatsOverviewService(
             )
         }
 
-    @Suppress("LongParameterList", "LongMethod")
     private suspend fun computeHeatmapStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -997,7 +982,6 @@ class StatsOverviewService(
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun computeTranscodeCausesStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
@@ -1055,7 +1039,6 @@ class StatsOverviewService(
             )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun fetchUserStatsBundle(
         serverId: String?,
         targetMediaUserIds: Set<String>,
@@ -1142,7 +1125,6 @@ class StatsOverviewService(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun loadDailyMediaAccumulator(
         serverId: String?,
         userIds: Set<String>?,

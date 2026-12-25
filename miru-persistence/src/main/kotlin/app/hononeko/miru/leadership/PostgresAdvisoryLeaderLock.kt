@@ -2,6 +2,7 @@ package app.hononeko.miru.leadership
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.LeaderElectionConfig
+import arrow.core.Either
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -131,7 +132,7 @@ class PostgresAdvisoryLeaderLock(
                         awaitCancellation()
                     } finally {
                         if (!completed.get()) {
-                            runCatching { stmt.cancel() }
+                            Either.catch { stmt.cancel() }
                         }
                     }
                 }

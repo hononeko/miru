@@ -152,7 +152,7 @@ private fun JsonObject.requiredDisplayName(): Either<MiruError.ValidationError, 
     }
 }
 
-@Suppress("LongParameterList", "LongMethod")
+@Suppress("LongMethod")
 private suspend fun ServerSSESession.streamEventsSse(
     principal: MiruPrincipal,
     streamsAndUsersService: StreamsAndUsersService,

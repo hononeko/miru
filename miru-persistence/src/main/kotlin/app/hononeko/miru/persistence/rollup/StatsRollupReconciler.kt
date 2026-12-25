@@ -143,7 +143,6 @@ suspend fun reconcileStatsRollupsChunked(
     return outcome
 }
 
-@Suppress("LongParameterList")
 private suspend fun runRebuildChunks(
     database: Database,
     nowMs: Long,
@@ -386,7 +385,6 @@ private fun accumulateRollupRebuildChunk(
     )
 }
 
-@Suppress("LongParameterList")
 private fun finalizeRollupRebuildInTransaction(
     nowMs: Long,
     chunkRows: Long,

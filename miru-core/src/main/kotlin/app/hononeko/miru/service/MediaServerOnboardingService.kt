@@ -129,7 +129,6 @@ internal data class ProbedServerLibraries(
  * Raw tokens and API keys are encrypted immediately with [CredentialCrypto] before persistence and
  * are never logged or returned in API DTOs.
  */
-@Suppress("LongParameterList")
 class MediaServerOnboardingService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
@@ -827,7 +826,7 @@ class MediaServerOnboardingService(
             )
         }
 
-    @Suppress("ReturnCount", "CyclomaticComplexMethod")
+    @Suppress("CyclomaticComplexMethod")
     private fun validateConnectCredentials(
         request: ConnectMediaServerCommand,
         serverType: String,

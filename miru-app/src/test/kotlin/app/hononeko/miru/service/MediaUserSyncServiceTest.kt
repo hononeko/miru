@@ -30,6 +30,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.registerLifecycleHandlers
+import app.hononeko.miru.runtime.testLifecycleBundle
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -673,16 +674,17 @@ class MediaUserSyncServiceTest :
                 val registry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepo)
 
                 val syncServices = createSyncServices(registry, libraryRepo, userRepo)
+                val bundle =
+                    testLifecycleBundle(
+                        name = "sync-wiring",
+                        syncServices = syncServices,
+                        realtime = registry,
+                        databaseHandle = handle,
+                        extraCloseables = listOf(AutoCloseable { }),
+                    )
                 testApplication {
                     application {
-                        registerLifecycleHandlers(
-                            syncServices = syncServices,
-                            databaseHandle = handle,
-                            metricsRuntime = null,
-                            realtime = registry,
-                            AutoCloseable { },
-                            null,
-                        )
+                        registerLifecycleHandlers(bundles = listOf(bundle))
                     }
                     startApplication()
                 }
@@ -704,13 +706,15 @@ class MediaUserSyncServiceTest :
                         ExposedLibraryRepository(handle2),
                         ExposedUserRepository(handle2),
                     )
-                cleanupOnStartupFailure(
-                    syncServices = syncServices2,
-                    plexRuntimeManager = registry2,
-                    databaseHandle = handle2,
-                    AutoCloseable { throw IllegalStateException("close error") },
-                    null,
-                )
+                val bundle2 =
+                    testLifecycleBundle(
+                        name = "sync-wiring-failure",
+                        syncServices = syncServices2,
+                        realtime = registry2,
+                        databaseHandle = handle2,
+                        extraCloseables = listOf(AutoCloseable { throw IllegalStateException("close error") }),
+                    )
+                cleanupOnStartupFailure(bundles = listOf(bundle2))
             } finally {
                 dir.toFile().deleteRecursively()
             }

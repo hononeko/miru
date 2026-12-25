@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth
 
+import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 
@@ -31,7 +32,9 @@ data class MiruPrincipal(
 
     fun isAdmin(): Boolean = role == MiruRole.ADMIN
 
-    fun scopedMediaUserIds(): Set<String>? = if (isAdmin()) null else linkedMediaUserIds
+    fun tenantScope(): TenantScope = if (isAdmin()) TenantScope.AllUsers else TenantScope.Users(linkedMediaUserIds)
+
+    fun scopedMediaUserIds(): Set<String>? = tenantScope().toUserIdsOrNull()
 
     fun canAccessMediaUser(mediaUserId: String): Boolean =
         isAdmin() || mediaUserId in linkedMediaUserIds

@@ -347,7 +347,6 @@ object SiloMapper {
     ): List<String> =
         cleanDistinct(item.genres).ifEmpty { cleanDistinct(parentSeries?.genres) }
 
-    @Suppress("LongParameterList")
     private fun buildSeriesOverview(
         item: SiloAdminCatalogItemDto,
         parentSeries: SiloAdminCatalogItemDto?,

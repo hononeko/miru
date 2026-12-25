@@ -125,7 +125,6 @@ private class TautulliHarness(
             featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
         )
 
-    @Suppress("LongParameterList")
     suspend fun play(
         ratingKey: String,
         title: String,

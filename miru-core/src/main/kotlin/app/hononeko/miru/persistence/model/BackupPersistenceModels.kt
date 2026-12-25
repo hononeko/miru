@@ -25,7 +25,6 @@ enum class BackupS3StorageMode(
     }
 }
 
-@Suppress("LongParameterList")
 data class BackupS3ConfigRecord(
     val enabled: Boolean,
     val endpoint: String,

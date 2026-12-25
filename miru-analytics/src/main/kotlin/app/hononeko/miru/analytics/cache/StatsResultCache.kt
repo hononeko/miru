@@ -333,7 +333,7 @@ fun interface StatsCacheListener {
  *   briefly stale pre-gzipped payloads within the bounded grace window while coalescing a single background
  *   refresh through `inFlight` (guarded by [readBulkhead]).
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("TooManyFunctions")
 class StatsResultCache(
     private val maxBytes: Long = DEFAULT_MAX_BYTES,
     private val ttlMs: Long = DEFAULT_TTL_MS,
@@ -714,7 +714,6 @@ class StatsResultCache(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun <T : Any> lead(
         logicalKey: StatsCacheKey<T>,
         readGeneration: Long,
@@ -790,7 +789,6 @@ class StatsResultCache(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (
-                        @Suppress("TooGenericExceptionCaught")
                         t: Throwable,
                     ) {
                         statsCacheLogger.warn(
@@ -885,7 +883,6 @@ class StatsResultCache(
         return result
     }
 
-    @Suppress("LongParameterList", "ReturnCount")
     private fun store(
         logicalKey: StatsCacheKey<*>,
         readGeneration: Long,

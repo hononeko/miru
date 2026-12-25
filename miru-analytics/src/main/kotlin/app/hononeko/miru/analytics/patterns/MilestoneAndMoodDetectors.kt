@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.domain.PlayerPlatformNormalizer

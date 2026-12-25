@@ -487,7 +487,6 @@ object ViewerIdentityResolver {
             }.toMap()
         }
 
-    @Suppress("LongParameterList")
     fun buildUserSummaryDto(
         id: String,
         accountId: String?,

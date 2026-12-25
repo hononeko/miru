@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package app.hononeko.miru.persistence.rollup
 
 import app.hononeko.miru.domain.MiruJson
@@ -371,7 +369,6 @@ private fun priorSanitizedSecSql(isPg: Boolean): String =
  * Aggregates prior-year personal history (`stopped_at_ms < beforeMs`) directly in SQL for Wrapped
  * multi-year pattern detectors without hydrating full `List<PriorMediaPlayRow>` into JVM heap.
  */
-@Suppress("LongParameterList")
 internal fun queryPersonalPriorHistorySummaryForPatterns(
     tx: JdbcTransaction,
     userIds: Set<String>,
@@ -484,7 +481,6 @@ private fun queryPriorWatchSecByLocalYear(
     }
 }
 
-@Suppress("LongParameterList")
 private fun queryPriorWatchSecByInlineCase(
     jdbc: Connection,
     cast: String,
@@ -561,7 +557,6 @@ private fun streamPriorWatchSecByYear(
     return result
 }
 
-@Suppress("LongParameterList")
 private fun foldPriorCandidateMovies(
     jdbc: Connection,
     isPg: Boolean,
@@ -596,7 +591,6 @@ private fun foldPriorCandidateMovies(
     }
 }
 
-@Suppress("LongParameterList")
 private fun streamCandidateMovieRows(
     jdbc: Connection,
     sql: String,
@@ -731,7 +725,6 @@ private fun collectFallbackCandidateMovieDimIds(
     }
 }
 
-@Suppress("LongParameterList")
 private fun foldPriorCandidateShows(
     jdbc: Connection,
     isPg: Boolean,
@@ -765,7 +758,6 @@ private fun foldPriorCandidateShows(
     }
 }
 
-@Suppress("LongParameterList")
 private fun streamCandidateShowRows(
     jdbc: Connection,
     sql: String,
@@ -826,7 +818,6 @@ private fun resolveCandidateShowDimIds(
     return dimIdToShow
 }
 
-@Suppress("LongParameterList")
 private fun readCandidateShowDimRow(
     rs: java.sql.ResultSet,
     showKey: String,

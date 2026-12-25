@@ -671,7 +671,6 @@ private suspend fun assertOverviewRangeParity(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun assertSingleOverviewRangeParity(
     pushedDown: AnalyticsServices,
     rawRows: AnalyticsServices,
@@ -712,7 +711,6 @@ private suspend fun assertUserStatsRangeParity(
     }
 }
 
-@Suppress("LongParameterList")
 private suspend fun assertSingleUserStatsRangeParity(
     pushedDown: AnalyticsServices,
     rawRows: AnalyticsServices,

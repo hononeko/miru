@@ -83,7 +83,6 @@ data class BatchFlushDelta(
  * sparse native rows via [PlaybackWriteRepository.upgradeSparseBatch]), with optional Tier-2
  * semantic deduplication and `dryRun` parity.
  */
-@Suppress("LongParameterList")
 class HistoryBatchImportSink(
     private val playbackHistoryRepository: PlaybackWriteRepository,
     private val dryRun: Boolean,
@@ -205,7 +204,7 @@ class HistoryBatchImportSink(
             delta
         }
 
-    @Suppress("LongMethod", "CyclomaticComplexMethod")
+    @Suppress("CyclomaticComplexMethod")
     private suspend fun flushWithPrecheck(
         chunk: List<PlaybackHistoryRecord>,
         existingScoped: Set<String>,

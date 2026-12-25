@@ -212,8 +212,8 @@ class LibraryQueryService(
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlayStats>> {
         val repo = historyReadRepository
             ?: return Either.Right(sections.associate { (it.serverId to it.sectionKey) to LibrarySectionPlayStats(0L, 0L) })
-        val allowedUserIds = principal.scopedMediaUserIds()
-        return repo.summarizeByLibrarySections(serverId = serverId, allowedUserIds = allowedUserIds).map { raw ->
+        val tenantScope = principal.tenantScope()
+        return repo.summarizeByLibrarySections(tenantScope = tenantScope, serverId = serverId).map { raw ->
             sections.associate { section ->
                 val key = section.serverId to section.sectionKey
                 val summary = raw[key]

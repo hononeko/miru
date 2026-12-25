@@ -608,7 +608,7 @@ object SiloMapper {
         )
     }
 
-    internal fun mapPlaybackHistoryEntry(
+    fun mapPlaybackHistoryEntry(
         dto: SiloAdminPlaybackHistoryEntryDto,
         mediaType: MediaType = mapMediaType(dto.mediaType),
         sectionKey: String? = dto.libraryId?.trim()?.takeIf { it.isNotEmpty() },

@@ -97,7 +97,7 @@ private val ARTWORK_REDIRECT_STATUSES =
         HttpStatusCode.PermanentRedirect,
     )
 
-internal fun siloAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
+fun siloAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
     setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
 
 fun createSiloHttpClient(

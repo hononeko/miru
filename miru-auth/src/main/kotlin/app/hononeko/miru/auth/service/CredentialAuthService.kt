@@ -313,9 +313,9 @@ class CredentialAuthService(
 
             val shouldTouch =
                 BoundedPrincipalCache.shouldPersistActivity(
-                    lastPersistedAtMs = context.session.lastSeenAtMs,
+                    lastActivityAtMs = context.session.lastSeenAtMs,
                     nowMs = now,
-                    touchThresholdMs = cacheConfig.lastSeenTouchThresholdMs,
+                    thresholdMs = cacheConfig.lastSeenTouchThresholdMs,
                 )
             val effectiveLastSeenAtMs =
                 if (shouldTouch) {
@@ -378,9 +378,9 @@ class CredentialAuthService(
 
             val shouldTouch =
                 BoundedPrincipalCache.shouldPersistActivity(
-                    lastPersistedAtMs = context.apiKey.lastUsedAtMs,
+                    lastActivityAtMs = context.apiKey.lastUsedAtMs,
                     nowMs = now,
-                    touchThresholdMs = cacheConfig.lastSeenTouchThresholdMs,
+                    thresholdMs = cacheConfig.lastSeenTouchThresholdMs,
                 )
             val effectiveLastUsedAtMs =
                 if (shouldTouch) {

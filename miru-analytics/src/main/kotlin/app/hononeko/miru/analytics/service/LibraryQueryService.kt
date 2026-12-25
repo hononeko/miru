@@ -1169,7 +1169,7 @@ private const val ROI_MILLIS_PER_DAY = 86_400_000L
 private const val ROI_DAYS_30 = 30L
 private const val ROI_DAYS_90 = 90L
 private const val ROI_DAYS_365 = 365L
-private const val SECONDS_PER_HOUR = 3_600.0
+private const val ROI_SECONDS_PER_HOUR = 3_600.0
 private const val BYTES_PER_TIB = 1_099_511_627_776.0
 private const val PERCENT_SCALE = 100.0
 private const val ONE_DECIMAL_SCALE = 10.0
@@ -1373,7 +1373,7 @@ private fun computeWatchHoursPerTiB(
     sizeBytes: Long,
 ): Double? {
     if (sizeBytes <= 0L) return null
-    val watchHours = watchDurationSec.toDouble() / SECONDS_PER_HOUR
+    val watchHours = watchDurationSec.toDouble() / ROI_SECONDS_PER_HOUR
     val tib = sizeBytes.toDouble() / BYTES_PER_TIB
     return round((watchHours / tib) * TWO_DECIMAL_SCALE) / TWO_DECIMAL_SCALE
 }

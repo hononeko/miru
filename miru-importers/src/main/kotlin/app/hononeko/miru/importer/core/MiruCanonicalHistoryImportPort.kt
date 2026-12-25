@@ -21,7 +21,7 @@ import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -55,7 +55,7 @@ class MiruCanonicalHistoryImportPort(
     private val authAccountRepository: AuthAccountRepository? = null,
     onAccountProfileChanged: (accountId: String) -> Unit = {},
     private val onHistoryImported: suspend () -> Unit = {},
-    private val historyReadRepository: HistoryReadRepository? = null,
+    private val historyReadRepository: ImportHistoryQueryRepository? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) : CanonicalHistoryImportPort {
     private val userWriter =

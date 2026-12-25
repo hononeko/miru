@@ -5,17 +5,11 @@ import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
-import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ClientStatsGroup
-import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
-import app.hononeko.miru.persistence.model.DailyMediaBucketRow
-import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.HistoryFilter
-import app.hononeko.miru.persistence.model.HourlyPlayBucket
-import app.hononeko.miru.persistence.model.HourlyUserPlayBucket
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -23,17 +17,13 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
-import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
-import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
-import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopStatsEntity
-import app.hononeko.miru.persistence.model.TopStatsPageRecord
 import app.hononeko.miru.persistence.model.TopStatsQuery
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
@@ -53,6 +43,7 @@ import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.InMemoryAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
@@ -70,12 +61,13 @@ import app.hononeko.miru.analytics.service.utcEpochDay
 import app.hononeko.miru.analytics.service.utcHourOfDay
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
-import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
@@ -230,198 +222,17 @@ internal fun createTestAnalyticsServices(
     )
 
 /**
- * The repository as it aggregated before SQL/rollups did: every SQL/rollup aggregation falls back to the
- * interface's default, which folds the raw rows one by one.
+ * The repository as it aggregated before SQL/rollups did: every SQL/rollup aggregation delegates to
+ * [InMemoryAnalyticsQueryRepository], which folds raw rows one by one in Kotlin.
  */
 private class RawRowReference(
     delegate: PlaybackHistoryRepository,
-) : PlaybackHistoryRepository by delegate {
-    override suspend fun aggregatePlaysByUtcHour(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-    ): Either<MiruError.PersistenceError, List<HourlyPlayBucket>> =
-        super<PlaybackHistoryRepository>.aggregatePlaysByUtcHour(serverId, userIds, fromMs, toMs)
-
-    override suspend fun aggregatePlaysByUtcHourAndUser(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-    ): Either<MiruError.PersistenceError, List<HourlyUserPlayBucket>> =
-        super<PlaybackHistoryRepository>.aggregatePlaysByUtcHourAndUser(serverId, userIds, fromMs, toMs)
-
-    override suspend fun forEachClientStatsGroup(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        onGroup: (ClientStatsGroup) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> =
-        super<PlaybackHistoryRepository>.forEachClientStatsGroup(serverId, userIds, fromMs, toMs, onGroup)
-
-    override suspend fun forEachTranscodeCauseStatsGroup(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        excludeDirectPlay: Boolean,
-        onGroup: (TranscodeCauseStatsGroup) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> =
-        super<PlaybackHistoryRepository>.forEachTranscodeCauseStatsGroup(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-            excludeDirectPlay = excludeDirectPlay,
-            onGroup = onGroup,
-        )
-
-    override suspend fun summarizePersonalPriorHistoryForPatterns(
-        userIds: Set<String>,
-        beforeMs: Long,
-        timeZone: ZoneId,
-        candidateMovieKeys: Set<String>,
-        candidateShowKeys: Set<String>,
-        includePriorGenresFromCache: Boolean,
-    ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> = Either.Right(null)
-
-    override suspend fun aggregateDailyPlaybackStats(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        includePerDayUsers: Boolean,
-        includeDailyBuckets: Boolean,
-    ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateDailyPlaybackStats(
-            serverId,
-            userIds,
-            fromMs,
-            toMs,
-            includePerDayUsers,
-            includeDailyBuckets,
-        )
-
-    override suspend fun listActiveUserIds(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-    ): Either<MiruError.PersistenceError, Set<String>> =
-        super<PlaybackHistoryRepository>.listActiveUserIds(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-        )
-
-    override suspend fun aggregateDailyDimensionStats(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        includeLibraries: Boolean,
-        includeClients: Boolean,
-        includePlayerPlatforms: Boolean,
-    ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateDailyDimensionStats(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-            includeLibraries = includeLibraries,
-            includeClients = includeClients,
-            includePlayerPlatforms = includePlayerPlatforms,
-        )
-
-    override suspend fun aggregateTopMediaStats(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        metric: TopMediaSortMetric,
-        limit: Int,
-        movieMetric: TopMediaSortMetric,
-        showMetric: TopMediaSortMetric,
-        rankingStrategy: TopMediaRankingStrategy,
-        watchedThresholdPercent: Int,
-    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateTopMediaStats(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-            metric = metric,
-            limit = limit,
-            movieMetric = movieMetric,
-            showMetric = showMetric,
-            rankingStrategy = rankingStrategy,
-            watchedThresholdPercent = watchedThresholdPercent,
-        )
-
-    override suspend fun aggregateMostRewatched(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        metric: TopMediaSortMetric,
-        limit: Int,
-        watchedThresholdPercent: Int,
-    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> =
-        super<PlaybackHistoryRepository>.aggregateMostRewatched(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-            metric = metric,
-            limit = limit,
-            watchedThresholdPercent = watchedThresholdPercent,
-        )
-
-    override suspend fun aggregateTopMusicStats(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        metric: TopMediaSortMetric,
-        limit: Int,
-    ): Either<MiruError.PersistenceError, TopMusicStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateTopMusicStats(
-            serverId = serverId,
-            userIds = userIds,
-            fromMs = fromMs,
-            toMs = toMs,
-            metric = metric,
-            limit = limit,
-        )
-
-    override suspend fun forEachDailyMediaPlay(
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        onRow: (DailyMediaPlayRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> =
-        super<PlaybackHistoryRepository>.forEachDailyMediaPlay(serverId, userIds, fromMs, toMs, onRow)
-
-    override suspend fun forEachDailyMediaBucket(
-        bucketWidthMs: Long,
-        serverId: String?,
-        userIds: Set<String>?,
-        fromMs: Long?,
-        toMs: Long?,
-        onBucket: (DailyMediaBucketRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> =
-        super<PlaybackHistoryRepository>.forEachDailyMediaBucket(bucketWidthMs, serverId, userIds, fromMs, toMs, onBucket)
-
-    override suspend fun queryTopStats(
-        query: TopStatsQuery,
-        anonymousServerIds: Set<String>,
-    ): Either<MiruError.PersistenceError, TopStatsPageRecord> =
-        super<PlaybackHistoryRepository>.queryTopStats(query, anonymousServerIds)
-}
+    private val inMemoryAnalytics: AnalyticsQueryRepository = InMemoryAnalyticsQueryRepository(delegate),
+) : PlaybackHistoryRepository,
+    PlaybackWriteRepository by delegate,
+    HistoryReadRepository by delegate,
+    ImportHistoryQueryRepository by delegate,
+    AnalyticsQueryRepository by inMemoryAnalytics
 
 /** Proves on SQLite and PostgreSQL that SQL/rollup aggregations answer identically to folding raw rows in Kotlin. */
 fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFactory =

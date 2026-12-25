@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -266,7 +267,7 @@ internal fun createTautulliImporterService(
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
     onHistoryOptimized: suspend () -> Unit = {},
-    historyReadRepository: HistoryReadRepository? = null,
+    historyReadRepository: ImportHistoryQueryRepository? = null,
     onAccountProfileChanged: (String) -> Unit,
 ): TautulliImporterService =
     TautulliImporterService(

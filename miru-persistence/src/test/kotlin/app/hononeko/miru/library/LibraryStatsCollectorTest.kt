@@ -34,7 +34,7 @@ import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.StubLibraryRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -198,7 +198,7 @@ private class FakeMediaServerAdapter(
     ): Either<MiruError, Unit> = Either.Right(Unit)
 }
 
-private class InMemoryLibraryRepository : LibraryRepository {
+private class InMemoryLibraryRepository : StubLibraryRepository() {
     private val sections = linkedMapOf<Pair<String, String>, LibrarySectionRecord>()
     private val snapshots = mutableListOf<LibrarySnapshotRecord>()
     private val items = linkedMapOf<Pair<String, String>, MediaItemCacheRecord>()

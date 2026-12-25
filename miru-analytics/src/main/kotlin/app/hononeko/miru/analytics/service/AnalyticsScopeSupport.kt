@@ -2,6 +2,8 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
+import app.hononeko.miru.analytics.cache.CachedEncodedStatsExecutor
+import app.hononeko.miru.analytics.cache.CachedStatsPlan
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
@@ -19,6 +21,7 @@ import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -412,10 +415,18 @@ internal class AnalyticsScopeSupport(
     private val libraryRepository: LibraryRepository? = null,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
-    private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+    analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val mediaServerRepository: MediaServerRepository? = null,
 ) {
+    internal val statsExecutor =
+        CachedEncodedStatsExecutor(
+            statsCache = statsCache,
+            readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
+            clock = clock,
+        )
+
     suspend fun resolveServerId(serverId: String?): Either<MiruError.PersistenceError, String?> =
         mediaServerRepository.resolveOptionalServerId(serverId)
     /**
@@ -437,6 +448,12 @@ internal class AnalyticsScopeSupport(
                     ?.timeZone
             parseStoredIanaTimeZone(storedTz)
         }
+    suspend fun <C, T : Any> executePlan(plan: CachedStatsPlan<C, T>): Either<MiruError, T> =
+        statsExecutor.executePlan(plan)
+
+    suspend fun <C, T : Any> executePlanEncoded(plan: CachedStatsPlan<C, T>): Either<MiruError, StatsHttpResponse<T>> =
+        statsExecutor.executePlanEncoded(plan)
+
     /**
      * Serves a stats payload from [statsCache] when there is one. [resolveKey] runs on every call, hit or miss,
      * so the caller's access checks still apply and the key holds the scope they resolve to. Any failure there
@@ -447,15 +464,7 @@ internal class AnalyticsScopeSupport(
         range: String? = null,
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
-    ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return measure(endpoint, range) { runGuarded(endpoint, compute) }
-        // Read before any lookup, so a payload built from rows a later write changes is filed under a stale key
-        val generation = cache.currentGeneration()
-        val key = either { resolveKey(generation) }.getOrNull() ?: return measure(endpoint, range) { runGuarded(endpoint, compute) }
-        return measure(key.endpoint.label, key.period) {
-            cache.getOrCompute(key, nowMs = clock(), compute = compute)
-        }
-    }
+    ): Either<MiruError, T> = statsExecutor.execute(endpoint, range, resolveKey, compute)
 
     /**
      * Variant of [cachedStats] that passes resolved key-building context (such as caller timezone,
@@ -466,16 +475,7 @@ internal class AnalyticsScopeSupport(
         range: String? = null,
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
-    ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) } }
-        val generation = cache.currentGeneration()
-        val resolved =
-            either { resolveKeyAndContext(generation) }.getOrNull()
-                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) } }
-        return measure(resolved.first.endpoint.label, resolved.first.period) {
-            cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
-        }
-    }
+    ): Either<MiruError, T> = statsExecutor.executeWithContext(endpoint, range, resolveKeyAndContext, compute)
 
     /** Pre-encoded HTTP fast-path variant of [cachedStats]. */
     suspend fun <T : Any> cachedStatsEncoded(
@@ -483,18 +483,7 @@ internal class AnalyticsScopeSupport(
         range: String? = null,
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
-    ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache =
-            statsCache?.takeIf { it.enabled }
-                ?: return measure(endpoint, range) { runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) } }
-        val generation = cache.currentGeneration()
-        val key =
-            either { resolveKey(generation) }.getOrNull()
-                ?: return measure(endpoint, range) { runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) } }
-        return measure(key.endpoint.label, key.period) {
-            cache.getOrComputeEncoded(key, nowMs = clock(), compute = compute)
-        }
-    }
+    ): Either<MiruError, StatsHttpResponse<T>> = statsExecutor.executeEncoded(endpoint, range, resolveKey, compute)
 
     /** Pre-encoded HTTP fast-path variant of [cachedStatsWithContext]. */
     suspend fun <C, T : Any> cachedStatsEncodedWithContext(
@@ -502,38 +491,13 @@ internal class AnalyticsScopeSupport(
         range: String? = null,
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
-    ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache =
-            statsCache?.takeIf { it.enabled }
-                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) }.map { StatsHttpResponse.Direct(it) } }
-        val generation = cache.currentGeneration()
-        val resolved =
-            either { resolveKeyAndContext(generation) }.getOrNull()
-                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) }.map { StatsHttpResponse.Direct(it) } }
-        return measure(resolved.first.endpoint.label, resolved.first.period) {
-            cache.getOrComputeEncoded(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
-        }
-    }
-
-    private suspend fun <T> measure(
-        endpoint: String,
-        range: String?,
-        block: suspend () -> T,
-    ): T = analyticsTelemetry?.measure(endpoint, range, block) ?: block()
-
-    private suspend fun <T : Any> runGuarded(
-        operation: String,
-        compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, T> = readBulkhead?.withPermit(operation, compute) ?: compute()
+    ): Either<MiruError, StatsHttpResponse<T>> = statsExecutor.executeEncodedWithContext(endpoint, range, resolveKeyAndContext, compute)
 
     internal suspend fun <T : Any> runUncachedStatsEncoded(
         endpoint: String,
         range: String?,
         compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, StatsHttpResponse<T>> =
-        measure(endpoint, range) {
-            runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) }
-        }
+    ): Either<MiruError, StatsHttpResponse<T>> = statsExecutor.executeUncachedEncoded(endpoint, range, compute)
 
     suspend fun resolveScopedStatsUserIds(
         principal: MiruPrincipal,
@@ -844,7 +808,7 @@ internal data class ResolvedStoredWrappedPattern(
 
 internal suspend fun resolveStoredPatternTargets(
     patterns: List<StoredWrappedPattern>,
-    libraryRepository: LibraryRepository?,
+    libraryRepository: MediaGraphReadRepository?,
     scopeServerId: String? = null,
 ): List<ResolvedStoredWrappedPattern> {
     if (patterns.isEmpty() || libraryRepository == null) {

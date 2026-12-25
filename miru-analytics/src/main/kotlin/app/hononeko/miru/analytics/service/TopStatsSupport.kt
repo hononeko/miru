@@ -17,7 +17,7 @@ import app.hononeko.miru.persistence.model.TopStatsEntity
 import app.hononeko.miru.persistence.model.TopStatsQuery
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
@@ -139,7 +139,7 @@ internal suspend fun executeTopStatsEncoded(
     analyticsQueryRepository: AnalyticsQueryRepository,
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
-    libraryRepository: LibraryRepository?,
+    libraryRepository: MediaGraphReadRepository?,
     transactionRunner: DatabaseTransactionRunner,
     clock: () -> Long,
     featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
@@ -226,7 +226,7 @@ private suspend fun computeTopStats(
     analyticsQueryRepository: AnalyticsQueryRepository,
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
-    libraryRepository: LibraryRepository?,
+    libraryRepository: MediaGraphReadRepository?,
     transactionRunner: DatabaseTransactionRunner,
     capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)? = null,
     mediaServerRepository: MediaServerRepository? = null,
@@ -459,7 +459,7 @@ private suspend fun enrichArtistTopItems(
     rows: List<TopStatRow>,
     offset: Int,
     scopeSupport: AnalyticsScopeSupport,
-    libraryRepository: LibraryRepository?,
+    libraryRepository: MediaGraphReadRepository?,
 ): List<TopStatsItem> {
     if (rows.isEmpty()) return emptyList()
     val trackPairs =

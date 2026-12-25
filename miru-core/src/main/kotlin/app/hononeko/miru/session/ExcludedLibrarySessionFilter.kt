@@ -5,7 +5,7 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import arrow.core.Either
 import org.slf4j.LoggerFactory
 
@@ -26,7 +26,7 @@ class ExcludedLibrarySessionFilter(
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val excludedSectionsProvider: suspend (String) -> Set<String>,
     private val adapter: MediaServerAdapter,
-    private val libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: LibraryAccessRepository? = null,
     clock: () -> Long = System::currentTimeMillis,
     cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,

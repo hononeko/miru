@@ -11,4 +11,5 @@ dependencies {
     implementation(libs.slf4j.api)
 
     testFixturesImplementation(libs.kotlinx.coroutines.core)
+    testFixturesImplementation(libs.arrow.core)
 }

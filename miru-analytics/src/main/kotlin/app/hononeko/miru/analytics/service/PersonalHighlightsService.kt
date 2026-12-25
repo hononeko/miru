@@ -26,7 +26,7 @@ import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
@@ -68,7 +68,7 @@ class PersonalHighlightsService(
     private val snapshotRepository: PersonalHighlightsSnapshotRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
-    private val libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: MediaGraphReadRepository? = null,
     private val engine: TimelyHighlightsEngine = TimelyHighlightsEngine(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,

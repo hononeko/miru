@@ -1,0 +1,188 @@
+package app.hononeko.miru.persistence
+
+import app.hononeko.miru.persistence.port.DatabaseDialect
+import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
+import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import java.sql.Connection
+import java.sql.PreparedStatement
+
+private const val MILLIS_PER_UTC_HOUR = 3_600_000L
+private const val MILLIS_PER_UTC_DAY = 86_400_000L
+
+/**
+ * Encapsulates SQLite vs PostgreSQL SQL dialect fragments and JDBC parameter conversions so query
+ * builders across `:miru-persistence` share one tested source of truth without scattering
+ * `if (isPostgres)` branches.
+ */
+@Suppress("TooManyFunctions")
+internal class SqlDialectOps private constructor(
+    val dialect: DatabaseDialect,
+) {
+    val isPostgres: Boolean = dialect == DatabaseDialect.POSTGRES
+    val isSqlite: Boolean = dialect == DatabaseDialect.SQLITE
+
+    /** Suffix appended to integer aggregate expressions (e.g. `COUNT(*)$bigintCastSuffix`) for PG bigint typing. */
+    val bigintCastSuffix: String = if (isPostgres) "::bigint" else ""
+
+    val trueLiteral: String = booleanLiteral(true)
+    val falseLiteral: String = booleanLiteral(false)
+
+    fun booleanLiteral(value: Boolean): String =
+        when {
+            isPostgres && value -> "TRUE"
+            isPostgres -> "FALSE"
+            value -> "1"
+            else -> "0"
+        }
+
+    fun greatest(vararg exprs: String): String {
+        require(exprs.size >= 2) { "greatest() requires at least 2 expressions" }
+        val fn = if (isPostgres) "GREATEST" else "MAX"
+        return "$fn(${exprs.joinToString(", ")})"
+    }
+
+    fun least(vararg exprs: String): String {
+        require(exprs.size >= 2) { "least() requires at least 2 expressions" }
+        val fn = if (isPostgres) "LEAST" else "MIN"
+        return "$fn(${exprs.joinToString(", ")})"
+    }
+
+    fun castBigInt(expr: String): String =
+        if (isPostgres) "($expr)::bigint" else "CAST($expr AS INTEGER)"
+
+    fun castDouble(expr: String): String =
+        if (isPostgres) "($expr)::double precision" else "CAST($expr AS REAL)"
+
+    fun epochMs(expr: String): String = castBigInt(expr)
+
+    /** Exact 64-bit floor-divided UTC hour bucket (`Math.floorDiv(epochMs, 3_600_000)`). */
+    fun utcHourBucket(epochMsExpr: String): String = floorDivSql(epochMsExpr, MILLIS_PER_UTC_HOUR)
+
+    /** Exact 64-bit floor-divided UTC day bucket (`Math.floorDiv(epochMs, 86_400_000)`). */
+    fun utcDayBucket(epochMsExpr: String): String = floorDivSql(epochMsExpr, MILLIS_PER_UTC_DAY)
+
+    /** Zero-based UTC month index (`year * 12 + (month - 1)`), matching `StatsRollupSupport.utcMonth`. */
+    fun utcMonthBucket(epochMsExpr: String): String =
+        if (isPostgres) {
+            "(EXTRACT(YEAR FROM to_timestamp(($epochMsExpr) / 1000.0) AT TIME ZONE 'UTC')::int * 12 + " +
+                "EXTRACT(MONTH FROM to_timestamp(($epochMsExpr) / 1000.0) AT TIME ZONE 'UTC')::int - 1)"
+        } else {
+            "(CAST(strftime('%Y', ($epochMsExpr) / 1000, 'unixepoch') AS INTEGER) * 12 + " +
+                "CAST(strftime('%m', ($epochMsExpr) / 1000, 'unixepoch') AS INTEGER) - 1)"
+        }
+
+    /** Four-digit UTC calendar year (`EXTRACT(YEAR ...)` / `strftime('%Y', ...)`). */
+    fun utcYearBucket(epochMsExpr: String): String =
+        if (isPostgres) {
+            "EXTRACT(YEAR FROM to_timestamp(($epochMsExpr) / 1000.0) AT TIME ZONE 'UTC')::int"
+        } else {
+            "CAST(strftime('%Y', ($epochMsExpr) / 1000, 'unixepoch') AS INTEGER)"
+        }
+
+    fun upsertConflict(
+        conflictColumns: List<String>,
+        updateAssignments: List<String>? = null,
+    ): String {
+        val target =
+            if (conflictColumns.isEmpty()) {
+                ""
+            } else {
+                " (${conflictColumns.joinToString(", ")})"
+            }
+        return if (updateAssignments.isNullOrEmpty()) {
+            "ON CONFLICT$target DO NOTHING"
+        } else {
+            "ON CONFLICT$target DO UPDATE SET ${updateAssignments.joinToString(", ")}"
+        }
+    }
+
+    fun caseInsensitiveLike(
+        columnExpr: String,
+        patternPlaceholder: String = "?",
+        escapeClause: String = " ESCAPE '\\'",
+    ): String =
+        if (isPostgres) {
+            "$columnExpr ILIKE $patternPlaceholder$escapeClause"
+        } else {
+            "LOWER($columnExpr) LIKE LOWER($patternPlaceholder)$escapeClause"
+        }
+
+    fun nullsLast(
+        expr: String,
+        descending: Boolean = false,
+    ): String {
+        val dir = if (descending) "DESC" else "ASC"
+        return if (isPostgres) {
+            "$expr $dir NULLS LAST"
+        } else {
+            "CASE WHEN $expr IS NULL THEN 1 ELSE 0 END ASC, $expr $dir"
+        }
+    }
+
+    /** Lexicographically sortable `(stopped_at_ms, id)` composite expression for deterministic tie-breaking. */
+    fun maxLexPairExpr(
+        stoppedAtMsExpr: String,
+        idExpr: String,
+    ): String =
+        if (isPostgres) {
+            """(lpad($stoppedAtMsExpr::text, 19, '0') || ':' || $idExpr) COLLATE "C""""
+        } else {
+            "printf('%019d:%s', $stoppedAtMsExpr, $idExpr)"
+        }
+
+    /** Logical OR expression for boolean columns (`(a OR b)` on PG vs `MAX(a, b)` on SQLite). */
+    fun booleanOr(
+        leftExpr: String,
+        rightExpr: String,
+    ): String =
+        if (isPostgres) {
+            "($leftExpr OR $rightExpr)"
+        } else {
+            "MAX($leftExpr, $rightExpr)"
+        }
+
+    fun bindBoolean(
+        stmt: PreparedStatement,
+        index: Int,
+        value: Boolean,
+    ) {
+        if (isPostgres) {
+            stmt.setBoolean(index, value)
+        } else {
+            stmt.setInt(index, if (value) 1 else 0)
+        }
+    }
+
+    private fun floorDivSql(
+        expr: String,
+        divisor: Long,
+    ): String {
+        val negOffset = divisor - 1L
+        return "CASE WHEN ($expr) >= 0 THEN ($expr) / $divisor ELSE (($expr) - $negOffset) / $divisor END"
+    }
+
+    companion object {
+        val SQLITE: SqlDialectOps = SqlDialectOps(DatabaseDialect.SQLITE)
+        val POSTGRES: SqlDialectOps = SqlDialectOps(DatabaseDialect.POSTGRES)
+
+        fun forDialect(dialect: DatabaseDialect): SqlDialectOps =
+            when (dialect) {
+                DatabaseDialect.SQLITE -> SQLITE
+                DatabaseDialect.POSTGRES -> POSTGRES
+            }
+
+        fun forConnection(jdbc: Connection): SqlDialectOps =
+            if (jdbc.metaData.databaseProductName.contains("postgresql", ignoreCase = true)) {
+                POSTGRES
+            } else {
+                SQLITE
+            }
+
+        fun forDatabase(database: Database): SqlDialectOps =
+            if (database.dialect is SQLiteDialect) SQLITE else POSTGRES
+
+        fun forTransaction(tx: JdbcTransaction): SqlDialectOps =
+            forConnection(tx.connection.connection as Connection)
+    }
+}

@@ -17,7 +17,7 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
@@ -124,7 +124,7 @@ class HistoryQueryService(
     private val userRepository: UserRepository,
     private val mediaServerRepository: MediaServerRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
-    private val libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: MediaGraphReadRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val identityCache: MediaUserIdentityCache? = null,
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = null,

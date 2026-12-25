@@ -2,7 +2,6 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.TenantScope
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
@@ -12,9 +11,6 @@ import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.model.ReconcileCandidateRecord
-import app.hononeko.miru.persistence.model.SemanticDedupPlayRecord
-import app.hononeko.miru.persistence.model.SparseUpgradeCandidateRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import arrow.core.Either
@@ -22,11 +18,11 @@ import arrow.core.Either
 /**
  * Read-only CQRS history query port for paginated history search/browsing, play detail lookups,
  * media/user summaries, and Tautulli compatibility queries.
+ *
+ * Importer- and reconciliation-specific queries live on [ImportHistoryQueryRepository].
  */
-@Suppress("TooManyFunctions")
 interface HistoryReadRepository {
     suspend fun findById(id: String): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
-
 
     suspend fun query(filter: HistoryFilter): Either<MiruError.PersistenceError, HistoryPage>
 
@@ -56,7 +52,7 @@ interface HistoryReadRepository {
         tenantScope: TenantScope,
         serverId: String? = null,
         recentLimit: Int = 5,
-    ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> = Either.Right(MediaPlaySummaryWithRecent.EMPTY)
+    ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent>
 
     /**
      * Computes rolling day-window totals ([windowDays], where `0` = all time) and per-user breakdown
@@ -68,8 +64,7 @@ interface HistoryReadRepository {
         nowMs: Long,
         tenantScope: TenantScope,
         serverId: String? = null,
-    ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord> =
-        Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
+    ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord>
 
     /**
      * Most recent recorded play matching [ratingKey] (scoped to [tenantScope] and optionally [serverId]),
@@ -79,7 +74,7 @@ interface HistoryReadRepository {
         ratingKey: String,
         tenantScope: TenantScope,
         serverId: String? = null,
-    ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> = Either.Right(null)
+    ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
 
     suspend fun listRecentByUser(
         userId: String,
@@ -102,7 +97,7 @@ interface HistoryReadRepository {
     /** Per-library-section play totals and latest play metadata for [serverId], keyed by `library_section_key`. */
     suspend fun summarizeByLibrarySection(
         serverId: String,
-    ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> = Either.Right(emptyMap())
+    ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>>
 
     /**
      * Per-`(serverId, librarySectionKey)` play totals and latest play metadata, strictly scoped to [tenantScope]
@@ -111,14 +106,7 @@ interface HistoryReadRepository {
     suspend fun summarizeByLibrarySections(
         tenantScope: TenantScope,
         serverId: String? = null,
-    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>> =
-        if (serverId != null && tenantScope is TenantScope.AllUsers) {
-            summarizeByLibrarySection(serverId).map { bySection ->
-                bySection.mapKeys { (sectionKey, _) -> serverId to sectionKey }
-            }
-        } else {
-            Either.Right(emptyMap())
-        }
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>>
 
     /** Plays of [mediaTypes] on a server that stopped at or after [fromMs], oldest first. */
     suspend fun forEachMediaPlay(
@@ -127,7 +115,7 @@ interface HistoryReadRepository {
         fromMs: Long,
         userIds: Set<String>? = null,
         onRow: (MediaPlayRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
+    ): Either<MiruError.PersistenceError, Unit>
 
     /**
      * Plays on a server that a question about watch time is about, oldest first: those of [userId] when it is given, and
@@ -142,65 +130,11 @@ interface HistoryReadRepository {
         grandparentTitle: String? = null,
         mediaTypes: Set<String>? = null,
         onRow: (MediaPlayRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
+    ): Either<MiruError.PersistenceError, Unit>
 
     /** Whether [userId] has any recorded play in history from [playerMachineId]. */
     suspend fun hasUserSeenDevice(
         userId: String,
         playerMachineId: String,
-    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
-
-    /**
-     * Loads compact play windows and canonical `media_entity_id` references for [userIds] (optionally
-     * bounded by `stopped_at_ms >= minStoppedAtMs`) to populate an in-memory semantic dedup index.
-     */
-    suspend fun listSemanticDedupPlays(
-        userIds: Set<String>,
-        minStoppedAtMs: Long? = null,
-    ): Either<MiruError.PersistenceError, List<SemanticDedupPlayRecord>> = Either.Right(emptyList())
-
-    /**
-     * Non-mutating batch lookup of existing canonical `media_entity_id` values matching
-     * `history_media_dim.media_entity_id` semantics (movie -> movie entity, episode -> show entity,
-     * track -> track entity). Unmatched inputs are omitted from the returned map (keyed by input index).
-     */
-    suspend fun resolveExistingMediaEntityIds(
-        inputs: List<CanonicalMediaEntityLookupInput>,
-    ): Either<MiruError.PersistenceError, Map<Int, Long>> = Either.Right(emptyMap())
-
-    /**
-     * Fast partial-indexed count of sparse native plays (`plex-native:` / `jellyfin-native:`) on [serverId].
-     */
-    suspend fun countSparseNativePlaysByServer(
-        serverId: String,
-    ): Either<MiruError.PersistenceError, Long> = Either.Right(0L)
-
-    /**
-     * Loads sparse native upgrade candidates on [serverId] (optionally bounded by `stopped_at_ms >= minStoppedAtMs`)
-     * using `idx_playback_history_sparse_native`.
-     */
-    suspend fun listSparseNativeUpgradeCandidates(
-        serverId: String,
-        minStoppedAtMs: Long? = null,
-    ): Either<MiruError.PersistenceError, List<SparseUpgradeCandidateRecord>> = Either.Right(emptyList())
-
-    /**
-     * Streams compact Pass-1 reconciliation candidates for [userIds] (with optional server and UTC time
-     * bounds) directly from `readDatabase` using JDBC cursor streaming.
-     */
-    suspend fun streamReconcileCandidates(
-        userIds: Set<String>,
-        serverIds: Set<String>? = null,
-        sinceMs: Long? = null,
-        untilMs: Long? = null,
-        onRow: (ReconcileCandidateRecord) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
-
-    /**
-     * Batch-loads full [PlaybackHistoryRecord] details by primary key from `readDatabase` for on-demand
-     * reconciliation preview page hydration.
-     */
-    suspend fun findByIds(
-        ids: Collection<String>,
-    ): Either<MiruError.PersistenceError, Map<String, PlaybackHistoryRecord>> = Either.Right(emptyMap())
+    ): Either<MiruError.PersistenceError, Boolean>
 }

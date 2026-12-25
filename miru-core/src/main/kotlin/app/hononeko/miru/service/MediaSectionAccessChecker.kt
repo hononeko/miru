@@ -11,6 +11,8 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
@@ -29,7 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
  * or when their linked Plex shares omit the media item's library section.
  */
 class MediaSectionAccessChecker(
-    private val libraryRepository: LibraryRepository?,
+    private val libraryAccessRepository: LibraryAccessRepository?,
+    private val libraryCatalogRepository: LibraryCatalogRepository?,
     private val adapterResolver: ServerAdapterResolver,
     clock: () -> Long = System::currentTimeMillis,
     cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
@@ -40,6 +43,27 @@ class MediaSectionAccessChecker(
 ) {
     constructor(
         libraryRepository: LibraryRepository?,
+        adapterResolver: ServerAdapterResolver,
+        clock: () -> Long = System::currentTimeMillis,
+        cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
+        maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
+        isCacheActive: () -> Boolean = { true },
+        userRepository: UserRepository? = null,
+        ownsLiveTvRatingKey: (suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean)? = null,
+    ) : this(
+        libraryAccessRepository = libraryRepository,
+        libraryCatalogRepository = libraryRepository,
+        adapterResolver = adapterResolver,
+        clock = clock,
+        cacheTtlMs = cacheTtlMs,
+        maxCacheEntries = maxCacheEntries,
+        isCacheActive = isCacheActive,
+        userRepository = userRepository,
+        ownsLiveTvRatingKey = ownsLiveTvRatingKey,
+    )
+
+    constructor(
+        libraryRepository: LibraryRepository?,
         adapter: MediaServerAdapter,
         clock: () -> Long = System::currentTimeMillis,
         cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
@@ -48,7 +72,8 @@ class MediaSectionAccessChecker(
         userRepository: UserRepository? = null,
         ownsLiveTvRatingKey: (suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean)? = null,
     ) : this(
-        libraryRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        libraryCatalogRepository = libraryRepository,
         adapterResolver = ServerAdapterResolver.single(adapter),
         clock = clock,
         cacheTtlMs = cacheTtlMs,
@@ -121,7 +146,7 @@ class MediaSectionAccessChecker(
                 return@either null
             }
             val repo =
-                libraryRepository ?: raise(forbiddenError(ratingKey))
+                libraryAccessRepository ?: raise(forbiddenError(ratingKey))
             if (principal.linkedMediaUserIds.isEmpty()) {
                 raise(forbiddenError(ratingKey))
             }
@@ -203,7 +228,7 @@ class MediaSectionAccessChecker(
             if (principal.isAdmin()) {
                 return@either true
             }
-            val repo = libraryRepository ?: return@either false
+            val repo = libraryAccessRepository ?: return@either false
             if (principal.linkedMediaUserIds.isEmpty()) {
                 return@either false
             }
@@ -241,7 +266,7 @@ class MediaSectionAccessChecker(
                         raise(result.value)
                     }
                 }
-            val repo = libraryRepository ?: raise(forbiddenError(ratingKey))
+            val repo = libraryAccessRepository ?: raise(forbiddenError(ratingKey))
             if (normalizedServerId != null && !access.hasAnyAccessToServer(normalizedServerId)) {
                 if (hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId)) {
                     return@either
@@ -277,7 +302,7 @@ class MediaSectionAccessChecker(
         }
 
     private suspend fun lookupMatchingDbSectionPairs(
-        repo: LibraryRepository,
+        repo: LibraryAccessRepository,
         ratingKey: String,
         normalizedServerId: String?,
     ): Either<MiruError.PersistenceError, List<Pair<String, String>>> =
@@ -475,7 +500,7 @@ class MediaSectionAccessChecker(
                     access.allLibrariesServerIds.isNotEmpty()
                 }
             }
-            val repo = libraryRepository ?: return@either false
+            val repo = libraryCatalogRepository ?: return@either false
             val metaKey = normalizedServerId to normalized
             val knownSections =
                 getCached(knownSectionCache, metaKey)?.value
@@ -507,7 +532,7 @@ class MediaSectionAccessChecker(
         mediaUserIds: Set<String>,
     ): Either<MiruError, ResolvedLibraryAccess> =
         either {
-            val repo = libraryRepository ?: return@either ResolvedLibraryAccess(emptySet(), emptySet())
+            val repo = libraryAccessRepository ?: return@either ResolvedLibraryAccess(emptySet(), emptySet())
             if (mediaUserIds.isEmpty()) {
                 return@either ResolvedLibraryAccess(emptySet(), emptySet())
             }
@@ -518,7 +543,7 @@ class MediaSectionAccessChecker(
         }
 
     private suspend fun resolveEffectiveAccess(
-        repo: LibraryRepository,
+        repo: LibraryAccessRepository,
         mediaUserIds: Set<String>,
     ): Either<MiruError, ResolvedLibraryAccess> =
         either {

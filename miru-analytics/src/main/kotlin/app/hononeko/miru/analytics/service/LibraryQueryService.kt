@@ -3,6 +3,7 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
+import app.hononeko.miru.analytics.cache.CachedEncodedStatsExecutor
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -28,7 +29,10 @@ import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryAccessRepository
+import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
+import app.hononeko.miru.persistence.repository.LibraryCatalogRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import arrow.core.Either
@@ -83,7 +87,9 @@ data class LibraryStaleResult(
 
 @Suppress("TooManyFunctions")
 class LibraryQueryService(
-    private val libraryRepository: LibraryRepository,
+    private val libraryCatalogRepository: LibraryCatalogRepository,
+    private val libraryAccessRepository: LibraryAccessRepository,
+    private val libraryAnalyticsRepository: LibraryAnalyticsRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val mediaServerRepository: MediaServerRepository? = null,
     private val statsCache: StatsResultCache? = null,
@@ -94,7 +100,40 @@ class LibraryQueryService(
     private val sectionAccessChecker: MediaSectionAccessChecker? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
+    constructor(
+        libraryRepository: LibraryRepository,
+        clock: () -> Long = System::currentTimeMillis,
+        mediaServerRepository: MediaServerRepository? = null,
+        statsCache: StatsResultCache? = null,
+        readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+        analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+        libraryBundleRepository: LibraryBundleRepository? = null,
+        historyReadRepository: HistoryReadRepository? = null,
+        sectionAccessChecker: MediaSectionAccessChecker? = null,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    ) : this(
+        libraryCatalogRepository = libraryRepository,
+        libraryAccessRepository = libraryRepository,
+        libraryAnalyticsRepository = libraryRepository,
+        clock = clock,
+        mediaServerRepository = mediaServerRepository,
+        statsCache = statsCache,
+        readBulkhead = readBulkhead,
+        analyticsTelemetry = analyticsTelemetry,
+        libraryBundleRepository = libraryBundleRepository,
+        historyReadRepository = historyReadRepository,
+        sectionAccessChecker = sectionAccessChecker,
+        featurePolicy = featurePolicy,
+    )
+
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
+    private val statsExecutor =
+        CachedEncodedStatsExecutor(
+            statsCache = statsCache,
+            readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
+            clock = clock,
+        )
 
     suspend fun loadServersById(): Map<String, MediaServerRecord> =
         mediaServerRepository
@@ -115,9 +154,9 @@ class LibraryQueryService(
             val sections =
                 (
                     if (normalizedServerId != null) {
-                        libraryRepository.findSectionsByServer(normalizedServerId).bind()
+                        libraryCatalogRepository.findSectionsByServer(normalizedServerId).bind()
                     } else {
-                        libraryRepository.findAllSections().bind()
+                        libraryCatalogRepository.findAllSections().bind()
                     }
                 ).filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
             if (principal.isAdmin()) {
@@ -169,7 +208,7 @@ class LibraryQueryService(
             }
             val specs =
                 activeBundles.map { Triple(it.bundle.id, it.bundle.sectionType, it.memberKeys) }
-            val catalogById = libraryRepository.summarizeBundledCatalog(specs).bind()
+            val catalogById = libraryAnalyticsRepository.summarizeBundledCatalog(specs).bind()
             val serversById = loadServersById()
             val bundleSummaries =
                 activeBundles.map { resolved ->
@@ -245,7 +284,7 @@ class LibraryQueryService(
         either {
             val resolved = resolveAccessibleActiveBundle(principal, bundleId).bind()
             val specs = listOf(Triple(resolved.bundle.id, resolved.bundle.sectionType, resolved.memberKeys))
-            val catalog = libraryRepository.summarizeBundledCatalog(specs).bind()[resolved.bundle.id]
+            val catalog = libraryAnalyticsRepository.summarizeBundledCatalog(specs).bind()[resolved.bundle.id]
             val serversById = loadServersById()
             LibraryBundleDetailResult(
                 summary = buildBundleSummaryResult(resolved, catalog, serversById),
@@ -267,7 +306,7 @@ class LibraryQueryService(
             }
             val resolved = resolveAccessibleActiveBundle(principal, bundleId).bind()
             val items =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findBundledRecentlyAdded(
                         standaloneSections = emptySet(),
                         bundleMembersByBundleId = mapOf(resolved.bundle.id to resolved.memberKeys),
@@ -290,15 +329,13 @@ class LibraryQueryService(
             principal.requireAdmin().bind()
             val nowMs = clock()
             val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val cache = statsCache?.takeIf { it.enabled }
-            val generation = cache?.currentGeneration()
             val resolved = resolveAccessibleActiveBundle(principal, bundleId).bind()
-            measureStorageRoi(parsedRange.label) {
-                if (cache == null || generation == null) {
-                    runGuardedStorageRoi { computeBundleStorageRoi(resolved, parsedRange) }
-                        .map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key =
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "storage_roi",
+                    rangeLabel = parsedRange.label,
+                    nowMs = nowMs,
+                    buildKey = { generation ->
                         StatsCacheKey(
                             generation = generation,
                             endpoint = StatsCacheEndpoint.BundleStorageRoi,
@@ -310,11 +347,9 @@ class LibraryQueryService(
                             utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
                             variant = resolved.bundle.id,
                         )
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
-                        computeBundleStorageRoi(resolved, parsedRange)
-                    }
-                }
-            }.bind()
+                    },
+                    compute = { computeBundleStorageRoi(resolved, parsedRange) },
+                ).bind()
         }
 
     /** Admin only: deduplicated stale media report across all active member servers of a bundle. */
@@ -333,7 +368,7 @@ class LibraryQueryService(
             val neverPlayedOnly = unwatchedDays == 0
             val cutoffMs = if (neverPlayedOnly) null else clock() - unwatchedDays.toLong() * MILLIS_PER_DAY
             val report =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findBundledStaleMedia(
                         members = resolved.memberKeys,
                         unwatchedCutoffMs = cutoffMs,
@@ -375,7 +410,7 @@ class LibraryQueryService(
             val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
 
             val snapshots =
-                libraryRepository
+                libraryCatalogRepository
                     .findSnapshots(
                         serverId = section.serverId,
                         sectionKey = section.sectionKey,
@@ -388,7 +423,7 @@ class LibraryQueryService(
                 if (fromMs == null && toMs == null) {
                     snapshots.firstOrNull()
                 } else {
-                    libraryRepository
+                    libraryCatalogRepository
                         .findSnapshots(
                             serverId = section.serverId,
                             sectionKey = section.sectionKey,
@@ -399,7 +434,7 @@ class LibraryQueryService(
 
             val aggregates = decodeAggregates(latestSnapshot?.aggregatesJson, section.sectionKey)
             val newestGrowthFirst =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findDailyGrowth(
                         serverId = section.serverId,
                         sectionKey = section.sectionKey,
@@ -431,7 +466,7 @@ class LibraryQueryService(
             }
             val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
             val items =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findRecentlyAdded(
                         serverId = section.serverId,
                         sectionKey = section.sectionKey,
@@ -475,7 +510,7 @@ class LibraryQueryService(
                 val bundledKeys = bundleMembersById.values.flatten().toSet()
                 val standaloneKeys = sectionsByKey.keys - bundledKeys
                 val recent =
-                    libraryRepository
+                    libraryAnalyticsRepository
                         .findBundledRecentlyAdded(
                             standaloneSections = standaloneKeys,
                             bundleMembersByBundleId = bundleMembersById,
@@ -493,7 +528,7 @@ class LibraryQueryService(
                 )
             }
             val items =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findRecentlyAddedAcrossSections(
                         sections = sectionsByKey.keys,
                         limit = limit,
@@ -531,7 +566,7 @@ class LibraryQueryService(
             val neverPlayedOnly = unwatchedDays == 0
             val cutoffMs = if (neverPlayedOnly) null else clock() - unwatchedDays.toLong() * MILLIS_PER_DAY
             val rawSummaries =
-                libraryRepository
+                libraryAnalyticsRepository
                     .summarizeStaleMediaBySection(
                         serverId = normalizedServerId,
                         unwatchedCutoffMs = cutoffMs,
@@ -563,11 +598,11 @@ class LibraryQueryService(
                 if (activeBundles.isNotEmpty()) {
                     val bundleMembers = activeBundles.associate { it.bundle.id to it.memberKeys }
                     val staleByBundle =
-                        libraryRepository
+                        libraryAnalyticsRepository
                             .summarizeBundledStaleMedia(bundleMembers, cutoffMs, neverPlayedOnly)
                             .bind()
                     val catalogByBundle =
-                        libraryRepository
+                        libraryAnalyticsRepository
                             .summarizeBundledCatalog(
                                 activeBundles.map { Triple(it.bundle.id, it.bundle.sectionType, it.memberKeys) },
                             ).bind()
@@ -641,7 +676,7 @@ class LibraryQueryService(
                 }
 
             val report =
-                libraryRepository
+                libraryAnalyticsRepository
                     .findStaleMedia(
                         serverId = section.serverId,
                         sectionKey = section.sectionKey,
@@ -668,22 +703,15 @@ class LibraryQueryService(
         bundled: Boolean = true,
     ): Either<MiruError, LibraryStorageRoi> =
         either {
-            principal.requireAdmin().bind()
-            val nowMs = clock()
-            val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            val useBundled = bundled && normalizedServerId == null
-            measureStorageRoi(parsedRange.label) {
-                val cache = statsCache?.takeIf { it.enabled }
-                if (cache == null) {
-                    runGuardedStorageRoi { computeStorageRoi(principal, normalizedServerId, parsedRange, useBundled) }
-                } else {
-                    val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs, useBundled)
-                    cache.getOrCompute(key, nowMs = nowMs) {
-                        computeStorageRoi(principal, normalizedServerId, parsedRange, useBundled)
-                    }
-                }
-            }.bind()
+            val req = prepareStorageRoiRequest(principal, serverId, rangeRaw, bundled).bind()
+            statsExecutor
+                .executeDirect(
+                    endpoint = "storage_roi",
+                    rangeLabel = req.range.label,
+                    nowMs = req.nowMs,
+                    buildKey = { gen -> storageRoiCacheKey(gen, req.serverId, req.range, req.nowMs, req.useBundled) },
+                    compute = { computeStorageRoi(principal, req.serverId, req.range, req.useBundled) },
+                ).bind()
         }
 
     /** Pre-encoded HTTP fast-path variant of [getStorageRoi]. */
@@ -694,23 +722,41 @@ class LibraryQueryService(
         bundled: Boolean = true,
     ): Either<MiruError, StatsHttpResponse<LibraryStorageRoi>> =
         either {
+            val req = prepareStorageRoiRequest(principal, serverId, rangeRaw, bundled).bind()
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "storage_roi",
+                    rangeLabel = req.range.label,
+                    nowMs = req.nowMs,
+                    buildKey = { gen -> storageRoiCacheKey(gen, req.serverId, req.range, req.nowMs, req.useBundled) },
+                    compute = { computeStorageRoi(principal, req.serverId, req.range, req.useBundled) },
+                ).bind()
+        }
+
+    private data class PreparedStorageRoiRequest(
+        val nowMs: Long,
+        val range: StorageRoiRange,
+        val serverId: String?,
+        val useBundled: Boolean,
+    )
+
+    private suspend fun prepareStorageRoiRequest(
+        principal: MiruPrincipal,
+        serverId: String?,
+        rangeRaw: String?,
+        bundled: Boolean,
+    ): Either<MiruError, PreparedStorageRoiRequest> =
+        either {
             principal.requireAdmin().bind()
             val nowMs = clock()
             val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
-            val useBundled = bundled && normalizedServerId == null
-            measureStorageRoi(parsedRange.label) {
-                val cache = statsCache?.takeIf { it.enabled }
-                if (cache == null) {
-                    runGuardedStorageRoi { computeStorageRoi(principal, normalizedServerId, parsedRange, useBundled) }
-                        .map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs, useBundled)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
-                        computeStorageRoi(principal, normalizedServerId, parsedRange, useBundled)
-                    }
-                }
-            }.bind()
+            PreparedStorageRoiRequest(
+                nowMs = nowMs,
+                range = parsedRange,
+                serverId = normalizedServerId,
+                useBundled = bundled && normalizedServerId == null,
+            )
         }
 
     private fun storageRoiCacheKey(
@@ -740,22 +786,15 @@ class LibraryQueryService(
         rangeRaw: String? = null,
     ): Either<MiruError, SectionStorageRoi> =
         either {
-            principal.requireAdmin().bind()
-            val nowMs = clock()
-            val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val cache = statsCache?.takeIf { it.enabled }
-            val generation = cache?.currentGeneration()
-            val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
-            measureStorageRoi(parsedRange.label) {
-                if (cache == null || generation == null) {
-                    runGuardedStorageRoi { computeSectionStorageRoi(section, parsedRange) }
-                } else {
-                    val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
-                    cache.getOrCompute(key, nowMs = nowMs) {
-                        computeSectionStorageRoi(section, parsedRange)
-                    }
-                }
-            }.bind()
+            val req = prepareSectionStorageRoiRequest(principal, sectionId, serverId, rangeRaw).bind()
+            statsExecutor
+                .executeDirect(
+                    endpoint = "storage_roi",
+                    rangeLabel = req.range.label,
+                    nowMs = req.nowMs,
+                    buildKey = { gen -> sectionStorageRoiCacheKey(gen, req.section, req.range, req.nowMs) },
+                    compute = { computeSectionStorageRoi(req.section, req.range) },
+                ).bind()
         }
 
     /** Pre-encoded HTTP fast-path variant of [getSectionStorageRoi]. */
@@ -766,23 +805,35 @@ class LibraryQueryService(
         rangeRaw: String? = null,
     ): Either<MiruError, StatsHttpResponse<SectionStorageRoi>> =
         either {
+            val req = prepareSectionStorageRoiRequest(principal, sectionId, serverId, rangeRaw).bind()
+            statsExecutor
+                .executeDirectEncoded(
+                    endpoint = "storage_roi",
+                    rangeLabel = req.range.label,
+                    nowMs = req.nowMs,
+                    buildKey = { gen -> sectionStorageRoiCacheKey(gen, req.section, req.range, req.nowMs) },
+                    compute = { computeSectionStorageRoi(req.section, req.range) },
+                ).bind()
+        }
+
+    private data class PreparedSectionStorageRoiRequest(
+        val nowMs: Long,
+        val range: StorageRoiRange,
+        val section: LibrarySectionRecord,
+    )
+
+    private suspend fun prepareSectionStorageRoiRequest(
+        principal: MiruPrincipal,
+        sectionId: String,
+        serverId: String?,
+        rangeRaw: String?,
+    ): Either<MiruError, PreparedSectionStorageRoiRequest> =
+        either {
             principal.requireAdmin().bind()
             val nowMs = clock()
             val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val cache = statsCache?.takeIf { it.enabled }
-            val generation = cache?.currentGeneration()
             val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
-            measureStorageRoi(parsedRange.label) {
-                if (cache == null || generation == null) {
-                    runGuardedStorageRoi { computeSectionStorageRoi(section, parsedRange) }
-                        .map { StatsHttpResponse.Direct(it) }
-                } else {
-                    val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
-                    cache.getOrComputeEncoded(key, nowMs = nowMs) {
-                        computeSectionStorageRoi(section, parsedRange)
-                    }
-                }
-            }.bind()
+            PreparedSectionStorageRoiRequest(nowMs = nowMs, range = parsedRange, section = section)
         }
 
     private fun sectionStorageRoiCacheKey(
@@ -802,15 +853,6 @@ class LibraryQueryService(
             utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
             variant = section.sectionKey,
         )
-
-    private suspend fun <T> runGuardedStorageRoi(
-        compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, T> = readBulkhead?.withPermit("storage_roi", compute) ?: compute()
-
-    private suspend fun <T> measureStorageRoi(
-        rangeLabel: String,
-        block: suspend () -> T,
-    ): T = analyticsTelemetry?.measure("storage_roi", rangeLabel, block) ?: block()
 
     private suspend fun computeStorageRoi(
         principal: MiruPrincipal,
@@ -852,7 +894,7 @@ class LibraryQueryService(
                 val standaloneSections = sections.filter { (it.serverId to it.sectionKey) !in bundledKeys }
                 val standaloneBuckets =
                     if (standaloneSections.isNotEmpty()) {
-                        libraryRepository
+                        libraryAnalyticsRepository
                             .summarizeStorageRoi(serverId = null, sectionKey = null, fromMs = range.fromMs)
                             .bind()
                             .filter { (it.serverId to it.sectionKey) !in bundledKeys }
@@ -862,7 +904,7 @@ class LibraryQueryService(
                 val bundleResults =
                     activeBundles.map { resolved ->
                         val queryResult =
-                            libraryRepository.summarizeBundleStorageRoi(resolved.memberKeys, range.fromMs).bind()
+                            libraryAnalyticsRepository.summarizeBundleStorageRoi(resolved.memberKeys, range.fromMs).bind()
                         resolved to queryResult.buckets
                     }
                 return@either buildBundledLibraryStorageRoi(
@@ -874,7 +916,7 @@ class LibraryQueryService(
                 )
             }
             val buckets =
-                libraryRepository
+                libraryAnalyticsRepository
                     .summarizeStorageRoi(
                         serverId = normalizedServerId,
                         sectionKey = null,
@@ -893,7 +935,7 @@ class LibraryQueryService(
         range: StorageRoiRange,
     ): Either<MiruError, BundleStorageRoi> =
         either {
-            val result = libraryRepository.summarizeBundleStorageRoi(resolved.memberKeys, range.fromMs).bind()
+            val result = libraryAnalyticsRepository.summarizeBundleStorageRoi(resolved.memberKeys, range.fromMs).bind()
             buildSingleBundleStorageRoi(
                 rangeLabel = range.label,
                 resolved = resolved,
@@ -973,7 +1015,7 @@ class LibraryQueryService(
     ): Either<MiruError, SectionStorageRoi> =
         either {
             val buckets =
-                libraryRepository
+                libraryAnalyticsRepository
                     .summarizeStorageRoi(
                         serverId = section.serverId,
                         sectionKey = section.sectionKey,
@@ -1038,9 +1080,9 @@ class LibraryQueryService(
             val candidates =
                 (
                     if (normalizedServerId != null) {
-                        listOfNotNull(libraryRepository.findSection(normalizedServerId, trimmedId).bind())
+                        listOfNotNull(libraryCatalogRepository.findSection(normalizedServerId, trimmedId).bind())
                     } else {
-                        libraryRepository.findSectionsByKey(trimmedId).bind()
+                        libraryCatalogRepository.findSectionsByKey(trimmedId).bind()
                     }
                 ).filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
 
@@ -1074,7 +1116,7 @@ class LibraryQueryService(
         mediaUserIds: Set<String>,
     ): Either<MiruError, ResolvedLibraryAccess> =
         sectionAccessChecker?.resolveEffectiveLibraryAccess(mediaUserIds)
-            ?: libraryRepository.findAccessibleLibrariesForMediaUsers(mediaUserIds)
+            ?: libraryAccessRepository.findAccessibleLibrariesForMediaUsers(mediaUserIds)
 
     private fun validateStatsParams(
         fromMs: Long?,

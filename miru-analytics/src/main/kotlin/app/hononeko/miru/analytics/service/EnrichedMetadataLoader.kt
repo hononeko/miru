@@ -9,7 +9,7 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.model.ShowTargetLookup
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import arrow.core.Either
 import arrow.core.raise.either
 
@@ -33,7 +33,7 @@ private data class MetadataPlayDescriptor(
  *    upgraded, cross-server, or imported history items whose original `ratingKey` is no longer live.
  */
 internal suspend fun loadEnrichedMetadataForPlays(
-    libraryRepository: LibraryRepository?,
+    libraryRepository: MediaGraphReadRepository?,
     plays: List<PersonalPatternPlayRow>,
     priorPlays: List<PriorMediaPlayRow> = emptyList(),
 ): Either<MiruError.PersistenceError, Map<MediaItemKey, EnrichedMediaMetadata>> {
@@ -82,7 +82,7 @@ private data class UnresolvedMediaLookups(
 )
 
 private suspend fun resolveFallbackMetadataViaMediaGraph(
-    repo: LibraryRepository,
+    repo: MediaGraphReadRepository,
     descriptors: List<MetadataPlayDescriptor>,
     result: MutableMap<MediaItemKey, EnrichedMediaMetadata>,
 ): Either<MiruError.PersistenceError, Unit> =
@@ -133,7 +133,7 @@ private fun collectUnresolvedLookups(
 }
 
 private suspend fun resolveMovieFallbackMetadata(
-    repo: LibraryRepository,
+    repo: MediaGraphReadRepository,
     movieLookups: Map<MovieTargetLookup, Set<MediaItemKey>>,
     result: MutableMap<MediaItemKey, EnrichedMediaMetadata>,
 ): Either<MiruError.PersistenceError, Unit> =
@@ -159,7 +159,7 @@ private suspend fun resolveMovieFallbackMetadata(
     }
 
 private suspend fun resolveShowFallbackMetadata(
-    repo: LibraryRepository,
+    repo: MediaGraphReadRepository,
     showLookups: Map<ShowTargetLookup, Set<MediaItemKey>>,
     result: MutableMap<MediaItemKey, EnrichedMediaMetadata>,
 ): Either<MiruError.PersistenceError, Unit> =

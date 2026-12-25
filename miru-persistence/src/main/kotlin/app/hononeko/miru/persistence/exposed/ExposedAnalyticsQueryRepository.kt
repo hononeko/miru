@@ -23,6 +23,7 @@ import app.hononeko.miru.persistence.rollup.queryTopMediaRollup
 import app.hononeko.miru.persistence.rollup.queryTopMusicTracks
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -591,18 +592,29 @@ class ExposedAnalyticsQueryRepository(
             return Either.Right(Unit)
         }
         if (bucketWidthMs <= 0L || fromMs == null || fromMs < 0L) {
-            return super.forEachDailyMediaBucket(bucketWidthMs, serverId, userIds, fromMs, toMs, onBucket)
+            return forEachDailyMediaPlay(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                onBucket(
+                    DailyMediaBucketRow(
+                        userId = row.userId,
+                        mediaType = row.mediaType,
+                        ratingKey = row.ratingKey,
+                        title = row.title,
+                        grandparentTitle = row.grandparentTitle,
+                        thumbPath = row.thumbPath,
+                        playCount = 1L,
+                        watchDurationSec = row.watchedDurationSec.toLong(),
+                        maxStoppedAtMs = row.stoppedAtMs,
+                        serverId = row.serverId,
+                        maxId = row.id,
+                    ),
+                )
+            }
         }
         return readDatabase.exposedReadQuery("playback_history_aggregate_daily_media_buckets") {
             val jdbc = connection.connection as Connection
-            val isPostgres = jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)
-            val bigintCast = if (isPostgres) "::bigint" else ""
-            val maxPairExpr =
-                if (isPostgres) {
-                    """(lpad(ph.stopped_at_ms::text, 19, '0') || ':' || ph.id) COLLATE "C""""
-                } else {
-                    "printf('%019d:%s', ph.stopped_at_ms, ph.id)"
-                }
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val bigintCast = dialect.bigintCastSuffix
+            val maxPairExpr = dialect.maxLexPairExpr("ph.stopped_at_ms", "ph.id")
             val (whereSql, scopeParams) = buildScopedWhereClause(serverId, userIds, fromMs, toMs)
             val sql =
                 """

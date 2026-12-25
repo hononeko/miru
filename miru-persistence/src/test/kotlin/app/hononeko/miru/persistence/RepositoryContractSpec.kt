@@ -12404,18 +12404,8 @@ private fun FunSpecRootScope.topStatsPushdownParityTests(ctxProvider: () -> Cont
             plays.forEach { ctx.history.insert(it).shouldBeRight() }
 
             val analyticsRepo = ExposedAnalyticsQueryRepository(ctx.handle)
-            // Fallback wrapper delegates only listForStats & loadCanonicalViewerLinks
-            val fallbackRepo =
-                object : app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository {
-                    override suspend fun listForStats(
-                        serverId: String?,
-                        userIds: Set<String>?,
-                        fromMs: Long?,
-                        toMs: Long?,
-                    ) = analyticsRepo.listForStats(serverId, userIds, fromMs, toMs)
-
-                    override suspend fun loadCanonicalViewerLinks() = analyticsRepo.loadCanonicalViewerLinks()
-                }
+            // In-memory raw-row reference wrapper delegates raw reads to analyticsRepo
+            val fallbackRepo = app.hononeko.miru.analytics.persistence.InMemoryAnalyticsQueryRepository(analyticsRepo)
 
             val queries =
                 listOf(

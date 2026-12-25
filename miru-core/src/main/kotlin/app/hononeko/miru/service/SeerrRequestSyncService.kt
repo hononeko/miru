@@ -11,7 +11,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
@@ -51,7 +51,7 @@ class SeerrRequestSyncService(
     private val externalIntegrationService: ExternalIntegrationService,
     private val mediaRequestClient: MediaRequestClientPort,
     private val seerrRequestRepository: SeerrRequestRepository,
-    private val libraryRepository: LibraryRepository,
+    private val libraryRepository: MediaGraphReadRepository,
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,

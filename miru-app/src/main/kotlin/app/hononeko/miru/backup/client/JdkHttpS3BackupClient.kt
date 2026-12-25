@@ -29,6 +29,8 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Duration
 import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -259,6 +261,48 @@ class JdkHttpS3BackupClient(
                 pages++
             }
             results.sortedWith(compareByDescending<S3BackupObject> { it.lastModifiedMs }.thenByDescending { it.key })
+        }
+
+    override suspend fun headBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3BackupObject?> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val resp =
+                sendBytesRequest(
+                    target = target,
+                    method = "HEAD",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).bind()
+            if (resp.statusCode == HTTP_NOT_FOUND) {
+                return@either null
+            }
+            ensureSuccessStatus(resp, "HeadObject", key).bind()
+            val filename = extractMiruBackupFilename(key, target.prefix) ?: key.substringAfterLast('/')
+            val sizeBytes = resp.firstHeader("content-length")?.trim()?.toLongOrNull() ?: 0L
+            val lastModifiedMs =
+                resp
+                    .firstHeader("last-modified")
+                    ?.trim()
+                    ?.let { raw ->
+                        Either
+                            .catch { ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+                            .getOrNull()
+                    } ?: 0L
+            val etag = resp.firstHeader("etag")?.trim()?.trim('"')
+            S3BackupObject(
+                key = key,
+                filename = filename,
+                sizeBytes = sizeBytes,
+                lastModifiedMs = lastModifiedMs,
+                etag = etag,
+                encrypted = filename.endsWith(".db.gz.enc"),
+            )
         }
 
     override suspend fun openDownloadStream(

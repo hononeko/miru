@@ -4,6 +4,10 @@ import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowKey
 import app.hononeko.miru.domain.parseMovieKey
+import app.hononeko.miru.persistence.PreparedQuery
+import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
+import app.hononeko.miru.persistence.buildWhere
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
@@ -253,22 +257,23 @@ internal fun queryActiveUserIdsInWindow(
 ): Set<String> {
     if (fromMs > toMs) return emptySet()
     val jdbc = tx.connection.connection as Connection
-    val sql =
-        """
-        SELECT DISTINCT user_id
-        FROM playback_history
-        WHERE stopped_at_ms >= ?
-          AND stopped_at_ms <= ?
-        """.trimIndent()
-    val userIds = HashSet<String>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        stmt.setLong(1, fromMs)
-        stmt.setLong(2, toMs)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                userIds += rs.getString(1)
-            }
+    val dialect = SqlDialectOps.forConnection(jdbc)
+    val query =
+        buildSql(dialect) {
+            bind("fromMs", fromMs)
+            bind("toMs", toMs)
+            append(
+                """
+                SELECT DISTINCT user_id
+                FROM playback_history
+                WHERE stopped_at_ms >= :fromMs
+                  AND stopped_at_ms <= :toMs
+                """.trimIndent(),
+            )
         }
+    val userIds = HashSet<String>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        userIds += rs.getString(1)
     }
     return userIds
 }
@@ -345,25 +350,18 @@ private class SqlPriorTitleAccumulator(
         )
 }
 
-private fun isPriorPostgres(jdbc: Connection): Boolean =
-    jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)
-
-private fun priorBigintCast(isPg: Boolean): String = if (isPg) "::bigint" else ""
-
-private fun priorWatchedTrueSql(isPg: Boolean): String = if (isPg) "TRUE" else "1"
-
-private fun priorSanitizedSecSql(isPg: Boolean): String =
-    if (isPg) {
-        "CASE WHEN ph.watched_duration_sec <= 0 THEN 0::bigint " +
-            "WHEN m.duration_ms > 0 THEN LEAST(" +
-            "ph.watched_duration_sec::bigint, ((m.duration_ms - 1) / $SANITIZED_DURATION_MILLIS_DIVISOR) + 1) " +
-            "ELSE LEAST(ph.watched_duration_sec::bigint, $LEGACY_DURATION_CAP_SEC::bigint) END"
-    } else {
-        "CASE WHEN ph.watched_duration_sec <= 0 THEN 0 " +
-            "WHEN m.duration_ms > 0 THEN MIN(" +
-            "ph.watched_duration_sec, ((m.duration_ms - 1) / $SANITIZED_DURATION_MILLIS_DIVISOR) + 1) " +
-            "ELSE MIN(ph.watched_duration_sec, $LEGACY_DURATION_CAP_SEC) END"
-    }
+private fun priorSanitizedSecSql(dialect: SqlDialectOps): String {
+    val cast = dialect.bigintCastSuffix
+    val durationCap =
+        dialect.least(
+            "ph.watched_duration_sec$cast",
+            "((m.duration_ms - 1) / $SANITIZED_DURATION_MILLIS_DIVISOR) + 1",
+        )
+    val legacyCap = dialect.least("ph.watched_duration_sec$cast", "$LEGACY_DURATION_CAP_SEC$cast")
+    return "CASE WHEN ph.watched_duration_sec <= 0 THEN 0$cast " +
+        "WHEN m.duration_ms > 0 THEN $durationCap " +
+        "ELSE $legacyCap END"
+}
 
 /**
  * Aggregates prior-year personal history (`stopped_at_ms < beforeMs`) directly in SQL for Wrapped
@@ -380,23 +378,23 @@ internal fun queryPersonalPriorHistorySummaryForPatterns(
 ): PriorHistoryPatternSummary {
     if (userIds.isEmpty()) return PriorHistoryPatternSummary.EMPTY
     val jdbc = tx.connection.connection as Connection
-    val isPg = isPriorPostgres(jdbc)
+    val dialect = SqlDialectOps.forConnection(jdbc)
     val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L)
 
-    val scalars = queryPriorScalarStats(jdbc, isPg, scope)
+    val scalars = queryPriorScalarStats(jdbc, dialect, scope)
     if (scalars.totalPlayCount <= 0L) return PriorHistoryPatternSummary.EMPTY
 
-    val watchSecByYear = queryPriorWatchSecByLocalYear(jdbc, isPg, scope, scalars, timeZone)
+    val watchSecByYear = queryPriorWatchSecByLocalYear(jdbc, dialect, scope, scalars, timeZone)
     val titleBuilders = HashMap<String, SqlPriorTitleAccumulator>()
     if (candidateMovieKeys.isNotEmpty()) {
-        foldPriorCandidateMovies(jdbc, isPg, scope, timeZone, candidateMovieKeys, titleBuilders)
+        foldPriorCandidateMovies(jdbc, dialect, scope, timeZone, candidateMovieKeys, titleBuilders)
     }
     if (candidateShowKeys.isNotEmpty()) {
-        foldPriorCandidateShows(jdbc, isPg, scope, timeZone, candidateShowKeys, titleBuilders)
+        foldPriorCandidateShows(jdbc, dialect, scope, timeZone, candidateShowKeys, titleBuilders)
     }
     val priorGenres =
         if (includePriorGenresFromCache) {
-            queryPriorGenresByTitle(jdbc, isPg, scope)
+            queryPriorGenresByTitle(jdbc, dialect, scope)
         } else {
             emptyMap()
         }
@@ -414,33 +412,35 @@ internal fun queryPersonalPriorHistorySummaryForPatterns(
 
 private fun queryPriorScalarStats(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
 ): PriorScalarStats {
-    val cast = priorBigintCast(isPg)
-    val watchedTrue = priorWatchedTrueSql(isPg)
-    val sanitizedSec = priorSanitizedSecSql(isPg)
-    val clauses = mutableListOf<String>()
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        """
-        SELECT COUNT(*)$cast,
-               COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'movie' THEN 1 ELSE 0 END)$cast, 0),
-               COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'episode' THEN 1 ELSE 0 END)$cast, 0),
-               COALESCE(SUM(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN $sanitizedSec ELSE 0 END)$cast, 0),
-               MIN(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END),
-               MAX(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END)
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        $whereSql
-        """.trimIndent()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            if (!rs.next()) return PriorScalarStats(0L, 0, 0, 0L, null, null)
-            return PriorScalarStats(
+    val cast = dialect.bigintCastSuffix
+    val watchedTrue = dialect.trueLiteral
+    val sanitizedSec = priorSanitizedSecSql(dialect)
+    val whereQuery = buildHistoryWhereQuery(scope, prefix = SqlColumnPrefix.PH, dialect = dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT COUNT(*)$cast,
+                       COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'movie' THEN 1 ELSE 0 END)$cast, 0),
+                       COALESCE(SUM(CASE WHEN ph.is_watched = $watchedTrue AND LOWER(m.media_type) = 'episode' THEN 1 ELSE 0 END)$cast, 0),
+                       COALESCE(SUM(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN $sanitizedSec ELSE 0 END)$cast, 0),
+                       MIN(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END),
+                       MAX(CASE WHEN LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv') THEN ph.stopped_at_ms END)
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                """.trimIndent(),
+            )
+            append(" ")
+            appendQuery(whereQuery)
+        }
+    return query.query(jdbc, dialect) { rs ->
+        if (!rs.next()) {
+            PriorScalarStats(0L, 0, 0, 0L, null, null)
+        } else {
+            PriorScalarStats(
                 totalPlayCount = rs.getLong(1),
                 completedMovieCount = rs.getLong(2).toInt(),
                 completedEpisodeCount = rs.getLong(3).toInt(),
@@ -454,7 +454,7 @@ private fun queryPriorScalarStats(
 
 private fun queryPriorWatchSecByLocalYear(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     scalars: PriorScalarStats,
     timeZone: ZoneId,
@@ -467,91 +467,80 @@ private fun queryPriorWatchSecByLocalYear(
         return if (scalars.totalWatchedDurationSec > 0L) mapOf(minYear to scalars.totalWatchedDurationSec) else emptyMap()
     }
 
-    val cast = priorBigintCast(isPg)
-    val sanitizedSec = priorSanitizedSecSql(isPg)
-    val clauses = mutableListOf("LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv')")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val sanitizedSec = priorSanitizedSecSql(dialect)
+    val whereQuery =
+        buildWhere(dialect) {
+            andRaw("LOWER(TRIM(m.media_type)) NOT IN ('track', 'live_tv')")
+            andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
+        }
 
     return if (maxYear - minYear <= MAX_INLINE_YEAR_CASE_SPAN) {
-        queryPriorWatchSecByInlineCase(jdbc, cast, sanitizedSec, whereSql, params, minYear, maxYear, timeZone)
+        queryPriorWatchSecByInlineCase(jdbc, dialect, sanitizedSec, whereQuery, minYear, maxYear, timeZone)
     } else {
-        streamPriorWatchSecByYear(jdbc, sanitizedSec, whereSql, params, timeZone)
+        streamPriorWatchSecByYear(jdbc, dialect, sanitizedSec, whereQuery, timeZone)
     }
 }
 
 private fun queryPriorWatchSecByInlineCase(
     jdbc: Connection,
-    cast: String,
+    dialect: SqlDialectOps,
     sanitizedSec: String,
-    whereSql: String,
-    params: List<Any>,
+    whereQuery: PreparedQuery,
     minYear: Int,
     maxYear: Int,
     timeZone: ZoneId,
 ): Map<Int, Long> {
-    val caseParams = mutableListOf<Any>()
-    val caseSql =
-        buildString {
-            append("CASE ")
+    val cast = dialect.bigintCastSuffix
+    val query =
+        buildSql(dialect) {
+            append("SELECT CASE ")
             for (year in minYear until maxYear) {
                 val nextYearStartMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(timeZone).toInstant().toEpochMilli()
-                append("WHEN ph.stopped_at_ms < ? THEN ? ")
-                caseParams += nextYearStartMs
-                caseParams += year
+                append("WHEN ph.stopped_at_ms < ")
+                param(nextYearStartMs)
+                append(" THEN ")
+                param(year)
+                append(" ")
             }
-            append("ELSE ? END")
-            caseParams += maxYear
+            append("ELSE ")
+            param(maxYear)
+            append(" END AS local_year, COALESCE(SUM(")
+            append(sanitizedSec)
+            append(")")
+            append(cast)
+            append(", 0) AS total_sec FROM playback_history ph JOIN history_media_dim m ON m.id = ph.media_dim_id ")
+            appendQuery(whereQuery)
+            append(" GROUP BY local_year")
         }
-    val sql =
-        """
-        SELECT $caseSql AS local_year,
-               COALESCE(SUM($sanitizedSec)$cast, 0) AS total_sec
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        $whereSql
-        GROUP BY local_year
-        """.trimIndent()
     val result = HashMap<Int, Long>(maxYear - minYear + 1)
-    jdbc.prepareStatement(sql).use { stmt ->
-        val nextIdx = bindParams(stmt, caseParams, startIndex = 1)
-        bindParams(stmt, params, startIndex = nextIdx)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val year = rs.getInt(1)
-                val sec = rs.getLong(2)
-                if (sec > 0L) result[year] = sec
-            }
-        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val year = rs.getInt(1)
+        val sec = rs.getLong(2)
+        if (sec > 0L) result[year] = sec
     }
     return result
 }
 
 private fun streamPriorWatchSecByYear(
     jdbc: Connection,
+    dialect: SqlDialectOps,
     sanitizedSec: String,
-    whereSql: String,
-    params: List<Any>,
+    whereQuery: PreparedQuery,
     timeZone: ZoneId,
 ): Map<Int, Long> {
-    val sql =
-        """
-        SELECT ph.stopped_at_ms, $sanitizedSec
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        $whereSql
-        """.trimIndent()
+    val query =
+        buildSql(dialect) {
+            append("SELECT ph.stopped_at_ms, ")
+            append(sanitizedSec)
+            append(" FROM playback_history ph JOIN history_media_dim m ON m.id = ph.media_dim_id ")
+            appendQuery(whereQuery)
+        }
     val result = HashMap<Int, Long>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val sec = rs.getLong(2)
-                if (sec <= 0L) continue
-                val year = Instant.ofEpochMilli(rs.getLong(1)).atZone(timeZone).year
-                result[year] = (result[year] ?: 0L) + sec
-            }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val sec = rs.getLong(2)
+        if (sec > 0L) {
+            val year = Instant.ofEpochMilli(rs.getLong(1)).atZone(timeZone).year
+            result[year] = (result[year] ?: 0L) + sec
         }
     }
     return result
@@ -559,64 +548,67 @@ private fun streamPriorWatchSecByYear(
 
 private fun foldPriorCandidateMovies(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     timeZone: ZoneId,
     candidateMovieKeys: Set<String>,
     titleBuilders: MutableMap<String, SqlPriorTitleAccumulator>,
 ) {
-    val dimIdToMovieKey = resolveCandidateMovieDimIds(jdbc, isPg, candidateMovieKeys)
+    val dimIdToMovieKey = resolveCandidateMovieDimIds(jdbc, dialect, candidateMovieKeys)
     if (dimIdToMovieKey.isEmpty()) return
-    val watchedTrue = priorWatchedTrueSql(isPg)
+    val watchedTrue = dialect.trueLiteral
 
     if (dimIdToMovieKey.size <= PRIOR_DIM_IN_LIST_SCAN_THRESHOLD) {
         for (chunk in dimIdToMovieKey.keys.chunked(PRIOR_DIM_LOOKUP_CHUNK_SIZE)) {
-            val clauses =
-                mutableListOf(
-                    "ph.is_watched = $watchedTrue",
-                    "ph.media_dim_id IN (${chunk.joinToString(",") { "?" }})",
-                )
-            val params = ArrayList<Any>(chunk.size + 4)
-            params.addAll(chunk)
-            appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-            val sql = "SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
-            streamCandidateMovieRows(jdbc, sql, params, timeZone, dimIdToMovieKey, titleBuilders)
+            val query =
+                buildSql(dialect) {
+                    append("SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph ")
+                    appendQuery(
+                        buildWhere(dialect) {
+                            andRaw("ph.is_watched = $watchedTrue")
+                            and { inLongs("ph.media_dim_id", chunk) }
+                            andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
+                        },
+                    )
+                }
+            streamCandidateMovieRows(jdbc, dialect, query, timeZone, dimIdToMovieKey, titleBuilders)
         }
     } else {
-        val clauses = mutableListOf("ph.is_watched = $watchedTrue")
-        val params = mutableListOf<Any>()
-        appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-        val sql = "SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
-        streamCandidateMovieRows(jdbc, sql, params, timeZone, dimIdToMovieKey, titleBuilders)
+        val query =
+            buildSql(dialect) {
+                append("SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph ")
+                appendQuery(
+                    buildWhere(dialect) {
+                        andRaw("ph.is_watched = $watchedTrue")
+                        andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
+                    },
+                )
+            }
+        streamCandidateMovieRows(jdbc, dialect, query, timeZone, dimIdToMovieKey, titleBuilders)
     }
 }
 
 private fun streamCandidateMovieRows(
     jdbc: Connection,
-    sql: String,
-    params: List<Any>,
+    dialect: SqlDialectOps,
+    query: PreparedQuery,
     timeZone: ZoneId,
     dimIdToMovieKey: Map<Long, String>,
     titleBuilders: MutableMap<String, SqlPriorTitleAccumulator>,
 ) {
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val movieKey = dimIdToMovieKey[rs.getLong(1)] ?: continue
-                val stoppedAtMs = rs.getLong(2)
-                val date = Instant.ofEpochMilli(stoppedAtMs).atZone(timeZone).toLocalDate()
-                titleBuilders
-                    .getOrPut("movie:$movieKey") { SqlPriorTitleAccumulator("movie", movieKey) }
-                    .recordCompleted(stoppedAtMs, date)
-            }
-        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val movieKey = dimIdToMovieKey[rs.getLong(1)] ?: return@forEachRow
+        val stoppedAtMs = rs.getLong(2)
+        val date = Instant.ofEpochMilli(stoppedAtMs).atZone(timeZone).toLocalDate()
+        titleBuilders
+            .getOrPut("movie:$movieKey") { SqlPriorTitleAccumulator("movie", movieKey) }
+            .recordCompleted(stoppedAtMs, date)
     }
 }
 
 private fun resolveCandidateMovieDimIds(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     candidateMovieKeys: Set<String>,
 ): Map<Long, String> {
     val asciiKeys = ArrayList<Pair<String, Pair<String, Int?>>>()
@@ -629,7 +621,7 @@ private fun resolveCandidateMovieDimIds(
     val dimIdToKey = HashMap<Long, String>()
     if (asciiKeys.isNotEmpty()) {
         val foundKeys =
-            if (isPg) {
+            if (dialect.isPostgres) {
                 collectCandidateMovieDimIdsPg(jdbc, asciiKeys, dimIdToKey)
             } else {
                 collectCandidateMovieDimIdsSqlite(jdbc, asciiKeys, dimIdToKey)
@@ -727,72 +719,69 @@ private fun collectFallbackCandidateMovieDimIds(
 
 private fun foldPriorCandidateShows(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
     timeZone: ZoneId,
     candidateShowKeys: Set<String>,
     titleBuilders: MutableMap<String, SqlPriorTitleAccumulator>,
 ) {
-    val dimIdToShow = resolveCandidateShowDimIds(jdbc, isPg, candidateShowKeys)
+    val dimIdToShow = resolveCandidateShowDimIds(jdbc, dialect, candidateShowKeys)
     if (dimIdToShow.isEmpty()) return
 
     if (dimIdToShow.size <= PRIOR_DIM_IN_LIST_SCAN_THRESHOLD) {
         for (chunk in dimIdToShow.keys.chunked(PRIOR_DIM_LOOKUP_CHUNK_SIZE)) {
-            val clauses = mutableListOf("ph.media_dim_id IN (${chunk.joinToString(",") { "?" }})")
-            val params = ArrayList<Any>(chunk.size + 4)
-            params.addAll(chunk)
-            appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-            val sql =
-                "SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched " +
-                    "FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
-            streamCandidateShowRows(jdbc, sql, params, timeZone, dimIdToShow, titleBuilders)
+            val query =
+                buildSql(dialect) {
+                    append("SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched FROM playback_history ph ")
+                    appendQuery(
+                        buildWhere(dialect) {
+                            and { inLongs("ph.media_dim_id", chunk) }
+                            andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
+                        },
+                    )
+                }
+            streamCandidateShowRows(jdbc, dialect, query, timeZone, dimIdToShow, titleBuilders)
         }
     } else {
-        val clauses = mutableListOf<String>()
-        val params = mutableListOf<Any>()
-        appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-        val sql =
-            "SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched " +
-                "FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
-        streamCandidateShowRows(jdbc, sql, params, timeZone, dimIdToShow, titleBuilders)
+        val query =
+            buildSql(dialect) {
+                append("SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched FROM playback_history ph ")
+                appendQuery(buildHistoryWhereQuery(scope, prefix = SqlColumnPrefix.PH, dialect = dialect))
+            }
+        streamCandidateShowRows(jdbc, dialect, query, timeZone, dimIdToShow, titleBuilders)
     }
 }
 
 private fun streamCandidateShowRows(
     jdbc: Connection,
-    sql: String,
-    params: List<Any>,
+    dialect: SqlDialectOps,
+    query: PreparedQuery,
     timeZone: ZoneId,
     dimIdToShow: Map<Long, ShowDimEpisodeInfo>,
     titleBuilders: MutableMap<String, SqlPriorTitleAccumulator>,
 ) {
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val info = dimIdToShow[rs.getLong(1)] ?: continue
-                val stoppedAtMs = rs.getLong(2)
-                val isWatched = rs.getBoolean(3)
-                val season = info.season
-                val episode = info.episode
-                val validProgress = season != null && episode != null && season >= 0 && episode >= 0
-                if (!isWatched && !validProgress) continue
-                val date = Instant.ofEpochMilli(stoppedAtMs).atZone(timeZone).toLocalDate()
-                val builder = titleBuilders.getOrPut("show:${info.showKey}") { SqlPriorTitleAccumulator("show", info.showKey) }
-                if (isWatched) {
-                    builder.recordCompleted(stoppedAtMs, date)
-                }
-                if (validProgress) {
-                    builder.recordEpisodeProgress(date.year, season, episode)
-                }
-            }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val info = dimIdToShow[rs.getLong(1)] ?: return@forEachRow
+        val stoppedAtMs = rs.getLong(2)
+        val isWatched = rs.getBoolean(3)
+        val season = info.season
+        val episode = info.episode
+        val validProgress = season != null && episode != null && season >= 0 && episode >= 0
+        if (!isWatched && !validProgress) return@forEachRow
+        val date = Instant.ofEpochMilli(stoppedAtMs).atZone(timeZone).toLocalDate()
+        val builder = titleBuilders.getOrPut("show:${info.showKey}") { SqlPriorTitleAccumulator("show", info.showKey) }
+        if (isWatched) {
+            builder.recordCompleted(stoppedAtMs, date)
+        }
+        if (validProgress) {
+            builder.recordEpisodeProgress(date.year, season, episode)
         }
     }
 }
 
 private fun resolveCandidateShowDimIds(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     candidateShowKeys: Set<String>,
 ): Map<Long, ShowDimEpisodeInfo> {
     val asciiKeys = ArrayList<String>()
@@ -804,7 +793,7 @@ private fun resolveCandidateShowDimIds(
     val dimIdToShow = HashMap<Long, ShowDimEpisodeInfo>()
     if (asciiKeys.isNotEmpty()) {
         val foundKeys =
-            if (isPg) {
+            if (dialect.isPostgres) {
                 collectCandidateShowDimIdsPg(jdbc, asciiKeys, dimIdToShow)
             } else {
                 collectCandidateShowDimIdsSqlite(jdbc, asciiKeys, dimIdToShow)
@@ -924,10 +913,10 @@ private fun collectFallbackCandidateShowDimIds(
 
 private fun queryPriorGenresByTitle(
     jdbc: Connection,
-    isPg: Boolean,
+    dialect: SqlDialectOps,
     scope: StatsQueryScope,
 ): Map<String, List<String>> {
-    val watchedTrue = priorWatchedTrueSql(isPg)
+    val watchedTrue = dialect.trueLiteral
     val gpHasEnriched =
         "((mic_gp.genres_json IS NOT NULL AND mic_gp.genres_json NOT IN ('', '[]')) " +
             "OR (mic_gp.directors_json IS NOT NULL AND mic_gp.directors_json NOT IN ('', '[]')) " +
@@ -935,61 +924,58 @@ private fun queryPriorGenresByTitle(
             "OR (mic_gp.studio IS NOT NULL AND TRIM(mic_gp.studio) <> ''))"
     val resolvedGenresExpr =
         "CASE WHEN LOWER(m.media_type) = 'episode' AND $gpHasEnriched THEN mic_gp.genres_json ELSE mic.genres_json END"
-    val clauses =
-        mutableListOf(
-            "ph.is_watched = $watchedTrue",
-            "LOWER(m.media_type) IN ('movie', 'episode')",
-            "COALESCE($resolvedGenresExpr, '') NOT IN ('', '[]')",
-        )
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        """
-        SELECT LOWER(m.media_type),
-               CASE WHEN LOWER(m.media_type) = 'episode'
-                    THEN COALESCE(NULLIF(TRIM(m.grandparent_title), ''), TRIM(m.title))
-                    ELSE m.title END AS title_raw,
-               CASE WHEN LOWER(m.media_type) = 'movie' THEN m.year ELSE NULL END AS movie_year,
-               $resolvedGenresExpr AS genres_json,
-               MIN(ph.stopped_at_ms) AS first_stopped_at_ms,
-               MIN(ph.id) AS first_play_id
-        FROM playback_history ph
-        JOIN history_media_dim m ON m.id = ph.media_dim_id
-        LEFT JOIN media_items_cache mic
-               ON mic.server_id = ph.server_id
-              AND mic.rating_key = ph.rating_key
-        LEFT JOIN media_items_cache mic_gp
-               ON LOWER(m.media_type) = 'episode'
-              AND mic.grandparent_rating_key IS NOT NULL
-              AND TRIM(mic.grandparent_rating_key) <> ''
-              AND mic_gp.server_id = ph.server_id
-              AND mic_gp.rating_key = TRIM(mic.grandparent_rating_key)
-        $whereSql
-        GROUP BY 1, 2, 3, 4
-        ORDER BY first_stopped_at_ms ASC, first_play_id ASC
-        """.trimIndent()
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT LOWER(m.media_type),
+                       CASE WHEN LOWER(m.media_type) = 'episode'
+                            THEN COALESCE(NULLIF(TRIM(m.grandparent_title), ''), TRIM(m.title))
+                            ELSE m.title END AS title_raw,
+                       CASE WHEN LOWER(m.media_type) = 'movie' THEN m.year ELSE NULL END AS movie_year,
+                       $resolvedGenresExpr AS genres_json,
+                       MIN(ph.stopped_at_ms) AS first_stopped_at_ms,
+                       MIN(ph.id) AS first_play_id
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN media_items_cache mic
+                       ON mic.server_id = ph.server_id
+                      AND mic.rating_key = ph.rating_key
+                LEFT JOIN media_items_cache mic_gp
+                       ON LOWER(m.media_type) = 'episode'
+                      AND mic.grandparent_rating_key IS NOT NULL
+                      AND TRIM(mic.grandparent_rating_key) <> ''
+                      AND mic_gp.server_id = ph.server_id
+                      AND mic_gp.rating_key = TRIM(mic.grandparent_rating_key)
+                """.trimIndent(),
+            )
+            append(" ")
+            appendQuery(
+                buildWhere(dialect) {
+                    andRaw("ph.is_watched = $watchedTrue")
+                    andRaw("LOWER(m.media_type) IN ('movie', 'episode')")
+                    andRaw("COALESCE($resolvedGenresExpr, '') NOT IN ('', '[]')")
+                    andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
+                },
+            )
+            append(" GROUP BY 1, 2, 3, 4 ORDER BY first_stopped_at_ms ASC, first_play_id ASC")
+        }
     val result = LinkedHashMap<String, List<String>>()
-    jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val mediaType = rs.getString(1)
-                val titleRaw = rs.getString(2)
-                val year = rs.getObject(3)?.let { (it as Number).toInt() }
-                val genresJson = rs.getString(4) ?: continue
-                val titleKey =
-                    if (mediaType == "movie") {
-                        "movie:${normalizeMovieKey(titleRaw, year)}"
-                    } else {
-                        "show:${titleRaw.trim().lowercase()}"
-                    }
-                if (titleKey in result) continue
-                val cleaned = decodePriorGenresJson(genresJson)
-                if (cleaned.isNotEmpty()) {
-                    result[titleKey] = cleaned
-                }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val mediaType = rs.getString(1)
+        val titleRaw = rs.getString(2)
+        val year = rs.getObject(3)?.let { (it as Number).toInt() }
+        val genresJson = rs.getString(4) ?: return@forEachRow
+        val titleKey =
+            if (mediaType == "movie") {
+                "movie:${normalizeMovieKey(titleRaw, year)}"
+            } else {
+                "show:${titleRaw.trim().lowercase()}"
             }
+        if (titleKey in result) return@forEachRow
+        val cleaned = decodePriorGenresJson(genresJson)
+        if (cleaned.isNotEmpty()) {
+            result[titleKey] = cleaned
         }
     }
     return result

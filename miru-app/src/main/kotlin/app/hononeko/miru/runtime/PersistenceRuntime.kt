@@ -49,6 +49,7 @@ import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -85,6 +86,7 @@ internal class PersistenceRuntime(
     val userRepository: UserRepository,
     val playbackWriteRepository: PlaybackWriteRepository,
     val historyReadRepository: HistoryReadRepository,
+    val importHistoryQueryRepository: ImportHistoryQueryRepository,
     val analyticsQueryRepository: AnalyticsQueryRepository,
     val libraryRepository: LibraryRepository,
     val libraryExclusionRepository: LibraryExclusionRepository,
@@ -301,6 +303,7 @@ internal fun createPersistenceRuntime(
         userRepository = userRepository,
         playbackWriteRepository = playbackWriteRepository,
         historyReadRepository = historyReadRepository,
+        importHistoryQueryRepository = historyReadRepository,
         analyticsQueryRepository = analyticsQueryRepository,
         libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache),
         libraryExclusionRepository = libraryExclusionRepository,

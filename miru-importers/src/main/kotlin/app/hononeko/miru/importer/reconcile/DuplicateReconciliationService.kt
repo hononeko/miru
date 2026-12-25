@@ -12,7 +12,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.ReconcileCandidateRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -69,7 +69,7 @@ data class ReconcilePreviewSnapshot(
  */
 @Suppress("LongParameterList")
 class DuplicateReconciliationService(
-    private val historyReadRepository: HistoryReadRepository,
+    private val historyReadRepository: ImportHistoryQueryRepository,
     private val playbackWriteRepository: PlaybackWriteRepository,
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,

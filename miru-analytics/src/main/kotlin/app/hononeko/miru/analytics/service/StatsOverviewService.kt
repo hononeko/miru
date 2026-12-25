@@ -3,6 +3,7 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
+import app.hononeko.miru.analytics.cache.CachedStatsPlan
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -88,16 +89,7 @@ class StatsOverviewService(
         tzRaw: String? = null,
         granularityRaw: String? = null,
     ): Either<MiruError, OverviewStats> =
-        scopeSupport.cachedStatsWithContext(
-            endpoint = "overview",
-            range = rangeRaw ?: "30d",
-            resolveKeyAndContext = { generation ->
-                resolveOverviewKeyAndZone(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, generation).bind()
-            },
-            compute = { preloadedZone ->
-                computeOverviewStats(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, preloadedZone)
-            },
-        )
+        scopeSupport.executePlan(overviewStatsPlan(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw))
 
     suspend fun getOverviewStatsEncoded(
         principal: MiruPrincipal,
@@ -107,7 +99,17 @@ class StatsOverviewService(
         tzRaw: String? = null,
         granularityRaw: String? = null,
     ): Either<MiruError, StatsHttpResponse<OverviewStats>> =
-        scopeSupport.cachedStatsEncodedWithContext(
+        scopeSupport.executePlanEncoded(overviewStatsPlan(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw))
+
+    private fun overviewStatsPlan(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        granularityRaw: String?,
+    ): CachedStatsPlan<ZoneId, OverviewStats> =
+        CachedStatsPlan(
             endpoint = "overview",
             range = rangeRaw ?: "30d",
             resolveKeyAndContext = { generation ->
@@ -188,35 +190,7 @@ class StatsOverviewService(
         tzRaw: String? = null,
         granularityRaw: String? = null,
     ): Either<MiruError, UserStats> =
-        scopeSupport.cachedStatsWithContext(
-            endpoint = "user",
-            range = rangeRaw ?: "30d",
-            resolveKeyAndContext = { generation ->
-                resolveUserStatsKeyAndContext(
-                    principal,
-                    userId,
-                    rangeRaw,
-                    metricRaw,
-                    serverId,
-                    tzRaw,
-                    granularityRaw,
-                    generation,
-                ).bind()
-            },
-            compute = { ctx ->
-                computeUserStats(
-                    principal = principal,
-                    userId = userId,
-                    rangeRaw = rangeRaw,
-                    metricRaw = metricRaw,
-                    serverId = serverId,
-                    tzRaw = tzRaw,
-                    granularityRaw = granularityRaw,
-                    preloadedZone = ctx?.first,
-                    preloadedViewer = ctx?.second,
-                )
-            },
-        )
+        scopeSupport.executePlan(userStatsPlan(principal, userId, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw))
 
     suspend fun getUserStatsEncoded(
         principal: MiruPrincipal,
@@ -227,7 +201,18 @@ class StatsOverviewService(
         tzRaw: String? = null,
         granularityRaw: String? = null,
     ): Either<MiruError, StatsHttpResponse<UserStats>> =
-        scopeSupport.cachedStatsEncodedWithContext(
+        scopeSupport.executePlanEncoded(userStatsPlan(principal, userId, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw))
+
+    private fun userStatsPlan(
+        principal: MiruPrincipal,
+        userId: String,
+        rangeRaw: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        granularityRaw: String?,
+    ): CachedStatsPlan<Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>, UserStats> =
+        CachedStatsPlan(
             endpoint = "user",
             range = rangeRaw ?: "30d",
             resolveKeyAndContext = { generation ->
@@ -298,13 +283,7 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
     ): Either<MiruError, HeatmapStats> =
-        scopeSupport.cachedStats(
-            endpoint = "heatmap",
-            range = rangeRaw ?: DEFAULT_HEATMAP_RANGE,
-            compute = { computeHeatmapStats(principal, rangeRaw, userId, metricRaw, serverId, tzRaw) },
-        ) { generation ->
-            resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
-        }
+        scopeSupport.executePlan(heatmapStatsPlan(principal, rangeRaw, userId, metricRaw, serverId, tzRaw))
 
     suspend fun getHeatmapStatsEncoded(
         principal: MiruPrincipal,
@@ -314,13 +293,24 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
     ): Either<MiruError, StatsHttpResponse<HeatmapStats>> =
-        scopeSupport.cachedStatsEncoded(
+        scopeSupport.executePlanEncoded(heatmapStatsPlan(principal, rangeRaw, userId, metricRaw, serverId, tzRaw))
+
+    private fun heatmapStatsPlan(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+    ): CachedStatsPlan<Unit, HeatmapStats> =
+        CachedStatsPlan(
             endpoint = "heatmap",
             range = rangeRaw ?: DEFAULT_HEATMAP_RANGE,
+            resolveKeyAndContext = { generation ->
+                resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind() to Unit
+            },
             compute = { computeHeatmapStats(principal, rangeRaw, userId, metricRaw, serverId, tzRaw) },
-        ) { generation ->
-            resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
-        }
+        )
 
     private suspend fun resolveHeatmapCacheKey(
         principal: MiruPrincipal,
@@ -354,13 +344,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
     ): Either<MiruError, ClientStats> =
-        scopeSupport.cachedStats(
-            endpoint = "clients",
-            range = rangeRaw ?: "30d",
-            compute = { computeClientStats(principal, rangeRaw, userId, metricRaw, serverId) },
-        ) { generation ->
-            resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind()
-        }
+        scopeSupport.executePlan(clientStatsPlan(principal, rangeRaw, userId, metricRaw, serverId))
 
     suspend fun getClientStatsEncoded(
         principal: MiruPrincipal,
@@ -369,13 +353,23 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
     ): Either<MiruError, StatsHttpResponse<ClientStats>> =
-        scopeSupport.cachedStatsEncoded(
+        scopeSupport.executePlanEncoded(clientStatsPlan(principal, rangeRaw, userId, metricRaw, serverId))
+
+    private fun clientStatsPlan(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        serverId: String?,
+    ): CachedStatsPlan<Unit, ClientStats> =
+        CachedStatsPlan(
             endpoint = "clients",
             range = rangeRaw ?: "30d",
+            resolveKeyAndContext = { generation ->
+                resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind() to Unit
+            },
             compute = { computeClientStats(principal, rangeRaw, userId, metricRaw, serverId) },
-        ) { generation ->
-            resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind()
-        }
+        )
 
     private suspend fun resolveClientCacheKey(
         principal: MiruPrincipal,
@@ -407,13 +401,7 @@ class StatsOverviewService(
         scopeRaw: String? = null,
         serverId: String? = null,
     ): Either<MiruError, TranscodeCausesStats> =
-        scopeSupport.cachedStats(
-            endpoint = "transcode_causes",
-            range = rangeRaw ?: "30d",
-            compute = { computeTranscodeCausesStats(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId) },
-        ) { generation ->
-            resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
-        }
+        scopeSupport.executePlan(transcodeCausesStatsPlan(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId))
 
     suspend fun getTranscodeCausesStatsEncoded(
         principal: MiruPrincipal,
@@ -423,13 +411,24 @@ class StatsOverviewService(
         scopeRaw: String? = null,
         serverId: String? = null,
     ): Either<MiruError, StatsHttpResponse<TranscodeCausesStats>> =
-        scopeSupport.cachedStatsEncoded(
+        scopeSupport.executePlanEncoded(transcodeCausesStatsPlan(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId))
+
+    private fun transcodeCausesStatsPlan(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        scopeRaw: String?,
+        serverId: String?,
+    ): CachedStatsPlan<Unit, TranscodeCausesStats> =
+        CachedStatsPlan(
             endpoint = "transcode_causes",
             range = rangeRaw ?: "30d",
+            resolveKeyAndContext = { generation ->
+                resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind() to Unit
+            },
             compute = { computeTranscodeCausesStats(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId) },
-        ) { generation ->
-            resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
-        }
+        )
 
     private suspend fun resolveTranscodeCausesCacheKey(
         principal: MiruPrincipal,

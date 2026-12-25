@@ -44,9 +44,9 @@ interface WebhookDeliveryRepository {
     ): Either<MiruError.PersistenceError, Int> =
         either {
             if (alreadyInserted) {
-                update(record).bind()
+                update(record).map {}.bind()
             } else {
-                insert(record).bind()
+                insert(record).map {}.bind()
             }
             pruneOldest(maxRetainedRows).bind()
         }

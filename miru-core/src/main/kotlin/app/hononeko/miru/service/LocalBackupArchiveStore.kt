@@ -112,9 +112,12 @@ class LocalBackupArchiveStore(
                             }
                         }
                 }
-            }.onLeft { ex ->
-                logger.warn("Failed to sweep orphan backup temp files in '{}': {}", dir, ex.message)
-            }
+            }.fold(
+                ifLeft = { ex ->
+                    logger.warn("Failed to sweep orphan backup temp files in '{}': {}", dir, ex.message)
+                },
+                ifRight = {},
+            )
     }
 
     fun measureStoredInventory(): Pair<Int, Long>? {
@@ -515,9 +518,12 @@ class LocalBackupArchiveStore(
                 s3Key = record.s3Key,
                 s3Error = sanitizedError,
             )
-        writeSidecarAtomically(dir, record.id, updatedSidecar).onLeft { err ->
-            logger.warn("Failed to record S3 error on local sidecar for '{}': {}", record.id, err.message)
-        }
+        writeSidecarAtomically(dir, record.id, updatedSidecar).fold(
+            ifLeft = { err ->
+                logger.warn("Failed to record S3 error on local sidecar for '{}': {}", record.id, err.message)
+            },
+            ifRight = {},
+        )
         return record.copy(s3Error = sanitizedError)
     }
 
@@ -530,7 +536,7 @@ class LocalBackupArchiveStore(
             dir,
             id,
             existing.copy(s3Key = null, encrypted = false, s3Error = null),
-        )
+        ).fold(ifLeft = {}, ifRight = {})
     }
 
     fun resolveArchivePath(
@@ -546,9 +552,10 @@ class LocalBackupArchiveStore(
     internal fun nextTempId(): String = idGenerator()
 
     internal fun deleteQuietly(path: Path) {
-        Either.catch {
-            Files.deleteIfExists(path)
-        }
+        Either
+            .catch {
+                Files.deleteIfExists(path)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private suspend fun gzipSnapshotFile(
@@ -730,9 +737,10 @@ class LocalBackupArchiveStore(
         }
 
     private fun applyOwnerOnlyPermissions(path: Path) {
-        Either.catch {
-            Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
-        }
+        Either
+            .catch {
+                Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun readLastModifiedMs(

@@ -102,7 +102,7 @@ private class OAuthTestHarness(
     val appConfig: AppConfig,
 ) : AutoCloseable {
     override fun close() {
-        runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }
+        runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }.fold(onSuccess = {}, onFailure = {})
         dbHandle.close()
         tempDir.toFile().deleteRecursively()
     }
@@ -1153,7 +1153,7 @@ class PlexOAuthRoutesTest :
                     restartedRegistry.stop()
                 }
             } finally {
-                runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }
+                runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }.fold(onSuccess = {}, onFailure = {})
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

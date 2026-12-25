@@ -128,7 +128,7 @@ class DispatcharrMediaServerAdapter(
             // /api/core/version/ is AllowAny upstream; probe authenticated admin /proxy/ts/status first
             // to prove valid credentials and admin permissions.
             val statusJson = authSession.getJson("/proxy/ts/status", resourceHint = "proxy status").bind()
-            decodeProxyStatus(statusJson).bind()
+            decodeProxyStatus(statusJson).map {}.bind()
 
             val versionDto =
                 authSession

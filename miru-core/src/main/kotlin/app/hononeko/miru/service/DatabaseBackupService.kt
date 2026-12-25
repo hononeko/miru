@@ -162,19 +162,19 @@ class DatabaseBackupService(
 
     suspend fun saveS3Config(update: BackupS3ConfigUpdate): Either<MiruError, BackupS3ConfigView> =
         either {
-            localStore.requireSupportedDir().bind()
+            localStore.requireSupportedDir().map {}.bind()
             s3ConfigService.saveS3Config(update).bind()
         }
 
     suspend fun deleteS3Config(): Either<MiruError, Unit> =
         either {
-            localStore.requireSupportedDir().bind()
+            localStore.requireSupportedDir().map {}.bind()
             s3ConfigService.deleteS3Config().bind()
         }
 
     suspend fun testS3Connection(draft: BackupS3TestRequest? = null): Either<MiruError, S3ConnectionTestResult> =
         either {
-            localStore.requireSupportedDir().bind()
+            localStore.requireSupportedDir().map {}.bind()
             s3ConfigService.testS3Connection(draft).bind()
         }
 
@@ -256,7 +256,7 @@ class DatabaseBackupService(
         scheduledJobId: String = DATABASE_BACKUP_JOB_ID,
     ): Either<MiruError, BackupSystemStatus> =
         either {
-            localStore.requireSupportedDir().bind()
+            localStore.requireSupportedDir().map {}.bind()
             val existingSettings = settingsRepository?.get()?.bind()
             val currentSchedule =
                 scheduledJobService
@@ -312,7 +312,8 @@ class DatabaseBackupService(
                             retentionDays = nextOverrideDays,
                             updatedAtMs = clock(),
                         ),
-                    ).bind()
+                    ).map {}
+                    .bind()
             }
 
             val hasScheduleChanges =

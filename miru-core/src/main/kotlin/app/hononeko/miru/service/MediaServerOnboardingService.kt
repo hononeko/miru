@@ -408,7 +408,7 @@ class MediaServerOnboardingService(
                         name = request.name,
                     ),
                 ).bind()
-            validateEncryptionKey().bind()
+            validateEncryptionKey().map {}.bind()
 
             val validatedBaseUrl =
                 MediaServerUrlSafety
@@ -506,7 +506,7 @@ class MediaServerOnboardingService(
             probeRateLimiter.checkAndRecord(MANUAL_CONNECT_SCOPE, principal.accountId).bind()
             ensureProviderEnabled(request.serverType).bind()
             val validated = validateConnectRequest(request).bind()
-            validateEncryptionKey().bind()
+            validateEncryptionKey().map {}.bind()
 
             val validatedBaseUrl =
                 MediaServerUrlSafety

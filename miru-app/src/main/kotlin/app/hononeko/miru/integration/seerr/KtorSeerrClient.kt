@@ -56,7 +56,7 @@ class KtorSeerrClient(
                     url = authUrl,
                     apiKey = trimmedKey,
                     context = "verifying credentials",
-                ).bind()
+                ).map {}.bind()
 
                 val version = fetchBestEffortVersion(client, trimmedKey)
                 val message =

@@ -345,14 +345,14 @@ internal class PinnedIpSSLSocketFactory(
     fun cancelActiveSockets() {
         cancelled.set(true)
         activeSockets.forEach { socket ->
-            runCatching { socket.close() }
+            runCatching { socket.close() }.fold(onSuccess = {}, onFailure = {})
         }
     }
 
     private fun <T : Socket> track(socket: T): T {
         activeSockets += socket
         if (cancelled.get()) {
-            runCatching { socket.close() }
+            runCatching { socket.close() }.fold(onSuccess = {}, onFailure = {})
         }
         return socket
     }
@@ -412,7 +412,7 @@ internal class PinnedIpSSLSocketFactory(
             raw.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
             return track(configureSsl(delegate.createSocket(raw, expectedHost, port, true) as SSLSocket))
         } catch (e: Exception) {
-            runCatching { raw.close() }
+            runCatching { raw.close() }.fold(onSuccess = {}, onFailure = {})
             throw e
         }
     }

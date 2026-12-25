@@ -98,7 +98,7 @@ class SessionIssuer(
                     expiresAtMs = expiresAtMs,
                     lastSeenAtMs = now,
                 )
-            sessionRepository.insert(session).bind()
+            sessionRepository.insert(session).map {}.bind()
             val signedToken = TokenCrypto.signSessionToken(rawToken, authConfig.sessionSecret)
             LoginResult(
                 principal = account.toPrincipal(linkedMediaUserIds, AuthSource.SESSION_COOKIE),

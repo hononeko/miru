@@ -83,7 +83,8 @@ class AccountProfileAutoImporter(
                     importDisplayName = false,
                     importAvatar = true,
                     profileImport = profileImport,
-                ).bind()
+                ).map {}
+                .bind()
             logger.info("Imported the avatar of an email-linked account from its first-connected server")
             true
         }

@@ -243,7 +243,7 @@ class SiloMediaServerAdapter(
                 url = "$baseUrl/api/v2/admin/server/status",
                 operation = "check server health",
                 notFoundResource = "Silo server status",
-            ).bind()
+            ).map {}.bind()
 
             val identity =
                 executeJsonGet<SiloServerIdentityDto>(
@@ -422,7 +422,7 @@ class SiloMediaServerAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         either {
-            validateId(sectionKey, "sectionKey").bind()
+            validateId(sectionKey, "sectionKey").map {}.bind()
             ensure(start >= 0) {
                 MiruError.ValidationError(
                     message = "Invalid pagination offset",
@@ -520,7 +520,7 @@ class SiloMediaServerAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         either {
-            validateId(sectionKey, "sectionKey").bind()
+            validateId(sectionKey, "sectionKey").map {}.bind()
             ensure(start >= 0) {
                 MiruError.ValidationError(
                     message = "Invalid pagination offset",
@@ -577,7 +577,7 @@ class SiloMediaServerAdapter(
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         either {
-            validateId(ratingKey, "ratingKey").bind()
+            validateId(ratingKey, "ratingKey").map {}.bind()
             val normalizedKey = ratingKey.trim()
             val item =
                 fetchCatalogItemById(normalizedKey, includePeople = true).bind()
@@ -606,7 +606,7 @@ class SiloMediaServerAdapter(
 
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
         either {
-            validateId(ratingKey, "ratingKey").bind()
+            validateId(ratingKey, "ratingKey").map {}.bind()
             val normalizedKey = ratingKey.trim()
             val item = fetchCatalogItemById(normalizedKey, includePeople = false).bind()
             val directSection = item?.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
@@ -714,7 +714,7 @@ class SiloMediaServerAdapter(
             ) {
                 contentType(ContentType.Application.Json)
                 setBody(SiloTerminateSessionRequestDto(reason = trimmedReason.takeIf { it.isNotEmpty() }))
-            }.bind()
+            }.map {}.bind()
         }
 
     override suspend fun probePlaybackHistoryAvailability(): Either<MiruError, Unit> =
@@ -1198,7 +1198,7 @@ class SiloMediaServerAdapter(
     ): ArtworkAttemptOutcome {
         if (response.status == HttpStatusCode.TooManyRequests && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
             val delayMs = sharedHttp.computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
-            Either.catch { response.bodyAsText() }
+            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
             return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = true)
         }
         val busyRetryAfterSeconds =
@@ -1215,7 +1215,7 @@ class SiloMediaServerAdapter(
             }
         if (busyRetryAfterSeconds != null) {
             val delayMs = (busyRetryAfterSeconds * MILLIS_PER_SECOND).coerceIn(RATE_LIMIT_MIN_DELAY_MS, ARTWORK_BUSY_MAX_DELAY_MS)
-            Either.catch { response.bodyAsText() }
+            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
             return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = false)
         }
         if (response.status in ARTWORK_REDIRECT_STATUSES && redirectDepth == 0) {
@@ -1375,7 +1375,7 @@ class SiloMediaServerAdapter(
         height: Int?,
     ): Either<MiruError.ValidationError, Unit> =
         either {
-            validateArtworkPath(path).bind()
+            validateArtworkPath(path).map {}.bind()
             if (width != null) {
                 ensure(width in 1..MAX_ARTWORK_DIMENSION) {
                     MiruError.ValidationError(

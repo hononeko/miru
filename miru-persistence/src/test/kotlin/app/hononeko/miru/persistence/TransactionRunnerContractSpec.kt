@@ -185,13 +185,13 @@ private fun FunSpecRootScope.registerBasicAndRollbackTests(handleProvider: () ->
                     .exposedQuery("capture_1") {
                         observedTxIds += TransactionManager.current().transactionId
                     }.bind()
-                servers.upsert(testServer(serverId)).bind()
+                servers.upsert(testServer(serverId)).map {}.bind()
                 delay(5)
                 withContext(Dispatchers.Default) {
                     // Uncommitted write must be visible to exposedReadQuery inside the same write tx
                     servers.findById(serverId).bind().shouldNotBeNull().id shouldBe serverId
                 }
-                users.upsert(testUser(userId, serverId)).bind()
+                users.upsert(testUser(userId, serverId)).map {}.bind()
                 handle.readDatabase
                     .exposedReadQuery("capture_2") {
                         observedTxIds += TransactionManager.current().transactionId
@@ -216,8 +216,8 @@ private fun FunSpecRootScope.registerBasicAndRollbackTests(handleProvider: () ->
         val error =
             runner
                 .withTransaction<Unit>("rollback_left") {
-                    servers.upsert(testServer(serverId)).bind()
-                    users.upsert(testUser(userId, serverId)).bind()
+                    servers.upsert(testServer(serverId)).map {}.bind()
+                    users.upsert(testUser(userId, serverId)).map {}.bind()
                     raise(MiruError.Conflict("abort after writes"))
                 }.shouldBeLeft()
 
@@ -236,7 +236,7 @@ private fun FunSpecRootScope.registerBasicAndRollbackTests(handleProvider: () ->
         val error =
             runner
                 .withTransaction("caught_sql_error") {
-                    servers.upsert(testServer(serverId)).bind()
+                    servers.upsert(testServer(serverId)).map {}.bind()
                     // Trigger FK violation and swallow the Left instead of binding it
                     val fkFailure =
                         handle.database.exposedQuery("fk_fail") {
@@ -269,7 +269,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
 
         shouldThrow<IllegalArgumentException> {
             runner.withTransaction("uncaught_exception") {
-                servers.upsert(testServer(exServerId)).bind()
+                servers.upsert(testServer(exServerId)).map {}.bind()
                 throw IllegalArgumentException("boom")
             }
         }
@@ -283,7 +283,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
             val job =
                 launch(Dispatchers.Default) {
                     runner.withTransaction("cancel_test") {
-                        servers.upsert(testServer(cancelServerId)).bind()
+                        servers.upsert(testServer(cancelServerId)).map {}.bind()
                         entered.complete(Unit)
                         delay(10_000)
                     }
@@ -297,7 +297,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
         val healthyServerId = "tx-healthy-$suffix"
         runner
             .withTransaction("post_cancel_write") {
-                servers.upsert(testServer(healthyServerId)).bind()
+                servers.upsert(testServer(healthyServerId)).map {}.bind()
             }.shouldBeRight()
         servers.findById(healthyServerId).shouldBeRight().shouldNotBeNull()
     }
@@ -313,7 +313,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
         runner
             .withTransaction("outer_write") {
                 handle.database.exposedQuery("outer_id") { txIds += TransactionManager.current().transactionId }.bind()
-                servers.upsert(testServer(serverId)).bind()
+                servers.upsert(testServer(serverId)).map {}.bind()
 
                 runner
                     .withTransaction("inner_write") {
@@ -334,7 +334,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
         val rollbackNestedId = "tx-nested-rb-$suffix"
         runner
             .withTransaction<Unit>("outer_rb") {
-                servers.upsert(testServer(rollbackNestedId)).bind()
+                servers.upsert(testServer(rollbackNestedId)).map {}.bind()
                 runner
                     .withTransaction<Unit>("inner_rb") {
                         raise(MiruError.Conflict("inner failure"))
@@ -348,7 +348,7 @@ private fun FunSpecRootScope.registerCancellationAndNestingTests(handleProvider:
         val swallowedErr =
             runner
                 .withTransaction("outer_swallowed_inner_left") {
-                    servers.upsert(testServer(swallowedNestedId)).bind()
+                    servers.upsert(testServer(swallowedNestedId)).map {}.bind()
                     val innerOutcome =
                         runner.withTransaction<Unit>("inner_swallowed_rb") {
                             raise(MiruError.Conflict("swallowed inner failure"))
@@ -416,8 +416,8 @@ private fun FunSpecRootScope.registerPostCommitCacheTests(handleProvider: () -> 
         val rbHookId = "tx-hook-rb-$suffix"
         runner
             .withTransaction<Unit>("cache_rollback") {
-                cachingServers.upsert(testServer(rbServerId)).bind()
-                cachingHooks.insert(testWebhook(rbHookId)).bind()
+                cachingServers.upsert(testServer(rbServerId)).map {}.bind()
+                cachingHooks.insert(testWebhook(rbHookId)).map {}.bind()
                 cachingServers.snapshotGeneration() shouldBe genBeforeRollback
                 statsInvalidations.get() shouldBe 0
                 raise(MiruError.Conflict("rollback caches"))
@@ -435,9 +435,9 @@ private fun FunSpecRootScope.registerPostCommitCacheTests(handleProvider: () -> 
         val hookEvents = mutableListOf<String>()
         runner
             .withTransaction("cache_commit") {
-                cachingServers.upsert(testServer(okServerId)).bind()
-                statsUsers.upsert(testUser(okUserId, okServerId)).bind()
-                cachingHooks.insert(testWebhook(okHookId)).bind()
+                cachingServers.upsert(testServer(okServerId)).map {}.bind()
+                statsUsers.upsert(testUser(okUserId, okServerId)).map {}.bind()
+                cachingHooks.insert(testWebhook(okHookId)).map {}.bind()
                 runAfterTransactionCommit { hookEvents += "after-commit" }
 
                 // Still inside tx: deferred invalidations have not fired yet
@@ -462,7 +462,7 @@ private fun FunSpecRootScope.registerPostCommitCacheTests(handleProvider: () -> 
         val afterHookEvents = mutableListOf<String>()
         val hookCommitRes =
             runner.withTransaction("post_commit_hook_containment") {
-                rawServers.upsert(testServer(hookServerId)).bind()
+                rawServers.upsert(testServer(hookServerId)).map {}.bind()
                 runAfterTransactionCommit { afterHookEvents += "before-throw" }
                 runAfterTransactionCommit { error("post-commit boom") }
                 runAfterTransactionCommit { afterHookEvents += "after-throw" }

@@ -133,7 +133,7 @@ class SeerrRequestSyncService(
                 transactionRunner
                     .withTransaction("seerr_sync_requests") {
                         if (records.isNotEmpty()) {
-                            seerrRequestRepository.upsertBatch(records).bind()
+                            seerrRequestRepository.upsertBatch(records).map {}.bind()
                         }
                         seerrRequestRepository.pruneNotIn(activeIds).bind()
                     }.bind()

@@ -131,7 +131,7 @@ interface PlaybackWriteRepository {
                         candidate.player.playerMachineId == record.player.playerMachineId
                 if (canMerge && canMergeFinalizedCandidate(candidate, request)) {
                     val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
-                    updateMergedSession(merged).bind()
+                    updateMergedSession(merged).map {}.bind()
                     return@either SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched)
                 }
             }
@@ -139,7 +139,7 @@ interface PlaybackWriteRepository {
                 return@either SessionFinalizationOutcome.BelowMinDuration
             }
             val historyRecord = buildFinalizedHistoryRecord(request, historyIdGenerator())
-            insert(historyRecord).bind()
+            insert(historyRecord).map {}.bind()
             SessionFinalizationOutcome.Inserted(historyRecord)
         }
 

@@ -576,7 +576,7 @@ class JellyfinMediaServerAdapter(
                 notFoundResource = "Stream session",
                 notFoundId = trimmedSessionId,
                 method = HttpMethod.Post,
-            ).bind()
+            ).map {}.bind()
         }
 
     override fun events(): Flow<MediaServerEvent> = eventSource
@@ -595,9 +595,12 @@ class JellyfinMediaServerAdapter(
         ) {
             contentType(ContentType.Application.Json)
             setBody(JellyfinMessageRequest(header = "Miru", text = reason))
-        }.onLeft { err ->
-            logger.debug("Best-effort Jellyfin session message failed for '{}': {}", sessionId, sanitizeMessage(err.message))
-        }
+        }.fold(
+            ifLeft = { err ->
+                logger.debug("Best-effort Jellyfin session message failed for '{}': {}", sessionId, sanitizeMessage(err.message))
+            },
+            ifRight = {},
+        )
     }
 
     private suspend fun fetchOptionalItem(itemId: String?): JellyfinBaseItemDto? {

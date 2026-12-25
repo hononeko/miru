@@ -81,7 +81,7 @@ class ApiKeyService(
                     revokedAtMs = null,
                     createdAtMs = now,
                 )
-            apiKeyRepository.insert(record).bind()
+            apiKeyRepository.insert(record).map {}.bind()
             CreatedApiKey(record = record, rawKey = rawKey)
         }
 
@@ -91,7 +91,7 @@ class ApiKeyService(
                 apiKeyRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "ApiKey", id = id))
             if (existing.revokedAtMs == null) {
-                apiKeyRepository.revoke(id, clock()).bind()
+                apiKeyRepository.revoke(id, clock()).map {}.bind()
             }
             credentialAuthService.invalidateCredential(CachedCredentialKind.API_KEY, existing.keyHash)
         }
@@ -154,11 +154,14 @@ class ApiKeyService(
                                 revokedAtMs = null,
                                 createdAtMs = now,
                             )
-                        apiKeyRepository.insert(record).bind()
-                        apiKeyRepository.revoke(existing.id, now).onLeft { err ->
-                            apiKeyRepository.delete(record.id)
-                            raise(err)
-                        }
+                        apiKeyRepository.insert(record).map {}.bind()
+                        apiKeyRepository.revoke(existing.id, now).fold(
+                            ifLeft = { err ->
+                                apiKeyRepository.delete(record.id).fold(ifLeft = {}, ifRight = {})
+                                raise(err)
+                            },
+                            ifRight = {},
+                        )
                         existing.keyHash to CreatedApiKey(record = record, rawKey = rawKey)
                     }.bind()
 

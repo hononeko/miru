@@ -133,7 +133,7 @@ class PostgresAdvisoryLeaderLock(
                         awaitCancellation()
                     } finally {
                         if (!completed.get()) {
-                            Either.catch { stmt.cancel() }
+                            Either.catch { stmt.cancel() }.fold(ifLeft = {}, ifRight = {})
                         }
                     }
                 }

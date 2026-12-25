@@ -114,7 +114,7 @@ class AccountManagementService(
                                 createdAtMs = now,
                                 updatedAtMs = now,
                             )
-                        accountRepository.insert(account).bind()
+                        accountRepository.insert(account).map {}.bind()
                         val stored =
                             if (normalizedLinks.isNotEmpty()) {
                                 replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
@@ -172,7 +172,7 @@ class AccountManagementService(
                                 createdAtMs = now,
                                 updatedAtMs = now,
                             )
-                        accountRepository.insert(account).bind()
+                        accountRepository.insert(account).map {}.bind()
                         replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
                         val stored = accountRepository.findById(account.id).bind() ?: account
                         AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
@@ -526,9 +526,10 @@ class AccountManagementService(
                         displayName = carriedDisplayName,
                         avatar = carriedAvatar,
                         updatedAtMs = now,
-                    ).bind()
+                    ).map {}
+                    .bind()
             }
-            accountRepository.delete(source.id).bind()
+            accountRepository.delete(source.id).map {}.bind()
 
             val updatedTarget = accountRepository.findById(target.id).bind() ?: target
             AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks) to targetLinks.isNotEmpty()
@@ -580,7 +581,7 @@ class AccountManagementService(
 
             val revokesSessions = resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null
             if (hasCoreChange && revokesSessions) {
-                sessionRepository.deleteByAccountId(id).bind()
+                sessionRepository.deleteByAccountId(id).map {}.bind()
             }
 
             val links = accountRepository.findLinkedMediaUserIds(id).bind()

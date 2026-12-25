@@ -171,7 +171,7 @@ class ExternalIntegrationService(
                                 fieldErrors = mapOf(fieldName to "must be between 1 and $MAX_SECRET_LENGTH printable characters"),
                             )
                         }
-                        CredentialCrypto.validateKey(encryptionKey).bind()
+                        CredentialCrypto.validateKey(encryptionKey).map {}.bind()
                         CredentialCrypto
                             .encrypt(
                                 plaintext = trimmed,

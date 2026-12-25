@@ -2,6 +2,7 @@ import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
 
 plugins {
     base
+    id("miru.kotlin-conventions") apply false
     alias(libs.plugins.kover)
 }
 

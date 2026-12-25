@@ -63,7 +63,7 @@ class S3BackupConfigService(
                         archiveEncryptionKeyConfigured = isArchiveEncryptionKeyConfigured,
                         nowMs = clock(),
                     ).bind()
-            repo.upsert(encryptedRecord).bind()
+            repo.upsert(encryptedRecord).map {}.bind()
             BackupS3Support.buildStoredView(encryptedRecord, encryptionKey, isArchiveEncryptionKeyConfigured)
         }
 
@@ -74,7 +74,7 @@ class S3BackupConfigService(
                     "S3 backup target is managed via environment variables and cannot be removed from the Admin UI",
                 )
             }
-            s3ConfigRepository?.delete()?.bind()
+            s3ConfigRepository?.delete()?.map {}?.bind() ?: Unit
         }
 
     suspend fun testS3Connection(draft: BackupS3TestRequest? = null): Either<MiruError, S3ConnectionTestResult> =

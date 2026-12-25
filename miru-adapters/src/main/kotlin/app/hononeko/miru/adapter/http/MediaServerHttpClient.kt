@@ -394,7 +394,7 @@ internal class MediaServerHttpClient(
 
             if (response.status == HttpStatusCode.TooManyRequests && attempt < maxRateLimitRetries) {
                 val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], attempt)
-                Either.catch { response.bodyAsText() }
+                Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
                 recordRateLimitCooldown(delayMs)
                 attempt++
                 logger.debug(

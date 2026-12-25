@@ -234,15 +234,15 @@ object ServerHistoryCli {
                     )
                 } catch (ex: Throwable) {
                     scope.cancel()
-                    Either.catch { sharedHttpEngine.close() }
+                    Either.catch { sharedHttpEngine.close() }.fold(ifLeft = {}, ifRight = {})
                     throw ex
                 }
             OpenedCliAdapter(
                 resolver = ServerAdapterResolver.single(connection.adapter, serverId = record.id, provider = provider),
                 onClose = {
-                    Either.catch { connection.onClose() }
+                    Either.catch { connection.onClose() }.fold(ifLeft = {}, ifRight = {})
                     scope.cancel()
-                    Either.catch { sharedHttpEngine.close() }
+                    Either.catch { sharedHttpEngine.close() }.fold(ifLeft = {}, ifRight = {})
                 },
             )
         }

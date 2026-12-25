@@ -27,7 +27,7 @@ fun Route.libraryBundleRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val result =
                     either {
-                        call.requireMiruPrincipal().bind()
+                        call.requireMiruPrincipal().map {}.bind()
                         AdminLibraryBundlesResponse(
                             bundles = libraryBundleService.listBundles().bind().map { it.toDto() },
                         )
@@ -39,7 +39,7 @@ fun Route.libraryBundleRoutes(
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val result =
                     either {
-                        call.requireMiruPrincipal().bind()
+                        call.requireMiruPrincipal().map {}.bind()
                         AdminLibraryBundleSuggestionsResponse(
                             suggestions = libraryBundleService.suggestBundles().bind().map { it.toDto() },
                         )

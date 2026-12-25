@@ -352,10 +352,10 @@ class OidcClient(
                     document.userinfoEndpoint?.takeIf { it.isNotBlank() }?.let { "userinfo_endpoint" to it },
                 )
             for ((field, url) in browserEndpoints) {
-                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = false).bind()
+                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = false).map {}.bind()
             }
             for ((field, url) in serverEndpoints) {
-                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = true).bind()
+                validateEndpointUrl(rawUrl = url, fieldLabel = field, resolveDns = true).map {}.bind()
             }
         }
 
@@ -404,7 +404,8 @@ class OidcClient(
 
                             else -> err
                         }
-                    }.bind()
+                    }.map {}
+                    .bind()
             }
             validated
         }

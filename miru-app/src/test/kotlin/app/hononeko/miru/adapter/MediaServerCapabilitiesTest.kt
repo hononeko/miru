@@ -820,7 +820,7 @@ class MediaServerCapabilitiesTest :
                         enabledFeatures = emptySet(),
                         onSkippedDisabledServer = { sid ->
                             skippedIds += sid
-                            activeRepo.deleteStaleMissing(sid, emptySet()).getOrNull()
+                            activeRepo.deleteStaleMissing(sid, emptySet()).fold(ifLeft = {}, ifRight = {})
                         },
                     )
                 registry.bootConfiguredServers()

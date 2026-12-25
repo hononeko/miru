@@ -78,13 +78,41 @@
 	let coldRangeOverride = $state<StatsRange | null>(null);
 	let localRangeOverride = $derived<StatsRange>(defaultRange);
 	const localRange = $derived<StatsRange>(coldRangeOverride ?? localRangeOverride);
-	let localHeatmapRange = $state<HeatmapRange>('7d');
+	const range = $derived<StatsRange>(controlledOverviewRange ?? localRange);
+	let explicitLocalHeatmapRange = $state<HeatmapRange | null>(null);
+	const localHeatmapRange = $derived<HeatmapRange>(
+		explicitLocalHeatmapRange ?? (range === '7d' ? '7d' : '30d')
+	);
 	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
 
-	const range = $derived<StatsRange>(controlledOverviewRange ?? localRange);
 	const heatmapRange = $derived<HeatmapRange>(controlledHeatmapRange ?? localHeatmapRange);
 
+	const awaitingPreferences = $derived(
+		preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed
+	);
+	let rangeTabsAnimate = $state(
+		!(preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed)
+	);
+
+	$effect(() => {
+		if (awaitingPreferences) {
+			rangeTabsAnimate = false;
+			return;
+		}
+		if (rangeTabsAnimate) return;
+		if (typeof requestAnimationFrame === 'function') {
+			const id = requestAnimationFrame(() => {
+				rangeTabsAnimate = true;
+			});
+			return () => {
+				if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+			};
+		}
+		rangeTabsAnimate = true;
+	});
+
 	function setOverviewRange(next: StatsRange) {
+		explicitLocalHeatmapRange = null;
 		if (onOverviewRangeChange) {
 			onOverviewRangeChange(next);
 		} else if (!preferencesStore.loaded) {
@@ -99,7 +127,7 @@
 		if (onHeatmapRangeChange) {
 			onHeatmapRangeChange(next);
 		} else {
-			localHeatmapRange = next;
+			explicitLocalHeatmapRange = next === (range === '7d' ? '7d' : '30d') ? null : next;
 		}
 	}
 
@@ -115,7 +143,7 @@
 		const tz = effectiveTimeZone;
 		return {
 			key: queryKeys.historyOverview(r, m, sid, tz),
-			enabled: !authStore.isUnlinkedUser,
+			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
 			fallbackError: 'Couldn’t load overview stats.',
 			fetcher: (signal) =>
 				api
@@ -140,7 +168,7 @@
 		const sid = selectedServerId;
 		return {
 			key: queryKeys.historyClients(r, m, sid),
-			enabled: !authStore.isUnlinkedUser,
+			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
 			fallbackError: 'Couldn’t load client and codec stats.',
 			fetcher: (signal) =>
 				api
@@ -165,7 +193,7 @@
 		const sid = selectedServerId;
 		return {
 			key: showTranscodeCauses ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
-			enabled: showTranscodeCauses && !authStore.isUnlinkedUser,
+			enabled: showTranscodeCauses && !authStore.isUnlinkedUser && !awaitingPreferences,
 			keepPreviousData: true,
 			fallbackError: 'Couldn’t load transcode root causes.',
 			fetcher: (signal) =>
@@ -192,7 +220,7 @@
 		const tz = effectiveTimeZone;
 		return {
 			key: queryKeys.historyHeatmap(hr, m, sid, tz),
-			enabled: !authStore.isUnlinkedUser,
+			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/heatmap', {
@@ -214,13 +242,13 @@
 	const clientStats = $derived(clientsQuery.data);
 	const transcodeCauses = $derived(transcodeCausesQuery.data);
 	const heatmap = $derived(heatmapQuery.data);
-	const loadingOverview = $derived(overviewQuery.loading);
+	const loadingOverview = $derived(overviewQuery.loading || awaitingPreferences);
 	const refreshingOverview = $derived(overviewQuery.refreshing);
-	const loadingClients = $derived(clientsQuery.loading);
+	const loadingClients = $derived(clientsQuery.loading || awaitingPreferences);
 	const refreshingClients = $derived(clientsQuery.refreshing);
-	const loadingTranscodeCauses = $derived(transcodeCausesQuery.loading);
+	const loadingTranscodeCauses = $derived(transcodeCausesQuery.loading || awaitingPreferences);
 	const refreshingTranscodeCauses = $derived(transcodeCausesQuery.refreshing);
-	const loadingHeatmap = $derived(heatmapQuery.loading);
+	const loadingHeatmap = $derived(heatmapQuery.loading || awaitingPreferences);
 	const overviewError = $derived(overviewQuery.error);
 	const clientsError = $derived(clientsQuery.error);
 
@@ -267,38 +295,48 @@
 		const videoTranscode = Math.max(0, breakdown.transcode - audioTranscode);
 		const hwTranscode = Math.min(videoTranscode, Math.max(0, breakdown.hwTranscode ?? 0));
 		const swTranscode = Math.max(0, videoTranscode - hwTranscode);
+		const audioTranscodePct = Math.max(0, breakdown.audioTranscodePercent ?? 0);
+		const videoTranscodePct = Math.max(0, breakdown.transcodePercent - audioTranscodePct);
+		const hwShare = videoTranscode > 0 ? hwTranscode / videoTranscode : 0;
+		const hwTranscodePct = videoTranscodePct * hwShare;
+		const swTranscodePct = Math.max(0, videoTranscodePct - hwTranscodePct);
+		const showTimeShare = analyticsMetric === 'duration';
+		const formatLegendItem = (count: number, label: string, percent: number) =>
+			showTimeShare && count > 0
+				? `${count.toLocaleString()} ${label} (${formatStatPercent(percent)} of time)`
+				: `${count.toLocaleString()} ${label}`;
 
 		const items: DecisionSummaryItem[] = [
 			{
 				key: 'direct-play',
 				colorClass: 'bg-direct-play',
-				text: `${breakdown.directPlay.toLocaleString()} Direct Play`
+				text: formatLegendItem(breakdown.directPlay, 'Direct Play', breakdown.directPlayPercent)
 			},
 			{
 				key: 'direct-stream',
 				colorClass: 'bg-direct-stream',
-				text: `${breakdown.directStream.toLocaleString()} Direct Stream`
+				text: formatLegendItem(breakdown.directStream, 'Direct Stream', breakdown.directStreamPercent)
 			}
 		];
 		if (audioTranscode > 0) {
 			items.push({
 				key: 'audio-transcode',
 				colorClass: 'bg-direct-stream',
-				text: `${audioTranscode.toLocaleString()} Audio Transcode`
+				text: formatLegendItem(audioTranscode, 'Audio Transcode', audioTranscodePct)
 			});
 		}
 		if (hwTranscode > 0) {
 			items.push({
 				key: 'hw-transcode',
 				colorClass: 'bg-hw-transcode',
-				text: `${hwTranscode.toLocaleString()} HW Transcode`
+				text: formatLegendItem(hwTranscode, 'HW Transcode', hwTranscodePct)
 			});
 		}
 		if (swTranscode > 0) {
 			items.push({
 				key: 'sw-transcode',
 				colorClass: 'bg-sw-transcode',
-				text: `${swTranscode.toLocaleString()} SW Transcode`
+				text: formatLegendItem(swTranscode, 'SW Transcode', swTranscodePct)
 			});
 		}
 		if (hwTranscode === 0 && swTranscode === 0 && audioTranscode === 0) {
@@ -312,10 +350,10 @@
 	});
 </script>
 
-<section aria-label="Activity overview" class="flex flex-col gap-4">
+<section id="activity-analytics" aria-label="Activity overview" class="flex scroll-mt-20 flex-col gap-4 md:scroll-mt-4">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h2 class="font-heading text-base font-semibold text-fg-primary">Activity Overview</h2>
-		<RangeTabs value={range} includeAll={false} onchange={setOverviewRange} />
+		<RangeTabs value={range} includeAll={false} animate={rangeTabsAnimate} onchange={setOverviewRange} />
 	</div>
 
 	{#if overviewError}
@@ -341,7 +379,7 @@
 			<div class="flex flex-col justify-between gap-2 px-4 py-3">
 				<div class="flex items-baseline justify-between gap-2">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
-						Direct Play ({range})
+						Direct Play ({range}{#if analyticsMetric === 'duration'} · <span class="font-normal text-fg-muted">by watch time</span>{/if})
 					</span>
 					{#if loadingOverview && !overview}
 						<Skeleton inline class="h-6 w-16" />

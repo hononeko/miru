@@ -18,7 +18,7 @@
           "web/src/app.css"
         ],
         "createdAt": "2026-11-29T19:49:36.899Z",
-        "reason": "Documented --ease-spring motion token reserved solely for the theme-toggle icon pop"
+        "reason": "Documented --ease-spring motion token reserved for confirmation icon pops (.animate-icon-pop)"
       },
       {
         "rule": "overused-font",

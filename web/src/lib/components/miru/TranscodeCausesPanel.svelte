@@ -422,7 +422,7 @@
 									<span
 										aria-hidden="true"
 										class={cn(
-											'h-2 w-2 shrink-0 rounded-full',
+											'h-2 w-2 shrink-0 -translate-y-[0.5px] rounded-full',
 											CAUSE_COLORS[idx] ?? REMAINING_COLOR
 										)}
 									></span>

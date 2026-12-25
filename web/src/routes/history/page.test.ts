@@ -1063,9 +1063,9 @@ describe('History Activity Overview & Playback Log layout', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Archer \(2009\)/ }));
 		expect(openSpy).toHaveBeenCalledWith('rk-archer', expect.objectContaining({ preferSeries: true }));
 
-		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log
+		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log (synced to 30d default overview)
 		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
-		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (7d)' });
+		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (30d)' });
 		expect(
 			Boolean(playersHeading.compareDocumentPosition(heatmapHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
 		).toBe(true);
@@ -2642,7 +2642,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			expect(vi.mocked(replaceState)).toHaveBeenCalledWith('/history?decision=sw_transcode', {})
 		);
 
-		// Changing Activity Overview range to 90d and Heatmap range to 30d syncs both to URL
+		// Changing Activity Overview range to 90d keeps Heatmap synced at its 30d cap; explicitly switching Heatmap to 7d writes heatmapRange=7d
 		await fireEvent.click(
 			within(screen.getByRole('radiogroup', { name: 'Time range' })).getByRole('radio', { name: '90d' })
 		);
@@ -2653,11 +2653,11 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			)
 		);
 		await fireEvent.click(
-			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '30d' })
+			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '7d' })
 		);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=30d',
+				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
@@ -2666,7 +2666,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
@@ -2675,16 +2675,14 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
 				{}
 			)
 		);
 
-		// Switching overview back to default (30d) and heatmap back to default (7d) strips them cleanly
+		// Switching overview back to default (30d) re-syncs heatmap to 30d and strips both params cleanly
 		const overviewGroup = screen.getByRole('radiogroup', { name: 'Time range' });
 		await fireEvent.click(within(overviewGroup).getByRole('radio', { name: '30d' }));
-		const heatmapGroup = screen.getByRole('radiogroup', { name: 'Heatmap time range' });
-		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '7d' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
 				'/history?sortBy=title&sortDir=asc',

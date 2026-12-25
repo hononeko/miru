@@ -163,13 +163,13 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(topWatchedCard).toContainText('Blade Runner 2049');
 		await expect(overviewMetrics).toContainText('Direct Play (90d)');
 
-		// Viewing Heatmap, Clients/Codecs/Transcode analytics & Playback Log below on /history
-		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();
-		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
-		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
-		await heatmapRangeGroup.getByRole('radio', { name: '30d' }).click();
+		// Viewing Heatmap syncs to Activity Overview (capped at 30d when Overview is 90d), and can still be overridden independently
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
+		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
+		await heatmapRangeGroup.getByRole('radio', { name: '7d' }).click();
+		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();
+		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Transcode Root Causes' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();

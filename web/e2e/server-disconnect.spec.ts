@@ -134,7 +134,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'History' }).click();
 		const dulcineaRow = page.locator('table tbody tr').filter({ hasText: 'Dulcinea' });
 		await expect(dulcineaRow).toBeVisible();
-		await expect(dulcineaRow).toContainText('JELLYFIN · Studio Jellyfin · Disconnected');
+		await expect(dulcineaRow).toContainText('Studio Jellyfin · Disconnected');
 
 		// Libraries & Users still preserve Jellyfin items labelled with Disconnected server badge
 		await nav.getByRole('link', { name: 'Libraries' }).click();

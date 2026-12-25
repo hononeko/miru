@@ -252,6 +252,12 @@ describe('SegmentedControl', () => {
 
 			expect(radios[0].className).toContain('transition-[color,scale]');
 			expect(radios[0].className).toContain('ease-[var(--ease-in-out)]');
+
+			// When animate={false} (e.g. during async hydration), the indicator snaps cleanly with no slide direction
+			await rerender({ options: OPTIONS, value: '90d', onchange: vi.fn(), label: 'Range', animate: false });
+			expect(indicator.getAttribute('data-animate')).toBe('false');
+			expect(indicator.getAttribute('data-direction')).toBe('none');
+			expect(indicator.style.left).toBe('120px');
 		} finally {
 			rafSpy.mockRestore();
 		}

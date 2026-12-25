@@ -39,6 +39,7 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
 	import DesktopSidebar from './DesktopSidebar.svelte';
+	import KeyboardShortcutsModal from './KeyboardShortcutsModal.svelte';
 	import MobileManageSheet from './MobileManageSheet.svelte';
 	import MobileNavBar from './MobileNavBar.svelte';
 	import {
@@ -88,6 +89,7 @@
 	let signOutOpen = $state(false);
 	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
+	let shortcutsOpen = $state(false);
 	const mediaDetailsModalLoader = createLazyComponent(loadMediaDetailsModal);
 	const mediaUnavailablePopoverLoader = createLazyComponent(loadMediaUnavailablePopover);
 	let desktopCollapsed = $state(readDesktopCollapsed());
@@ -163,12 +165,33 @@
 				.catch(() => {});
 		}
 
+		const onOpenShortcuts = () => {
+			shortcutsOpen = true;
+		};
+
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented) return;
 			if (event.key === 'Escape' && isTabletOverlay) {
 				if (signOutOpen || hasOpenDialog()) return;
 				event.preventDefault();
 				void closeTabletDrawer({ restoreFocus: true });
+				return;
+			}
+			if (
+				!event.ctrlKey &&
+				!event.metaKey &&
+				!event.altKey &&
+				event.key === '?'
+			) {
+				if (
+					isEditableElement(event.target) ||
+					isEditableElement(document.activeElement)
+				) {
+					return;
+				}
+				if (!shortcutsOpen && hasOpenDialog()) return;
+				event.preventDefault();
+				shortcutsOpen = !shortcutsOpen;
 				return;
 			}
 			if (
@@ -199,8 +222,10 @@
 		};
 
 		window.addEventListener('keydown', onKeyDown);
+		window.addEventListener('miru:open-shortcuts', onOpenShortcuts);
 		return () => {
 			window.removeEventListener('keydown', onKeyDown);
+			window.removeEventListener('miru:open-shortcuts', onOpenShortcuts);
 		};
 	});
 
@@ -522,6 +547,7 @@
 		onNavLinkClick={handleNavLinkClick}
 		onSignOutOpenChange={handleSignOutOpenChange}
 		onSignedOut={() => (signOutOpen = false)}
+		onOpenShortcuts={() => (shortcutsOpen = true)}
 	/>
 
 	<MobileNavBar
@@ -594,3 +620,8 @@
 		}}
 	/>
 {/if}
+
+<KeyboardShortcutsModal
+	bind:open={shortcutsOpen}
+	onOpenChange={(next) => (shortcutsOpen = next)}
+/>

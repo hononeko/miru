@@ -561,9 +561,8 @@
 					<button
 						type="button"
 						onclick={(e) => runThemeTransition(() => void preferencesStore.toggleTheme(), { origin: e.currentTarget })}
-						aria-label="Toggle color theme"
 						title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-						class="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border bg-surface text-fg-secondary transition-[background-color,border-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"
+						class="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-secondary transition-[background-color,border-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"
 					>
 						<span aria-hidden="true" class="miru-theme-icon">
 							<span class="miru-theme-icon-layer miru-theme-icon-sun" data-active={themeStore.resolved === 'dark' ? 'true' : 'false'}>
@@ -573,6 +572,7 @@
 								<Moon class="h-4 w-4" />
 							</span>
 						</span>
+						<span>{themeStore.resolved === 'dark' ? 'Light' : 'Dark'}<span class="sr-only"> theme</span></span>
 					</button>
 				</div>
 				{#if canMobileSignOut}

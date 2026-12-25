@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Moon from '@lucide/svelte/icons/moon';
 	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
@@ -52,6 +53,7 @@
 		onNavLinkClick: () => void;
 		onSignOutOpenChange: (open: boolean) => void;
 		onSignedOut: () => void;
+		onOpenShortcuts?: () => void;
 	};
 
 	let {
@@ -78,7 +80,8 @@
 		onCloseTabletBackdrop,
 		onNavLinkClick,
 		onSignOutOpenChange,
-		onSignedOut
+		onSignedOut,
+		onOpenShortcuts
 	}: Props = $props();
 </script>
 
@@ -413,6 +416,16 @@
 					</span>
 				</button>
 
+				<button
+					type="button"
+					onclick={() => onOpenShortcuts?.()}
+					aria-label="Keyboard shortcuts"
+					title="Keyboard shortcuts (?)"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+				>
+					<Keyboard aria-hidden="true" class="h-4 w-4" />
+				</button>
+
 				<a
 					href="/profile"
 					aria-current={profileRouteActive ? 'page' : undefined}
@@ -582,6 +595,15 @@
 							<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Settings</span>
 						</a>
+						<button
+							type="button"
+							onclick={() => onOpenShortcuts?.()}
+							aria-label="Keyboard shortcuts"
+							title="Keyboard shortcuts (?)"
+							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+						>
+							<Keyboard aria-hidden="true" class="h-4 w-4" />
+						</button>
 						<button
 							type="button"
 							onclick={(e) => runThemeTransition(() => void preferencesStore.toggleTheme(), { origin: e.currentTarget })}

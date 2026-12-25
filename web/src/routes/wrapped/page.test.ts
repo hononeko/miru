@@ -1418,7 +1418,7 @@ describe('Year in Review (/wrapped)', () => {
 		expect(within(summary).getByText('Streak & Completion')).toBeTruthy();
 		expect(within(summary).queryByText('Binge & Completion')).toBeNull();
 		expect(within(summary).getByText('73d · 90%')).toBeTruthy();
-		expect(within(summary).getByText('73d streak · 390 finished')).toBeTruthy();
+		expect(within(summary).getByText('Longest streak · 390 finished')).toBeTruthy();
 
 		expect(within(summary).getByText('Peak Activity')).toBeTruthy();
 		expect(within(summary).getByText('Oct · Sun')).toBeTruthy();

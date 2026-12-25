@@ -188,4 +188,32 @@ describe('HighlightPatternCard', () => {
 		expect(button.textContent).toContain('3rd October');
 		expect(button.querySelector('p')).toBeNull();
 	});
+
+	it('keeps non-interactive themed card borders neutral, avoids duplicate arrows, and suppresses redundant metricLabel', () => {
+		const staticSummer = render(HighlightPatternCard, {
+			eyebrow: 'Peak Season',
+			headline: 'Summer Peak',
+			subtitle: 'Your warmest watch month',
+			metricLabel: 'Summer Peak',
+			kind: 'peak_season',
+			theme: 'summer',
+			surface: 'card'
+		});
+		const cardEl = staticSummer.container.firstElementChild as HTMLElement;
+		expect(cardEl.className).toContain('border-border');
+		expect(cardEl.className).not.toContain('border-primary');
+		expect(screen.getAllByText('Summer Peak')).toHaveLength(1);
+		staticSummer.unmount();
+
+		render(HighlightPatternCard, {
+			eyebrow: 'Busiest Day',
+			headline: 'Nov 18',
+			subtitle: 'Logged 6.2h across 18 plays',
+			metricLabel: '6.2h',
+			mediaRef: mediaRefWithPoster,
+			onselect: vi.fn()
+		});
+		const detailTarget = screen.getByTestId('pattern-detail-target');
+		expect(detailTarget.textContent).not.toContain('→');
+	});
 });

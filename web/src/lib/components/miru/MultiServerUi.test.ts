@@ -310,11 +310,16 @@ describe('Multi-server UI components', () => {
 		expect(screen.getByText(/link your media server profile to @maya/i)).toBeTruthy();
 		expect(screen.queryByText(/Plex|Jellyfin|Silo/i)).toBeNull();
 		expect(screen.queryByText(/\bin Users\b/)).toBeNull();
+		const profileLink = screen.getByRole('link', { name: /Go to Profile/i });
+		expect(profileLink.getAttribute('href')).toBe('/profile');
+		expect(screen.getByRole('button', { name: /Copy @maya/i })).toBeTruthy();
 		unmount();
 
 		render(UnlinkedUserEmptyState, { props: { context: 'live streams' } });
 		expect(
 			screen.getByText(/Ask your server administrator to link your media server profile so your live streams/i)
 		).toBeTruthy();
+		expect(screen.getByRole('link', { name: /Go to Profile/i }).getAttribute('href')).toBe('/profile');
+		expect(screen.queryByRole('button', { name: /Copy @/i })).toBeNull();
 	});
 });

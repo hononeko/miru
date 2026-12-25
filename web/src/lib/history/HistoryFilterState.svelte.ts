@@ -342,10 +342,10 @@ export class HistoryFilterState {
 	}
 
 	readonly overviewRange = $derived.by<StatsRange>(() => {
-		const def = this.defaultOverviewRange;
-		return this.overviewRangeOverride?.forDefault === def
+		const rawDefault = this.options.getDefaultStatsRange();
+		return this.overviewRangeOverride?.forDefault === rawDefault
 			? this.overviewRangeOverride.value
-			: def;
+			: normalizeOverviewRange(rawDefault);
 	});
 
 	get customWindowLabel(): string | null {
@@ -424,9 +424,10 @@ export class HistoryFilterState {
 
 	setOverviewRange(next: StatsRange) {
 		const normalized = normalizeOverviewRange(next);
-		const def = this.defaultOverviewRange;
+		const rawDefault = this.options.getDefaultStatsRange();
+		const def = normalizeOverviewRange(rawDefault);
 		this.overviewRangeOverride =
-			normalized === def ? null : { value: normalized, forDefault: def };
+			normalized === def ? null : { value: normalized, forDefault: rawDefault };
 		this.syncUrl();
 	}
 
@@ -1207,9 +1208,11 @@ export class HistoryFilterState {
 
 		const rawOverviewRange = searchParams.get('overviewRange')?.trim().toLowerCase() ?? '';
 		if (VALID_HISTORY_OVERVIEW_RANGES.has(rawOverviewRange as StatsRange)) {
-			const def = this.defaultOverviewRange;
+			const rawDefault = this.options.getDefaultStatsRange();
+			const def = normalizeOverviewRange(rawDefault);
 			const parsed = rawOverviewRange as StatsRange;
-			this.overviewRangeOverride = parsed === def ? null : { value: parsed, forDefault: def };
+			this.overviewRangeOverride =
+				parsed === def ? null : { value: parsed, forDefault: rawDefault };
 		} else if (isSubsequentNavigation) {
 			this.overviewRangeOverride = null;
 		}

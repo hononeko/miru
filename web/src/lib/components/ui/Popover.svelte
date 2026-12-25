@@ -86,7 +86,7 @@
 	}
 </script>
 
-<BitsPopover.Root {open} onOpenChange={handleOpenChange}>
+<BitsPopover.Root bind:open={() => open, handleOpenChange}>
 	{#if trigger}
 		<BitsPopover.Trigger disabled={triggerDisabled}>
 			{#snippet child({ props })}

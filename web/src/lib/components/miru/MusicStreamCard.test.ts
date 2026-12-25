@@ -121,6 +121,17 @@ describe('MusicStreamCard', () => {
 		expect(card.className).toContain('stream-card-live');
 		// Do not pair @layer utilities `border-border` with @layer components `stream-card-live`
 		expect(card.className.split(/\s+/)).not.toContain('border-border');
+		// Unified 3-row art-framed grid matching StreamCard (album cover anchors top-left beside Title/Status, Listener, and Tech)
+		const header = screen.getByTestId('music-stream-header');
+		const status = screen.getByTestId('music-stream-status');
+		const listener = screen.getByTestId('music-stream-listener');
+		const tech = screen.getByTestId('music-stream-tech');
+		expect(header.contains(status)).toBe(true);
+		expect(header.contains(listener)).toBe(true);
+		expect(header.contains(tech)).toBe(true);
+		expect(tech.className).toContain('col-span-2');
+		expect(tech.className).toContain('sm:col-span-1');
+		expect(tech.className).toContain('sm:self-end');
 		expect(card.textContent).toContain('Feather');
 		expect(card.textContent).toContain('Nujabes · Modal Soul');
 		expect(card.textContent).toContain('Alice');

@@ -252,7 +252,7 @@
 								aria-pressed={selectedTriage === 'buffering'}
 								onclick={() => toggleTriage('buffering')}
 								class={cn(
-									'-mx-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+									'-mx-1.5 -my-2.5 inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 whitespace-nowrap transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:my-0 sm:min-h-0 [-webkit-tap-highlight-color:transparent]',
 									selectedTriage === 'buffering'
 										? 'bg-warning-soft ring-1 ring-warning/60'
 										: 'hover:bg-elevated'
@@ -456,7 +456,7 @@
 								title={isSelected ? `Clear ${row.label} filter` : `Filter streams to ${row.label}`}
 								onclick={() => toggleTriage(row.kind)}
 								class={cn(
-									'-mx-1 inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:py-0.5',
+									'-mx-1 inline-flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-left transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:min-h-0 sm:py-0.5 [-webkit-tap-highlight-color:transparent]',
 									isSelected
 										? 'bg-accent-soft ring-1 ring-accent/60'
 										: 'hover:bg-elevated'

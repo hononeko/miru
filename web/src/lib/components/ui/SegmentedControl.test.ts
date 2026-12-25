@@ -320,9 +320,26 @@ describe('SegmentedControl', () => {
 		});
 		expect(screen.getByTestId('subtle-filter').className).toContain('border-input-border');
 		expect(screen.getByTestId('subtle-filter').className).toContain('bg-canvas');
+		expect(screen.getByTestId('segmented-scroll-left').className).toContain('from-canvas');
+		expect(screen.getByTestId('segmented-scroll-right').className).toContain('from-canvas');
 		const selected = screen.getByRole('radio', { name: '30d' });
 		expect(selected.className).toContain('text-fg-primary');
 		expect(selected.className).not.toContain('bg-accent-soft');
+
+		cleanup();
+		render(SegmentedControl, {
+			props: {
+				options: OPTIONS,
+				value: '30d',
+				onchange: vi.fn(),
+				label: 'Subtle default surface fade',
+				variant: 'subtle',
+				testId: 'subtle-default-surface'
+			}
+		});
+		expect(screen.getByTestId('subtle-default-surface').className).toContain('bg-canvas');
+		expect(screen.getByTestId('segmented-scroll-left').className).toContain('from-canvas');
+		expect(screen.getByTestId('segmented-scroll-right').className).toContain('from-canvas');
 
 		cleanup();
 		render(SegmentedControl, {

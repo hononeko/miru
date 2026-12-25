@@ -190,4 +190,42 @@ describe('createSmoothProgress shared rAF + visibility loop', () => {
 		unmount();
 		expect(getSmoothProgressSubscriberCount()).toBe(0);
 	});
+
+	it('syncs sibling fx and head overlays with GPU translate3d transforms without mutating CSS variables or left', () => {
+		const track = document.createElement('div');
+		track.setAttribute('role', 'progressbar');
+		const clip = document.createElement('div');
+		const fill = document.createElement('div');
+		const fx = document.createElement('div');
+		fx.setAttribute('data-progress-fx', '');
+		const head = document.createElement('div');
+		head.setAttribute('data-progress-head', '');
+		clip.append(fill, fx);
+		track.append(clip, head);
+
+		const unmount = $effect.root(() => {
+			createSmoothProgress({
+				getActive: () => true,
+				getServerOffsetMs: () => 25_000,
+				getDurationMs: () => 100_000,
+				getProgressPct: () => 25,
+				getElement: () => fill
+			});
+		});
+
+		flushSync();
+		expect(fill.style.transform).toBe('scaleX(0.25000)');
+		expect(fx.style.transform).toBe('translate3d(-75.0000%, 0, 0)');
+		expect(head.style.transform).toBe('translate3d(-75.0000%, 0, 0)');
+		expect(track.style.getPropertyValue('--miru-progress')).toBe('');
+		expect(head.style.left).toBe('');
+
+		runNextFrame(5_000);
+		expect(fill.style.transform).toBe('scaleX(0.30000)');
+		expect(fx.style.transform).toBe('translate3d(-70.0000%, 0, 0)');
+		expect(head.style.transform).toBe('translate3d(-70.0000%, 0, 0)');
+
+		unmount();
+		expect(getSmoothProgressSubscriberCount()).toBe(0);
+	});
 });

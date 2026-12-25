@@ -304,9 +304,13 @@ describe('StreamCard layout with a long server name', () => {
 		expect(smoothTrack.className).toContain('miru-progress-video');
 		expect(smoothTrack.getAttribute('data-progress-media')).toBe('video');
 		expect(smoothTrack.getAttribute('data-progress-state')).toBe('playing');
-		expect(smoothTrack.style.getPropertyValue('--miru-progress')).toBe('0.46346');
-		expect(smoothTrack.querySelector('[data-progress-fx]')?.getAttribute('aria-hidden')).toBe('true');
-		expect(smoothTrack.querySelector('[data-progress-head]')?.getAttribute('aria-hidden')).toBe('true');
+		expect(smoothTrack.style.getPropertyValue('--miru-progress')).toBe('');
+		const fxEl = smoothTrack.querySelector<HTMLElement>('[data-progress-fx]');
+		const headEl = smoothTrack.querySelector<HTMLElement>('[data-progress-head]');
+		expect(fxEl?.getAttribute('aria-hidden')).toBe('true');
+		expect(headEl?.getAttribute('aria-hidden')).toBe('true');
+		expect(fxEl?.style.transform).toBe('translate3d(-53.6538%, 0, 0)');
+		expect(headEl?.style.transform).toBe('translate3d(-53.6538%, 0, 0)');
 
 		rendered.unmount();
 		expect(cancelSpy).toHaveBeenCalled();
@@ -712,9 +716,13 @@ describe('StreamCard layout with a long server name', () => {
 		const { container, rerender } = render(StreamCard, { props: { stream } });
 
 		const article = container.querySelector('article')!;
+		const topGrid = screen.getByTestId('stream-card-top');
 		const techStrip = screen.getByTestId('stream-card-tech');
-		// Full-width technical strip is a direct child of <article> (outside the poster row)
-		expect(techStrip.parentElement).toBe(article);
+		// Responsive technical strip spans full width on mobile and anchors to the bottom of the poster column on desktop
+		expect(techStrip.parentElement).toBe(topGrid);
+		expect(techStrip.className).toContain('col-span-2');
+		expect(techStrip.className).toContain('sm:col-span-1');
+		expect(techStrip.className).toContain('sm:self-end');
 		// No standalone middle-dot flex children that can orphan on wrap
 		const directDotChildren = Array.from(techStrip.children).filter(
 			(el) => el.textContent?.trim() === '·'
@@ -734,7 +742,7 @@ describe('StreamCard layout with a long server name', () => {
 
 		const detailsBtn = screen.getByRole('button', { name: 'Details for Dune: Part Two' });
 		expect(detailsBtn.className).toContain('min-h-11');
-		expect(detailsBtn.className).toContain('sm:min-h-8');
+		expect(detailsBtn.className).toContain('sm:min-h-7');
 		expect(screen.queryByTestId('stream-diagnostics')).toBeNull();
 		await fireEvent.click(detailsBtn);
 
@@ -999,10 +1007,17 @@ describe('StreamCard layout with a long server name', () => {
 		expect(screen.getByText('SportsCenter')).toBeTruthy();
 		expect(channelHeading.closest('button')).toBeNull();
 
-		// LIVE status badge and elapsed watching footer without progressbar or Terminate button
-		expect(screen.getByTestId('stream-state-badge').textContent?.trim()).toBe('LIVE');
+		// LIVE status badge uses semantic success tone with pulse and elapsed watching footer separates sans label from mono duration
+		const liveBadge = screen.getByTestId('stream-state-badge');
+		expect(liveBadge.textContent?.trim()).toBe('LIVE');
+		expect(liveBadge.querySelector('[data-badge="status"]')?.className).toContain('bg-success-soft');
+		expect(liveBadge.querySelector('[data-badge="status"]')?.className).toContain('text-success');
+		expect(liveBadge.querySelector('.animate-ping-ring')).toBeTruthy();
 		expect(screen.queryByRole('progressbar')).toBeNull();
-		expect(screen.getByTestId('stream-elapsed-watching').textContent).toMatch(/Watching \d+m/);
+		const elapsedWatching = screen.getByTestId('stream-elapsed-watching');
+		expect(elapsedWatching.className).toContain('font-sans');
+		expect(elapsedWatching.textContent?.trim()).toMatch(/Watching \d+m/);
+		expect(elapsedWatching.querySelector('.font-mono')?.textContent?.trim()).toMatch(/\d+m/);
 		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
 
 		// Anonymous synthetic user renders plain label without /users/ link or duplicate "TiviMate · TiviMate"

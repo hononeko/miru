@@ -349,10 +349,12 @@ describe('LiveSummaryCard', () => {
 
 		const swBtn = screen.getByRole('button', { name: /SW Transcode/ });
 		expect(swBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(swBtn.className).toContain('min-h-11');
 		await fireEvent.click(swBtn);
 		expect(onSelectTriage).toHaveBeenLastCalledWith('sw_transcode');
 
 		const bufBtn = screen.getByRole('button', { name: /1 buffering/ });
+		expect(bufBtn.className).toContain('min-h-11');
 		await fireEvent.click(bufBtn);
 		expect(onSelectTriage).toHaveBeenLastCalledWith('buffering');
 	});

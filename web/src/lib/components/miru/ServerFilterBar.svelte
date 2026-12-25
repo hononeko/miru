@@ -406,7 +406,7 @@
 			tabindex={-1}
 			aria-label="Media servers"
 			onkeydown={handleListboxKeydown}
-			class="flex max-h-[min(55dvh,22rem)] flex-col gap-0.5 overflow-y-auto focus:outline-none"
+			class="flex max-h-[min(55dvh,22rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain focus:outline-none"
 		>
 			{#if showAllOption}
 				{@const allActive = selectedServerId === null}

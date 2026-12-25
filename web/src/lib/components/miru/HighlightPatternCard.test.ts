@@ -234,7 +234,10 @@ describe('HighlightPatternCard', () => {
 		expect(el.className).toContain('border-border/70');
 		const subtitle = screen.getByText('Returned to winter classics across 90 days');
 		expect(subtitle.className).toContain('line-clamp-2');
+		expect(subtitle.className).toContain('break-words');
 		expect(subtitle.className).not.toContain('truncate');
+		expect(subtitle.getAttribute('title')).toBe('Returned to winter classics across 90 days');
+		expect(screen.getByText('Holiday Favorites').getAttribute('title')).toBe('Holiday Favorites');
 		mutedStatic.unmount();
 
 		render(HighlightPatternCard, {

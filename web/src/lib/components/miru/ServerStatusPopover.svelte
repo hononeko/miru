@@ -96,8 +96,18 @@
 			/>
 		</button>
 	{/snippet}
-	<p class="mb-2 font-heading text-xs font-semibold text-fg-muted">
-		Media servers
-	</p>
-	<ServerStatusList {servers} {stale} />
+	<div class="mb-1.5 flex items-center justify-between gap-2">
+		<p class="font-heading text-xs font-semibold text-fg-muted">
+			Media servers
+		</p>
+		<span
+			class={cn(
+				'font-mono text-xs tabular-nums',
+				degraded ? 'font-semibold text-danger' : anyReconnecting ? 'font-semibold text-warning' : 'text-fg-muted'
+			)}
+		>
+			{visibleSummary}
+		</span>
+	</div>
+	<ServerStatusList {servers} {stale} class="-mx-1.5" />
 </Popover>

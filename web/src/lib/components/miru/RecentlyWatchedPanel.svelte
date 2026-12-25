@@ -5,6 +5,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, sweepIn, sweepOut } from '$lib/motion';
 	import { serversStore } from '$stores/servers.svelte';
@@ -24,6 +25,8 @@
 		selectedPlayId?: string | null;
 		/** Play IDs that just arrived from a finished live stream (drives sweepIn + handoff accent). */
 		arrivedIds?: ReadonlySet<string>;
+		/** Optional active category scope badge shown next to the heading (e.g. "Video", "Live TV"). */
+		filterLabel?: string | null;
 		class?: string;
 	};
 
@@ -37,6 +40,7 @@
 		onOpenPlay,
 		selectedPlayId = null,
 		arrivedIds,
+		filterLabel = null,
 		class: className = ''
 	}: Props = $props();
 
@@ -48,12 +52,19 @@
 
 <section class={cn('flex flex-col gap-3', className)}>
 	<div class="flex items-center justify-between gap-2">
-		<h2 class="font-heading text-base font-semibold text-fg-primary">
-			Recently Watched
-		</h2>
+		<div class="flex min-w-0 items-center gap-2">
+			<h2 class="font-heading text-sm font-semibold text-fg-primary">
+				Recently Watched
+			</h2>
+			{#if filterLabel}
+				<span data-testid="recently-watched-filter-tag" class="inline-flex shrink-0">
+					<Tag tone="neutral">{filterLabel}</Tag>
+				</span>
+			{/if}
+		</div>
 		<a
 			href={analyticsHref}
-			class="-mr-2 inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+			class="-mr-2 inline-flex min-h-11 shrink-0 items-center rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-9 [-webkit-tap-highlight-color:transparent]"
 		>
 			Analytics & History →
 		</a>

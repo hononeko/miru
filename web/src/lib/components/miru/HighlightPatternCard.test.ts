@@ -216,4 +216,40 @@ describe('HighlightPatternCard', () => {
 		const detailTarget = screen.getByTestId('pattern-detail-target');
 		expect(detailTarget.textContent).not.toContain('→');
 	});
+
+	it('supports muted Tier-4 surface with uniform hairline borders, optional eyebrow suppression, and 2-line compact subtitle wrapping', () => {
+		const mutedStatic = render(HighlightPatternCard, {
+			eyebrow: '',
+			headline: 'Holiday Favorites',
+			subtitle: 'Returned to winter classics across 90 days',
+			metricLabel: '90 days',
+			kind: 'timely_festive_ritual',
+			theme: 'festive',
+			surface: 'muted',
+			compact: true,
+			truncateSubtitle: false
+		});
+		const el = mutedStatic.container.firstElementChild as HTMLElement;
+		expect(el.className).toContain('bg-canvas');
+		expect(el.className).toContain('border-border/70');
+		const subtitle = screen.getByText('Returned to winter classics across 90 days');
+		expect(subtitle.className).toContain('line-clamp-2');
+		expect(subtitle.className).not.toContain('truncate');
+		mutedStatic.unmount();
+
+		render(HighlightPatternCard, {
+			eyebrow: '',
+			headline: 'Spooky Rewatch: The Thing',
+			subtitle: 'Returned every October',
+			metricLabel: '3rd October',
+			mediaRef: mediaRefWithPoster,
+			surface: 'muted',
+			compact: true,
+			truncateSubtitle: false,
+			onselect: vi.fn()
+		});
+		const btn = screen.getByRole('button', { name: /Spooky Rewatch: The Thing/ });
+		expect(btn.className).toContain('bg-canvas');
+		expect(btn.className).toContain('border-border/70');
+	});
 });

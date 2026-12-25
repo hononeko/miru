@@ -37,6 +37,11 @@
 				: 'grid-cols-1'
 	);
 
+	function resolveCardEyebrow(pattern: WrappedPatternDto): string {
+		const formatted = formatPatternEyebrow(pattern.eyebrow, pattern.kind);
+		return formatted.trim().toLowerCase() === sectionTitle.trim().toLowerCase() ? '' : formatted;
+	}
+
 	function openPatternMedia(
 		mediaRef: HighlightPatternCardMediaRef,
 		anchorEl?: HTMLElement | null
@@ -60,31 +65,31 @@
 	data-window-key={effectiveWindowKey}
 	class={cn('flex flex-col gap-3', className)}
 >
-	<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+	<div class="flex items-center justify-between gap-2">
 		<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
 			{#if highlights.theme}
 				<WrappedPatternIcon
 					theme={highlights.theme}
-					class={cn('h-4 w-4 shrink-0', getPatternThemeAccent(highlights.theme).metricClass)}
+					class={cn('h-3.5 w-3.5 shrink-0', getPatternThemeAccent(highlights.theme).metricClass)}
 				/>
 			{:else}
-				<Sparkles class="h-4 w-4 shrink-0 text-accent-hi" aria-hidden="true" />
+				<Sparkles class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 			{/if}
 			<h2
 				id="dashboard-highlights-heading"
-				class="min-w-0 truncate font-heading text-base font-semibold text-fg-primary"
+				class="min-w-0 truncate font-heading text-xs font-semibold text-fg-muted"
 			>
 				{sectionTitle}
 			</h2>
 			<Tag tone="neutral" class="shrink-0">Personal</Tag>
 		</div>
 
-		<div class="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+		<div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
 			<a
 				href="/profile"
-				class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-8 [-webkit-tap-highlight-color:transparent]"
+				class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 font-sans text-xs font-medium text-fg-muted transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-8 [-webkit-tap-highlight-color:transparent]"
 			>
-				<span>View in Profile</span>
+				<span><span class="sr-only sm:not-sr-only">View in{' '}</span>Profile</span>
 				<span aria-hidden="true">→</span>
 			</a>
 			<button
@@ -99,17 +104,19 @@
 		</div>
 	</div>
 
-	<div class={cn('grid gap-3', gridClass)}>
+	<div class={cn('grid gap-2.5', gridClass)}>
 		{#each displayedPatterns as pattern (pattern.id)}
 			<HighlightPatternCard
-				eyebrow={formatPatternEyebrow(pattern.eyebrow, pattern.kind)}
+				eyebrow={resolveCardEyebrow(pattern)}
 				headline={pattern.headline}
 				subtitle={pattern.subtitle}
 				metricLabel={pattern.metricLabel}
 				kind={pattern.kind}
 				theme={pattern.theme}
 				mediaRef={pattern.mediaRef}
-				surface="card"
+				surface="muted"
+				compact
+				truncateSubtitle={false}
 				onselect={openPatternMedia}
 			/>
 		{/each}

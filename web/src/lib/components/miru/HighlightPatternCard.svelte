@@ -18,14 +18,14 @@
 	}
 
 	type Props = {
-		eyebrow: string;
+		eyebrow?: string | null;
 		headline: string;
 		subtitle?: string | null;
 		metricLabel: string;
 		kind?: string | null;
 		theme?: WrappedPatternTheme | null;
 		mediaRef?: HighlightPatternCardMediaRef | null;
-		surface?: 'card' | 'row';
+		surface?: 'card' | 'row' | 'muted';
 		compact?: boolean;
 		truncateSubtitle?: boolean;
 		onselect?: (mediaRef: HighlightPatternCardMediaRef, anchorEl: HTMLElement | null) => void;
@@ -33,7 +33,7 @@
 	};
 
 	let {
-		eyebrow,
+		eyebrow = '',
 		headline,
 		subtitle = null,
 		metricLabel,
@@ -50,6 +50,7 @@
 	const accent = $derived(getPatternThemeAccent(theme));
 	const posterSrc = $derived(resolvePatternPosterSrc(mediaRef));
 	const isInteractive = $derived(Boolean(mediaRef && onselect));
+	const trimmedEyebrow = $derived(eyebrow?.trim() || '');
 	const trimmedSubtitle = $derived(subtitle?.trim() || '');
 	const trimmedMetricLabel = $derived(metricLabel.trim());
 	const showMetricLabel = $derived(
@@ -85,6 +86,16 @@
 				isInteractive ? accent.borderClass : 'border-border',
 				isInteractive &&
 					'group w-full cursor-pointer text-left transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong hover:bg-elevated/45 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+				className
+			);
+		}
+		if (surface === 'muted') {
+			return cn(
+				'flex min-w-0 rounded-xl border border-border/70 bg-canvas',
+				alignment,
+				spacing,
+				isInteractive &&
+					'group w-full cursor-pointer text-left transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-surface/80 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 				className
 			);
 		}
@@ -128,11 +139,33 @@
 	{/if}
 
 	<span class={cn('flex min-w-0 flex-1 flex-col', compact ? 'gap-0.5' : 'gap-1')}>
-		<span class="flex items-center justify-between gap-2">
-			<span class="truncate font-heading text-xs font-semibold text-fg-muted">
-				{eyebrow}
+		{#if trimmedEyebrow}
+			<span class="flex items-center justify-between gap-2">
+				<span class="truncate font-heading text-xs font-semibold text-fg-muted">
+					{trimmedEyebrow}
+				</span>
+				{#if isInteractive}
+					<ChevronRight
+						aria-hidden="true"
+						class={cn(
+							'shrink-0 text-fg-secondary transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0',
+							compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
+						)}
+					/>
+				{/if}
 			</span>
-			{#if isInteractive}
+		{/if}
+		<span class={cn(!trimmedEyebrow && isInteractive && 'flex items-center justify-between gap-2')}>
+			<span
+				class={cn(
+					'block min-w-0 font-heading font-semibold text-fg-primary',
+					compact ? 'truncate text-xs leading-snug' : 'text-sm leading-snug',
+					isInteractive && 'transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none'
+				)}
+			>
+				{headline}
+			</span>
+			{#if !trimmedEyebrow && isInteractive}
 				<ChevronRight
 					aria-hidden="true"
 					class={cn(
@@ -142,21 +175,16 @@
 				/>
 			{/if}
 		</span>
-		<span
-			class={cn(
-				'block font-heading font-semibold text-fg-primary',
-				compact ? 'truncate text-xs leading-snug' : 'text-sm leading-snug',
-				isInteractive && 'transition-colors duration-150 group-hover:text-accent-hi motion-reduce:transition-none'
-			)}
-		>
-			{headline}
-		</span>
 		{#if trimmedSubtitle}
 			<span
 				title={!isInteractive && truncateSubtitle ? trimmedSubtitle : undefined}
 				class={cn(
 					'block text-xs text-fg-secondary',
-					truncateSubtitle ? 'truncate' : 'line-clamp-3 leading-relaxed text-pretty'
+					truncateSubtitle
+						? 'truncate'
+						: compact
+							? 'line-clamp-2 leading-snug text-pretty'
+							: 'line-clamp-3 leading-relaxed text-pretty'
 				)}
 			>
 				{trimmedSubtitle}

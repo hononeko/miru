@@ -945,7 +945,10 @@
 				{/if}
 			</div>
 
-			<div class="flex items-center justify-between gap-3 border-t border-border pt-4">
+			<div
+				data-testid="settings-keyboard-shortcuts-row"
+				class="hidden items-center justify-between gap-3 border-t border-border pt-4 md:flex"
+			>
 				<div class="min-w-0">
 					<p class="font-heading text-xs font-semibold text-fg-primary">Keyboard shortcuts</p>
 					<p class="text-xs text-fg-muted text-pretty">
@@ -955,7 +958,7 @@
 				<button
 					type="button"
 					onclick={() => typeof window !== 'undefined' && window.dispatchEvent(new CustomEvent('miru:open-shortcuts'))}
-					class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+					class="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					<Keyboard class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
 					View shortcuts

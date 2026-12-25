@@ -573,8 +573,8 @@
 							class={cn(
 								'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
 								selectedServer
-									? 'border-accent/60 bg-accent-soft/75 hover:border-accent'
-									: 'border-border bg-surface hover:border-border-strong'
+									? 'border-accent/70 bg-accent-soft/75 hover:border-accent'
+									: 'border-input-border bg-surface hover:border-accent'
 							)}
 						>
 							{@render triggerBody()}
@@ -604,7 +604,7 @@
 						data-testid="server-filter-indicator"
 						data-animate={animateIndicator ? 'true' : 'false'}
 						data-direction={indicatorDirection}
-						class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/60 bg-accent-soft"
+						class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-accent/80 bg-accent-soft"
 						style:left={`${indicator.x}px`}
 						style:right={`${indicator.right}px`}
 						style:top={`${indicator.y}px`}
@@ -624,8 +624,8 @@
 							: 'transition-[color,background-color,border-color,scale]',
 						selectedServerId === null
 							? indicator
-								? 'border-transparent text-accent-hi'
-								: 'border-accent/60 bg-accent-soft text-accent-hi'
+								? 'border-transparent text-accent-hi dark:text-fg-primary'
+								: 'border-accent/80 bg-accent-soft text-accent-hi dark:text-fg-primary'
 							: 'border-transparent text-fg-secondary hover:text-fg-primary'
 					)}
 				>
@@ -649,8 +649,8 @@
 								: 'transition-[color,background-color,border-color,scale]',
 							active
 								? indicator
-									? 'border-transparent text-accent-hi'
-									: 'border-accent/60 bg-accent-soft text-accent-hi'
+									? 'border-transparent text-accent-hi dark:text-fg-primary'
+									: 'border-accent/80 bg-accent-soft text-accent-hi dark:text-fg-primary'
 								: 'border-transparent text-fg-secondary hover:text-fg-primary'
 						)}
 					>
@@ -663,7 +663,7 @@
 						<span class="max-w-[220px] truncate">{displayName}</span>
 						{#if !server.configured}
 							<span class="font-normal text-fg-muted">(Disconnected)</span>
-						{:else if status && status.kind !== 'live'}
+						{:else if status && status.kind !== 'live' && status.kind !== 'polling'}
 							<span class={cn('font-medium', status.textClass)}>({status.label})</span>
 						{/if}
 						<span class="sr-only"> — {status ? status.label : 'Disconnected'}</span>

@@ -207,12 +207,19 @@ describe('MusicStreamCard', () => {
 
 		const card = screen.getByTestId('music-stream-card');
 		expect(card.textContent).toContain('Audio Transcode');
+		expect(card.querySelector('[data-indicator="audio-transcode-ring"]')).toBeTruthy();
 		expect(card.textContent).toContain('FLAC → OPUS');
 		expect(card.textContent).not.toContain('SW Transcode');
 		expect(screen.getByTestId('stream-network').className).toContain('bg-primary-soft');
+		expect(screen.getByTestId('music-stream-tech').querySelector('[data-server-glyph]')).toBeNull();
 
 		const progress = screen.getByRole('progressbar', { name: 'Playback progress for Feather' });
 		expect(progress.getAttribute('aria-valuenow')).toBe('34');
+		expect(progress.className).toContain('miru-progress-music');
+		expect(progress.getAttribute('data-progress-media')).toBe('music');
+		expect(progress.getAttribute('data-progress-state')).toBe('playing');
+		expect(progress.querySelector('[data-progress-fx]')?.getAttribute('aria-hidden')).toBe('true');
+		expect(progress.querySelector('[data-progress-head]')?.getAttribute('aria-hidden')).toBe('true');
 		expect(card.textContent).toContain('1:00 / 2:55');
 
 		const stopBtn = screen.getByRole('button', { name: /Stop/i });

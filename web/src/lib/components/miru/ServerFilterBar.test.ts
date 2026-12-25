@@ -99,7 +99,37 @@ describe('ServerFilterBar', () => {
 		expect(plexBtn.querySelector('.sr-only')?.textContent).toContain('Live');
 		expect(plexBtn.textContent).not.toContain('(Live)');
 
-		await fireEvent.click(jfBtn);
+		// Healthy polling server omits redundant "(Polling)" parenthetical on inline bar while keeping status dot + sr-only label
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Mock Dispatcharr', 'jellyfin', {
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			})
+		];
+		const pollingBtn = await screen.findByRole('button', { name: /Mock Dispatcharr/ });
+		expect(pollingBtn.querySelector('[data-status]')?.getAttribute('data-status')).toBe('polling');
+		expect(pollingBtn.querySelector('.sr-only')?.textContent).toContain('Polling');
+		expect(pollingBtn.textContent).not.toContain('(Polling)');
+
+		// Restore original 3 servers for keyboard navigation assertions
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin', 'jellyfin', {
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			}),
+			makeServer('srv-3', 'Archive Plex', 'plex', {
+				configured: false,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED'
+			})
+		];
+		const restoredJfBtn = await screen.findByRole('button', { name: /Studio Jellyfin/ });
+		await fireEvent.click(restoredJfBtn);
 		expect(onchange).toHaveBeenCalledWith('srv-2');
 		onchange.mockClear();
 

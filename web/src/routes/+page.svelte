@@ -19,13 +19,13 @@
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
-	import LiveSummaryCard from '$components/miru/LiveSummaryCard.svelte';
+	import LiveSummaryCard, { type LiveTriageFilter } from '$components/miru/LiveSummaryCard.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
@@ -46,8 +46,9 @@
 	import { computeStreamBandwidthTotals, streamsStore } from '$stores/streams.svelte';
 	import { terminationsStore as terminations } from '$stores/terminations.svelte';
 	import { formatRelativeTime } from '$lib/format/datetime';
-	import { formatCount } from '$lib/format/numbers';
+	import { formatBandwidthKbps, formatCount } from '$lib/format/numbers';
 	import {
+		getDecisionMeta,
 		isLiveTvMedia,
 		isTrackMedia,
 		sortActiveStreams,
@@ -68,10 +69,15 @@
 
 	const RECENT_PLAYS_LIMIT = 6;
 	const RECENT_WATCHED_VOD_MEDIA_TYPES = ['movie', 'episode', 'clip'] as const;
+	const RECENT_WATCHED_LIVE_TV_MEDIA_TYPES = ['live_tv'] as const;
 	const RECENT_WATCHED_WITH_LIVE_TV_MEDIA_TYPES = ['movie', 'episode', 'clip', 'live_tv'] as const;
+
+	type MediaTypeFilter = 'all' | 'video' | 'livetv' | 'music';
 
 	let recentArrivals = $state<ReadonlySet<string>>(new Set());
 	let selectedServerId = $state<string | null>(page.url.searchParams.get('serverId')?.trim() || null);
+	let selectedMediaType = $state<MediaTypeFilter>('all');
+	let selectedTriageFilter = $state<LiveTriageFilter | null>(null);
 	let streamTieBreakOrder = $state<ReadonlyMap<string, number>>(new Map());
 	const prevPausedStateByKey = new Map<string, boolean>();
 	let nextTieBreakSeq = 0;
@@ -179,6 +185,8 @@
 
 	function selectServer(id: string | null) {
 		selectedServerId = id;
+		selectedMediaType = 'all';
+		selectedTriageFilter = null;
 		frozenOrderKeys = null;
 		if (typeof window === 'undefined') return;
 		const nextUrl = new URL(page.url.href);
@@ -234,15 +242,198 @@
 		);
 	});
 
+	const sortedVisibleStreams = $derived.by(() => {
+		const scoped = streamsStore.visibleStreamsForServer(selectedServerId);
+		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
+	});
+	const visibleStreams = $derived.by(() => {
+		if (!frozenOrderKeys || frozenOrderKeys.length === 0) return sortedVisibleStreams;
+		const byKey = new Map(sortedVisibleStreams.map((s) => [streamKey(s), s]));
+		const ordered: ActiveStreamDto[] = [];
+		const placed = new Set<string>();
+		for (const key of frozenOrderKeys) {
+			const item = byKey.get(key);
+			if (item) {
+				ordered.push(item);
+				placed.add(key);
+			}
+		}
+		for (const item of sortedVisibleStreams) {
+			const key = streamKey(item);
+			if (!placed.has(key)) ordered.push(item);
+		}
+		return ordered;
+	});
+
+	const videoStreams = $derived(
+		visibleStreams.filter((s) => !isTrackMedia(s.media.mediaType) && !isLiveTvMedia(s.media.mediaType))
+	);
+	const liveTvStreams = $derived(
+		capabilitiesStore.liveTvEnabled
+			? visibleStreams.filter((s) => isLiveTvMedia(s.media.mediaType))
+			: []
+	);
+	const musicStreams = $derived(
+		capabilitiesStore.musicEnabled
+			? visibleStreams.filter((s) => isTrackMedia(s.media.mediaType))
+			: []
+	);
+	const showVideoSection = $derived(visibleStreams.length === 0 || videoStreams.length > 0);
+	const showLiveTvSection = $derived(capabilitiesStore.liveTvEnabled && liveTvStreams.length > 0);
+	const showMusicSection = $derived(capabilitiesStore.musicEnabled && musicStreams.length > 0);
+	const activeStreamSectionCount = $derived(
+		(videoStreams.length > 0 ? 1 : 0) + (showLiveTvSection ? 1 : 0) + (showMusicSection ? 1 : 0)
+	);
+	const hasMultipleStreamSections = $derived(activeStreamSectionCount >= 2);
+
+	function needsStreamAttention(stream: ActiveStreamDto): boolean {
+		return (
+			stream.state.toLowerCase() === 'buffering' ||
+			(!stream.technical.throttled &&
+				stream.technical.transcodeSpeed != null &&
+				stream.technical.transcodeSpeed < 1)
+		);
+	}
+
+	const videoAlertCount = $derived(videoStreams.filter(needsStreamAttention).length);
+	const liveTvAlertCount = $derived(liveTvStreams.filter(needsStreamAttention).length);
+	const musicAlertCount = $derived(
+		musicStreams.filter((s) => s.state.toLowerCase() === 'buffering').length
+	);
+	const mediaFilterOptions = $derived.by((): SegmentOption<MediaTypeFilter>[] => {
+		if (!hasMultipleStreamSections) return [];
+		const options: SegmentOption<MediaTypeFilter>[] = [
+			{ value: 'all', label: 'All', count: visibleStreams.length }
+		];
+		if (videoStreams.length > 0) {
+			options.push({
+				value: 'video',
+				label: 'Video',
+				icon: Tv,
+				count: videoStreams.length,
+				dot: videoAlertCount > 0,
+				dotTone: 'warning',
+				dotLabel: `(${videoAlertCount} needing attention)`,
+				title: videoAlertCount > 0 ? `${videoAlertCount} needing attention` : undefined
+			});
+		}
+		if (showMusicSection) {
+			options.push({
+				value: 'music',
+				label: 'Music',
+				icon: Headphones,
+				count: musicStreams.length,
+				dot: musicAlertCount > 0,
+				dotTone: 'warning',
+				dotLabel: `(${musicAlertCount} needing attention)`,
+				title: musicAlertCount > 0 ? `${musicAlertCount} needing attention` : undefined
+			});
+		}
+		if (showLiveTvSection) {
+			options.push({
+				value: 'livetv',
+				label: 'Live TV',
+				icon: Radio,
+				count: liveTvStreams.length,
+				dot: liveTvAlertCount > 0,
+				dotTone: 'warning',
+				dotLabel: `(${liveTvAlertCount} needing attention)`,
+				title: liveTvAlertCount > 0 ? `${liveTvAlertCount} needing attention` : undefined
+			});
+		}
+		return options;
+	});
+	function matchesTriageFilter(stream: ActiveStreamDto, filter: LiveTriageFilter): boolean {
+		if (filter === 'buffering') return stream.state.toLowerCase() === 'buffering';
+		return (
+			getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
+				videoDecision: stream.technical.videoDecision,
+				audioDecision: stream.technical.audioDecision,
+				mediaType: stream.media.mediaType
+			}).kind === filter
+		);
+	}
+
+	const TRIAGE_LABELS: Readonly<Record<LiveTriageFilter, string>> = {
+		direct_play: 'Direct Play',
+		direct_stream: 'Direct Stream',
+		audio_transcode: 'Audio Transcode',
+		hw_transcode: 'HW Transcode',
+		sw_transcode: 'SW Transcode',
+		buffering: 'Buffering'
+	};
+
+	const activeTriageFilter = $derived<LiveTriageFilter | null>(
+		selectedTriageFilter && visibleStreams.some((s) => matchesTriageFilter(s, selectedTriageFilter!))
+			? selectedTriageFilter
+			: null
+	);
+	const displayedVideoStreams = $derived(
+		activeTriageFilter ? videoStreams.filter((s) => matchesTriageFilter(s, activeTriageFilter)) : videoStreams
+	);
+	const displayedLiveTvStreams = $derived(
+		activeTriageFilter ? liveTvStreams.filter((s) => matchesTriageFilter(s, activeTriageFilter)) : liveTvStreams
+	);
+	const displayedMusicStreams = $derived(
+		activeTriageFilter ? musicStreams.filter((s) => matchesTriageFilter(s, activeTriageFilter)) : musicStreams
+	);
+
+	const activeMediaTypeFilter = $derived<MediaTypeFilter>(
+		mediaFilterOptions.some((opt) => opt.value === selectedMediaType) ? selectedMediaType : 'all'
+	);
+	const showFilteredVideoSection = $derived(
+		(visibleStreams.length === 0 || displayedVideoStreams.length > 0) &&
+			(activeMediaTypeFilter === 'all' || activeMediaTypeFilter === 'video')
+	);
+	const showFilteredLiveTvSection = $derived(
+		capabilitiesStore.liveTvEnabled &&
+			displayedLiveTvStreams.length > 0 &&
+			(activeMediaTypeFilter === 'all' || activeMediaTypeFilter === 'livetv')
+	);
+	const showFilteredMusicSection = $derived(
+		capabilitiesStore.musicEnabled &&
+			displayedMusicStreams.length > 0 &&
+			(activeMediaTypeFilter === 'all' || activeMediaTypeFilter === 'music')
+	);
+	const triageEmptyForMediaFilter = $derived(
+		activeTriageFilter !== null &&
+			!showFilteredVideoSection &&
+			!showFilteredLiveTvSection &&
+			!showFilteredMusicSection
+	);
+	const showRecentlyWatched = $derived(!scopeIsMusicOnly && activeMediaTypeFilter !== 'music');
+	const recentWatchedFilterLabel = $derived(
+		activeMediaTypeFilter === 'video'
+			? 'Video'
+			: activeMediaTypeFilter === 'livetv'
+				? 'Live TV'
+				: null
+	);
+
 	const recentPlaysQuery = createMiruQuery<HistoryItemDto[]>(() => {
 		const sid = selectedServerId;
 		const includeLiveTv = capabilitiesStore.liveTvEnabled;
-		const mediaTypes = includeLiveTv
-			? RECENT_WATCHED_WITH_LIVE_TV_MEDIA_TYPES
-			: RECENT_WATCHED_VOD_MEDIA_TYPES;
+		const mediaFilter = activeMediaTypeFilter;
+		const showRecent = showRecentlyWatched;
+		const mediaTypes =
+			mediaFilter === 'livetv'
+				? RECENT_WATCHED_LIVE_TV_MEDIA_TYPES
+				: mediaFilter === 'video'
+					? RECENT_WATCHED_VOD_MEDIA_TYPES
+					: includeLiveTv
+						? RECENT_WATCHED_WITH_LIVE_TV_MEDIA_TYPES
+						: RECENT_WATCHED_VOD_MEDIA_TYPES;
+		const filterKey =
+			mediaFilter === 'livetv'
+				? 'livetv'
+				: mediaFilter === 'video'
+					? 'vod'
+					: includeLiveTv
+						? 'tv'
+						: 'vod';
 		return {
-			key: `${queryKeys.liveRecent(sid)}:${includeLiveTv ? 'tv' : 'vod'}`,
-			enabled: !authStore.isUnlinkedUser && !scopeIsMusicOnly,
+			key: `${queryKeys.liveRecent(sid)}:${filterKey}`,
+			enabled: !authStore.isUnlinkedUser && showRecent,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load recent plays',
 			fetcher: (signal) =>
@@ -263,13 +454,15 @@
 					})
 					.then(unwrap)
 					.then((res) =>
-						res.items.filter(
-							(item) =>
-								!isTrackMedia(item.mediaType) && (includeLiveTv || !isLiveTvMedia(item.mediaType))
-						)
+						res.items.filter((item) => {
+							if (isTrackMedia(item.mediaType)) return false;
+							if (mediaFilter === 'livetv') return isLiveTvMedia(item.mediaType);
+							if (mediaFilter === 'video') return !isLiveTvMedia(item.mediaType);
+							return includeLiveTv || !isLiveTvMedia(item.mediaType);
+						})
 					),
 			onSuccess: (nextItems) => {
-				const scopeKey = sid ?? '__all__';
+				const scopeKey = `${sid ?? '__all__'}:${mediaFilter}`;
 				if (pendingStreamStop && pendingStreamStop.scopeKey === scopeKey) {
 					const { previousSeen, previousTopId, allowRetry } = pendingStreamStop;
 					const newlyArrived = nextItems
@@ -301,7 +494,7 @@
 	});
 
 	if (recentPlaysQuery.data !== null) {
-		recentBaselineScope = '__all__';
+		recentBaselineScope = untrack(() => `${selectedServerId ?? '__all__'}:${activeMediaTypeFilter}`);
 		seenRecentIds = new Set(recentPlaysQuery.data.map((item) => item.id));
 	}
 
@@ -358,12 +551,20 @@
 		});
 	}
 
-	const analyticsHref = $derived(
-		selectedServerId ? `/history?serverId=${encodeURIComponent(selectedServerId)}` : '/history'
-	);
+	const analyticsHref = $derived.by(() => {
+		const params = new URLSearchParams();
+		if (selectedServerId) params.set('serverId', selectedServerId);
+		if (activeMediaTypeFilter === 'video') {
+			for (const t of RECENT_WATCHED_VOD_MEDIA_TYPES) params.append('mediaType', t);
+		} else if (activeMediaTypeFilter === 'livetv') {
+			params.append('mediaType', 'live_tv');
+		}
+		const qs = params.toString();
+		return qs ? `/history?${qs}` : '/history';
+	});
 
 	$effect(() => {
-		const scopeKey = selectedServerId ?? '__all__';
+		const scopeKey = `${selectedServerId ?? '__all__'}:${activeMediaTypeFilter}`;
 		const unlinked = authStore.isUnlinkedUser;
 		untrack(() => {
 			if (unlinked) {
@@ -394,8 +595,8 @@
 		prevVideoStreamKeys = videoKeys;
 		if (stoppedAnyVideo) {
 			untrack(() => {
-				if (authStore.isUnlinkedUser || scopeIsMusicOnly) return;
-				const scopeKey = selectedServerId ?? '__all__';
+				if (authStore.isUnlinkedUser || !showRecentlyWatched) return;
+				const scopeKey = `${selectedServerId ?? '__all__'}:${activeMediaTypeFilter}`;
 				if (hasLoadedRecent && recentBaselineScope === scopeKey) {
 					pendingStreamStop = {
 						scopeKey,
@@ -466,46 +667,6 @@
 			streamTieBreakOrder = nextOrder;
 		}
 	});
-
-	const sortedVisibleStreams = $derived.by(() => {
-		const scoped = streamsStore.visibleStreamsForServer(selectedServerId);
-		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
-	});
-	const visibleStreams = $derived.by(() => {
-		if (!frozenOrderKeys || frozenOrderKeys.length === 0) return sortedVisibleStreams;
-		const byKey = new Map(sortedVisibleStreams.map((s) => [streamKey(s), s]));
-		const ordered: ActiveStreamDto[] = [];
-		const placed = new Set<string>();
-		for (const key of frozenOrderKeys) {
-			const item = byKey.get(key);
-			if (item) {
-				ordered.push(item);
-				placed.add(key);
-			}
-		}
-		for (const item of sortedVisibleStreams) {
-			const key = streamKey(item);
-			if (!placed.has(key)) ordered.push(item);
-		}
-		return ordered;
-	});
-
-	const videoStreams = $derived(
-		visibleStreams.filter((s) => !isTrackMedia(s.media.mediaType) && !isLiveTvMedia(s.media.mediaType))
-	);
-	const liveTvStreams = $derived(
-		capabilitiesStore.liveTvEnabled
-			? visibleStreams.filter((s) => isLiveTvMedia(s.media.mediaType))
-			: []
-	);
-	const musicStreams = $derived(
-		capabilitiesStore.musicEnabled
-			? visibleStreams.filter((s) => isTrackMedia(s.media.mediaType))
-			: []
-	);
-	const showVideoSection = $derived(visibleStreams.length === 0 || videoStreams.length > 0);
-	const showLiveTvSection = $derived(capabilitiesStore.liveTvEnabled && liveTvStreams.length > 0);
-	const showMusicSection = $derived(capabilitiesStore.musicEnabled && musicStreams.length > 0);
 
 	function lockStreamsGridOrder() {
 		if (!frozenOrderKeys && sortedVisibleStreams.length > 1) {
@@ -635,10 +796,11 @@
 			title: undefined
 		};
 	});
-	/** True when AppShell's mobile top bar already renders the exact same status pill at < sm. */
+	/** True when AppShell's mobile top bar already renders the exact same status pill at < md. */
 	const mobileStatusMatchesAppShell = $derived(
-		connection.live && (!selectedServerId || !scopedAllOffline)
+		connection.live && (!selectedServerId || (!scopedAllOffline && !partialOutage))
 	);
+	let refreshError = $state<string | null>(null);
 	let nowMs = $state(Date.now());
 
 	// Ticks only while the page is not live and visible, to say how old what it shows is
@@ -663,18 +825,6 @@
 				document.removeEventListener('visibilitychange', onVisibility);
 			}
 		};
-	});
-
-	const pageSubtitle = $derived.by(() => {
-		if (selectedServerName) return `Real-time playback on ${selectedServerName}`;
-		const configured = serversStore.configuredServers;
-		if (configured.length > 1) {
-			return `Real-time playback across ${formatCount(configured.length, 'server', 'servers')}`;
-		}
-		if (configured.length === 1) {
-			return `Real-time playback on ${configured[0].name}`;
-		}
-		return 'Real-time playback and recent streams';
 	});
 
 	const compactIdleViewer = $derived(
@@ -703,20 +853,71 @@
 	async function triggerManualRefresh() {
 		if (manualRefreshing) return;
 		manualRefreshing = true;
+		refreshError = null;
 		try {
-			const tasks: Promise<unknown>[] = [];
 			if (canManualReconnect) {
 				streamsStore.reconnectNow();
-			} else if (connection.live) {
+				if (!authStore.isUnlinkedUser && showRecentlyWatched) {
+					await Promise.allSettled([recentPlaysQuery.refetch()]);
+				}
+				return;
+			}
+			const tasks: Promise<unknown>[] = [];
+			if (connection.live) {
 				tasks.push(streamsStore.refresh());
 			}
-			if (!authStore.isUnlinkedUser && !scopeIsMusicOnly) {
+			if (!authStore.isUnlinkedUser && showRecentlyWatched) {
 				tasks.push(recentPlaysQuery.refetch());
 			}
-			flashRefreshNotice();
-			await Promise.allSettled(tasks);
+			const results = await Promise.allSettled(tasks);
+			if (results.some((result) => result.status === 'rejected')) {
+				refreshError = 'Refresh failed';
+			} else if (connection.live) {
+				flashRefreshNotice();
+			}
 		} finally {
 			manualRefreshing = false;
+		}
+	}
+
+	const hasPlayingStream = $derived(
+		connection.live &&
+			!scopedAllOffline &&
+			!partialOutage &&
+			visibleStreams.some((s) => s.state.toLowerCase() !== 'paused')
+	);
+	const videoBandwidthKbps = $derived(
+		videoStreams.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
+	);
+	const liveTvBandwidthKbps = $derived(
+		liveTvStreams.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
+	);
+	const musicBandwidthKbps = $derived(
+		musicStreams.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
+	);
+	const showHeaderControlsRow = $derived(
+		!authStore.isUnlinkedUser && !suppressEmptySetupPanels && liveFilterServers.length > 1
+	);
+
+	const orderPausedDiverged = $derived.by(() => {
+		if (!frozenOrderKeys || frozenOrderKeys.length <= 1) return false;
+		const currentKeys = visibleStreams.map((s) => streamKey(s));
+		const targetKeys = sortedVisibleStreams.map((s) => streamKey(s));
+		if (currentKeys.length !== targetKeys.length) return false;
+		return currentKeys.some((key, idx) => key !== targetKeys[idx]);
+	});
+
+	function cycleServerFilter() {
+		if (liveFilterServers.length <= 1) return;
+		if (!selectedServerId) {
+			selectServer(liveFilterServers[0].id);
+			return;
+		}
+		const idx = liveFilterServers.findIndex((server) => server.id === selectedServerId);
+		if (idx === -1 || idx + 1 >= liveFilterServers.length) {
+			selectServer(null);
+		} else {
+			selectServer(liveFilterServers[idx + 1].id);
 		}
 	}
 
@@ -726,8 +927,7 @@
 			event.metaKey ||
 			event.ctrlKey ||
 			event.altKey ||
-			event.shiftKey ||
-			event.key.toLowerCase() !== 'r'
+			event.shiftKey
 		) {
 			return;
 		}
@@ -735,7 +935,33 @@
 			return;
 		}
 		if (terminateSheetOpen || playDetailOpen || hasOpenDialog()) return;
-		void triggerManualRefresh();
+
+		const key = event.key.toLowerCase();
+		if (key === 'r') {
+			void triggerManualRefresh();
+			return;
+		}
+		if (key === 'escape' && frozenOrderKeys !== null) {
+			frozenOrderKeys = null;
+			return;
+		}
+		if (authStore.isUnlinkedUser || suppressEmptySetupPanels || liveFilterServers.length <= 1) {
+			return;
+		}
+		if (key === 's') {
+			cycleServerFilter();
+			return;
+		}
+		if (key === '0') {
+			selectServer(null);
+			return;
+		}
+		if (key >= '1' && key <= '9') {
+			const target = liveFilterServers[Number(key) - 1];
+			if (target) {
+				selectServer(target.id);
+			}
+		}
 	}
 </script>
 
@@ -749,80 +975,99 @@
 	{liveAnnouncerText}
 </div>
 
-<div class="flex flex-col gap-4 sm:gap-5">
-	<PageHeader title="Live Activity" subtitle={pageSubtitle}>
-		{#snippet actions()}
-			<span
-				class={cn(
-					'items-center gap-2',
-					mobileStatusMatchesAppShell && !refreshNoticeVisible
-						? 'hidden sm:inline-flex'
-						: 'inline-flex'
-				)}
-				data-testid="live-page-connection"
-				data-status={streamsStore.status}
-			>
-				<StatusBadge
-					tone={pageConnectionBadge.tone}
-					pulse={pageConnectionBadge.pulse}
-					title={pageConnectionBadge.title}
-					class={mobileStatusMatchesAppShell ? 'hidden sm:inline-flex' : undefined}
+<div class="live-dashboard flex flex-col gap-3.5 sm:gap-[1.125rem]">
+	<header
+		data-testid="page-header"
+		class="live-header flex flex-col gap-2.5 sm:gap-3"
+		data-live={!authStore.isUnlinkedUser && hasPlayingStream ? 'true' : undefined}
+		data-refreshing={manualRefreshing || refreshNoticeVisible ? 'true' : undefined}
+	>
+		<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+			<div class="flex min-w-0 flex-wrap items-center gap-2.5">
+				<h1 class="font-display text-2xl font-bold tracking-wide text-balance text-fg-primary sm:text-3xl">
+					Live Activity
+				</h1>
+				<span
+					class={cn(
+						'items-center gap-2',
+						mobileStatusMatchesAppShell && !refreshNoticeVisible && !refreshError
+							? 'hidden md:inline-flex'
+							: 'inline-flex'
+					)}
+					data-testid="live-page-connection"
+					data-status={streamsStore.status}
 				>
-					{pageConnectionBadge.label}
-				</StatusBadge>
-				{#if refreshNoticeVisible}
-					<span
-						data-testid="live-refreshed-indicator"
-						class="text-xs font-medium text-fg-secondary"
+					<StatusBadge
+						tone={pageConnectionBadge.tone}
+						pulse={pageConnectionBadge.pulse}
+						title={pageConnectionBadge.title}
+						class={mobileStatusMatchesAppShell ? 'hidden md:inline-flex' : undefined}
 					>
-						Refreshed
-					</span>
-				{:else if !connection.live && lastUpdateLabel}
-					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
-				{/if}
-			</span>
+						{pageConnectionBadge.label}
+					</StatusBadge>
+					{#if refreshError}
+						<span
+							role="alert"
+							data-testid="live-refresh-error"
+							class="text-xs font-medium text-danger"
+						>
+							{refreshError}
+						</span>
+					{:else if refreshNoticeVisible}
+						<span
+							data-testid="live-refreshed-indicator"
+							class="animate-fade-in text-xs font-medium text-fg-secondary"
+						>
+							Refreshed
+						</span>
+					{:else if !connection.live && lastUpdateLabel}
+						<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
+					{/if}
+				</span>
+			</div>
+
 			{#if !authStore.isUnlinkedUser && !suppressEmptySetupPanels}
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={manualRefreshing}
-					onclick={() => void triggerManualRefresh()}
-					title="Refresh (R)"
-					aria-keyshortcuts="r"
-					data-testid="live-refresh-button"
-					class="min-h-11 sm:min-h-8"
-				>
-					<RefreshCw
-						class={cn('h-3.5 w-3.5 shrink-0', manualRefreshing && 'animate-spin')}
-						aria-hidden="true"
-					/>
-					<span>Refresh</span>
-					<kbd
-						aria-hidden="true"
-						class="hidden rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+				<div class="order-2 shrink-0 xl:order-3">
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={manualRefreshing}
+						onclick={() => void triggerManualRefresh()}
+						title={canManualReconnect ? 'Reconnect (R)' : 'Refresh (R)'}
+						aria-keyshortcuts="r"
+						data-testid="live-refresh-button"
+						class="h-11 w-11 px-0 text-fg-muted hover:text-fg-primary sm:h-8 sm:w-auto sm:px-2.5"
 					>
-						R
-					</kbd>
-				</Button>
+						<RefreshCw
+							class={cn('h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5', manualRefreshing && 'animate-spin')}
+							aria-hidden="true"
+						/>
+						<span class="sr-only sm:not-sr-only">{canManualReconnect ? 'Reconnect' : 'Refresh'}</span>
+					</Button>
+				</div>
 			{/if}
-		{/snippet}
-	</PageHeader>
+
+			{#if showHeaderControlsRow}
+				<div class="order-3 w-full xl:order-2 xl:ml-auto xl:w-auto">
+					{#if serverFilterBarLoader.Component}
+						{@const ServerFilterBar = serverFilterBarLoader.Component}
+						<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} />
+					{:else if serverFilterBarLoader.error}
+						<LazyLoadFallback
+							variant="inline"
+							label="server filter"
+							error={serverFilterBarLoader.error}
+							onretry={() => void serverFilterBarLoader.retry()}
+						/>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	</header>
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="live streams and playback activity" />
 	{:else}
-		{#if serverFilterBarLoader.Component}
-			{@const ServerFilterBar = serverFilterBarLoader.Component}
-			<ServerFilterBar servers={liveFilterServers} {selectedServerId} onchange={selectServer} />
-		{:else if liveFilterServers.length > 1 && serverFilterBarLoader.error}
-			<LazyLoadFallback
-				variant="inline"
-				label="server filter"
-				error={serverFilterBarLoader.error}
-				onretry={() => void serverFilterBarLoader.retry()}
-			/>
-		{/if}
-
 		{#if suppressEmptySetupPanels}
 			<EmptyState
 				icon={Server}
@@ -851,211 +1096,431 @@
 		{/if}
 
 		{#if !suppressEmptySetupPanels}
-		{#if !connection.live && streamsStore.lastEventAtMs !== null && visibleStreams.length > 0}
-			<!-- Hoisted above LiveSummaryCard so stale telemetry is clearly flagged before numbers are read.
-			     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
-			<div
-				class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
-				data-testid="live-stale-notice"
-			>
-				<div class="flex min-w-0 items-start gap-2.5">
-					<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<div>
-						<p role="status" class="font-heading font-semibold text-fg-primary">
-							Not receiving live updates
-							<span class="sr-only">
+			{#if !connection.live && streamsStore.lastEventAtMs !== null && visibleStreams.length > 0}
+				<!-- Hoisted above LiveSummaryCard so stale telemetry is clearly flagged before numbers are read.
+				     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
+				<div
+					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
+					data-testid="live-stale-notice"
+				>
+					<div class="flex min-w-0 items-start gap-2.5">
+						<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+						<div>
+							<p role="status" class="font-heading font-semibold text-fg-primary">
+								Not receiving live updates
+								<span class="sr-only">
+									{streamsStore.status === 'offline'
+										? 'Live updates are offline.'
+										: 'Miru is reconnecting and will catch up on its own.'}
+								</span>
+							</p>
+							<p class="mt-0.5 text-fg-secondary">
+								This shows what was playing {lastUpdateLabel}.
 								{streamsStore.status === 'offline'
 									? 'Live updates are offline.'
 									: 'Miru is reconnecting and will catch up on its own.'}
-							</span>
-						</p>
-						<p class="mt-0.5 text-fg-secondary">
-							This shows what was playing {lastUpdateLabel}.
-							{streamsStore.status === 'offline'
-								? 'Live updates are offline.'
-								: 'Miru is reconnecting and will catch up on its own.'}
-						</p>
+							</p>
+						</div>
 					</div>
+					{#if canManualReconnect}
+						<Button
+							variant="outline"
+							size="sm"
+							onclick={() => streamsStore.reconnectNow()}
+							class="shrink-0"
+						>
+							Reconnect now
+						</Button>
+					{/if}
 				</div>
-				{#if canManualReconnect}
-					<Button
-						variant="outline"
-						size="sm"
-						onclick={() => streamsStore.reconnectNow()}
-						class="shrink-0"
-					>
-						Reconnect now
-					</Button>
-				{/if}
-			</div>
-		{/if}
+			{/if}
 
-		{#if connection.live && partialOutage}
-			<div
-				role="status"
-				data-testid="live-partial-outage-notice"
-				class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
-			>
-				<div class="flex min-w-0 items-start gap-2.5">
-					<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<div>
-						<p class="font-heading font-semibold text-fg-primary">
-							{offlineScopedServers.length === 1
-								? `${offlineServerNames} is offline`
-								: `${offlineScopedServers.length} media servers are offline`}
-						</p>
-						<p class="mt-0.5 text-fg-secondary">
-							{#if !showLiveSummaryCard || compactIdleViewer}
-								Streams from {offlineServerNames} are currently unavailable.
-							{:else}
-								Active counts and streams exclude unreachable
-								{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
-							{/if}
-						</p>
-					</div>
-				</div>
-				{#if authStore.isAdmin}
-					<a href="/admin" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
-						Check servers
-					</a>
-				{/if}
-			</div>
-		{/if}
-
-		{#if compactIdleViewer}
-			<section
-				aria-label="Active Streams"
-				data-testid="viewer-idle-strip"
-				class="flex items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-fg-secondary"
-			>
-				<Tv class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-				<span class="font-heading font-semibold text-fg-primary">No active streams right now</span>
-				<span class="hidden sm:inline">· Streams appear here automatically as playback starts.</span>
-			</section>
-		{:else}
-		{#if showLiveSummaryCard}
-			<LiveSummaryCard
-				streams={visibleStreams}
-				totalCount={visibleStreams.length}
-				totalBandwidthKbps={visibleTotalBandwidthKbps}
-				lanBandwidthKbps={visibleLanBandwidthKbps}
-				wanBandwidthKbps={visibleWanBandwidthKbps}
-				stale={!connection.live || scopedAllOffline}
-				offline={connection.live && scopedAllOffline}
-			/>
-		{/if}
-
-		<!-- Active Video & Music Streams Region -->
-		<div
-			bind:this={streamsRegionEl}
-			onfocusin={handleStreamsFocusIn}
-			onfocusout={handleStreamsFocusOut}
-			class="flex flex-col gap-5"
-		>
-			{#each terminations.completedNotices as completed (completed.key)}
+			{#if connection.live && partialOutage}
 				<div
-					data-testid="termination-completed-notice"
-					class="animate-fade-up flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-3.5 py-2 text-xs"
+					role="status"
+					data-testid="live-partial-outage-notice"
+					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
 				>
-					<div class="flex min-w-0 items-center gap-2">
-						<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0 text-success" />
-						<p class="truncate font-heading font-semibold text-fg-primary">
-							Stopped {completed.label}
-						</p>
-					</div>
-					<button
-						type="button"
-						onclick={() => terminations.dismissCompleted(completed.key)}
-						aria-label="Dismiss stopped stream notice"
-						class="-mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary sm:-mr-1 sm:h-8 sm:w-8 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3.5 w-3.5" aria-hidden="true" />
-					</button>
-				</div>
-			{/each}
-
-			{#if showVideoSection}
-				<section use:smoothResize={{ enabled: detailsTransitionCount === 0 }} class="flex flex-col gap-3">
-					<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
-						{#if connection.live && scopedAllOffline && visibleStreams.length === 0}
-							Active Streams
-						{:else if visibleStreams.length === 0}
-							Active Streams ({visibleStreams.length})
-						{:else}
-							Active Streams ({videoStreams.length})
-						{/if}
-					</h2>
-
-					<div class="grid">
-						{#if visibleStreams.length === 0}
-							<div
-								class="col-start-1 row-start-1"
-								in:streamCardIn={{ duration: 200, delay: 40 }}
-								out:streamCardOut={{ duration: 130 }}
-							>
-								{#if connection.live && scopedAllOffline}
-									<EmptyState
-										compact
-										icon={WifiOff}
-										title={selectedServerName
-											? `${selectedServerName} is offline`
-											: 'All media servers are offline'}
-										description={authStore.isAdmin
-											? selectedServerName
-												? 'Miru cannot reach this server right now. Streams will resume automatically once it comes back online.'
-												: 'Miru cannot reach any configured media servers right now. Streams will resume automatically once a server comes back online.'
-											: selectedServerName
-												? `${selectedServerName} is currently unavailable. Check back shortly or contact your server admin.`
-												: 'Media servers are currently unavailable. Check back shortly or contact your server admin.'}
-										action={authStore.isAdmin ? { label: 'Check in Admin', href: '/admin' } : undefined}
-										class="rounded-xl border border-dashed border-danger/45 bg-danger-soft/40 py-7"
-									/>
-								{:else if connection.live}
-									<EmptyState
-										compact
-										icon={Tv}
-										title="No active streams right now"
-										description="Streams appear here automatically as playback starts."
-										class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
-									/>
-								{:else if streamsStore.lastEventAtMs !== null}
-									<EmptyState
-										compact
-										icon={Tv}
-										title="Live updates paused"
-										description={streamsStore.status === 'offline'
-											? `No streams were playing at the last update (${lastUpdateLabel}). Live updates are offline.`
-											: `No streams were playing at the last update (${lastUpdateLabel}). Miru will update automatically once reconnected.`}
-										action={canManualReconnect
-											? { label: 'Reconnect now', onclick: () => streamsStore.reconnectNow() }
-											: undefined}
-										class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
-									/>
+					<div class="flex min-w-0 items-start gap-2.5">
+						<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+						<div>
+							<p class="font-heading font-semibold text-fg-primary">
+								{offlineScopedServers.length === 1
+									? `${offlineServerNames} is offline`
+									: `${offlineScopedServers.length} media servers are offline`}
+							</p>
+							<p class="mt-0.5 text-fg-secondary">
+								{#if !showLiveSummaryCard || compactIdleViewer}
+									Streams from {offlineServerNames} are currently unavailable.
 								{:else}
-									<EmptyState
-										compact
-										icon={Tv}
-										title="Waiting for live updates"
-										description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once connected.`}
-										action={canManualReconnect
-											? { label: 'Reconnect now', onclick: () => streamsStore.reconnectNow() }
-											: undefined}
-										class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
-									/>
+									Active counts and streams exclude unreachable
+									{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
+								{/if}
+							</p>
+						</div>
+					</div>
+					{#if authStore.isAdmin}
+						<a href="/admin" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+							Check servers
+						</a>
+					{/if}
+				</div>
+			{/if}
+
+			{#if compactIdleViewer}
+				<section
+					aria-label="Active Streams"
+					data-testid="viewer-idle-strip"
+					class="flex items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-fg-secondary"
+				>
+					<Tv class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+					<span class="font-heading font-semibold text-fg-primary">No active streams right now</span>
+					<span class="hidden sm:inline">· Streams appear here automatically as playback starts.</span>
+				</section>
+			{:else}
+				{#if showLiveSummaryCard}
+					<LiveSummaryCard
+						streams={visibleStreams}
+						totalCount={visibleStreams.length}
+						totalBandwidthKbps={visibleTotalBandwidthKbps}
+						lanBandwidthKbps={visibleLanBandwidthKbps}
+						wanBandwidthKbps={visibleWanBandwidthKbps}
+						stale={!connection.live || scopedAllOffline}
+						offline={connection.live && scopedAllOffline}
+						hydrated={streamsStore.lastEventAtMs !== null}
+						selectedTriage={activeTriageFilter}
+						onSelectTriage={(next) => (selectedTriageFilter = next)}
+					/>
+				{/if}
+
+				<!-- Active Video, Live TV & Music Streams Region -->
+				<div
+					bind:this={streamsRegionEl}
+					onfocusin={handleStreamsFocusIn}
+					onfocusout={handleStreamsFocusOut}
+					class="flex flex-col gap-4 sm:gap-5"
+				>
+					{#if mediaFilterOptions.length > 0 || activeTriageFilter !== null}
+						<div class="-mb-1.5 flex flex-wrap items-center gap-2 sm:-mb-2">
+							{#if mediaFilterOptions.length > 0}
+								<SegmentedControl
+									options={mediaFilterOptions}
+									value={activeMediaTypeFilter}
+									onchange={(next) => (selectedMediaType = next)}
+									label="Filter active streams and recently watched by media type"
+									surface="canvas"
+									variant="subtle"
+									activeTone={activeMediaTypeFilter === 'all' ? 'neutral' : 'accent'}
+									mobileTouchTarget
+									testId="live-media-type-filter"
+									class="self-start"
+								/>
+							{/if}
+							{#if activeTriageFilter}
+								<button
+									type="button"
+									data-testid="live-triage-filter-chip"
+									onclick={() => (selectedTriageFilter = null)}
+									class="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-accent/60 bg-accent-soft px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+								>
+									<span>Delivery: {TRIAGE_LABELS[activeTriageFilter]}</span>
+									<X class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+									<span class="sr-only">Clear delivery filter</span>
+								</button>
+							{/if}
+						</div>
+					{/if}
+
+					{#if triageEmptyForMediaFilter && activeTriageFilter}
+						<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border-strong bg-surface/50 px-4 py-3 text-xs text-fg-secondary">
+							<span>No {TRIAGE_LABELS[activeTriageFilter]} streams in this media category.</span>
+							<Button
+								variant="outline"
+								size="sm"
+								onclick={() => {
+									selectedMediaType = 'all';
+									selectedTriageFilter = null;
+								}}
+							>
+								Show all streams
+							</Button>
+						</div>
+					{/if}
+					{#each terminations.completedNotices as completed (completed.key)}
+						<div
+							data-testid="termination-completed-notice"
+							class="animate-fade-up flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-3.5 py-2 text-xs"
+						>
+							<div class="flex min-w-0 items-center gap-2">
+								<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0 text-success" />
+								<p class="truncate font-heading font-semibold text-fg-primary">
+									Stopped {completed.label}
+								</p>
+							</div>
+							<button
+								type="button"
+								onclick={() => terminations.dismissCompleted(completed.key)}
+								aria-label="Dismiss stopped stream notice"
+								class="-mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary sm:-mr-1 sm:h-8 sm:w-8 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							>
+								<X class="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						</div>
+					{/each}
+
+					{#if orderPausedDiverged}
+						<div
+							role="status"
+							data-testid="live-order-paused-notice"
+							class="animate-fade-in flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-strong bg-elevated/80 px-3.5 py-2 text-xs"
+						>
+							<span class="text-fg-secondary">
+								Stream order paused while inspecting — priority changed.
+							</span>
+							<Button
+								variant="outline"
+								size="sm"
+								onclick={() => {
+									frozenOrderKeys = null;
+								}}
+								class="min-h-11 sm:min-h-7"
+							>
+								Update order
+							</Button>
+						</div>
+					{/if}
+
+					{#if showFilteredVideoSection}
+						<section
+							id="live-section-video"
+							use:smoothResize={{ enabled: detailsTransitionCount === 0, clip: false }}
+							in:streamCardIn={{ duration: 180 }}
+							class="flex scroll-mt-20 flex-col gap-3 md:scroll-mt-6"
+						>
+							<div class="live-section-head">
+								<div class="flex items-center gap-2">
+									{#if displayedVideoStreams.length > 0 && hasMultipleStreamSections}
+										<Tv class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+									{/if}
+									<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
+										{#if connection.live && scopedAllOffline && visibleStreams.length === 0}
+											Active Streams
+										{:else if visibleStreams.length === 0}
+											Active Streams ({visibleStreams.length})
+										{:else if hasMultipleStreamSections}
+											Video Streams ({displayedVideoStreams.length})
+										{:else}
+											Active Streams ({displayedVideoStreams.length})
+										{/if}
+									</h2>
+								</div>
+								{#if videoBandwidthKbps > 0 && (displayedVideoStreams.length >= 2 || hasMultipleStreamSections)}
+									<span class="live-section-meta">
+										{formatBandwidthKbps(videoBandwidthKbps)}<span class="sr-only"> total bandwidth</span>
+									</span>
 								{/if}
 							</div>
-						{:else}
+
+							<div class="grid">
+								{#if visibleStreams.length === 0}
+									<div
+										class="col-start-1 row-start-1"
+										in:streamCardIn={{ duration: 200, delay: 40 }}
+										out:streamCardOut={{ duration: 130 }}
+									>
+										{#if connection.live && scopedAllOffline}
+											<EmptyState
+												compact
+												icon={WifiOff}
+												title={selectedServerName
+													? `${selectedServerName} is offline`
+													: 'All media servers are offline'}
+												description={authStore.isAdmin
+													? selectedServerName
+														? 'Miru cannot reach this server right now. Streams will resume automatically once it comes back online.'
+														: 'Miru cannot reach any configured media servers right now. Streams will resume automatically once a server comes back online.'
+													: selectedServerName
+														? `${selectedServerName} is currently unavailable. Check back shortly or contact your server admin.`
+														: 'Media servers are currently unavailable. Check back shortly or contact your server admin.'}
+												action={authStore.isAdmin ? { label: 'Check in Admin', href: '/admin' } : undefined}
+												class="rounded-xl border border-dashed border-danger/45 bg-danger-soft/40 py-7"
+											/>
+										{:else if connection.live}
+											<EmptyState
+												compact
+												icon={scopeIsMusicOnly ? Headphones : Tv}
+												title="No active streams right now"
+												description="Streams appear here automatically as playback starts."
+												class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
+											/>
+										{:else if streamsStore.lastEventAtMs !== null}
+											<EmptyState
+												compact
+												icon={scopeIsMusicOnly ? Headphones : Tv}
+												title="Live updates paused"
+												description={streamsStore.status === 'offline'
+													? `No streams were playing at the last update (${lastUpdateLabel}). Live updates are offline.`
+													: `No streams were playing at the last update (${lastUpdateLabel}). Miru will update automatically once reconnected.`}
+												action={canManualReconnect
+													? { label: 'Reconnect now', onclick: () => streamsStore.reconnectNow() }
+													: undefined}
+												class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
+											/>
+										{:else}
+											<EmptyState
+												compact
+												icon={scopeIsMusicOnly ? Headphones : Tv}
+												title="Waiting for live updates"
+												description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once connected.`}
+												action={canManualReconnect
+													? { label: 'Reconnect now', onclick: () => streamsStore.reconnectNow() }
+													: undefined}
+												class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
+											/>
+										{/if}
+									</div>
+								{:else}
+									<div
+										bind:this={streamsGridEl}
+										data-testid="active-streams-grid"
+										class={cn(
+											'col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:items-start',
+											displayedVideoStreams.length > 1 && 'xl:grid-cols-2'
+										)}
+										out:streamCardOut={{ duration: 150 }}
+									>
+										{#each displayedVideoStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+											<div
+												in:streamCardIn
+												out:streamCardOut
+												animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
+											>
+												<StreamCard
+													{stream}
+													stale={!connection.live}
+													offline={streamsStore.status === 'offline'}
+													onTerminate={authStore.isAdmin &&
+													serversStore.supportsTermination(stream.serverId, stream.serverType)
+														? openTerminateSheet
+														: undefined}
+													onResendTerminate={authStore.isAdmin &&
+													serversStore.supportsTermination(stream.serverId, stream.serverType)
+														? openTerminateSheet
+														: undefined}
+													terminating={terminations.isTerminating(streamKey(stream))}
+													terminationNotice={terminations.getNotice(streamKey(stream))}
+													onDetailsTransition={handleStreamDetailsTransition}
+												/>
+											</div>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						</section>
+					{/if}
+
+					{#if showFilteredMusicSection}
+						<section
+							id="live-section-music"
+							use:smoothResize={{ enabled: detailsTransitionCount === 0, clip: false }}
+							data-testid="music-streams-section"
+							in:streamCardIn={{ duration: 180 }}
+							class="flex scroll-mt-20 flex-col gap-3 md:scroll-mt-6"
+						>
+							<div class="live-section-head">
+								<div class="flex items-center gap-2">
+									<Headphones class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+									<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
+										Music Streams ({displayedMusicStreams.length})
+									</h2>
+								</div>
+								{#if musicBandwidthKbps > 0 && (displayedMusicStreams.length >= 2 || hasMultipleStreamSections)}
+									<span class="live-section-meta">
+										{formatBandwidthKbps(musicBandwidthKbps)}<span class="sr-only"> total bandwidth</span>
+									</span>
+								{/if}
+							</div>
+
 							<div
-								bind:this={streamsGridEl}
-								data-testid="active-streams-grid"
-								class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
-								out:streamCardOut={{ duration: 150 }}
+								bind:this={musicGridEl}
+								data-testid="music-streams-grid"
+								class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3 xl:items-start"
 							>
-								{#each videoStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+								{#if musicStreamCardLoader.Component}
+									{@const MusicStreamCard = musicStreamCardLoader.Component}
+									{#each displayedMusicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+										<div
+											in:streamCardIn
+											out:streamCardOut
+											animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
+										>
+											<MusicStreamCard
+												{stream}
+												stale={!connection.live}
+												offline={streamsStore.status === 'offline'}
+												onTerminate={authStore.isAdmin &&
+												serversStore.supportsTermination(stream.serverId, stream.serverType)
+													? openTerminateSheet
+													: undefined}
+												onResendTerminate={authStore.isAdmin &&
+												serversStore.supportsTermination(stream.serverId, stream.serverType)
+													? openTerminateSheet
+													: undefined}
+												terminating={terminations.isTerminating(streamKey(stream))}
+												terminationNotice={terminations.getNotice(streamKey(stream))}
+												onDetailsTransition={handleStreamDetailsTransition}
+											/>
+										</div>
+									{/each}
+								{:else if musicStreamCardLoader.error}
+									<LazyLoadFallback
+										variant="panel"
+										label="music stream cards"
+										error={musicStreamCardLoader.error}
+										onretry={() => void musicStreamCardLoader.retry()}
+										class="md:col-span-2 xl:col-span-3"
+									/>
+								{:else}
+									{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+										<Skeleton rounded="xl" class="h-28 w-full" />
+									{/each}
+								{/if}
+							</div>
+						</section>
+					{/if}
+
+					{#if showFilteredLiveTvSection}
+						<section
+							id="live-section-livetv"
+							use:smoothResize={{ enabled: detailsTransitionCount === 0, clip: false }}
+							data-testid="live-tv-streams-section"
+							in:streamCardIn={{ duration: 180 }}
+							class="flex scroll-mt-20 flex-col gap-3 md:scroll-mt-6"
+						>
+							<div class="live-section-head">
+								<div class="flex items-center gap-2">
+									<Radio class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+									<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
+										Live TV ({displayedLiveTvStreams.length})
+									</h2>
+								</div>
+								{#if liveTvBandwidthKbps > 0 && (displayedLiveTvStreams.length >= 2 || hasMultipleStreamSections)}
+									<span class="live-section-meta">
+										{formatBandwidthKbps(liveTvBandwidthKbps)}<span class="sr-only"> total bandwidth</span>
+									</span>
+								{/if}
+							</div>
+
+							<div
+								bind:this={liveTvGridEl}
+								data-testid="live-tv-streams-grid"
+								class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
+							>
+								{#each displayedLiveTvStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 									<div
 										in:streamCardIn
 										out:streamCardOut
-										animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
+										animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
 									>
 										<StreamCard
 											{stream}
@@ -1076,143 +1541,33 @@
 									</div>
 								{/each}
 							</div>
-						{/if}
-					</div>
-				</section>
+						</section>
+					{/if}
+				</div>
 			{/if}
 
-			{#if showLiveTvSection}
-				<section
-					use:smoothResize={{ enabled: detailsTransitionCount === 0 }}
-					data-testid="live-tv-streams-section"
-					in:streamCardIn={{ duration: 220 }}
-					out:streamCardOut={{ duration: 140 }}
-					class="flex flex-col gap-3"
-				>
-					<div class="flex items-center gap-2">
-						<Radio class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-						<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
-							Live TV ({liveTvStreams.length})
-						</h2>
-					</div>
-
-					<div
-						bind:this={liveTvGridEl}
-						data-testid="live-tv-streams-grid"
-						class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"
-					>
-						{#each liveTvStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-							<div
-								in:streamCardIn
-								out:streamCardOut
-								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
-							>
-								<StreamCard
-									{stream}
-									stale={!connection.live}
-									offline={streamsStore.status === 'offline'}
-									onTerminate={authStore.isAdmin &&
-									serversStore.supportsTermination(stream.serverId, stream.serverType)
-										? openTerminateSheet
-										: undefined}
-									onResendTerminate={authStore.isAdmin &&
-									serversStore.supportsTermination(stream.serverId, stream.serverType)
-										? openTerminateSheet
-										: undefined}
-									terminating={terminations.isTerminating(streamKey(stream))}
-									terminationNotice={terminations.getNotice(streamKey(stream))}
-									onDetailsTransition={handleStreamDetailsTransition}
-								/>
-							</div>
-						{/each}
-					</div>
-				</section>
+			{#if showRecentlyWatched}
+				<div id="live-section-recent" class="scroll-mt-20 md:scroll-mt-6">
+					<RecentlyWatchedPanel
+						items={recentPlays}
+						loading={hasLoadedRecent ? refreshingRecent : loadingRecent}
+						error={recentError}
+						onRetry={() => void recentPlaysQuery.refetch()}
+						onOpenPlay={openPlayDetail}
+						selectedPlayId={playDetailOpen ? selectedPlayId : null}
+						{analyticsHref}
+						filterLabel={recentWatchedFilterLabel}
+						showUser={authStore.isAdmin}
+						arrivedIds={recentArrivals}
+						class="mt-2 border-t border-border pt-6 sm:mt-3 sm:pt-7"
+					/>
+				</div>
 			{/if}
 
-			{#if showMusicSection}
-				<section
-					use:smoothResize={{ enabled: detailsTransitionCount === 0 }}
-					data-testid="music-streams-section"
-					in:streamCardIn={{ duration: 220 }}
-					out:streamCardOut={{ duration: 140 }}
-					class="flex flex-col gap-3"
-				>
-					<div class="flex items-center gap-2">
-						<Headphones class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-						<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
-							Music Streams ({musicStreams.length})
-						</h2>
-					</div>
-
-					<div
-						bind:this={musicGridEl}
-						data-testid="music-streams-grid"
-						class="grid grid-cols-1 gap-3.5 xl:grid-cols-2 xl:items-start"
-					>
-						{#if musicStreamCardLoader.Component}
-							{@const MusicStreamCard = musicStreamCardLoader.Component}
-							{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-								<div
-									in:streamCardIn
-									out:streamCardOut
-									animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
-								>
-									<MusicStreamCard
-										{stream}
-										stale={!connection.live}
-										offline={streamsStore.status === 'offline'}
-										onTerminate={authStore.isAdmin &&
-										serversStore.supportsTermination(stream.serverId, stream.serverType)
-											? openTerminateSheet
-											: undefined}
-										onResendTerminate={authStore.isAdmin &&
-										serversStore.supportsTermination(stream.serverId, stream.serverType)
-											? openTerminateSheet
-											: undefined}
-										terminating={terminations.isTerminating(streamKey(stream))}
-										terminationNotice={terminations.getNotice(streamKey(stream))}
-										onDetailsTransition={handleStreamDetailsTransition}
-									/>
-								</div>
-							{/each}
-						{:else if musicStreamCardLoader.error}
-							<LazyLoadFallback
-								variant="panel"
-								label="music stream cards"
-								error={musicStreamCardLoader.error}
-								onretry={() => void musicStreamCardLoader.retry()}
-								class="xl:col-span-2"
-							/>
-						{:else}
-							{#each musicStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-								<Skeleton rounded="xl" class="h-28 w-full" />
-							{/each}
-						{/if}
-					</div>
-				</section>
-			{/if}
-		</div>
-		{/if}
-
-		{#if !scopeIsMusicOnly}
-			<RecentlyWatchedPanel
-				items={recentPlays}
-				loading={hasLoadedRecent ? refreshingRecent : loadingRecent}
-				error={recentError}
-				onRetry={() => void recentPlaysQuery.refetch()}
-				onOpenPlay={openPlayDetail}
-				selectedPlayId={playDetailOpen ? selectedPlayId : null}
-				{analyticsHref}
-				showUser={authStore.isAdmin}
-				arrivedIds={recentArrivals}
-				class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
+			<PersonalHighlightsPeek
+				{selectedServerId}
+				class="mt-1 border-t border-border/75 pt-5 sm:mt-2 sm:pt-6"
 			/>
-		{/if}
-
-		<PersonalHighlightsPeek
-			{selectedServerId}
-			class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
-		/>
 		{/if}
 	{/if}
 </div>
@@ -1301,3 +1656,76 @@
 		}}
 	/>
 {/if}
+
+<style>
+	@keyframes -global-miru-live-refresh-sweep {
+		0% {
+			transform: translateX(-110%);
+			opacity: 0;
+		}
+		20% {
+			opacity: 1;
+		}
+		100% {
+			transform: translateX(130%);
+			opacity: 0;
+		}
+	}
+
+	.live-dashboard {
+		--live-ease: cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	.live-header {
+		position: relative;
+		overflow-x: clip;
+	}
+
+	.live-header::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 2px;
+		pointer-events: none;
+		opacity: 0;
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			color-mix(in srgb, var(--primary) 65%, transparent) 45%,
+			var(--primary) 72%,
+			transparent 100%
+		);
+	}
+
+	.live-header[data-refreshing='true']::after {
+		animation: miru-live-refresh-sweep 560ms var(--live-ease) both;
+	}
+
+	.live-section-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+
+	.live-section-meta {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		color: var(--subtle-fg);
+	}
+
+	:global(:root[data-motion='reduced']) .live-header::after {
+		display: none !important;
+		animation: none !important;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		:global(:root:not([data-motion='full'])) .live-header::after {
+			display: none !important;
+			animation: none !important;
+		}
+	}
+</style>

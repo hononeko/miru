@@ -355,7 +355,8 @@ describe('User profile Most Rewatched card', () => {
 		await waitFor(() => {
 			expect(screen.getByText(/Linked across 2 servers/)).toBeTruthy();
 			expect(screen.getByText('PLEX · Home Plex')).toBeTruthy();
-			expect(screen.getAllByText('JELLYFIN · Studio Jellyfin · Disconnected').length).toBeGreaterThanOrEqual(2);
+			expect(screen.getByText('JELLYFIN · Studio Jellyfin · Disconnected')).toBeTruthy();
+			expect(screen.getByText('Studio Jellyfin · Disconnected')).toBeTruthy();
 		});
 
 		const expectedTz = resolveBrowserTimeZone();

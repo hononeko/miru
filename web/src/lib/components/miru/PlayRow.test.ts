@@ -52,13 +52,14 @@ describe('PlayRow', () => {
 		expect(row.className).not.toContain('border-border');
 	});
 
-	it('offers the play’s details with a button affordance and concise title-scoped label when it can open them', async () => {
+	it('offers the play’s details with a quiet ghost affordance and concise title-scoped label when it can open them', async () => {
 		const onopen = vi.fn();
 		render(PlayRow, { props: { play, onopen } });
 
 		const detailsBtn = screen.getByRole('button', { name: 'Details for Severance' });
-		expect(detailsBtn.className).toContain('border-border');
-		expect(detailsBtn.className).toContain('bg-elevated/70');
+		expect(detailsBtn.className).toContain('text-fg-muted');
+		expect(detailsBtn.className).not.toContain('border-border');
+		expect(detailsBtn.className).not.toContain('bg-elevated/70');
 		await fireEvent.click(detailsBtn);
 		expect(onopen).toHaveBeenCalledOnce();
 	});
@@ -197,13 +198,13 @@ describe('PlayRow', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('renders Live instead of 0% for live_tv plays and omits Media Details button when supportsMediaDetails is false', () => {
+	it('renders Live TV instead of 0% for live_tv plays, omits redundant server type prefix, and omits Media Details button when supportsMediaDetails is false', () => {
 		const liveTvPlay: PlayRowPlay = {
 			...play,
 			id: 'h-live-1',
 			serverId: 'srv-disp',
 			serverType: 'dispatcharr',
-			serverName: 'Dispatcharr',
+			serverName: 'Mock Dispatcharr',
 			username: 'Infuse',
 			displayName: 'Infuse',
 			playerName: 'Infuse (192.168.1.88)',
@@ -215,13 +216,15 @@ describe('PlayRow', () => {
 			isWatched: true
 		};
 
-		render(PlayRow, { props: { play: liveTvPlay, showPoster: true } });
+		render(PlayRow, { props: { play: liveTvPlay, showPoster: true, showServer: true } });
 
 		const row = screen.getByTestId('play-row');
 		expect(row.textContent).toContain('ESPN HD');
 		expect(row.textContent).toContain('SportsCenter');
-		expect(row.textContent).toContain('Live');
+		expect(row.textContent).toContain('Live TV');
 		expect(row.textContent).not.toContain('0%');
+		expect(row.textContent).toContain('Mock Dispatcharr');
+		expect(row.textContent).not.toContain('DISPATCHARR · Mock Dispatcharr');
 		expect(row.textContent).toContain('192.168.1.88');
 		expect(row.textContent).not.toContain('Infuse (192.168.1.88)');
 		expect(screen.queryByRole('button', { name: /ESPN HD/ })).toBeNull();

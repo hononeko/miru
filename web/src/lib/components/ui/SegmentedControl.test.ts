@@ -276,4 +276,68 @@ describe('SegmentedControl', () => {
 		expect(screen.getByTestId('segmented-scroll-left').className).toContain('from-canvas');
 		expect(screen.getByTestId('segmented-scroll-right').className).toContain('from-canvas');
 	});
+
+	it('renders optional tabular counts, warning dots with screen-reader labels, and custom testId', () => {
+		render(SegmentedControl, {
+			props: {
+				options: [
+					{ value: 'all', label: 'All Streams', count: 5 },
+					{
+						value: 'livetv',
+						label: 'Live TV',
+						count: 2,
+						dot: true,
+						dotTone: 'warning',
+						dotLabel: '(1 needing attention)'
+					}
+				],
+				value: 'all',
+				onchange: vi.fn(),
+				label: 'Filter by media type',
+				testId: 'media-filter'
+			}
+		});
+
+		expect(screen.getByTestId('media-filter')).toBeTruthy();
+		const allRadio = screen.getByRole('radio', { name: /All Streams/ });
+		expect(allRadio.textContent).toContain('5');
+		const liveTvRadio = screen.getByRole('radio', { name: /Live TV/ });
+		expect(liveTvRadio.textContent).toContain('2');
+		expect(liveTvRadio.textContent).toContain('1 needing attention');
+		expect(liveTvRadio.querySelector('.bg-warning')).toBeTruthy();
+
+		cleanup();
+		render(SegmentedControl, {
+			props: {
+				options: OPTIONS,
+				value: '30d',
+				onchange: vi.fn(),
+				label: 'Subtle filter',
+				surface: 'canvas',
+				variant: 'subtle',
+				testId: 'subtle-filter'
+			}
+		});
+		expect(screen.getByTestId('subtle-filter').className).toContain('border-input-border');
+		expect(screen.getByTestId('subtle-filter').className).toContain('bg-canvas');
+		const selected = screen.getByRole('radio', { name: '30d' });
+		expect(selected.className).toContain('text-fg-primary');
+		expect(selected.className).not.toContain('bg-accent-soft');
+
+		cleanup();
+		render(SegmentedControl, {
+			props: {
+				options: OPTIONS,
+				value: '90d',
+				onchange: vi.fn(),
+				label: 'Subtle accented filter',
+				surface: 'canvas',
+				variant: 'subtle',
+				activeTone: 'accent',
+				testId: 'subtle-accent-filter'
+			}
+		});
+		expect(screen.getByTestId('subtle-accent-filter').className).toContain('bg-canvas');
+		expect(screen.getByRole('radio', { name: '90d' }).className).toContain('bg-accent-soft');
+	});
 });

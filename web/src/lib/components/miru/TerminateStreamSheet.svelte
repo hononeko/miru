@@ -9,6 +9,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { isApplePlatform } from '$lib/actions/searchShortcut';
 	import { modalBanner } from '$lib/motion';
 	import { formatClockMs } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
@@ -71,10 +72,7 @@
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let lastStreamId = $state<string | null>(null);
-	const isApplePlatform =
-		typeof navigator !== 'undefined' &&
-		/(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || '');
-	const submitShortcutLabel = isApplePlatform ? '⌘↵' : 'Ctrl+Enter';
+	const submitShortcutLabel = isApplePlatform() ? '⌘↵' : 'Ctrl+Enter';
 
 	$effect(() => {
 		const nextId = stream ? `${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}` : null;
@@ -386,7 +384,7 @@
 					{#if !streamEnded && !offline}
 						<span
 							data-testid="terminate-shortcut-hint"
-							class="hidden items-center gap-1 whitespace-nowrap sm:inline-flex"
+							class="hidden items-center gap-1 whitespace-nowrap md:inline-flex"
 						>
 							<kbd class="rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted">
 								{submitShortcutLabel}

@@ -55,12 +55,11 @@
 
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
-	import { DropdownMenu } from 'bits-ui';
+	import DropdownMenu, { type DropdownMenuItemConfig } from '$components/ui/DropdownMenu.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
-	import Check from '@lucide/svelte/icons/check';
 	import CircleHelp from '@lucide/svelte/icons/circle-help';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Cpu from '@lucide/svelte/icons/cpu';
@@ -597,163 +596,104 @@
 				)}
 			/>
 
-			<DropdownMenu.Root bind:open={menuOpen}>
-				<DropdownMenu.Trigger>
-					{#snippet child({ props })}
-						<button
-							{...props}
-							type="button"
-							aria-label="Add filter"
-							title="Add filter"
-							data-testid="history-add-filter"
-							class={cn(
-								'inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-9 sm:gap-2',
-								activeFacetCount > 0
-									? 'border-accent/50 bg-accent-soft/35 text-fg-primary hover:border-accent/70'
-									: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
-							)}
-						>
-							<SlidersHorizontal
-								class={cn(
-									'h-3.5 w-3.5 shrink-0',
-									activeFacetCount > 0 ? 'text-accent-hi' : 'text-fg-muted'
-								)}
-								aria-hidden="true"
-							/>
-							<span>Filter</span>
-							{#if activeFacetCount > 0}
-								<span
-									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums"
-								>
-									{activeFacetCount}
-								</span>
-							{/if}
-						</button>
-					{/snippet}
-				</DropdownMenu.Trigger>
-
-				<DropdownMenu.Portal>
-					<DropdownMenu.Content
-						align="start"
-						sideOffset={6}
-						collisionPadding={12}
-						loop
-						onCloseAutoFocus={(e) => {
-							if (suppressMenuCloseFocus) {
-								e.preventDefault();
-								suppressMenuCloseFocus = false;
-							}
-						}}
-						class="miru-popover z-[60] min-w-52 rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none"
+			<DropdownMenu
+				bind:open={menuOpen}
+				align="start"
+				contentClass="min-w-52"
+				onCloseAutoFocus={(e) => {
+					if (suppressMenuCloseFocus) {
+						e.preventDefault();
+						suppressMenuCloseFocus = false;
+					}
+				}}
+				items={[
+					...(showUserFilter
+						? [
+								{
+									id: 'user',
+									label: 'User',
+									icon: User,
+									badge: userIds.length > 1 ? userIds.length : undefined,
+									checked: userIds.length === 1,
+									onselect: () => void activateFacet('user')
+								} satisfies DropdownMenuItemConfig
+							]
+						: []),
+					{
+						id: 'mediaType',
+						label: 'Media Type',
+						icon: Film,
+						badge: mediaTypes.length > 1 ? mediaTypes.length : undefined,
+						checked: mediaTypes.length === 1,
+						onselect: () => void activateFacet('mediaType')
+					},
+					{
+						id: 'decision',
+						label: 'Stream Decision',
+						icon: Layers,
+						badge: decisions.length > 1 ? decisions.length : undefined,
+						checked: decisions.length === 1,
+						onselect: () => void activateFacet('decision')
+					},
+					{
+						id: 'transcodeCause',
+						label: 'Transcode Cause',
+						icon: Cpu,
+						separatorBefore: true,
+						badge: transcodeCauses.length > 1 ? transcodeCauses.length : undefined,
+						checked: transcodeCauses.length === 1,
+						onselect: () => void activateFacet('transcodeCause')
+					},
+					{
+						id: 'player',
+						label: 'Player',
+						icon: Monitor,
+						badge: playerFilters.length > 1 ? playerFilters.length : undefined,
+						checked: playerFilters.length === 1,
+						onselect: () => void activateFacet('player')
+					},
+					{
+						id: 'platform',
+						label: 'Platform',
+						icon: Smartphone,
+						badge: platformFilters.length > 1 ? platformFilters.length : undefined,
+						checked: platformFilters.length === 1,
+						onselect: () => void activateFacet('platform')
+					}
+				]}
+			>
+				{#snippet trigger({ props })}
+					<button
+						{...props}
+						type="button"
+						aria-label="Add filter"
+						title="Add filter"
+						data-testid="history-add-filter"
+						class={cn(
+							'inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-9 sm:gap-2',
+							activeFacetCount > 0
+								? 'border-accent/50 bg-accent-soft/35 text-fg-primary hover:border-accent/70'
+								: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+						)}
 					>
-						{#if showUserFilter}
-							<DropdownMenu.Item
-								onSelect={() => void activateFacet('user')}
-								class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
+						<SlidersHorizontal
+							class={cn(
+								'h-3.5 w-3.5 shrink-0',
+								activeFacetCount > 0 ? 'text-accent-hi' : 'text-fg-muted'
+							)}
+							aria-hidden="true"
+						/>
+						<span>Filter</span>
+						{#if activeFacetCount > 0}
+							<span
+								class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums"
 							>
-								<span class="flex items-center gap-2">
-									<User class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-									<span>User</span>
-								</span>
-								{#if userIds.length > 1}
-									<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-										{userIds.length}
-									</span>
-								{:else if userIds.length === 1}
-									<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-								{/if}
-							</DropdownMenu.Item>
+								{activeFacetCount}
+							</span>
 						{/if}
-
-						<DropdownMenu.Item
-							onSelect={() => void activateFacet('mediaType')}
-							class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
-						>
-							<span class="flex items-center gap-2">
-								<Film class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>Media Type</span>
-							</span>
-							{#if mediaTypes.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-									{mediaTypes.length}
-								</span>
-							{:else if mediaTypes.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-							{/if}
-						</DropdownMenu.Item>
-
-						<DropdownMenu.Item
-							onSelect={() => void activateFacet('decision')}
-							class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
-						>
-							<span class="flex items-center gap-2">
-								<Layers class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>Stream Decision</span>
-							</span>
-							{#if decisions.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-									{decisions.length}
-								</span>
-							{:else if decisions.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-							{/if}
-						</DropdownMenu.Item>
-
-						<DropdownMenu.Separator class="my-1 h-px bg-border" />
-
-						<DropdownMenu.Item
-							onSelect={() => void activateFacet('transcodeCause')}
-							class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
-						>
-							<span class="flex items-center gap-2">
-								<Cpu class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>Transcode Cause</span>
-							</span>
-							{#if transcodeCauses.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-									{transcodeCauses.length}
-								</span>
-							{:else if transcodeCauses.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-							{/if}
-						</DropdownMenu.Item>
-
-						<DropdownMenu.Item
-							onSelect={() => void activateFacet('player')}
-							class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
-						>
-							<span class="flex items-center gap-2">
-								<Monitor class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>Player</span>
-							</span>
-							{#if playerFilters.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-									{playerFilters.length}
-								</span>
-							{:else if playerFilters.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-							{/if}
-						</DropdownMenu.Item>
-
-						<DropdownMenu.Item
-							onSelect={() => void activateFacet('platform')}
-							class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-primary outline-none transition-colors data-[highlighted]:bg-elevated"
-						>
-							<span class="flex items-center gap-2">
-								<Smartphone class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>Platform</span>
-							</span>
-							{#if platformFilters.length > 1}
-								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent-soft px-1 font-mono text-xs font-semibold text-accent-hi tabular-nums">
-									{platformFilters.length}
-								</span>
-							{:else if platformFilters.length === 1}
-								<Check class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
-							{/if}
-						</DropdownMenu.Item>
-					</DropdownMenu.Content>
-				</DropdownMenu.Portal>
-			</DropdownMenu.Root>
+					</button>
+				{/snippet}
+			</DropdownMenu>
 
 			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
 

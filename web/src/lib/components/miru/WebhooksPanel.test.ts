@@ -1236,6 +1236,46 @@ describe('WebhooksPanel', () => {
 		await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Webhook/i })).toBeNull());
 	});
 
+	it('does not silently discard unsaved edits on 2nd Escape or outside click while discard confirmation is open', async () => {
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
+		const nameInput = screen.getByLabelText('Target Name') as HTMLInputElement;
+		await fireEvent.input(nameInput, { target: { value: 'Unsaved Webhook Name' } });
+
+		const dialog = screen.getByRole('dialog');
+
+		// 1st Escape opens the inline discard confirmation banner
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this webhook?')).toBeTruthy());
+		expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy();
+
+		// 2nd Escape dismisses the discard banner WITHOUT closing or losing unsaved edits
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByText('Discard unsaved changes to this webhook?')).toBeNull());
+		expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy();
+		expect((screen.getByLabelText('Target Name') as HTMLInputElement).value).toBe('Unsaved Webhook Name');
+
+		// Re-open discard banner via Escape, then click outside -> stays open with banner and edits intact
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this webhook?')).toBeTruthy());
+		await fireEvent.pointerDown(document.body);
+		await fireEvent.click(document.body);
+		expect(screen.getByText('Discard unsaved changes to this webhook?')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy();
+
+		// Explicit Discard button closes the sheet
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Webhook/i })).toBeNull());
+	});
+
 	it('auto-dismisses inline Test Delivered after 6s, keeps Test Failed until 10s, and resets the timer on re-test', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
 		try {

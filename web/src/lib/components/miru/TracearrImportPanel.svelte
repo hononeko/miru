@@ -29,6 +29,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { modalBanner } from '$lib/motion';
+	import { providerSupportsTautulliCompat } from '$lib/providers/registry';
 	import {
 		cancelTracearrImportJob,
 		inspectTracearrInstance,
@@ -126,10 +127,10 @@
 		return false;
 	});
 
-	const hasSelectedPlexServer = $derived(
+	const hasSelectedTautulliCompatServer = $derived(
 		supportedServers.some(
 			(server) =>
-				server.serverType === 'plex' &&
+				providerSupportsTautulliCompat(server.serverType) &&
 				Boolean(selectedByServerId[server.tracearrServerId])
 		)
 	);
@@ -616,7 +617,7 @@
 						</div>
 					{/if}
 
-					{#if hasSelectedPlexServer}
+					{#if hasSelectedTautulliCompatServer}
 						<div class="flex items-start gap-2 rounded-lg bg-warning-soft/75 px-3 py-2 text-xs text-fg-secondary">
 							<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
 							<p class="text-pretty">

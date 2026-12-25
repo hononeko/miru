@@ -1,0 +1,188 @@
+@keyframes miru-seasonal-sparkle {
+	0%,
+	6%,
+	28%,
+	100% {
+		opacity: 1;
+		transform: scale(1) rotate(0deg);
+		filter: brightness(1);
+	}
+	14% {
+		opacity: 1;
+		transform: scale(1.14) rotate(10deg);
+		filter: brightness(1.28);
+	}
+	21% {
+		opacity: 0.85;
+		transform: scale(0.96) rotate(-4deg);
+		filter: brightness(1.05);
+	}
+}
+
+@keyframes miru-seasonal-sparkle-hover {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1) rotate(0deg);
+		filter: brightness(1);
+	}
+	45% {
+		opacity: 1;
+		transform: scale(1.16) rotate(12deg);
+		filter: brightness(1.32);
+	}
+}
+
+@keyframes miru-seasonal-shimmer {
+	0% {
+		transform: translateX(-140%);
+		opacity: 0;
+	}
+	4% {
+		opacity: 1;
+	}
+	22% {
+		opacity: 1;
+	}
+	26%,
+	100% {
+		transform: translateX(140%);
+		opacity: 0;
+	}
+}
+
+@keyframes miru-seasonal-shimmer-hover {
+	0% {
+		transform: translateX(-140%);
+		opacity: 0;
+	}
+	15% {
+		opacity: 1;
+	}
+	85% {
+		opacity: 1;
+	}
+	100% {
+		transform: translateX(140%);
+		opacity: 0;
+	}
+}
+
+@keyframes miru-seasonal-text-glint {
+	0% {
+		background-position: 100% 0;
+	}
+	22%,
+	100% {
+		background-position: 0% 0;
+	}
+}
+
+@keyframes miru-seasonal-text-glint-hover {
+	0% {
+		background-position: 100% 0;
+	}
+	100% {
+		background-position: 0% 0;
+	}
+}
+
+a .miru-seasonal-sparkle {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: miru-seasonal-sparkle 4.8s ease-in-out 0.6s infinite;
+}
+
+a.group:hover .miru-seasonal-sparkle {
+	animation: miru-seasonal-sparkle-hover 600ms var(--ease-out-quart) 1;
+}
+
+.miru-seasonal-shimmer {
+	position: relative;
+	overflow: hidden;
+}
+
+.miru-seasonal-shimmer::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background: linear-gradient(
+		110deg,
+		transparent 18%,
+		var(--seasonal-shimmer-glow) 38%,
+		var(--seasonal-shimmer-glint) 50%,
+		var(--seasonal-shimmer-glow) 62%,
+		transparent 82%
+	);
+	transform: translateX(-140%);
+	opacity: 0;
+	will-change: transform, opacity;
+	animation: miru-seasonal-shimmer 4.8s ease-in-out 0.6s infinite;
+}
+
+.miru-seasonal-shimmer:hover::after,
+.group:hover .miru-seasonal-shimmer::after {
+	animation: miru-seasonal-shimmer-hover 750ms var(--ease-out-quart) 1;
+}
+
+.miru-seasonal-shimmer-tail::after {
+	animation-delay: 0.92s;
+}
+
+.group:hover .miru-seasonal-shimmer-tail::after {
+	animation: miru-seasonal-shimmer-hover 650ms var(--ease-out-quart) 180ms 1;
+}
+
+.miru-seasonal-text-glint {
+	background-image: linear-gradient(
+		110deg,
+		var(--primary-text) 0%,
+		var(--primary-text) 40%,
+		var(--seasonal-text-glint) 50%,
+		var(--primary-text) 60%,
+		var(--primary-text) 100%
+	);
+	background-size: 260% 100%;
+	background-position: 100% 0;
+	background-clip: text;
+	-webkit-background-clip: text;
+	-webkit-text-fill-color: transparent;
+	animation: miru-seasonal-text-glint 4.8s ease-in-out 0.72s infinite;
+}
+
+.group:hover .miru-seasonal-text-glint {
+	animation: miru-seasonal-text-glint-hover 700ms var(--ease-out-quart) 1;
+}
+
+:root[data-motion='reduced'] .miru-seasonal-shimmer::after {
+	animation: none !important;
+	display: none !important;
+}
+
+:root[data-motion='reduced'] a .miru-seasonal-sparkle {
+	animation: none !important;
+}
+
+:root[data-motion='reduced'] .miru-seasonal-text-glint {
+	animation: none !important;
+	background-image: none !important;
+	-webkit-text-fill-color: currentColor !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion='full']) .miru-seasonal-shimmer::after {
+		animation: none !important;
+		display: none !important;
+	}
+
+	:root:not([data-motion='full']) a .miru-seasonal-sparkle {
+		animation: none !important;
+	}
+
+	:root:not([data-motion='full']) .miru-seasonal-text-glint {
+		animation: none !important;
+		background-image: none !important;
+		-webkit-text-fill-color: currentColor !important;
+	}
+}

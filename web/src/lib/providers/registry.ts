@@ -51,6 +51,7 @@ export interface ProviderCoreMetadata {
 	readonly sortOrder: number;
 	readonly authMethods: ReadonlyArray<ServerAuthMethod>;
 	readonly onboardingMethods: ReadonlyArray<ServerOnboardingMethod>;
+	readonly supportsTautulliCompat: boolean;
 	readonly defaultCapabilities: Readonly<MediaServerCapabilitiesDto>;
 }
 
@@ -159,6 +160,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 0,
 		authMethods: ['TOKEN'],
 		onboardingMethods: ['oauth', 'manual'],
+		supportsTautulliCompat: true,
 		defaultCapabilities: {
 			...FULL_CAPABILITIES,
 			supportedMediaTypes: [...FULL_MEDIA_TYPES],
@@ -176,6 +178,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 1,
 		authMethods: ['TOKEN'],
 		onboardingMethods: ['quick-connect', 'manual'],
+		supportsTautulliCompat: false,
 		defaultCapabilities: {
 			...FULL_CAPABILITIES,
 			supportedMediaTypes: [...FULL_MEDIA_TYPES],
@@ -193,6 +196,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 2,
 		authMethods: ['TOKEN'],
 		onboardingMethods: ['manual'],
+		supportsTautulliCompat: false,
 		defaultCapabilities: {
 			...FULL_CAPABILITIES,
 			supportsMediaChildren: false,
@@ -211,6 +215,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 10,
 		authMethods: ['USERNAME_PASSWORD', 'TOKEN'],
 		onboardingMethods: ['credentials'],
+		supportsTautulliCompat: false,
 		defaultCapabilities: {
 			supportsLibraries: true,
 			supportsLibraryAccess: true,
@@ -237,6 +242,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 11,
 		authMethods: ['TOKEN', 'USERNAME_PASSWORD'],
 		onboardingMethods: ['manual'],
+		supportsTautulliCompat: false,
 		defaultCapabilities: {
 			supportsLibraries: true,
 			supportsLibraryAccess: true,
@@ -263,6 +269,7 @@ const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetadata>> =
 		sortOrder: 20,
 		authMethods: ['TOKEN', 'USERNAME_PASSWORD'],
 		onboardingMethods: ['manual'],
+		supportsTautulliCompat: false,
 		defaultCapabilities: {
 			supportsLibraries: false,
 			supportsLibraryAccess: false,
@@ -471,6 +478,10 @@ export function isBuiltInProvider(serverType: string | null | undefined): boolea
 	return BUILTIN_SERVER_TYPES.has(normalizeProviderType(serverType));
 }
 
+export function providerSupportsTautulliCompat(serverType: string | null | undefined): boolean {
+	return getProviderCore(serverType)?.supportsTautulliCompat ?? false;
+}
+
 function getProviderCore(serverType: string | null | undefined): ProviderCoreMetadata | null {
 	const normalized = normalizeProviderType(serverType);
 	if (!isKnownProviderType(normalized)) return null;
@@ -603,15 +614,20 @@ export function getProviderAuthTip(
 	return getProviderOnboarding(serverType)?.authTips?.[authMethod] ?? null;
 }
 
+function isInteractiveOnboardingMethod(method: ServerOnboardingMethod): boolean {
+	return method === 'oauth' || method === 'quick-connect';
+}
+
 export function getProviderOnboardingMethods(
 	serverType: string | null | undefined,
 	descriptor?: Pick<MediaServerProviderDescriptorDto, 'authMethods'>
 ): ReadonlyArray<ServerOnboardingMethod> {
 	const meta = getProviderCore(serverType);
-	if (meta && (meta.serverType === 'plex' || meta.serverType === 'jellyfin')) {
+	const descriptorAuth = descriptor?.authMethods[0];
+	if (meta && (!descriptorAuth || meta.onboardingMethods.some(isInteractiveOnboardingMethod))) {
 		return meta.onboardingMethods;
 	}
-	const defaultAuth = descriptor?.authMethods[0] ?? meta?.authMethods[0] ?? 'TOKEN';
+	const defaultAuth = descriptorAuth ?? meta?.authMethods[0] ?? 'TOKEN';
 	return [defaultAuth === 'USERNAME_PASSWORD' ? 'credentials' : 'manual'];
 }
 

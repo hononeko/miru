@@ -25,6 +25,7 @@ import {
 	hasDistinctProviderGlyph,
 	isBuiltInProvider,
 	isKnownProviderType,
+	providerSupportsTautulliCompat,
 	resolveAvailableProviders
 } from './registry';
 
@@ -143,6 +144,16 @@ describe('frontend provider registry', () => {
 		expect(getProviderOnboardingMethods('jellyfin')).toEqual(['quick-connect', 'manual']);
 		expect(getProviderOnboardingMethods('navidrome')).toEqual(['credentials']);
 		expect(getProviderOnboardingMethods('silo')).toEqual(['manual']);
+		expect(getProviderOnboardingMethods('opensubsonic')).toEqual(['manual']);
+		expect(getProviderOnboardingMethods('dispatcharr')).toEqual(['manual']);
+		expect(getProviderOnboardingMethods('custom', { authMethods: ['USERNAME_PASSWORD'] })).toEqual([
+			'credentials'
+		]);
+
+		expect(providerSupportsTautulliCompat('plex')).toBe(true);
+		expect(providerSupportsTautulliCompat('jellyfin')).toBe(false);
+		expect(providerSupportsTautulliCompat('silo')).toBe(false);
+		expect(providerSupportsTautulliCompat('unknown')).toBe(false);
 
 		expect(getProviderAuthTip('navidrome', 'USERNAME_PASSWORD', 2)?.recommended).toBe(true);
 		expect(getProviderAuthTip('navidrome', 'TOKEN', 2)?.recommended).toBe(false);

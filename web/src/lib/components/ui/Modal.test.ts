@@ -234,4 +234,97 @@ describe('Sheet upgraded slots, dirty-guard, and centered desktop layout', () =>
 		expect(onBeforeClose).toHaveBeenCalledWith('escape');
 		expect(onOpenChange).toHaveBeenCalledWith(false);
 	});
+
+	it('applies size classes on Sheet desktopLayout="center" and Modal wrapper and exposes data-modal-body', () => {
+		const smView = render(Modal, {
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Small modal',
+			size: 'sm'
+		});
+		const smDialog = screen.getByRole('dialog');
+		expect(smDialog.className).toContain('md:w-[min(480px,calc(100vw-2rem))]');
+		expect(smDialog.querySelector('[data-modal-body]')).not.toBeNull();
+		expect(smDialog.querySelector('[data-sheet-body]')).not.toBeNull();
+		smView.unmount();
+
+		const lgView = render(Sheet, {
+			open: true,
+			onOpenChange: vi.fn(),
+			desktopLayout: 'center',
+			size: 'lg',
+			title: 'Large centered sheet'
+		});
+		const lgDialog = screen.getByRole('dialog');
+		expect(lgDialog.className).toContain('md:w-[min(620px,calc(100vw-2rem))]');
+		expect(lgDialog.querySelector('[data-modal-body]')).not.toBeNull();
+		lgView.unmount();
+	});
+
+	it('submits the wrapped form on Cmd+Enter and Ctrl+Enter unless busy', async () => {
+		const onsubmit = vi.fn((e: SubmitEvent) => e.preventDefault());
+		const children = createRawSnippet(() => ({
+			render: () => '<input id="shortcut-input" type="text" />'
+		}));
+
+		const view = render(Modal, {
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Shortcut modal',
+			onsubmit,
+			children
+		});
+
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.keyDown(dialog, { key: 'Enter', metaKey: true });
+		await fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true });
+		expect(onsubmit).toHaveBeenCalledTimes(2);
+
+		await view.rerender({
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Shortcut modal',
+			busy: true,
+			onsubmit,
+			children
+		});
+
+		await fireEvent.keyDown(dialog, { key: 'Enter', metaKey: true });
+		expect(onsubmit).toHaveBeenCalledTimes(2);
+	});
+
+	it('auto-focuses autoFocusSelector on desktop fine-pointer devices', async () => {
+		const originalMatchMedia = window.matchMedia;
+		window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+			matches: query.includes('pointer: fine'),
+			media: query,
+			onchange: null,
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		}));
+
+		try {
+			const children = createRawSnippet(() => ({
+				render: () =>
+					'<div><input id="first-field" type="text" /><input id="target-field" type="text" /></div>'
+			}));
+
+			render(Modal, {
+				open: true,
+				onOpenChange: vi.fn(),
+				title: 'Autofocus modal',
+				autoFocusSelector: '#target-field',
+				children
+			});
+
+			await waitFor(() => {
+				expect(document.activeElement?.id).toBe('target-field');
+			});
+		} finally {
+			window.matchMedia = originalMatchMedia;
+		}
+	});
 });

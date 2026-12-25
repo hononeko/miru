@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrincipalResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import {
+	IMAGE_CACHE_MAX_ENTRIES,
 	ROUTE_CACHE_MAX_ENTRIES,
 	ROUTE_CACHE_TTL_MS,
 	activeRouteCacheScope,
@@ -283,5 +284,46 @@ describe('routeCache', () => {
 		expect(listenerA).toHaveBeenCalledTimes(1);
 		expect(listenerB).toHaveBeenCalledTimes(2);
 		unsubB();
+	});
+
+	it('scopes loaded image URLs to RouteCacheScope and evicts oldest entries at capacity', () => {
+		const userA = makePrincipal('acc-img-a', 'USER', ['u-1']);
+		authStore.principal = userA;
+
+		markCachedImageUrl('/api/v1/media/1/thumb');
+		expect(isCachedImageUrl('/api/v1/media/1/thumb')).toBe(true);
+
+		// Profile metadata edits preserve RouteCacheScope and keep cached image URLs warm
+		authStore.setPrincipal({ ...userA, displayName: 'Updated Name' });
+		expect(isCachedImageUrl('/api/v1/media/1/thumb')).toBe(true);
+
+		// Changing linked media users rotates RouteCacheScope and resets image URL cache
+		authStore.setPrincipal({ ...userA, linkedMediaUserIds: ['u-1', 'u-2'] });
+		expect(isCachedImageUrl('/api/v1/media/1/thumb')).toBe(false);
+
+		markCachedImageUrl('/api/v1/media/2/thumb');
+		expect(isCachedImageUrl('/api/v1/media/2/thumb')).toBe(true);
+
+		// Switching account or becoming unlinked/logged-out isolates and disables caching
+		authStore.principal = makePrincipal('acc-img-b', 'ADMIN');
+		expect(isCachedImageUrl('/api/v1/media/2/thumb')).toBe(false);
+
+		authStore.principal = null;
+		markCachedImageUrl('/api/v1/media/anon/thumb');
+		expect(isCachedImageUrl('/api/v1/media/anon/thumb')).toBe(false);
+
+		authStore.principal = makePrincipal('acc-unlinked', 'USER', []);
+		markCachedImageUrl('/api/v1/media/unlinked/thumb');
+		expect(isCachedImageUrl('/api/v1/media/unlinked/thumb')).toBe(false);
+
+		// Bounded FIFO eviction within an active scope
+		authStore.principal = makePrincipal('acc-cap', 'ADMIN');
+		for (let i = 0; i < IMAGE_CACHE_MAX_ENTRIES + 3; i++) {
+			markCachedImageUrl(`/api/v1/media/item-${i}/thumb`);
+		}
+		expect(isCachedImageUrl('/api/v1/media/item-0/thumb')).toBe(false);
+		expect(isCachedImageUrl('/api/v1/media/item-2/thumb')).toBe(false);
+		expect(isCachedImageUrl('/api/v1/media/item-3/thumb')).toBe(true);
+		expect(isCachedImageUrl(`/api/v1/media/item-${IMAGE_CACHE_MAX_ENTRIES + 2}/thumb`)).toBe(true);
 	});
 });

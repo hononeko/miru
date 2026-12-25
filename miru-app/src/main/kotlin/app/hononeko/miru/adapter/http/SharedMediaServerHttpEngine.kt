@@ -70,7 +70,8 @@ internal suspend fun readBoundedBodyBytes(
         var total = 0
         while (true) {
             val read = channel.readAvailable(buffer, 0, buffer.size)
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) continue
             total += read
             if (total > maxBytes) {
                 channel.cancel(null)
@@ -82,6 +83,7 @@ internal suspend fun readBoundedBodyBytes(
             }
             output.write(buffer, 0, read)
         }
+        channel.closedCause?.let { throw it }
         output.toByteArray().right()
     } catch (e: CancellationException) {
         throw e

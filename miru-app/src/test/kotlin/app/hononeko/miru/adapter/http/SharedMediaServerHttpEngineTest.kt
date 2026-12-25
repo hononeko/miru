@@ -24,11 +24,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.Proxy
@@ -347,6 +349,37 @@ class SharedMediaServerHttpEngineTest :
                 serveBroken.await()
             } finally {
                 brokenServer.close()
+            }
+        }
+
+        test("readBoundedBodyText surfaces pre-closed channel closedCause without leaking raw message") {
+            val failedEngine =
+                MockEngine {
+                    val brokenChannel = ByteChannel(autoFlush = true)
+                    brokenChannel.cancel(IOException("truncated-stream-secret"))
+                    respond(
+                        content = brokenChannel,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                    )
+                }
+            HttpClient(failedEngine) { useDefaultTransformers = false }.use { client ->
+                val preClosedErr =
+                    client
+                        .prepareGet("http://example.test/pre-closed")
+                        .execute { resp ->
+                            readBoundedBodyText(
+                                response = resp,
+                                provider = "test",
+                                maxBytes = 128,
+                                sanitizeMessage = { "redacted-close-cause" },
+                                attachCause = false,
+                            )
+                        }.shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                preClosedErr.message shouldContain "redacted-close-cause"
+                preClosedErr.message shouldNotContain "truncated-stream-secret"
+                preClosedErr.cause shouldBe null
             }
         }
     })

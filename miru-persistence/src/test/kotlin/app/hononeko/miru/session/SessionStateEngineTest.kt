@@ -4,6 +4,7 @@ package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
@@ -95,6 +96,7 @@ private class EngineTestEnv(
         serverId: String = DEFAULT_SERVER_ID,
         config: SessionConfig = SessionConfig(),
         missedPollsThreshold: Int = SessionStateEngine.DEFAULT_MISSED_POLLS_THRESHOLD,
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
     ): SessionStateEngine =
         SessionStateEngine(
             serverIdProvider = { serverId.right() },
@@ -105,6 +107,7 @@ private class EngineTestEnv(
             missedPollsThreshold = missedPollsThreshold,
             clock = { nowMs },
             idGenerator = { "id-${seq.incrementAndGet()}" },
+            featurePolicy = featurePolicy,
         )
 
     override fun close() {
@@ -2408,6 +2411,170 @@ class SessionStateEngineTest :
                     restartedEngine.currentSessions().shouldBeEmpty()
                     env.sessions.findAll().shouldBeRight().shouldBeEmpty()
                     env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 2L
+                }
+            }
+        }
+
+        test("WebSocket fast-path 0L tick preserves positive EPG viewOffsetMs for live_tv while allowing movie seek to 0L") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine = env.createEngine()
+
+                    env.nowMs = 10_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "live-ws",
+                                    ratingKey = "epg-1",
+                                    mediaType = MediaType.LIVE_TV,
+                                    title = "Evening News",
+                                    grandparentTitle = "ABC",
+                                    durationMs = 3_600_000L,
+                                    viewOffsetMs = 900_000L,
+                                ),
+                                sampleSnapshot(
+                                    sessionKey = "mov-ws",
+                                    ratingKey = "mov-1",
+                                    mediaType = MediaType.MOVIE,
+                                    title = "Dune",
+                                    durationMs = 7_200_000L,
+                                    viewOffsetMs = 500_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+
+                    env.nowMs = 15_000L
+                    engine
+                        .tryApplyPlayingEvent(
+                            MediaServerEvent.PlayingEvent(
+                                sessionKey = "live-ws",
+                                ratingKey = "epg-1",
+                                state = PlaybackState.PLAYING,
+                                viewOffsetMs = 0L,
+                            ),
+                        ) shouldBe true
+                    engine.currentSessions().single { it.sessionKey == "live-ws" }.viewOffsetMs shouldBe 900_000L
+
+                    // Positive viewOffsetMs still advances live_tv progress
+                    env.nowMs = 20_000L
+                    engine
+                        .tryApplyPlayingEvent(
+                            MediaServerEvent.PlayingEvent(
+                                sessionKey = "live-ws",
+                                ratingKey = "epg-1",
+                                state = PlaybackState.PLAYING,
+                                viewOffsetMs = 910_000L,
+                            ),
+                        ) shouldBe true
+                    engine.currentSessions().single { it.sessionKey == "live-ws" }.viewOffsetMs shouldBe 910_000L
+
+                    // VOD movie seeking back to 0L updates to 0L as expected
+                    env.nowMs = 25_000L
+                    engine
+                        .tryApplyPlayingEvent(
+                            MediaServerEvent.PlayingEvent(
+                                sessionKey = "mov-ws",
+                                ratingKey = "mov-1",
+                                state = PlaybackState.PLAYING,
+                                viewOffsetMs = 0L,
+                            ),
+                        ) shouldBe true
+                    engine.currentSessions().single { it.sessionKey == "mov-ws" }.viewOffsetMs shouldBe 0L
+                }
+            }
+        }
+
+        test("purges persisted disallowed track/live_tv active_sessions on restart without finalizing history or emitting webhooks") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val user =
+                        env.users
+                            .upsert(
+                                UserRecord(
+                                    id = "u-1",
+                                    serverId = DEFAULT_SERVER_ID,
+                                    externalUserId = "ext-1",
+                                    username = "alice",
+                                    createdAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ).shouldBeRight()
+
+                    suspend fun seedPersisted(
+                        sessionKey: String,
+                        ratingKey: String,
+                        mediaType: String,
+                    ) {
+                        env.sessions
+                            .upsert(
+                                ActiveSessionRecord(
+                                    serverId = DEFAULT_SERVER_ID,
+                                    sessionKey = sessionKey,
+                                    sessionId = sessionKey,
+                                    userId = user.id,
+                                    media =
+                                        MediaMetadataRecord(
+                                            ratingKey = ratingKey,
+                                            mediaType = mediaType,
+                                            title = "Item $ratingKey",
+                                            durationMs = 300_000L,
+                                        ),
+                                    viewOffsetMs = 180_000L,
+                                    state = "playing",
+                                    streamTech = StreamTechRecord("direct_play"),
+                                    player = PlayerRecord(playerName = "Web"),
+                                    startedAtMs = 10_000L,
+                                    lastSeenAtMs = 200_000L,
+                                ),
+                            ).shouldBeRight()
+                    }
+
+                    // 1) Direct reconcile purges disallowed track & live_tv rows while finalizing allowed movie
+                    seedPersisted("s-trk", "trk-1", "track")
+                    seedPersisted("s-live", "ch-1", "live_tv")
+                    seedPersisted("s-mov", "mov-1", "movie")
+
+                    val engine1 =
+                        env.createEngine(
+                            config = SessionConfig(minPlayDurationSeconds = 60),
+                            featurePolicy = MediaFeaturePolicy(emptySet()),
+                        )
+                    env.nowMs = 210_000L
+                    val events1 = engine1.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    events1 shouldHaveSize 1
+                    events1.single().shouldBeInstanceOf<SessionEvent.SessionStopped>().key.ratingKey shouldBe "mov-1"
+                    env.sessions.findAll().shouldBeRight().shouldBeEmpty()
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().items.map { it.media.ratingKey } shouldBe
+                        listOf("mov-1")
+
+                    // 2) recoverFromPersistence omits disallowed rows in memory without writing; next reconcile purges DB
+                    seedPersisted("s-trk-2", "trk-2", "track")
+                    val engine2 =
+                        env.createEngine(
+                            config = SessionConfig(minPlayDurationSeconds = 60),
+                            featurePolicy = MediaFeaturePolicy(emptySet()),
+                        )
+                    engine2.recoverFromPersistence().shouldBeRight()
+                    engine2.currentSessions().shouldBeEmpty()
+                    env.sessions.findAll().shouldBeRight() shouldHaveSize 1
+                    engine2.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight().shouldBeEmpty()
+                    env.sessions.findAll().shouldBeRight().shouldBeEmpty()
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 1L
+
+                    // 3) closeAllSessionsForServer deletes stale disallowed rows without history or webhooks
+                    seedPersisted("s-live-3", "ch-3", "live_tv")
+                    val engine3 =
+                        env.createEngine(
+                            config = SessionConfig(minPlayDurationSeconds = 60),
+                            featurePolicy = MediaFeaturePolicy(emptySet()),
+                        )
+                    engine3.closeAllSessionsForServer(DEFAULT_SERVER_ID).shouldBeRight().shouldBeEmpty()
+                    env.sessions.findAll().shouldBeRight().shouldBeEmpty()
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 1L
                 }
             }
         }

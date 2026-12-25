@@ -1796,6 +1796,22 @@ class AppConfigLoaderTest :
                     ).shouldBeLeft()
             unsupportedUserPass.fieldErrors shouldContainKey "MEDIA_SERVER_HOME_USERNAME"
 
+            // Rejects unimplemented nodecasttv server type even when ENABLE_LIVE_TV=true
+            val unsupportedNodecast =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_LIVE_TV" to "true",
+                                    "MEDIA_SERVER_NC_TYPE" to "nodecasttv",
+                                    "MEDIA_SERVER_NC_URL" to "http://nodecasttv:3000",
+                                    "MEDIA_SERVER_NC_TOKEN" to TestCredentials.token(),
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            unsupportedNodecast.fieldErrors shouldContainKey "MEDIA_SERVER_NC_TYPE"
+
             // Rejects invalid boolean values
             val badFlags =
                 AppConfigLoader

@@ -301,21 +301,19 @@ object MediaServerProviderCatalog {
     const val NAVIDROME = "navidrome"
     const val OPENSUBSONIC = "opensubsonic"
     const val DISPATCHARR = "dispatcharr"
-    const val NODECASTTV = "nodecasttv"
 
     /** Always-enabled built-in video server types. */
     val BUILT_IN_SERVER_TYPES: Set<String> = linkedSetOf(PLEX, JELLYFIN, SILO)
 
     /** Complete catalog including feature-gated music and Live TV server types. */
     val ALL_SERVER_TYPES: Set<String> =
-        linkedSetOf(PLEX, JELLYFIN, SILO, NAVIDROME, OPENSUBSONIC, DISPATCHARR, NODECASTTV)
+        linkedSetOf(PLEX, JELLYFIN, SILO, NAVIDROME, OPENSUBSONIC, DISPATCHARR)
 
     private val REQUIRED_FEATURES: Map<String, MiruFeature> =
         mapOf(
             NAVIDROME to MiruFeature.MUSIC,
             OPENSUBSONIC to MiruFeature.MUSIC,
             DISPATCHARR to MiruFeature.LIVE_TV,
-            NODECASTTV to MiruFeature.LIVE_TV,
         )
 
     private val CATEGORIES: Map<String, MediaServerCategory> =
@@ -326,7 +324,6 @@ object MediaServerProviderCatalog {
             NAVIDROME to MediaServerCategory.MUSIC,
             OPENSUBSONIC to MediaServerCategory.MUSIC,
             DISPATCHARR to MediaServerCategory.LIVE_TV,
-            NODECASTTV to MediaServerCategory.LIVE_TV,
         )
 
     private val SUPPORTED_AUTH_METHODS: Map<String, Set<ServerAuthMethod>> =
@@ -337,7 +334,6 @@ object MediaServerProviderCatalog {
             NAVIDROME to linkedSetOf(ServerAuthMethod.USERNAME_PASSWORD, ServerAuthMethod.TOKEN),
             OPENSUBSONIC to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
             DISPATCHARR to linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD),
-            NODECASTTV to linkedSetOf(ServerAuthMethod.TOKEN),
         )
 
     private val DISPLAY_NAMES: Map<String, String> =
@@ -348,7 +344,6 @@ object MediaServerProviderCatalog {
             NAVIDROME to "Navidrome",
             OPENSUBSONIC to "OpenSubsonic",
             DISPATCHARR to "Dispatcharr",
-            NODECASTTV to "NodeCast TV",
         )
 
     fun isKnownServerType(serverType: String): Boolean =

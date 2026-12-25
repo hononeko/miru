@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -34,6 +35,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 
 class LibraryExclusionServiceTest :
     FunSpec({
@@ -88,6 +90,7 @@ class LibraryExclusionServiceTest :
 
             coEvery { serverRepo.findById("missing") } returns null.right()
             coEvery { serverRepo.findById("srv-1") } returns server.right()
+            every { registry.featurePolicy } returns MediaFeaturePolicy.ALL_ENABLED
             every { registry.runtimeForServerId("srv-1") } returns null
             coEvery { libraryRepo.findSectionsByServerIncludingExcluded("srv-1") } returns
                 listOf(
@@ -167,6 +170,7 @@ class LibraryExclusionServiceTest :
                 }
 
             coEvery { serverRepo.findById("srv-1") } returns server.right()
+            every { registry.featurePolicy } returns MediaFeaturePolicy.ALL_ENABLED
             every { registry.runtimeForServerId("srv-1") } returns runtime
             coEvery { adapter.fetchLibrarySections() } returns
                 listOf(
@@ -215,5 +219,80 @@ class LibraryExclusionServiceTest :
             // Live adapter failure gracefully marks liveFetchUnavailable = true
             coEvery { adapter.fetchLibrarySections() } returns MiruError.UpstreamUnavailable("plex", "down").left()
             service.listServerLibraries("srv-1").shouldBeRight().liveFetchUnavailable shouldBe true
+        }
+
+        test("hides disabled artist sections and bundles and preserves artist exclusions when ENABLE_MUSIC is false") {
+            val registry = mockk<MediaServerRegistry>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>()
+            val libraryRepo = mockk<LibraryRepository>()
+            val exclusionRepo = mockk<LibraryExclusionRepository>()
+            val bundleRepo = mockk<LibraryBundleRepository>()
+            val adapter = mockk<DelegatingMediaServerAdapter>()
+            val runtime =
+                mockk<ManagedMediaServerRuntime> {
+                    every { isConfigured() } returns true
+                    every { capabilities } returns MediaServerCapabilities.FULL
+                    every { this@mockk.adapter } returns adapter
+                }
+
+            every { registry.featurePolicy } returns MediaFeaturePolicy(emptySet())
+            every { registry.runtimeForServerId("srv-1") } returns runtime
+            coEvery { registry.currentSessions() } returns emptyList()
+            coEvery { registry.discardExcludedSessions(any(), any()) } returns 0.right()
+            coEvery { serverRepo.findById("srv-1") } returns server.right()
+            coEvery { adapter.fetchLibrarySections() } returns
+                listOf(
+                    LibrarySectionInfo("sec-1", "Movies", LibrarySectionType.MOVIE, 10),
+                    LibrarySectionInfo("sec-2", "TV Shows", LibrarySectionType.SHOW, 8),
+                    LibrarySectionInfo("sec-3", "Music", LibrarySectionType.ARTIST, 50),
+                ).right()
+            coEvery { libraryRepo.findSectionsByServerIncludingExcluded("srv-1") } returns
+                listOf(
+                    LibrarySectionRecord("srv-1", "sec-1", "Movies", "movie", 10, updatedAtMs = 100L),
+                    LibrarySectionRecord("srv-1", "sec-3", "Music", "artist", 50, updatedAtMs = 100L),
+                ).right()
+            coEvery { exclusionRepo.findByServer("srv-1") } returns setOf("sec-2", "sec-3").right()
+            coEvery { exclusionRepo.findAll() } returns
+                listOf(
+                    ExcludedLibraryRecord("srv-1", "sec-2", 1L),
+                    ExcludedLibraryRecord("srv-1", "sec-3", 1L),
+                ).right()
+            coEvery { bundleRepo.findAll() } returns
+                listOf(
+                    LibraryBundleRecord(
+                        id = "b-music",
+                        name = "Music Bundle",
+                        sectionType = "artist",
+                        members = listOf(LibraryBundleMemberRecord("b-music", "srv-1", "sec-3", 1L)),
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                ).right()
+            val persistedCaptures = mutableListOf<Set<String>>()
+            coEvery { exclusionRepo.replaceForServer("srv-1", any(), any()) } answers {
+                val keys = secondArg<Set<String>>()
+                persistedCaptures += keys
+                keys.right()
+            }
+
+            val service =
+                LibraryExclusionService(
+                    mediaServerRegistry = registry,
+                    mediaServerRepository = serverRepo,
+                    libraryRepository = libraryRepo,
+                    libraryExclusionRepository = exclusionRepo,
+                    libraryBundleRepository = bundleRepo,
+                )
+
+            val listed = service.listServerLibraries("srv-1").shouldBeRight()
+            listed.libraries.map { it.sectionKey } shouldContainExactly listOf("sec-1", "sec-2")
+            listed.libraries.none { it.bundleId == "b-music" } shouldBe true
+
+            // Admin submits exclusions for visible libraries only (omitting hidden sec-3, un-excluding sec-2, excluding sec-1)
+            val updated = service.replaceExcludedLibraries(admin, "srv-1", setOf("sec-1")).shouldBeRight()
+            persistedCaptures.single() shouldBe setOf("sec-1", "sec-3")
+            updated.reEnabledSectionKeys shouldContainExactly listOf("sec-2")
+            updated.libraries.map { it.sectionKey } shouldContainExactly listOf("sec-1", "sec-2")
+            verify(exactly = 1) { registry.triggerSectionsCatchUpSyncAsync("srv-1", setOf("sec-2")) }
         }
     })

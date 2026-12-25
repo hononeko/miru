@@ -271,4 +271,74 @@ class MediaSectionAccessCheckerTest :
             checker.requireAccessForRatingKey(linkedUser, "rk-livetv-ephemeral", serverId = "srv-plex").shouldBeRight()
             coVerify(exactly = 0) { plexAdapter.fetchMediaSectionKey(any()) }
         }
+
+        test("allows non-admin USER without allLibraries to access their own Live TV ratingKey while staying fail-closed for VOD") {
+            val bob =
+                MiruPrincipal(
+                    accountId = "acc-bob",
+                    username = "bob",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-bob"),
+                    authSource = AuthSource.SESSION_COOKIE,
+                )
+            val repo = mockk<LibraryRepository>(relaxed = true)
+            val plexAdapter = adapter(supportsLibraryAccess = true)
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns
+                ResolvedLibraryAccess(
+                    allLibrariesServerIds = emptySet(),
+                    allowedSections = setOf("srv-plex" to "1"),
+                ).right()
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-bob")) } returns
+                ResolvedLibraryAccess(
+                    allLibrariesServerIds = emptySet(),
+                    allowedSections = setOf("srv-plex" to "1"),
+                ).right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-live-null") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-live-404") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-vod-cached") } returns setOf("srv-plex" to "2").right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-vod-up") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSection("srv-plex", "2") } returns
+                LibrarySectionRecord("srv-plex", "2", "Private", "movie", 5, updatedAtMs = 1L).right()
+
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-live-null") } returns (null as String?).right()
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-live-404") } returns MiruError.NotFound("media", "rk-live-404").left()
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-vod-up") } returns "2".right()
+
+            val checker =
+                MediaSectionAccessChecker(
+                    libraryRepository = repo,
+                    adapterResolver = ServerAdapterResolver.single(plexAdapter, "srv-plex"),
+                    ownsLiveTvRatingKey = { serverId, ratingKey, userIds ->
+                        (serverId == null || serverId == "srv-plex") &&
+                            "u-alice" in userIds &&
+                            ratingKey in setOf("rk-live-null", "rk-live-404", "rk-vod-cached", "rk-vod-up")
+                    },
+                )
+
+            // Alice owns section-less Live TV (upstream returns null or NotFound) -> allowed both scoped & unscoped
+            checker.requireAccessForRatingKey(linkedUser, "rk-live-null", serverId = "srv-plex").shouldBeRight()
+            checker.requireAccessForRatingKey(linkedUser, "rk-live-404", serverId = "srv-plex").shouldBeRight()
+            checker.requireAccessForRatingKey(linkedUser, "rk-live-null", serverId = null).shouldBeRight()
+            checker.requireAccessForKnownSection(linkedUser, "rk-live-null", sectionKey = null, serverId = "srv-plex").shouldBeRight()
+
+            // Bob does NOT own Alice's Live TV -> 403 Forbidden
+            checker.requireAccessForRatingKey(bob, "rk-live-null", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            checker.requireAccessForKnownSection(bob, "rk-live-null", sectionKey = null, serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // VOD items in forbidden section "2" remain fail-closed even for Alice
+            checker.requireAccessForRatingKey(linkedUser, "rk-vod-cached", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            checker.requireAccessForRatingKey(linkedUser, "rk-vod-up", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            checker.requireAccessForKnownSection(linkedUser, "rk-vod-up", sectionKey = "2", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // User with zero VOD library shares still accesses their own Live TV item
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns ResolvedLibraryAccess.EMPTY.right()
+            checker.invalidateCache()
+            checker.requireAccessForRatingKey(linkedUser, "rk-live-null", serverId = "srv-plex").shouldBeRight()
+            checker.requireAccessForKnownSection(linkedUser, "rk-live-null", sectionKey = null, serverId = "srv-plex").shouldBeRight()
+        }
     })

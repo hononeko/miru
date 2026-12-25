@@ -567,15 +567,23 @@ class MediaServerRegistry(
         val targetScope = synchronized(scopeLock) { ensureScopeLocked() }
         targetScope.launch(CoroutineName("reenable-library-sync-$serverId")) {
             for (sectionKey in sectionKeys) {
-                collector.triggerSync(deep = false, sectionKey = sectionKey).onLeft { err ->
-                    registryLogger.warn(
-                        "Fast catch-up sync after re-enabling section '{}' on server '{}' failed: {}",
-                        sectionKey,
-                        serverId,
-                        err.message,
+                val fastSummary =
+                    collector.triggerSync(deep = false, sectionKey = sectionKey, allowSkipDisabled = true).fold(
+                        ifLeft = { err ->
+                            registryLogger.warn(
+                                "Fast catch-up sync after re-enabling section '{}' on server '{}' failed: {}",
+                                sectionKey,
+                                serverId,
+                                err.message,
+                            )
+                            null
+                        },
+                        ifRight = { it },
                     )
+                if (fastSummary != null && fastSummary.syncedSections == 0) {
+                    continue
                 }
-                collector.triggerSync(deep = true, sectionKey = sectionKey).onLeft { err ->
+                collector.triggerSync(deep = true, sectionKey = sectionKey, allowSkipDisabled = true).onLeft { err ->
                     registryLogger.warn(
                         "Deep catch-up sync after re-enabling section '{}' on server '{}' failed: {}",
                         sectionKey,
@@ -705,46 +713,63 @@ class MediaServerRegistry(
                 )
 
             for (record in dbServers) {
-                if (record.encryptedToken.isNullOrBlank()) continue
-                if (isClaimedByDeclaredServer(record, claimedServerIds, claimedUrls)) {
-                    registryLogger.info(
-                        "Stored server '{}' ({}) matches declarative MEDIA_SERVER_* configuration; env configuration takes precedence",
-                        record.name,
-                        record.id,
-                    )
-                    continue
-                }
-                if (activeRuntimes.containsKey(record.id)) continue
-                val provider = providersByType[record.serverType.lowercase(Locale.ROOT)]
-                if (provider == null) {
-                    val disabledFeature = disabledFeatureForType(record.serverType)
-                    if (disabledFeature != null) {
-                        registryLogger.info(
-                            "Skipping stored {} server '{}' ({}): {} disabled ({}=false); database record and history preserved",
-                            record.serverType,
-                            record.name,
-                            record.id,
-                            disabledFeature.displayName,
-                            disabledFeature.envVar ?: disabledFeature.name,
-                        )
-                        onSkippedDisabledServer?.invoke(record.id)
-                    }
-                    continue
-                }
-                val options =
-                    ServerRuntimeOptions(
-                        pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
-                        requestTimeoutSeconds = mediaServersConfig.requestTimeoutSeconds,
-                        websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
-                        defaultClientIdentifier = record.clientIdentifier,
-                    )
-                val runtime = factory.create(provider, record.id, options, record.id, ::handleServerIdResolved)
-                registerAndStartRuntimeLocked(runtime, targetScope, awaitInitialize = awaitInitialize)
+                bootStoredServerRecordLocked(
+                    record = record,
+                    factory = factory,
+                    targetScope = targetScope,
+                    claimedServerIds = claimedServerIds,
+                    claimedUrls = claimedUrls,
+                    awaitInitialize = awaitInitialize,
+                )
             }
 
             topologyVersionCounter.incrementAndGet()
             _serverStatusChanges.tryEmit(Unit)
         }
+    }
+
+    private suspend fun bootStoredServerRecordLocked(
+        record: MediaServerRecord,
+        factory: ServerRuntimeFactory,
+        targetScope: CoroutineScope,
+        claimedServerIds: Set<String>,
+        claimedUrls: Set<Pair<String, String>>,
+        awaitInitialize: Boolean,
+    ) {
+        if (isClaimedByDeclaredServer(record, claimedServerIds, claimedUrls)) {
+            if (!record.encryptedToken.isNullOrBlank()) {
+                registryLogger.info(
+                    "Stored server '{}' ({}) matches declarative MEDIA_SERVER_* configuration; env configuration takes precedence",
+                    record.name,
+                    record.id,
+                )
+            }
+            return
+        }
+        val disabledFeature = disabledFeatureForType(record.serverType)
+        if (disabledFeature != null) {
+            registryLogger.info(
+                "Skipping {} server '{}' ({}): {} disabled ({}=false); database record and history preserved",
+                record.serverType,
+                record.name,
+                record.id,
+                disabledFeature.displayName,
+                disabledFeature.envVar ?: disabledFeature.name,
+            )
+            onSkippedDisabledServer?.invoke(record.id)
+            return
+        }
+        if (record.encryptedToken.isNullOrBlank() || activeRuntimes.containsKey(record.id)) return
+        val provider = providersByType[record.serverType.lowercase(Locale.ROOT)] ?: return
+        val options =
+            ServerRuntimeOptions(
+                pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                requestTimeoutSeconds = mediaServersConfig.requestTimeoutSeconds,
+                websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
+                defaultClientIdentifier = record.clientIdentifier,
+            )
+        val runtime = factory.create(provider, record.id, options, record.id, ::handleServerIdResolved)
+        registerAndStartRuntimeLocked(runtime, targetScope, awaitInitialize = awaitInitialize)
     }
 
     /**

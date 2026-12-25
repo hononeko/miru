@@ -3,9 +3,13 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
@@ -23,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  * `ADMIN` principals always bypass section restrictions; `USER` principals fail closed when unlinked
  * or when their linked Plex shares omit the media item's library section.
  */
+@Suppress("LongParameterList")
 class MediaSectionAccessChecker(
     private val libraryRepository: LibraryRepository?,
     private val adapterResolver: ServerAdapterResolver,
@@ -31,7 +36,9 @@ class MediaSectionAccessChecker(
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
     private val isCacheActive: () -> Boolean = { true },
     private val userRepository: UserRepository? = null,
+    private val ownsLiveTvRatingKey: (suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean)? = null,
 ) {
+    @Suppress("LongParameterList")
     constructor(
         libraryRepository: LibraryRepository?,
         adapter: MediaServerAdapter,
@@ -40,6 +47,7 @@ class MediaSectionAccessChecker(
         maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
         isCacheActive: () -> Boolean = { true },
         userRepository: UserRepository? = null,
+        ownsLiveTvRatingKey: (suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean)? = null,
     ) : this(
         libraryRepository = libraryRepository,
         adapterResolver = ServerAdapterResolver.single(adapter),
@@ -48,6 +56,7 @@ class MediaSectionAccessChecker(
         maxCacheEntries = maxCacheEntries,
         isCacheActive = isCacheActive,
         userRepository = userRepository,
+        ownsLiveTvRatingKey = ownsLiveTvRatingKey,
     )
 
     private data class CachedEntry<T>(
@@ -140,6 +149,22 @@ class MediaSectionAccessChecker(
             access
         }
 
+    /**
+     * Returns `true` when [principal] is linked to at least one media user that owns an active or
+     * historical `live_tv` play matching [ratingKey] (optionally scoped to [serverId]).
+     */
+    suspend fun hasOwnLiveTvAccess(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        serverId: String? = null,
+    ): Boolean {
+        if (principal.isAdmin()) return true
+        if (principal.linkedMediaUserIds.isEmpty()) return false
+        val checker = ownsLiveTvRatingKey ?: return false
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        return checker(normalizedServerId, ratingKey, principal.linkedMediaUserIds)
+    }
+
     suspend fun requireAccessForKnownSection(
         principal: MiruPrincipal,
         ratingKey: String,
@@ -151,9 +176,26 @@ class MediaSectionAccessChecker(
             if (principal.isAdmin()) {
                 return@either
             }
-            val access = preloadedAccess ?: requireAnyLibraryAccess(principal, ratingKey).bind() ?: return@either
-            recordKnownSection(serverId = serverId, ratingKey = ratingKey, sectionKey = sectionKey)
-            val allowed = isSectionAccessible(access = access, sectionKey = sectionKey, serverId = serverId).bind()
+            val normalizedSection = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
+            val access =
+                preloadedAccess
+                    ?: when (val result = requireAnyLibraryAccess(principal, ratingKey)) {
+                        is Either.Right -> result.value ?: return@either
+                        is Either.Left -> {
+                            if (result.value is MiruError.Forbidden &&
+                                normalizedSection == null &&
+                                hasOwnLiveTvAccess(principal, ratingKey, serverId)
+                            ) {
+                                recordKnownSection(serverId = serverId, ratingKey = ratingKey, sectionKey = null)
+                                return@either
+                            }
+                            raise(result.value)
+                        }
+                    }
+            recordKnownSection(serverId = serverId, ratingKey = ratingKey, sectionKey = normalizedSection)
+            val allowed =
+                isSectionAccessible(access = access, sectionKey = normalizedSection, serverId = serverId).bind() ||
+                    (normalizedSection == null && hasOwnLiveTvAccess(principal, ratingKey, serverId))
             ensure(allowed) { forbiddenError(ratingKey) }
         }
 
@@ -199,10 +241,24 @@ class MediaSectionAccessChecker(
             if (principal.isAdmin()) {
                 return@either
             }
-            val access = requireAnyLibraryAccess(principal, ratingKey).bind() ?: return@either
-            val repo = libraryRepository ?: raise(forbiddenError(ratingKey))
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val access =
+                when (val result = requireAnyLibraryAccess(principal, ratingKey)) {
+                    is Either.Right -> result.value ?: return@either
+                    is Either.Left -> {
+                        if (result.value is MiruError.Forbidden &&
+                            hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId)
+                        ) {
+                            return@either
+                        }
+                        raise(result.value)
+                    }
+                }
+            val repo = libraryRepository ?: raise(forbiddenError(ratingKey))
             if (normalizedServerId != null && !access.hasAnyAccessToServer(normalizedServerId)) {
+                if (hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId)) {
+                    return@either
+                }
                 raise(forbiddenError(ratingKey))
             }
             if (normalizedServerId != null &&
@@ -214,6 +270,31 @@ class MediaSectionAccessChecker(
                 return@either
             }
 
+            val matchingPairs = lookupMatchingDbSectionPairs(repo, ratingKey, normalizedServerId).bind()
+            if (matchingPairs.isNotEmpty()) {
+                val allowed = matchingPairs.any { (pairServerId, sectionKey) -> access.canAccess(pairServerId, sectionKey) }
+                ensure(allowed) { forbiddenError(ratingKey) }
+                return@either
+            }
+
+            if (normalizedServerId != null) {
+                requireScopedUpstreamAccess(principal, access, ratingKey, normalizedServerId).bind()
+                return@either
+            }
+
+            // Unscoped lookup across multiple servers: check each server with its own serverId so a user's
+            // access to section "1" on Server A can never authorize an item in section "1" on forbidden Server B.
+            val allowedAcrossServers =
+                hasAccessibleSectionAcrossActiveServers(ratingKey = ratingKey, access = access, principal = principal).bind()
+            ensure(allowedAcrossServers) { forbiddenError(ratingKey) }
+        }
+
+    private suspend fun lookupMatchingDbSectionPairs(
+        repo: LibraryRepository,
+        ratingKey: String,
+        normalizedServerId: String?,
+    ): Either<MiruError.PersistenceError, List<Pair<String, String>>> =
+        either {
             val nowMs = clock()
             val dbPairs =
                 getCached(dbSectionKeysCache, ratingKey, nowMs)?.value
@@ -222,44 +303,38 @@ class MediaSectionAccessChecker(
                             putCached(dbSectionKeysCache, ratingKey, pairs, nowMs)
                         }
                     }
-            val matchingPairs =
-                if (normalizedServerId != null) {
-                    dbPairs.filter { it.first == normalizedServerId }
-                } else {
-                    dbPairs
-                }
-            if (matchingPairs.isNotEmpty()) {
-                val allowed = matchingPairs.any { (pairServerId, sectionKey) -> access.canAccess(pairServerId, sectionKey) }
-                ensure(allowed) { forbiddenError(ratingKey) }
-                return@either
-            }
+            if (normalizedServerId != null) dbPairs.filter { it.first == normalizedServerId } else dbPairs.toList()
+        }
 
-            if (normalizedServerId != null) {
-                val resolvedSectionKey =
-                    resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).fold(
-                        ifLeft = { error ->
-                            if (error is MiruError.NotFound) {
-                                raise(forbiddenError(ratingKey))
+    private suspend fun requireScopedUpstreamAccess(
+        principal: MiruPrincipal,
+        access: ResolvedLibraryAccess,
+        ratingKey: String,
+        normalizedServerId: String,
+    ): Either<MiruError, Unit> =
+        either {
+            val resolvedSectionKey =
+                resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).fold(
+                    ifLeft = { error ->
+                        if (error is MiruError.NotFound) {
+                            if (hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId)) {
+                                return@either
                             }
-                            raise(error)
-                        },
-                        ifRight = { it },
-                    )
-                val allowed =
-                    isSectionAccessible(
-                        access = access,
-                        sectionKey = resolvedSectionKey,
-                        serverId = normalizedServerId,
-                    ).bind()
-                ensure(allowed) { forbiddenError(ratingKey) }
-                return@either
-            }
-
-            // Unscoped lookup across multiple servers: check each server with its own serverId so a user's
-            // access to section "1" on Server A can never authorize an item in section "1" on forbidden Server B.
-            val allowedAcrossServers =
-                hasAccessibleSectionAcrossActiveServers(ratingKey = ratingKey, access = access).bind()
-            ensure(allowedAcrossServers) { forbiddenError(ratingKey) }
+                            raise(forbiddenError(ratingKey))
+                        }
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
+            val normalizedResolved = resolvedSectionKey?.trim()?.takeIf { it.isNotEmpty() }
+            val allowed =
+                isSectionAccessible(
+                    access = access,
+                    sectionKey = normalizedResolved,
+                    serverId = normalizedServerId,
+                ).bind() ||
+                    (normalizedResolved == null && hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId))
+            ensure(allowed) { forbiddenError(ratingKey) }
         }
 
     private fun recordKnownSection(
@@ -283,6 +358,7 @@ class MediaSectionAccessChecker(
     private suspend fun hasAccessibleSectionAcrossActiveServers(
         ratingKey: String,
         access: ResolvedLibraryAccess,
+        principal: MiruPrincipal,
     ): Either<MiruError, Boolean> =
         either {
             val candidates = adapterResolver.activeServerAdapters()
@@ -291,6 +367,9 @@ class MediaSectionAccessChecker(
             for ((candidateServerId, candidateAdapter) in candidates) {
                 val normalizedCandidateId = candidateServerId?.trim()?.takeIf { it.isNotEmpty() }
                 if (normalizedCandidateId != null && !access.hasAnyAccessToServer(normalizedCandidateId)) {
+                    if (hasOwnLiveTvAccess(principal, ratingKey, normalizedCandidateId)) {
+                        return@either true
+                    }
                     continue
                 }
                 if (!candidateAdapter.capabilities.supportsLibraryAccess) {
@@ -307,20 +386,25 @@ class MediaSectionAccessChecker(
                     )
                 when (fetched) {
                     is Either.Right -> {
-                        val sectionKey = fetched.value
+                        val sectionKey = fetched.value?.trim()?.takeIf { it.isNotEmpty() }
                         val accessible =
                             isSectionAccessible(
                                 access = access,
                                 sectionKey = sectionKey,
                                 serverId = normalizedCandidateId,
-                            ).bind()
+                            ).bind() ||
+                                (sectionKey == null && hasOwnLiveTvAccess(principal, ratingKey, normalizedCandidateId))
                         if (accessible) {
                             return@either true
                         }
                     }
 
                     is Either.Left -> {
-                        if (fetched.value !is MiruError.NotFound && nonNotFoundError == null) {
+                        if (fetched.value is MiruError.NotFound) {
+                            if (hasOwnLiveTvAccess(principal, ratingKey, normalizedCandidateId)) {
+                                return@either true
+                            }
+                        } else if (nonNotFoundError == null) {
                             nonNotFoundError = fetched.value
                         }
                     }
@@ -495,5 +579,40 @@ class MediaSectionAccessChecker(
         private const val INITIAL_CACHE_CAPACITY = 256
         private const val ACCESS_CACHE_INITIAL_CAPACITY = 32
         private const val LRU_LOAD_FACTOR = 0.75f
+
+        fun createLiveTvOwnershipChecker(
+            liveActiveSessionRepository: ActiveSessionRepository,
+            historyReadRepository: HistoryReadRepository,
+        ): suspend (serverId: String?, ratingKey: String, userIds: Set<String>) -> Boolean =
+            { serverId, ratingKey, userIds ->
+                if (userIds.isEmpty()) {
+                    false
+                } else {
+                    val activeOwned =
+                        liveActiveSessionRepository
+                            .findAll()
+                            .getOrNull()
+                            .orEmpty()
+                            .any { session ->
+                                val matchesServer = serverId == null || session.serverId == serverId
+                                val matchesKeyAndUser = session.media.ratingKey == ratingKey && session.userId in userIds
+                                matchesServer && matchesKeyAndUser && MediaPlaybackSemantics.isLiveTv(session.media.mediaType)
+                            }
+                    activeOwned ||
+                        historyReadRepository
+                            .query(
+                                HistoryFilter(
+                                    serverId = serverId,
+                                    userIds = userIds,
+                                    ratingKeys = setOf(ratingKey),
+                                    mediaTypes = setOf(MediaPlaybackSemantics.MEDIA_TYPE_LIVE_TV),
+                                    limit = 1,
+                                    includeTotal = false,
+                                ),
+                            ).getOrNull()
+                            ?.items
+                            ?.isNotEmpty() == true
+                }
+            }
     }
 }

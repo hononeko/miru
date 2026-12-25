@@ -177,6 +177,13 @@ class LibraryBundleService(
             val existing =
                 libraryBundleRepository.findById(trimmedId).bind()
                     ?: raise(MiruError.NotFound(resource = "Library bundle", id = trimmedId))
+            if (!featurePolicy.isLibrarySectionTypeAllowed(existing.sectionType)) {
+                raise(
+                    MiruError.Conflict(
+                        "Music is disabled (ENABLE_MUSIC=false); music library bundles cannot be modified",
+                    ),
+                )
+            }
 
             val name = if (rawName != null) validateName(rawName).bind() else existing.name
             val existingMemberKeys = existing.members.map { it.serverId to it.sectionKey }.toSet()

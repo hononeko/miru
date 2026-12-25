@@ -237,19 +237,20 @@ class MediaServerProviderPlatformTest :
         test("MediaServerProviderCatalog maps categories, features, auth methods, and enabledServerTypes") {
             MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES shouldContainExactly listOf("plex", "jellyfin", "silo")
             MediaServerProviderCatalog.ALL_SERVER_TYPES shouldContainExactly
-                listOf("plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr", "nodecasttv")
+                listOf("plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr")
 
             MediaServerProviderCatalog.requiredFeatureFor("navidrome") shouldBe MiruFeature.MUSIC
             MediaServerProviderCatalog.requiredFeatureFor("opensubsonic") shouldBe MiruFeature.MUSIC
             MediaServerProviderCatalog.requiredFeatureFor("dispatcharr") shouldBe MiruFeature.LIVE_TV
-            MediaServerProviderCatalog.requiredFeatureFor("nodecasttv") shouldBe MiruFeature.LIVE_TV
+            MediaServerProviderCatalog.requiredFeatureFor("nodecasttv") shouldBe null
+            MediaServerProviderCatalog.isKnownServerType("nodecasttv") shouldBe false
             MediaServerProviderCatalog.requiredFeatureFor("plex") shouldBe null
 
             MediaServerProviderCatalog.enabledServerTypes(emptySet()) shouldContainExactly listOf("plex", "jellyfin", "silo")
             MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.MUSIC)) shouldContainExactly
                 listOf("plex", "jellyfin", "silo", "navidrome", "opensubsonic")
             MediaServerProviderCatalog.enabledServerTypes(setOf(MiruFeature.LIVE_TV)) shouldContainExactly
-                listOf("plex", "jellyfin", "silo", "dispatcharr", "nodecasttv")
+                listOf("plex", "jellyfin", "silo", "dispatcharr")
 
             MediaServerProviderCatalog.categoryFor("navidrome") shouldBe MediaServerCategory.MUSIC
             MediaServerProviderCatalog.categoryFor("dispatcharr") shouldBe MediaServerCategory.LIVE_TV

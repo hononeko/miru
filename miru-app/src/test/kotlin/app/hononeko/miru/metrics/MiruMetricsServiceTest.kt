@@ -1,6 +1,8 @@
 package app.hononeko.miru.metrics
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.createMetricsRuntime
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
 import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
@@ -15,26 +17,39 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
 import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.StopReason
 import arrow.core.Either
@@ -46,9 +61,12 @@ import io.kotest.core.spec.style.FunSpec
 import kotlin.time.Duration.Companion.seconds
 import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.coEvery
+import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -972,5 +990,114 @@ class MiruMetricsServiceTest :
                 service.close()
                 metricsScope.cancel()
             }
+        }
+
+        test("createMetricsRuntime omits preserved artist sections when ENABLE_MUSIC is false") {
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val plexServer =
+                MediaServerRecord(
+                    id = "srv-plex",
+                    name = "Home Plex",
+                    serverType = "plex",
+                    machineId = "mach-plex",
+                    baseUrl = "http://plex:32400",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            coEvery { serverRepo.findAll() } returns listOf(plexServer).right()
+            coEvery { serverRepo.findById("srv-plex") } returns plexServer.right()
+            coEvery { libRepo.findAllSections() } returns
+                listOf(
+                    LibrarySectionRecord("srv-plex", "1", "Movies", "movie", itemCount = 40, updatedAtMs = 1L),
+                    LibrarySectionRecord("srv-plex", "3", "Music", "artist", itemCount = 99, updatedAtMs = 1L),
+                ).right()
+
+            val registry = MediaServerRegistry(mediaServerRepository = serverRepo, enabledFeatures = emptySet())
+            val config =
+                AppConfig(
+                    server = ServerConfig(host = "127.0.0.1", port = 8080),
+                    database = DatabaseConfig.Sqlite(":memory:"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.NONE, sessionSecret = TestCredentials.sessionSecret()),
+                    metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
+                )
+            val runtime = createMetricsRuntime(config, libRepo, serverRepo, registry).shouldNotBeNull()
+            runtime.service.start()
+            try {
+                eventually(2.seconds) {
+                    val out = runtime.service.scrape()
+                    out shouldContain """miru_library_items{library="Movies",media_type="movie",server="Home Plex"} 40.0"""
+                    out shouldNotContain """library="Music""""
+                }
+            } finally {
+                runtime.service.stop()
+                runtime.service.close()
+                runtime.scope.cancel()
+            }
+        }
+
+        test("createLiveTvOwnershipChecker matches active and historical live_tv rows owned by linked users only") {
+            val activeRepo = mockk<ActiveSessionRepository>(relaxed = true)
+            val historyRepo = mockk<HistoryReadRepository>(relaxed = true)
+            val liveSession =
+                ActiveSessionRecord(
+                    serverId = "srv-plex",
+                    sessionKey = "live-1",
+                    sessionId = "live-1",
+                    userId = "u-alice",
+                    media = MediaMetadataRecord("epg-active", "live_tv", "Evening News", durationMs = 3_600_000L),
+                    viewOffsetMs = 60_000L,
+                    state = "playing",
+                    streamTech = StreamTechRecord("direct_play"),
+                    player = PlayerRecord("Apple TV"),
+                    startedAtMs = 1_000L,
+                    lastSeenAtMs = 2_000L,
+                )
+            val vodSession =
+                liveSession.copy(
+                    sessionKey = "mov-1",
+                    media = MediaMetadataRecord("mov-active", "movie", "Dune", durationMs = 3_600_000L),
+                )
+            val historyPlay =
+                PlaybackHistoryRecord(
+                    id = "h-1",
+                    serverId = "srv-plex",
+                    userId = "u-alice",
+                    media = MediaMetadataRecord("epg-past", "live_tv", "Morning News", durationMs = 3_600_000L),
+                    viewOffsetMs = 0L,
+                    player = PlayerRecord("Apple TV"),
+                    streamTech = StreamTechRecord("direct_play"),
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 100_000L,
+                    watchedDurationSec = 99,
+                    completionPercent = 0.0,
+                    isWatched = true,
+                )
+            coEvery { activeRepo.findAll() } returns listOf(liveSession, vodSession).right()
+            coEvery { historyRepo.query(any()) } answers {
+                val filter = firstArg<app.hononeko.miru.persistence.model.HistoryFilter>()
+                val matches =
+                    (filter.serverId == null || filter.serverId == "srv-plex") &&
+                        filter.userIds?.contains("u-alice") == true &&
+                        filter.ratingKeys?.contains("epg-past") == true &&
+                        filter.mediaTypes == setOf("live_tv")
+                HistoryPage(
+                    items = if (matches) listOf(historyPlay) else emptyList(),
+                    totalCount = if (matches) 1L else 0L,
+                    limit = 1,
+                    offset = 0,
+                ).right()
+            }
+
+            val ownsLiveTv = MediaSectionAccessChecker.createLiveTvOwnershipChecker(activeRepo, historyRepo)
+            ownsLiveTv("srv-plex", "epg-active", emptySet()) shouldBe false
+            ownsLiveTv("srv-plex", "epg-active", setOf("u-alice")) shouldBe true
+            ownsLiveTv(null, "epg-active", setOf("u-alice")) shouldBe true
+            ownsLiveTv("srv-other", "epg-active", setOf("u-alice")) shouldBe false
+            ownsLiveTv("srv-plex", "epg-active", setOf("u-bob")) shouldBe false
+            ownsLiveTv("srv-plex", "mov-active", setOf("u-alice")) shouldBe false
+            ownsLiveTv("srv-plex", "epg-past", setOf("u-alice")) shouldBe true
+            ownsLiveTv("srv-plex", "epg-past", setOf("u-bob")) shouldBe false
         }
     })

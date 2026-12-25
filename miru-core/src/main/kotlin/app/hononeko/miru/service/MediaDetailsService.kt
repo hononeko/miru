@@ -214,17 +214,23 @@ class MediaDetailsService(
                     is Either.Right -> accessResult.value
                     is Either.Left -> {
                         if (accessResult.value is MiruError.Forbidden) {
-                            val archived =
-                                tryArchivedFallbackWithoutLiveAccess(
-                                    principal = principal,
-                                    ratingKey = ratingKey,
-                                    requestedServerId = normalizedServerId,
-                                ).bind()
-                            if (archived != null) {
-                                return@either archived
+                            if (sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, normalizedServerId)) {
+                                ResolvedLibraryAccess.EMPTY
+                            } else {
+                                val archived =
+                                    tryArchivedFallbackWithoutLiveAccess(
+                                        principal = principal,
+                                        ratingKey = ratingKey,
+                                        requestedServerId = normalizedServerId,
+                                    ).bind()
+                                if (archived != null) {
+                                    return@either archived
+                                }
+                                raise(accessResult.value)
                             }
+                        } else {
+                            raise(accessResult.value)
                         }
-                        raise(accessResult.value)
                     }
                 }
             tryEarlyArchivedOrRejectServer(
@@ -237,6 +243,7 @@ class MediaDetailsService(
 
             val fetched =
                 fetchDetailsAcrossServers(
+                    principal = principal,
                     ratingKey = ratingKey,
                     requestedServerId = normalizedServerId,
                     preloadedAccess = preloadedAccess,
@@ -481,6 +488,7 @@ class MediaDetailsService(
 
             val (resolvedServerId, parentDetails) =
                 fetchDetailsAcrossServers(
+                    principal = principal,
                     ratingKey = ratingKey,
                     requestedServerId = normalizedServerId,
                     preloadedAccess = preloadedAccess,
@@ -1086,6 +1094,9 @@ class MediaDetailsService(
             if (preloadedAccess == null || requestedServerId == null || preloadedAccess.hasAnyAccessToServer(requestedServerId)) {
                 return@either null
             }
+            if (sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, requestedServerId)) {
+                return@either null
+            }
             val archived =
                 tryArchivedFallbackWithoutLiveAccess(
                     principal = principal,
@@ -1158,6 +1169,8 @@ class MediaDetailsService(
         }
 
     private suspend fun isDetailsSectionAllowed(
+        principal: MiruPrincipal,
+        ratingKey: String,
         preloadedAccess: ResolvedLibraryAccess?,
         sectionId: String?,
         serverId: String?,
@@ -1165,9 +1178,11 @@ class MediaDetailsService(
         preloadedAccess == null ||
             sectionAccessChecker
                 .isSectionAccessibleFor(preloadedAccess, sectionId, serverId)
-                .getOrNull() == true
+                .getOrNull() == true ||
+            (sectionId.isNullOrBlank() && sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, serverId))
 
     private suspend fun fetchDetailsAcrossServers(
+        principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
         preloadedAccess: ResolvedLibraryAccess? = null,
@@ -1196,7 +1211,7 @@ class MediaDetailsService(
                 if (!candidateAdapter.capabilities.supportsMediaDetails) continue
                 val result = candidateAdapter.fetchMediaDetails(ratingKey)
                 if (result is Either.Right) {
-                    if (isDetailsSectionAllowed(preloadedAccess, result.value.librarySectionId, dbServerId)) {
+                    if (isDetailsSectionAllowed(principal, ratingKey, preloadedAccess, result.value.librarySectionId, dbServerId)) {
                         return@either dbServerId to result.value
                     }
                     if (forbiddenCandidate == null) {
@@ -1210,14 +1225,27 @@ class MediaDetailsService(
                 allCandidates.filter { (candidateServerId, candidateAdapter) ->
                     candidateAdapter.capabilities.supportsMediaDetails &&
                         (candidateServerId == null || candidateServerId !in triedServerIds) &&
-                        (preloadedAccess == null || candidateServerId == null || preloadedAccess.hasAnyAccessToServer(candidateServerId))
+                        (
+                            preloadedAccess == null ||
+                                candidateServerId == null ||
+                                preloadedAccess.hasAnyAccessToServer(candidateServerId) ||
+                                sectionAccessChecker.hasOwnLiveTvAccess(principal, ratingKey, candidateServerId)
+                        )
                 }
             var lastError: MiruError? = null
             var nonNotFoundError: MiruError? = null
             for ((candidateServerId, candidateAdapter) in candidates) {
                 when (val result = candidateAdapter.fetchMediaDetails(ratingKey)) {
                     is Either.Right -> {
-                        if (isDetailsSectionAllowed(preloadedAccess, result.value.librarySectionId, candidateServerId)) {
+                        val allowed =
+                            isDetailsSectionAllowed(
+                                principal = principal,
+                                ratingKey = ratingKey,
+                                preloadedAccess = preloadedAccess,
+                                sectionId = result.value.librarySectionId,
+                                serverId = candidateServerId,
+                            )
+                        if (allowed) {
                             return@either candidateServerId to result.value
                         }
                         if (forbiddenCandidate == null) {

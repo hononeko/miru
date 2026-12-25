@@ -1,6 +1,7 @@
 package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamMedia
@@ -76,6 +77,7 @@ class SessionStateEngine(
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
     private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
     private val serverType: String? = null,
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -102,6 +104,7 @@ class SessionStateEngine(
         val tracked: LinkedHashMap<ActiveSessionKey, TrackedSession>,
         val liveTechByKey: LinkedHashMap<ActiveSessionKey, StreamTechnicalInfo>,
         val lastPersistedUserSeenMs: HashMap<String, Long>,
+        val pendingDisallowedKeys: LinkedHashSet<ActiveSessionKey>,
         var recovered: Boolean,
         var sessionSetChanged: Boolean = false,
     )
@@ -111,6 +114,7 @@ class SessionStateEngine(
     private val tracked = linkedMapOf<ActiveSessionKey, TrackedSession>()
     private val liveTechByKey = linkedMapOf<ActiveSessionKey, StreamTechnicalInfo>()
     private val lastPersistedUserSeenMs = hashMapOf<String, Long>()
+    private val pendingDisallowedKeys = linkedSetOf<ActiveSessionKey>()
     private var recovered = false
     private val publishedSnapshot = AtomicReference(PublishedSnapshot(emptyList(), emptyMap()))
 
@@ -139,7 +143,7 @@ class SessionStateEngine(
                 val working = snapshotWorkingStateLocked()
                 transactionRunner
                     .withReadTransaction("session_recover") {
-                        ensureRecovered(serverId, working)
+                        ensureRecovered(serverId, working, purgeDisallowed = false)
                     }.bind()
                 commitWorkingStateLocked(working)
             }
@@ -151,6 +155,7 @@ class SessionStateEngine(
             tracked.clear()
             liveTechByKey.clear()
             lastPersistedUserSeenMs.clear()
+            pendingDisallowedKeys.clear()
             recovered = false
             publishedSnapshot.set(PublishedSnapshot(emptyList(), emptyMap()))
             sessionSetVersion.incrementAndGet()
@@ -235,10 +240,18 @@ class SessionStateEngine(
         nowMs: Long,
     ): SessionEvent.SessionUpdated? {
         val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
+        val nextViewOffsetMs =
+            when {
+                event.viewOffsetMs == null -> prev.record.viewOffsetMs
+                MediaPlaybackSemantics.isLiveTv(prev.record.media.mediaType) &&
+                    event.viewOffsetMs == 0L &&
+                    prev.record.viewOffsetMs > 0L -> prev.record.viewOffsetMs
+                else -> event.viewOffsetMs
+            }
         val updated =
             prev.record.copy(
                 state = nextState,
-                viewOffsetMs = event.viewOffsetMs ?: prev.record.viewOffsetMs,
+                viewOffsetMs = nextViewOffsetMs,
                 lastSeenAtMs = nowMs,
                 pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
                 pausedAtMs = resolvePausedAtMs(prev, nextState, nowMs),
@@ -300,7 +313,8 @@ class SessionStateEngine(
                 either {
                     // Resolve serverId before opening the DB transaction so upstream health checks never hold a tx open.
                     val serverId = serverIdProvider().bind()
-                    if (recovered && tracked.isEmpty() && snapshots.isEmpty()) {
+                    val hasNoPendingWork = recovered && tracked.isEmpty() && pendingDisallowedKeys.isEmpty()
+                    if (hasNoPendingWork && snapshots.isEmpty()) {
                         return@either emptyList()
                     }
                     val working = snapshotWorkingStateLocked()
@@ -311,7 +325,7 @@ class SessionStateEngine(
                     val events =
                         transactionRunner
                             .withTransaction("session_reconcile") {
-                                ensureRecovered(serverId, working)
+                                ensureRecovered(serverId, working, purgeDisallowed = true)
                                 val nowMs = clock()
                                 val events = mutableListOf<SessionEvent>()
                                 val pendingSessionUpserts = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
@@ -417,6 +431,12 @@ class SessionStateEngine(
                                 val events = mutableListOf<SessionEvent.SessionStopped>()
                                 for ((key, target) in targets) {
                                     val (record, pausedDurationMs) = target
+                                    if (!featurePolicy.isSessionMediaTypeAllowed(record.media.mediaType)) {
+                                        activeSessionRepository.deleteByKey(key).bind()
+                                        working.pendingDisallowedKeys.remove(key)
+                                        removeTrackedSession(key, working)
+                                        continue
+                                    }
                                     val peakTech = working.tracked[key]?.peakStreamTech ?: record.streamTech
                                     val stoppedEvent =
                                         finalizeSession(
@@ -539,6 +559,7 @@ class SessionStateEngine(
             tracked = LinkedHashMap(tracked),
             liveTechByKey = LinkedHashMap(liveTechByKey),
             lastPersistedUserSeenMs = HashMap(lastPersistedUserSeenMs),
+            pendingDisallowedKeys = LinkedHashSet(pendingDisallowedKeys),
             recovered = recovered,
         )
 
@@ -549,6 +570,8 @@ class SessionStateEngine(
         liveTechByKey.putAll(working.liveTechByKey)
         lastPersistedUserSeenMs.clear()
         lastPersistedUserSeenMs.putAll(working.lastPersistedUserSeenMs)
+        pendingDisallowedKeys.clear()
+        pendingDisallowedKeys.addAll(working.pendingDisallowedKeys)
         recovered = working.recovered
         // Publish snapshot strictly before bumping sessionSetVersion so lock-free readers always observe matching state.
         publishedSnapshot.set(
@@ -573,7 +596,8 @@ class SessionStateEngine(
         snapshots: List<ActiveStreamSnapshot>,
         working: WorkingState,
     ): List<SessionEvent>? {
-        if (!working.recovered || activeSessionPersistThrottleMs <= 0L || snapshots.isEmpty()) {
+        val fastPathReady = working.recovered && working.pendingDisallowedKeys.isEmpty()
+        if (!fastPathReady || activeSessionPersistThrottleMs <= 0L || snapshots.isEmpty()) {
             return null
         }
         if (snapshots.size != working.tracked.size) {
@@ -657,12 +681,22 @@ class SessionStateEngine(
     private suspend fun Raise<MiruError>.ensureRecovered(
         serverId: String,
         working: WorkingState,
+        purgeDisallowed: Boolean,
     ) {
         if (!working.recovered) {
             val existing = activeSessionRepository.findByServer(serverId).bind()
             working.tracked.clear()
             working.liveTechByKey.clear()
+            working.pendingDisallowedKeys.clear()
             for (record in existing) {
+                if (!featurePolicy.isSessionMediaTypeAllowed(record.media.mediaType)) {
+                    if (purgeDisallowed) {
+                        activeSessionRepository.deleteByKey(record.key).bind()
+                    } else {
+                        working.pendingDisallowedKeys += record.key
+                    }
+                    continue
+                }
                 working.tracked[record.key] =
                     TrackedSession(
                         record = record,
@@ -671,6 +705,12 @@ class SessionStateEngine(
                     )
             }
             working.recovered = true
+            working.sessionSetChanged = true
+        } else if (purgeDisallowed && working.pendingDisallowedKeys.isNotEmpty()) {
+            for (key in working.pendingDisallowedKeys) {
+                activeSessionRepository.deleteByKey(key).bind()
+            }
+            working.pendingDisallowedKeys.clear()
             working.sessionSetChanged = true
         }
     }

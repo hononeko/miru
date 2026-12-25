@@ -1,5 +1,6 @@
 package app.hononeko.miru.scheduler
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.config.DatabaseConfig
@@ -546,6 +547,43 @@ class BuiltInScheduledJobsTest :
                 runLibraryHygieneAlerts(libraryRepo, webhookTargetRepo, emitter, clock = { nowMs }).shouldBeRight() shouldBe
                     "Emitted 3 stale media digests across 2 sections"
                 emitted shouldHaveSize 3
+
+                // Preserved artist sections are skipped when ENABLE_MUSIC=false
+                libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "sec-music",
+                            title = "Music",
+                            sectionType = "artist",
+                            itemCount = 1,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "trk-old",
+                                sectionKey = "sec-music",
+                                mediaType = "track",
+                                title = "Old Track",
+                                tech = MediaItemTechRecord(fileSizeBytes = 50_000_000L),
+                                addedAtMs = nowMs - 250L * 86_400_000L,
+                                updatedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                emitted.clear()
+                runLibraryHygieneAlerts(
+                    libraryRepository = libraryRepo,
+                    webhookTargetRepository = webhookTargetRepo,
+                    webhookEmitter = emitter,
+                    clock = { nowMs },
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                ).shouldBeRight() shouldBe "Emitted 3 stale media digests across 2 sections"
+                emitted.map { (it as WebhookEvent.LibraryStaleMediaDetected).sectionKey }.none { it == "sec-music" } shouldBe true
             } finally {
                 scope.cancel()
                 handle.close()

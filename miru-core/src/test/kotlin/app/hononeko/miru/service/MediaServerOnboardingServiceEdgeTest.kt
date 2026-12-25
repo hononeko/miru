@@ -1,5 +1,8 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerProvider
@@ -19,11 +22,13 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.net.InetAddress
@@ -228,5 +233,48 @@ class MediaServerOnboardingServiceEdgeTest :
                 .probeServer(admin, ProbeMediaServerCommand("silo", "http://192.168.1.50:8080", "my-secret-key"))
                 .shouldBeLeft()
                 .message shouldNotContain "my-secret-key"
+        }
+
+        test("probeLibrariesForServer omits ARTIST sections when ENABLE_MUSIC is false without counting them") {
+            val registry = mockk<MediaServerRegistry>(relaxed = true)
+            val repo = mockk<MediaServerRepository>(relaxed = true)
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val provider = mockk<MediaServerProvider>(relaxed = true)
+            every { provider.serverType } returns "plex"
+            every { provider.capabilities } returns MediaServerCapabilities.FULL
+            every { provider.openConnection(any(), any()) } returns OpenedServerConnection(adapter = adapter)
+            every { registry.featurePolicy } returns MediaFeaturePolicy(emptySet())
+            every { registry.providerForType("plex") } returns provider
+            every { registry.envKeyForMachineId(any(), any(), any()) } returns null
+            every { registry.maxServers } returns 10
+            every { registry.activeServerCount(any(), any()) } returns 0
+            coEvery { repo.findAll() } returns emptyList<MediaServerRecord>().right()
+            coEvery { adapter.fetchLibrarySections() } returns
+                listOf(
+                    LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE, count = null),
+                    LibrarySectionInfo("3", "Music", LibrarySectionType.ARTIST, count = null),
+                ).right()
+            coEvery { adapter.fetchLibraryCount("1", any()) } returns 42.right()
+
+            val service =
+                MediaServerOnboardingService(
+                    mediaServerRegistry = registry,
+                    mediaServerRepository = repo,
+                    encryptionKey = encKey,
+                )
+
+            val probed =
+                service
+                    .probeLibrariesForServer(
+                        serverType = "plex",
+                        machineId = "m-plex",
+                        serverName = "Plex",
+                        baseUrl = "http://192.168.1.50:32400",
+                        token = "plex-tok",
+                        clientIdentifier = "cid",
+                    ).shouldBeRight()
+            probed.libraries.map { it.sectionKey } shouldContainExactly listOf("1")
+            probed.libraries.single().itemCount shouldBe 42
+            coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
         }
     })

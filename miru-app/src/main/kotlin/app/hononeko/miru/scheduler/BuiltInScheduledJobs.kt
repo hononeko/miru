@@ -1,5 +1,6 @@
 package app.hononeko.miru.scheduler
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.config.BackupConfig
@@ -124,6 +125,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                         libraryRepository = libraryRepository,
                         webhookTargetRepository = webhookTargetRepository,
                         webhookEmitter = webhookEmitter,
+                        featurePolicy = mediaServerRegistry.featurePolicy,
                     ),
                 )
             }
@@ -259,6 +261,7 @@ private fun createLibraryHygieneAlertsJobDefinition(
     libraryRepository: LibraryRepository,
     webhookTargetRepository: WebhookTargetRepository,
     webhookEmitter: WebhookEmitter,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): ScheduledJobDefinition =
     ScheduledJobDefinition(
         id = BuiltInScheduledJobs.LIBRARY_HYGIENE_ALERTS,
@@ -275,6 +278,7 @@ private fun createLibraryHygieneAlertsJobDefinition(
                 libraryRepository = libraryRepository,
                 webhookTargetRepository = webhookTargetRepository,
                 webhookEmitter = webhookEmitter,
+                featurePolicy = featurePolicy,
             )
         },
     )
@@ -284,6 +288,7 @@ internal suspend fun runLibraryHygieneAlerts(
     webhookTargetRepository: WebhookTargetRepository,
     webhookEmitter: WebhookEmitter,
     clock: () -> Long = System::currentTimeMillis,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ): Either<MiruError, String> =
     either {
         val subscribedTargets =
@@ -295,7 +300,11 @@ internal suspend fun runLibraryHygieneAlerts(
             return@either "No enabled webhook targets subscribed to library.stale_media_detected"
         }
 
-        val sections = libraryRepository.findAllSections().bind()
+        val sections =
+            libraryRepository
+                .findAllSections()
+                .bind()
+                .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
         if (sections.isEmpty()) {
             return@either "No library sections available to scan"
         }

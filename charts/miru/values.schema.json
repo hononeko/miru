@@ -524,7 +524,7 @@
             "required": ["key", "type", "url"],
             "properties": {
               "key": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9]+(_[A-Za-z0-9]+)*$" },
-              "type": { "type": "string", "enum": ["plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr", "nodecasttv"] },
+              "type": { "type": "string", "enum": ["plex", "jellyfin", "silo", "navidrome", "opensubsonic", "dispatcharr"] },
               "url": { "type": "string", "minLength": 1 },
               "token": { "type": ["string", "null"] },
               "username": { "type": ["string", "null"] },

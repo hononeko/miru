@@ -647,18 +647,20 @@ class MediaServerOnboardingService(
         credentials: ServerCredentials,
     ): Pair<List<DiscoveredServerLibrary>, Boolean> {
         val sections =
-            adapter.fetchLibrarySections().fold(
-                ifLeft = { err ->
-                    val redacted = redactSecretsFromError(err, credentials)
-                    logger.debug(
-                        "Pre-save library section probe unavailable for {}: {}",
-                        adapter.serverType,
-                        redacted.message,
-                    )
-                    return emptyList<DiscoveredServerLibrary>() to true
-                },
-                ifRight = { it },
-            )
+            adapter
+                .fetchLibrarySections()
+                .fold(
+                    ifLeft = { err ->
+                        val redacted = redactSecretsFromError(err, credentials)
+                        logger.debug(
+                            "Pre-save library section probe unavailable for {}: {}",
+                            adapter.serverType,
+                            redacted.message,
+                        )
+                        return emptyList<DiscoveredServerLibrary>() to true
+                    },
+                    ifRight = { it },
+                ).filter { mediaServerRegistry.featurePolicy.isLibrarySectionEnabled(it.type) }
         if (sections.isEmpty()) {
             return emptyList<DiscoveredServerLibrary>() to false
         }

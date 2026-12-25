@@ -1,5 +1,6 @@
 package app.hononeko.miru.session
 
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
@@ -28,17 +29,20 @@ class LiveActiveSessionRepository(
     private val mediaServerRepository: MediaServerRepository? = null,
     private val useLiveEngines: () -> Boolean = { true },
     private val topologyVersionProvider: () -> Long = { 0L },
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
 ) : ActiveSessionRepository by delegate {
     constructor(
         delegate: ActiveSessionRepository,
         engines: List<SessionStateEngine>,
         mediaServerRepository: MediaServerRepository? = null,
         useLiveEngines: () -> Boolean = { true },
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.ALL_ENABLED,
     ) : this(
         delegate = delegate,
         enginesProvider = { engines },
         mediaServerRepository = mediaServerRepository,
         useLiveEngines = useLiveEngines,
+        featurePolicy = featurePolicy,
     )
 
     private class Unloaded(
@@ -55,7 +59,7 @@ class LiveActiveSessionRepository(
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<ActiveSessionRecord>> {
         if (!useLiveEngines()) {
-            return delegate.findAll()
+            return delegate.findAll().map(::filterAllowed)
         }
         return either {
             repeat(MAX_CONSISTENT_READ_ATTEMPTS) { _ ->
@@ -65,19 +69,25 @@ class LiveActiveSessionRepository(
                 val cached =
                     unloaded.get()?.takeIf { it.topologyVersion == topologyBefore && it.versions == versions }
                 val persisted = if (cached == null) delegate.findAll().bind() else null
-                val live = engines.flatMap { it.currentSessions() }
+                val live = filterAllowed(engines.flatMap { it.currentSessions() })
                 // A session or runtime topology that changed between the two reads would be inconsistent.
                 if (topologyVersionProvider() == topologyBefore && versions(engines) == versions) {
                     val liveKeys = live.mapTo(HashSet(live.size)) { it.key }
-                    val rows = cached?.rows ?: persisted.orEmpty().filter { it.key !in liveKeys }
+                    val rows = cached?.rows ?: filterAllowed(persisted.orEmpty().filter { it.key !in liveKeys })
                     if (cached == null) unloaded.set(Unloaded(topologyBefore, versions, rows))
                     return@either merge(live, withExistingServers(rows), liveKeys)
                 }
             }
             // The engines kept changing under us; the table itself is always a consistent answer.
-            delegate.findAll().bind()
+            filterAllowed(delegate.findAll().bind())
         }
     }
+
+    override suspend fun findByServer(serverId: String): Either<MiruError.PersistenceError, List<ActiveSessionRecord>> =
+        delegate.findByServer(serverId).map(::filterAllowed)
+
+    private fun filterAllowed(rows: List<ActiveSessionRecord>): List<ActiveSessionRecord> =
+        rows.filter { featurePolicy.isSessionMediaTypeAllowed(it.media.mediaType) }
 
     private fun versions(engines: List<SessionStateEngine>): List<Long> = engines.map { it.sessionSetVersion() }
 

@@ -451,6 +451,21 @@ tests:
         failedTemplate:
           errorMessage: 'mediaServers.servers["tv"] uses Live TV server type "dispatcharr", which requires mediaServers.features.liveTv.enabled=true.'
 
+  - it: rejects unimplemented nodecasttv server type even when mediaServers.features.liveTv.enabled is true
+    set:
+      mediaServers:
+        features:
+          liveTv:
+            enabled: true
+        servers:
+          - key: tv
+            type: nodecasttv
+            url: http://nodecasttv:3000
+            token: "${TEST_TOKEN}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate: {}
+
   - it: rejects username/password on token-only server types
     set:
       mediaServers:

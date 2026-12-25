@@ -37,14 +37,14 @@ test.describe('First-run setup, login, session persistence, sign-out & OIDC SSO'
 		// 2. Password complexity rejection (12+ chars but missing uppercase & digit)
 		await page.getByLabel('Admin Username').fill(E2E_ADMIN_USERNAME);
 		await page.getByLabel('Email (optional)').fill('admin@example.test');
-		await page.getByLabel(/^Password\b/).fill('alllowercaseonly');
+		await page.getByLabel('Password', { exact: true }).fill('alllowercaseonly');
 		await page.getByLabel('Confirm Password').fill('alllowercaseonly');
 		await page.getByRole('button', { name: 'Create Admin Account & Sign In' }).click();
 		await expect(page.getByRole('alert')).toContainText(/uppercase|digit|character/i);
 		await expect(page).toHaveURL(`${miru.baseUrl}/setup`);
 
 		// 3. Password mismatch rejection
-		await page.getByLabel(/^Password\b/).fill(E2E_ADMIN_PASSWORD);
+		await page.getByLabel('Password', { exact: true }).fill(E2E_ADMIN_PASSWORD);
 		await page.getByLabel('Confirm Password').fill('DifferentPass1234!');
 		await page.getByRole('button', { name: 'Create Admin Account & Sign In' }).click();
 		await expect(page.getByRole('alert')).toHaveText('Passwords do not match.');

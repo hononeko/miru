@@ -2131,6 +2131,19 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		const partialBadge = screen.getByText('1/2 Tracking off');
 		expect(partialBadge.closest('[data-badge="status"]')).toBeTruthy();
 
+		// Section stays fixed below Recent Plays while a mild top warning banner smoothly scrolls to it
+		const recentPlaysHeading = screen.getByRole('heading', { name: 'Recent Plays' });
+		expect(
+			recentPlaysHeading.compareDocumentPosition(trackingCard) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		const multiBanner = screen.getByTestId('user-detail-tracking-ignored-banner');
+		expect(multiBanner.textContent).toContain('Live tracking is off on Home Plex (1 of 2 servers)');
+		const scrollSpy = vi.fn();
+		trackingCard.scrollIntoView = scrollSpy;
+		await fireEvent.click(within(multiBanner).getByRole('button', { name: 'Manage tracking' }));
+		expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+		expect(document.activeElement).toBe(trackingCard);
+
 		// Clicking Turn off for Studio Jellyfin opens confirmation dialog with non-mono ServerBadge target
 		await fireEvent.click(
 			within(trackingCard).getByRole('button', { name: 'Turn off tracking for Vehkiya on Studio Jellyfin' })

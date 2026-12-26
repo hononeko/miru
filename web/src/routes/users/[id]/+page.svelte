@@ -42,6 +42,7 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -55,6 +56,7 @@
 		setPendingUsersNotice
 	} from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { prefersReducedMotion } from '$lib/motion';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
@@ -377,6 +379,22 @@
 		linkedProfiles.filter((p) => !isAnonymousExternalUserId(p.externalUserId))
 	);
 	const trackingSummary = $derived(getTrackingIgnoreSummary(toggleableProfiles));
+	const ignoredServerNames = $derived.by(() =>
+		toggleableProfiles
+			.filter((p) => Boolean(p.trackingIgnored))
+			.map((p) => p.serverName || p.serverId)
+	);
+	let serverTrackingSectionEl = $state<HTMLElement | null>(null);
+
+	function scrollToServerTracking() {
+		const el = serverTrackingSectionEl;
+		if (!el) return;
+		el.scrollIntoView({
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+			block: 'start'
+		});
+		el.focus({ preventScroll: true });
+	}
 	const showServerBadges = $derived(
 		serversStore.hasMultipleServers ||
 			linkedProfiles.length > 1 ||
@@ -942,82 +960,6 @@
 			{/snippet}
 		</PageHeader>
 
-		{#snippet serverTrackingSection()}
-			<section
-				data-testid="user-detail-tracking-section"
-				class="rounded-xl border border-border bg-surface px-4 py-3 shadow-xs dark:shadow-none"
-			>
-				<div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-					<div class="flex items-center gap-2">
-						{#if trackingSummary.anyIgnored}
-							<EyeOff class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-						{:else}
-							<Eye class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-						{/if}
-						<h2 class="font-heading text-xs font-semibold text-fg-primary">
-							Live Tracking by Server
-						</h2>
-					</div>
-					<span class="text-xs text-fg-muted">
-						Turning tracking off bypasses Live Activity, history, webhooks, and stream guardrails for that server only.
-					</span>
-				</div>
-				<div class="divide-y divide-border/70 border-t border-border/70">
-					{#each toggleableProfiles as profile (profile.userId)}
-						{@const isIgnored = Boolean(profile.trackingIgnored)}
-						{@const isBusy = trackingBusyUserId === profile.userId}
-						<div class="flex flex-wrap items-center justify-between gap-2 py-2 last:pb-0">
-							<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-								<ServerBadge
-									serverId={profile.serverId}
-									serverType={profile.serverType}
-									serverName={profile.serverName}
-									omitRedundantType
-								/>
-								<span class="truncate text-xs font-medium text-fg-primary">
-									{profile.displayName || profile.username}
-								</span>
-								<span class="truncate text-xs text-fg-muted">@{profile.username}</span>
-								{#if isIgnored}
-									<StatusBadge tone="warning">
-										{#snippet indicator()}
-											<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
-										{/snippet}
-										Tracking off
-									</StatusBadge>
-								{/if}
-							</div>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={trackingBusyUserId !== null}
-								aria-busy={isBusy}
-								aria-label={isIgnored
-									? `Resume tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`
-									: `Turn off tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`}
-								onclick={(e) =>
-									requestToggleProfileTracking(
-										profile,
-										!isIgnored,
-										e.currentTarget as HTMLButtonElement
-									)}
-								class="min-h-11 shrink-0 sm:min-h-7"
-							>
-								{#if isIgnored}
-									<Eye class="h-3.5 w-3.5" />
-									{isBusy ? 'Updating…' : 'Resume'}
-								{:else}
-									<EyeOff class="h-3.5 w-3.5" />
-									{isBusy ? 'Updating…' : 'Turn off'}
-								{/if}
-							</Button>
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/snippet}
-
 		{#if toggleableProfiles.length === 1 && toggleableProfiles[0].trackingIgnored}
 			{@const ignoredProfile = toggleableProfiles[0]}
 			{@const isBusy = trackingBusyUserId === ignoredProfile.userId}
@@ -1050,7 +992,31 @@
 				</Button>
 			</div>
 		{:else if toggleableProfiles.length > 1 && trackingSummary.anyIgnored}
-			{@render serverTrackingSection()}
+			<div
+				data-testid="user-detail-tracking-ignored-banner"
+				class="flex flex-col items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft/75 px-4 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+			>
+				<div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+					<EyeOff class="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty tabular-nums">
+						{#if trackingSummary.allIgnored}
+							Live tracking is off for all {trackingSummary.totalCount} linked servers — Live Activity, new history, stats, playback webhooks, and stream guardrails are bypassed. Existing history is kept.
+						{:else}
+							Live tracking is off on {ignoredServerNames.join(', ')} ({trackingSummary.ignoredCount} of {trackingSummary.totalCount} servers) — Live Activity, new history, stats, playback webhooks, and stream guardrails are bypassed there. Existing history is kept.
+						{/if}
+					</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={scrollToServerTracking}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					Manage tracking
+					<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+				</Button>
+			</div>
 		{/if}
 
 		<div aria-live="polite" aria-atomic="true" class={actionNotice ? undefined : 'sr-only'}>
@@ -1400,9 +1366,84 @@
 				{/if}
 			</section>
 
-			<!-- Live Tracking by Server (positioned below operational telemetry when all servers are actively tracked) -->
-			{#if toggleableProfiles.length > 1 && !trackingSummary.anyIgnored}
-				{@render serverTrackingSection()}
+			<!-- Live Tracking by Server (fixed below Recent Plays to avoid layout jumps when toggling) -->
+			{#if toggleableProfiles.length > 1}
+				<section
+					id="live-tracking-by-server"
+					bind:this={serverTrackingSectionEl}
+					tabindex="-1"
+					data-testid="user-detail-tracking-section"
+					class="scroll-mt-20 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-focus-ring dark:shadow-none"
+				>
+					<div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+						<div class="flex items-center gap-2">
+							{#if trackingSummary.anyIgnored}
+								<EyeOff class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+							{:else}
+								<Eye class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+							{/if}
+							<h2 class="font-heading text-xs font-semibold text-fg-primary">
+								Live Tracking by Server
+							</h2>
+						</div>
+						<span class="text-xs text-fg-muted">
+							Turning tracking off bypasses Live Activity, history, webhooks, and stream guardrails for that server only.
+						</span>
+					</div>
+					<div class="divide-y divide-border/70 border-t border-border/70">
+						{#each toggleableProfiles as profile (profile.userId)}
+							{@const isIgnored = Boolean(profile.trackingIgnored)}
+							{@const isBusy = trackingBusyUserId === profile.userId}
+							<div class="flex flex-wrap items-center justify-between gap-2 py-2 last:pb-0">
+								<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+									<ServerBadge
+										serverId={profile.serverId}
+										serverType={profile.serverType}
+										serverName={profile.serverName}
+										omitRedundantType
+									/>
+									<span class="truncate text-xs font-medium text-fg-primary">
+										{profile.displayName || profile.username}
+									</span>
+									<span class="truncate text-xs text-fg-muted">@{profile.username}</span>
+									{#if isIgnored}
+										<StatusBadge tone="warning">
+											{#snippet indicator()}
+												<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
+											{/snippet}
+											Tracking off
+										</StatusBadge>
+									{/if}
+								</div>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={trackingBusyUserId !== null}
+									aria-busy={isBusy}
+									aria-label={isIgnored
+										? `Resume tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`
+										: `Turn off tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`}
+									onclick={(e) =>
+										requestToggleProfileTracking(
+											profile,
+											!isIgnored,
+											e.currentTarget as HTMLButtonElement
+										)}
+									class="min-h-11 shrink-0 sm:min-h-7"
+								>
+									{#if isIgnored}
+										<Eye class="h-3.5 w-3.5" />
+										{isBusy ? 'Updating…' : 'Resume'}
+									{:else}
+										<EyeOff class="h-3.5 w-3.5" />
+										{isBusy ? 'Updating…' : 'Turn off'}
+									{/if}
+								</Button>
+							</div>
+						{/each}
+					</div>
+				</section>
 			{/if}
 
 			<!-- Highlights / Year in Review (Wrapped) Section (below operational telemetry) -->

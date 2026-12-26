@@ -264,6 +264,10 @@ describe('motion helpers', () => {
 
 		const withSlide = modalBanner(el);
 		expect(withSlide.css?.(0, 1)).toContain('transform: translateY(-6.00px);');
+
+		const customEase = (t: number) => t * t;
+		const withCustomEase = modalBanner(el, { duration: 160, slideY: 0, easing: customEase });
+		expect(withCustomEase.easing).toBe(customEase);
 	});
 
 	it('preserves Svelte animate:flip fix() transforms in streamCardOut, sweepOut, and logEventOut so exiting grid cards fade in place', () => {

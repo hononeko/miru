@@ -999,12 +999,12 @@
 			{/if}
 		</div>
 
-		{#if isMobile.current}
-			{@const activeMobileFilterCount =
-				(accessFilter !== 'all' ? 1 : 0) +
-				(trackingFilter === 'ignored' ? 1 : 0) +
-				(sortBy !== 'plays' ? 1 : 0)}
-			<div class="flex flex-col">
+		<div class="flex flex-col">
+			{#if isMobile.current}
+				{@const activeMobileFilterCount =
+					(accessFilter !== 'all' ? 1 : 0) +
+					(trackingFilter === 'ignored' ? 1 : 0) +
+					(sortBy !== 'plays' ? 1 : 0)}
 				<div class="flex items-center gap-2">
 					<div class="relative min-w-0 flex-1">
 						<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
@@ -1135,9 +1135,7 @@
 						{/if}
 					</div>
 				</Sheet>
-			</div>
-		{:else}
-			<div class="flex flex-col">
+			{:else}
 				<div class="flex flex-wrap items-center gap-2.5">
 					<div class="relative min-w-52 flex-1 md:max-w-xs">
 						<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
@@ -1231,50 +1229,50 @@
 						</div>
 					{/if}
 				</div>
-			</div>
-		{/if}
+			{/if}
 
-		{#if trackingFilter === 'ignored'}
-			<div
-				data-testid="users-tracking-ignored-banner"
-				in:modalBanner={{ duration: 180, slideY: 4 }}
-				out:modalBanner={{ duration: 150, slideY: 4 }}
-				class="-mt-2 flex flex-col items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft/75 px-4 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
-			>
-				<div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
-					<EyeOff class="mt-0.5 h-3.5 w-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
-					<span class="min-w-0 text-pretty tabular-nums">
-						Showing {filteredEntries.length} of {totalPeopleCount}
-						{totalPeopleCount === 1 ? 'person' : 'people'} with at least one server profile set to Tracking off (exempt from Live Activity, history, webhooks, and stream guardrails).
-					</span>
-				</div>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() => {
-						trackingFilter = 'all';
-						syncUsersUrl();
-					}}
-					class="min-h-11 shrink-0 sm:min-h-7"
+			{#if trackingFilter === 'ignored'}
+				<div
+					data-testid="users-tracking-ignored-banner"
+					in:modalBanner={{ duration: 200, slideY: 0 }}
+					out:modalBanner={{ duration: 200, slideY: 0 }}
+					class="mt-3 flex flex-col items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft/75 px-4 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 				>
-					Show all
-				</Button>
-			</div>
-		{:else if accessFilter === 'unlinked'}
-			<div
-				in:modalBanner={{ duration: 180, slideY: 4 }}
-				out:modalBanner={{ duration: 150, slideY: 4 }}
-				class="-mt-2 flex flex-wrap items-center justify-between gap-2.5 text-xs text-fg-secondary"
-			>
-				<div class="flex min-w-0 flex-1 items-center gap-2">
-					<Info class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-					<span class="min-w-0 text-pretty">
-						Showing Miru accounts that don’t have a linked media-server profile yet (applies across all servers).
-					</span>
+					<div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+						<EyeOff class="mt-0.5 h-3.5 w-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
+						<span class="min-w-0 text-pretty tabular-nums">
+							Showing {filteredEntries.length} of {totalPeopleCount}
+							{totalPeopleCount === 1 ? 'person' : 'people'} with at least one server profile set to Tracking off (exempt from Live Activity, history, webhooks, and stream guardrails).
+						</span>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={() => {
+							trackingFilter = 'all';
+							syncUsersUrl();
+						}}
+						class="min-h-11 shrink-0 sm:min-h-7"
+					>
+						Show all
+					</Button>
 				</div>
-			</div>
-		{/if}
+			{:else if accessFilter === 'unlinked'}
+				<div
+					in:modalBanner={{ duration: 200, slideY: 0 }}
+					out:modalBanner={{ duration: 200, slideY: 0 }}
+					class="mt-3 flex flex-wrap items-center justify-between gap-2.5 text-xs text-fg-secondary"
+				>
+					<div class="flex min-w-0 flex-1 items-center gap-2">
+						<Info class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+						<span class="min-w-0 text-pretty">
+							Showing Miru accounts that don’t have a linked media-server profile yet (applies across all servers).
+						</span>
+					</div>
+				</div>
+			{/if}
+		</div>
 
 		<div use:smoothResize={{ clip: false }} data-testid="users-directory" class="flex flex-col">
 			{#if error}

@@ -268,6 +268,8 @@ export interface ModalBannerOptions {
 	duration?: number;
 	/** Optional vertical slide offset in pixels (default 6; set 0 for inline disclosures with a top border). */
 	slideY?: number;
+	/** Optional easing curve (defaults to `easeOutQuart`; pass `easeInQuad` for smooth deceleration on `out:` exits). */
+	easing?: (t: number) => number;
 }
 
 /**
@@ -281,11 +283,12 @@ export function modalBanner(
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
 	const requested = options.duration ?? 220;
+	const easing = options.easing ?? easeOutQuart;
 	if (reduced) {
 		return {
 			delay: 0,
 			duration: Math.min(requested, 90),
-			easing: easeOutQuart,
+			easing,
 			css: (t) => `opacity: ${t};`
 		};
 	}
@@ -302,7 +305,7 @@ export function modalBanner(
 	return {
 		delay: 0,
 		duration: requested,
-		easing: easeOutQuart,
+		easing,
 		css: (t, u) =>
 			`overflow: hidden; min-height: 0; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; margin-top: ${(t * marginTop).toFixed(2)}px; margin-bottom: ${(t * marginBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t};${slideY !== 0 ? ` transform: translateY(${(-u * slideY).toFixed(2)}px);` : ''}`
 	};

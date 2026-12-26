@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -385,15 +385,30 @@
 			.map((p) => p.serverName || p.serverId)
 	);
 	let serverTrackingSectionEl = $state<HTMLElement | null>(null);
+	let serverTrackingHighlighted = $state(false);
+	let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onDestroy(() => {
+		if (highlightTimer !== null) {
+			clearTimeout(highlightTimer);
+			highlightTimer = null;
+		}
+	});
 
 	function scrollToServerTracking() {
 		const el = serverTrackingSectionEl;
 		if (!el) return;
 		el.scrollIntoView({
 			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-			block: 'start'
+			block: 'center'
 		});
 		el.focus({ preventScroll: true });
+		if (highlightTimer !== null) clearTimeout(highlightTimer);
+		serverTrackingHighlighted = true;
+		highlightTimer = setTimeout(() => {
+			serverTrackingHighlighted = false;
+			highlightTimer = null;
+		}, 1400);
 	}
 	const showServerBadges = $derived(
 		serversStore.hasMultipleServers ||
@@ -1373,20 +1388,26 @@
 					bind:this={serverTrackingSectionEl}
 					tabindex="-1"
 					data-testid="user-detail-tracking-section"
-					class="scroll-mt-20 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-focus-ring dark:shadow-none"
+					data-highlighted={serverTrackingHighlighted ? 'true' : undefined}
+					class={cn(
+						'scroll-my-20 rounded-xl border p-4 shadow-xs outline-none transition-[border-color,background-color] duration-300 ease-[var(--ease-out-quart)] focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none dark:shadow-none',
+						serverTrackingHighlighted
+							? 'border-warning/75 bg-warning-soft/35'
+							: 'border-border bg-surface'
+					)}
 				>
-					<div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+					<div class="flex flex-wrap items-baseline justify-between gap-2 pb-3">
 						<div class="flex items-center gap-2">
 							{#if trackingSummary.anyIgnored}
-								<EyeOff class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+								<EyeOff class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 							{:else}
-								<Eye class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+								<Eye class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 							{/if}
-							<h2 class="font-heading text-xs font-semibold text-fg-primary">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
 								Live Tracking by Server
 							</h2>
 						</div>
-						<span class="text-xs text-fg-muted">
+						<span class="text-xs text-fg-muted text-pretty">
 							Turning tracking off bypasses Live Activity, history, webhooks, and stream guardrails for that server only.
 						</span>
 					</div>
@@ -1394,7 +1415,7 @@
 						{#each toggleableProfiles as profile (profile.userId)}
 							{@const isIgnored = Boolean(profile.trackingIgnored)}
 							{@const isBusy = trackingBusyUserId === profile.userId}
-							<div class="flex flex-wrap items-center justify-between gap-2 py-2 last:pb-0">
+							<div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
 								<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 									<ServerBadge
 										serverId={profile.serverId}

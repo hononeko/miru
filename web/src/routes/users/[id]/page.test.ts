@@ -2141,8 +2141,9 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		const scrollSpy = vi.fn();
 		trackingCard.scrollIntoView = scrollSpy;
 		await fireEvent.click(within(multiBanner).getByRole('button', { name: 'Manage tracking' }));
-		expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+		expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
 		expect(document.activeElement).toBe(trackingCard);
+		expect(trackingCard.getAttribute('data-highlighted')).toBe('true');
 
 		// Clicking Turn off for Studio Jellyfin opens confirmation dialog with non-mono ServerBadge target
 		await fireEvent.click(

@@ -27,6 +27,7 @@ data class GuardrailRuleItem(
 
 data class GuardrailRulesListResult(
     val rules: List<GuardrailRuleItem>,
+    val trackingIgnoredUserCount: Int = 0,
 )
 
 data class UpdateGuardrailRuleCommand(

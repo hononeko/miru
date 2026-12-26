@@ -42,6 +42,7 @@ data class GuardrailRuleDto(
 @Serializable
 data class GuardrailRulesResponse(
     val rules: List<GuardrailRuleDto>,
+    val trackingIgnoredUserCount: Int = 0,
 )
 
 @Serializable
@@ -104,7 +105,10 @@ fun GuardrailRuleItem.toDto(): GuardrailRuleDto =
     )
 
 fun GuardrailRulesListResult.toResponse(): GuardrailRulesResponse =
-    GuardrailRulesResponse(rules = rules.map { it.toDto() })
+    GuardrailRulesResponse(
+        rules = rules.map { it.toDto() },
+        trackingIgnoredUserCount = trackingIgnoredUserCount,
+    )
 
 fun UpdateGuardrailRuleRequest.toCommand(): UpdateGuardrailRuleCommand =
     UpdateGuardrailRuleCommand(

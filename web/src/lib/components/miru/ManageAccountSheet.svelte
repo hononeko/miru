@@ -6,6 +6,7 @@
 		AccountResponse,
 		MiruRole,
 		UpdateAccountRequest,
+		UpdateUserTrackingResponse,
 		UserSummaryDto
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -14,6 +15,7 @@
 	import Sheet, { type SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import IgnoreTrackingConfirmDialog from './IgnoreTrackingConfirmDialog.svelte';
 	import ManageAccountActionsTab from './ManageAccountActionsTab.svelte';
 	import ManageAccountLinksTab from './ManageAccountLinksTab.svelte';
 	import ManageAccountProfileTab from './ManageAccountProfileTab.svelte';
@@ -34,7 +36,11 @@
 		suggestUsernameFromMediaUser
 	} from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
+	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { formatTrackingToggleNotice, sortByServerOrder } from '$lib/trackingIgnore';
 	import { authStore } from '$stores/auth.svelte';
+	import { serversStore } from '$stores/servers.svelte';
+	import { streamsStore } from '$stores/streams.svelte';
 	import { shouldAutoFocusInput, validatePassword } from '$lib/utils';
 
 	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
@@ -56,6 +62,8 @@
 		onupdated?: (updated: AccountResponse, notice: string) => void | Promise<void>;
 		/** Called after the account is permanently deleted. */
 		ondeleted?: (deleted: AccountResponse, notice: string) => void | Promise<void>;
+		/** Called after a linked media user's live tracking ignore flag changes immediately. */
+		ontrackingchanged?: (result: UpdateUserTrackingResponse, notice: string) => void | Promise<void>;
 	};
 
 	let {
@@ -68,7 +76,8 @@
 		initialTab = 'profile',
 		linksOnly = false,
 		onupdated,
-		ondeleted
+		ondeleted,
+		ontrackingchanged
 	}: Props = $props();
 
 	let target = $state<AccountResponse | null>(null);
@@ -95,6 +104,11 @@
 	let confirmEmailLinkingOpen = $state(false);
 	let deleteConfirmOpen = $state(false);
 	let mergeConfirmOpen = $state(false);
+	let trackingConfirmOpen = $state(false);
+	let trackingConfirmTarget = $state<UserSummaryDto | null>(null);
+	let trackingTriggerEl = $state<HTMLButtonElement | null>(null);
+	let trackingBusyUserId = $state<string | null>(null);
+	let trackingOverrides = $state<Record<string, boolean>>({});
 	let dialogContentEl: HTMLDivElement | null = $state(null);
 	let displayNameInputEl: HTMLInputElement | undefined = $state();
 	let deleteTriggerEl: HTMLButtonElement | null = $state(null);
@@ -130,7 +144,9 @@
 	const realAccounts = $derived(
 		accounts.filter((a) => !isUnclaimedAccount(a) && a.id !== target?.id)
 	);
-	const anyBusy = $derived(submitting || avatarBusy || linkModeSubmitting || activating);
+	const anyBusy = $derived(
+		submitting || avatarBusy || linkModeSubmitting || activating || trackingBusyUserId !== null
+	);
 
 	const profileDirty = $derived(
 		target ? manageDisplayName.trim() !== (target.displayName ?? '') : false
@@ -304,6 +320,11 @@
 		confirmDiscardOpen = false;
 		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
+		trackingConfirmOpen = false;
+		trackingConfirmTarget = null;
+		trackingTriggerEl = null;
+		trackingBusyUserId = null;
+		trackingOverrides = {};
 		lastFocusedBeforeDiscard = null;
 		activateExpanded = false;
 		activateUsername = suggestUsernameFromMediaUser(acc.displayName ?? '');
@@ -356,7 +377,10 @@
 	const linkedMediaUsers = $derived.by(() => {
 		const current = target;
 		if (!current) return [];
-		return mediaUsers.filter((mu) => current.linkedMediaUserIds.includes(mu.id));
+		return sortByServerOrder(
+			mediaUsers.filter((mu) => current.linkedMediaUserIds.includes(mu.id)),
+			serversStore.servers.map((s) => s.id)
+		);
 	});
 
 	$effect(() => {
@@ -427,6 +451,9 @@
 		confirmDiscardOpen = false;
 		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
+		trackingConfirmOpen = false;
+		trackingConfirmTarget = null;
+		trackingTriggerEl = null;
 		lastFocusedBeforeDiscard = null;
 		managePassword = '';
 		showManagePassword = false;
@@ -507,7 +534,8 @@
 			!deleteConfirmOpen &&
 			!mergeConfirmOpen &&
 			!confirmDiscardOpen &&
-			!removeAvatarOpen
+			!removeAvatarOpen &&
+			!trackingConfirmOpen
 		) {
 			if (activeTab === 'actions' && isUnclaimed) {
 				if (activateExpanded && !activating) {
@@ -738,6 +766,79 @@
 		}
 	}
 
+	async function applyTrackingUpdate(
+		mediaUser: UserSummaryDto,
+		trackingIgnored: boolean
+	): Promise<string | null> {
+		trackingBusyUserId = mediaUser.id;
+		formError = null;
+		profileNotice = null;
+		try {
+			const res = unwrap(
+				await api.PUT('/api/v1/users/{id}/tracking', {
+					params: { path: { id: mediaUser.id } },
+					body: { trackingIgnored }
+				})
+			);
+			trackingOverrides = { ...trackingOverrides, [mediaUser.id]: res.trackingIgnored };
+			const notice = formatTrackingToggleNotice({
+				label: mediaUser.displayName || mediaUser.username,
+				serverName: mediaUser.serverName,
+				trackingIgnored: res.trackingIgnored,
+				discardedStreamCount: res.discardedStreamCount
+			});
+			profileSavedInSession = true;
+			profileNotice = notice;
+			if (ontrackingchanged) {
+				await ontrackingchanged(res, notice);
+			} else {
+				await invalidateMiruQueries('users:', 'user:', 'admin:console', 'admin:guardrails');
+				if (res.discardedStreamCount > 0 && !streamsStore.isLive) {
+					void streamsStore.refresh().catch(() => {});
+				}
+			}
+			return null;
+		} catch (err) {
+			const message = err instanceof MiruApiError ? err.detail : 'Failed to update tracking setting';
+			if (!trackingIgnored) {
+				formError = message;
+			}
+			return message;
+		} finally {
+			trackingBusyUserId = null;
+		}
+	}
+
+	function handleRequestToggleTracking(
+		mediaUser: UserSummaryDto,
+		nextIgnored: boolean,
+		triggerEl: HTMLButtonElement | null
+	) {
+		if (trackingBusyUserId !== null || submitting) return;
+		if (nextIgnored) {
+			trackingConfirmTarget = mediaUser;
+			trackingTriggerEl = triggerEl;
+			trackingConfirmOpen = true;
+			return;
+		}
+		void applyTrackingUpdate(mediaUser, false);
+	}
+
+	async function handleConfirmIgnoreTracking(): Promise<string | null> {
+		const mu = trackingConfirmTarget;
+		if (!mu) return null;
+		return applyTrackingUpdate(mu, true);
+	}
+
+	const trackingConfirmActiveStreamCount = $derived.by(() => {
+		const mu = trackingConfirmTarget;
+		if (!mu) return 0;
+		if (streamsStore.isLive) {
+			return streamsStore.streams.filter((s) => s.user.id === mu.id).length;
+		}
+		return mu.activeStreamCount ?? 0;
+	});
+
 	async function handleConfirmDelete(): Promise<string | null> {
 		const current = target;
 		if (!current) return null;
@@ -765,7 +866,7 @@
 	onOpenChange={handleDialogOpenChange}
 	onBeforeClose={handleBeforeClose}
 	busy={anyBusy}
-	ignoreOutsideAndEscape={deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen}
+	ignoreOutsideAndEscape={deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen || trackingConfirmOpen}
 	desktopLayout="center"
 	smoothBodyResize={bannerTransitionCount === 0}
 	title={sheetTitle}
@@ -917,17 +1018,27 @@
 		{/if}
 
 		{#if profileNotice}
-			<p
+			<div
 				transition:modalBanner={{ duration: 220 }}
 				onintrostart={onBannerTransitionStart}
 				onintroend={onBannerTransitionEnd}
 				onoutrostart={onBannerTransitionStart}
 				onoutroend={onBannerTransitionEnd}
 				role="status"
-				class="shrink-0 border-b border-success/40 bg-success-soft px-5 py-2.5 text-xs text-success"
+				class="flex shrink-0 items-center justify-between gap-2 border-b border-success/40 bg-success-soft px-5 py-2.5 text-xs text-success"
 			>
-				{profileNotice}
-			</p>
+				<span class="min-w-0 text-pretty">{profileNotice}</span>
+				<button
+					type="button"
+					aria-label="Dismiss notice"
+					onclick={() => {
+						profileNotice = null;
+					}}
+					class="-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7"
+				>
+					<X class="h-3.5 w-3.5" />
+				</button>
+			</div>
 		{/if}
 	{/snippet}
 
@@ -957,6 +1068,9 @@
 				{emailLinkingEnabled}
 				{preselectMediaUserId}
 				{linksChanged}
+				{linkedMediaUsers}
+				{trackingOverrides}
+				{trackingBusyUserId}
 				{mediaUsers}
 				{selectedMediaUserIds}
 				{mediaUserOwnerById}
@@ -967,6 +1081,7 @@
 				bind:confirmEmailLinkingOpen
 				{tabTransitionClass}
 				onToggleMediaUser={toggleMediaUser}
+				onToggleTracking={handleRequestToggleTracking}
 				onUseEmailLinking={handleUseEmailLinking}
 				{onBannerTransitionStart}
 				{onBannerTransitionEnd}
@@ -1127,4 +1242,21 @@
 	holdToConfirm
 	onconfirm={handleConfirmMerge}
 	returnFocusTo={mergeTriggerEl}
+/>
+
+<IgnoreTrackingConfirmDialog
+	bind:open={trackingConfirmOpen}
+	onOpenChange={(next) => {
+		trackingConfirmOpen = next;
+	}}
+	id={`manage-account-ignore-${trackingConfirmTarget?.id ?? 'none'}`}
+	targetName={trackingConfirmTarget
+		? trackingConfirmTarget.displayName || trackingConfirmTarget.username
+		: ''}
+	serverId={trackingConfirmTarget?.serverId ?? null}
+	serverType={trackingConfirmTarget?.serverType ?? null}
+	serverName={trackingConfirmTarget?.serverName ?? null}
+	activeStreamCount={trackingConfirmActiveStreamCount}
+	onconfirm={handleConfirmIgnoreTracking}
+	returnFocusTo={trackingTriggerEl}
 />

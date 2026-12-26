@@ -74,7 +74,8 @@ describe('MediaUserPicker', () => {
 				isStreaming: false,
 				activeStreamCount: 0,
 				totalPlays: 1,
-				totalWatchDurationSec: 60
+				totalWatchDurationSec: 60,
+				trackingIgnored: false
 			},
 			{
 				id: 'mu-2',
@@ -89,7 +90,8 @@ describe('MediaUserPicker', () => {
 				isStreaming: false,
 				activeStreamCount: 0,
 				totalPlays: 1,
-				totalWatchDurationSec: 60
+				totalWatchDurationSec: 60,
+				trackingIgnored: false
 			}
 		];
 		let selectedIds = ['mu-1'];

@@ -912,4 +912,107 @@ describe('Settings page (/settings)', () => {
 			window.removeEventListener('miru:open-shortcuts', openSpy);
 		}
 	});
+
+	it('updates mediaLinksUsers and invalidates user/guardrail caches when toggling Live Tracking from Settings ManageAccountSheet', async () => {
+		window.history.replaceState(null, '', '/settings#account');
+		authStore.principal = {
+			...linkedUserPrincipal,
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-plex'],
+			linkedMediaUsers: [
+				{ id: 'u-plex', serverId: 'srv-plex', username: 'admin_plex', displayName: 'Admin Plex' }
+			]
+		};
+		writeRouteCache('users:all', [{ id: 'u-plex' }]);
+		writeRouteCache('admin:guardrails', { rules: [], trackingIgnoredUserCount: 0 });
+		writeRouteCache('admin:console', { guardrails: [], trackingIgnoredUserCount: 0 });
+
+		let ignored = false;
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async () => {
+			ignored = true;
+			return ok({
+				userId: 'u-plex',
+				serverId: 'srv-plex',
+				trackingIgnored: true,
+				discardedStreamCount: 1
+			});
+		}) as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return ok({
+					accounts: [
+						{
+							id: 'acc-admin',
+							username: 'admin',
+							email: 'admin@miru.local',
+							displayName: 'Admin',
+							role: 'ADMIN',
+							roleMode: 'MANUAL',
+							mediaUserLinkMode: 'MANUAL',
+							authProvider: 'LOCAL',
+							disabled: false,
+							linkedMediaUserIds: ['u-plex'],
+							createdAtMs: 1000,
+							updatedAtMs: 1000,
+							lastLoginAtMs: 1000
+						}
+					],
+					emailLinkingEnabled: false
+				});
+			}
+			if (url === '/api/v1/users') {
+				return ok({
+					users: [
+						{
+							id: 'u-plex',
+							serverId: 'srv-plex',
+							serverName: 'Home Plex',
+							serverType: 'plex',
+							externalUserId: '10',
+							username: 'admin_plex',
+							displayName: 'Admin Plex',
+							isAdmin: true,
+							isStreaming: false,
+							activeStreamCount: 0,
+							totalPlays: 0,
+							totalWatchDurationSec: 0,
+							trackingIgnored: ignored
+						}
+					]
+				});
+			}
+			if (url === '/api/v1/admin/guardrails') {
+				return ok({ rules: [], trackingIgnoredUserCount: ignored ? 1 : 0 });
+			}
+			if (url === '/api/v1/streams') {
+				return ok({ streams: [], serverName: null });
+			}
+			return ok({});
+		}) as never);
+
+		render(SettingsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Manage media links' }));
+
+		const trackingSection = await screen.findByTestId('manage-account-tracking-section');
+		await fireEvent.click(
+			within(trackingSection).getByRole('button', {
+				name: 'Turn off tracking for Admin Plex on Home Plex'
+			})
+		);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Turn off tracking' }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-plex' } },
+				body: { trackingIgnored: true }
+			});
+			expect(readRouteCache('users:all')).toBeNull();
+			expect(readRouteCache('admin:console')).toBeNull();
+			expect(readRouteCache('admin:guardrails')).toEqual({ rules: [], trackingIgnoredUserCount: 1 });
+			const mediaLinksList = screen.getByRole('list', { name: 'Linked media server profiles' });
+			expect(within(mediaLinksList).getByText('Tracking off').closest('[data-badge="status"]')).toBeTruthy();
+		});
+	});
 });

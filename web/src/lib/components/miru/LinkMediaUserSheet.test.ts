@@ -26,7 +26,8 @@ describe('LinkMediaUserSheet', () => {
 			totalPlays: 4,
 			totalWatchDurationSec: 200,
 			isStreaming: false,
-			activeStreamCount: 0
+			activeStreamCount: 0,
+			trackingIgnored: false
 		};
 		const unclaimed: AccountResponse = {
 			id: 'acc-unclaimed-1',
@@ -87,7 +88,8 @@ describe('LinkMediaUserSheet', () => {
 			totalPlays: 4,
 			totalWatchDurationSec: 200,
 			isStreaming: false,
-			activeStreamCount: 0
+			activeStreamCount: 0,
+			trackingIgnored: false
 		};
 		const existingMediaUserOnSameServer: UserSummaryDto = {
 			...mediaUser,

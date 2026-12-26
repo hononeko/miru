@@ -16,6 +16,7 @@ function makeMediaUser(overrides: Partial<UserSummaryDto> & { id: string; userna
 		totalWatchDurationSec: 300,
 		isStreaming: false,
 		activeStreamCount: 0,
+		trackingIgnored: false,
 		...overrides
 	};
 }

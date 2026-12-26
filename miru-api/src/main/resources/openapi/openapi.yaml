@@ -6309,6 +6309,81 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/users/{id}/tracking:
+    put:
+      tags: [Users]
+      operationId: updateUserTracking
+      summary: Toggle live tracking ignore for a media-server user (admin only)
+      description: >-
+        Enables or disables forward-looking tracking ignore (`users.tracking_ignored`) for a single
+        media-server user profile (`users.id`). Turning tracking off immediately evicts active sessions
+        for that profile without recording playback history and suppresses future Live Activity, history,
+        stats, playback webhooks, live metrics, and stream guardrails for that profile. Existing history
+        is preserved. Rejects Miru account IDs, anonymous client profiles, and unlinked upstream-removed
+        users. Returns `503 Service Unavailable` when called on a standby HA follower.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Media server user ID (`users.id`; not a Miru account ID)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserTrackingRequest'
+      responses:
+        '200':
+          description: Updated tracking state and count of active streams immediately evicted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateUserTrackingResponse'
+        '400':
+          description: Invalid user ID or missing/non-boolean `trackingIgnored`
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media user not found (or unlinked upstream-deactivated profile)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Tracking cannot be toggled for anonymous client profiles
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Instance is standing by as a follower during a rolling update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/history:
     get:
       tags: [History]
@@ -10021,6 +10096,38 @@ components:
             type: string
           nullable: true
           description: Section keys shared with this user on the media server (`null` when all libraries are shared or unknown/unsupported by provider)
+        trackingIgnored:
+          type: boolean
+          default: false
+          description: Whether Miru ignores live playback tracking, webhooks, and stream guardrails for this media-server profile
+
+    UpdateUserTrackingRequest:
+      type: object
+      required:
+        - trackingIgnored
+      properties:
+        trackingIgnored:
+          type: boolean
+          description: Set `true` to stop tracking live playback for this media-server user, or `false` to resume tracking
+
+    UpdateUserTrackingResponse:
+      type: object
+      required:
+        - userId
+        - serverId
+        - trackingIgnored
+        - discardedStreamCount
+      properties:
+        userId:
+          type: string
+        serverId:
+          type: string
+        trackingIgnored:
+          type: boolean
+        discardedStreamCount:
+          type: integer
+          format: int32
+          description: Number of live active streams immediately evicted without recording playback history
 
     UserSummaryDto:
       type: object
@@ -10097,6 +10204,12 @@ components:
             type: string
           nullable: true
           description: Section keys shared with this user when scoped to a single server (`null` when all libraries are shared, merged across servers, or unsupported)
+        trackingIgnored:
+          type: boolean
+          default: false
+          description: >-
+            Whether live playback tracking is ignored for all profiles represented by this summary
+            (inspect `linkedProfiles[].trackingIgnored` for per-server state on multi-server accounts)
 
     UserRecentPlayDto:
       type: object
@@ -15763,6 +15876,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GuardrailRuleDto'
+        trackingIgnoredUserCount:
+          type: integer
+          format: int32
+          default: 0
+          description: Count of visible media-server user profiles with tracking ignored (and therefore exempt from stream guardrails)
 
     UpdateGuardrailRuleRequest:
       type: object

@@ -73,6 +73,7 @@ import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
+import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookRail
 import app.hononeko.miru.webhook.WebhookSourceRunner
@@ -361,6 +362,19 @@ internal fun createStreamsAndUsersService(
         transactionRunner = transactionRunner,
         identityCache = identityCache,
         capabilitiesForServer = { srvId -> mediaServerRegistry.capabilitiesForServer(srvId) },
+        onDiscardIgnoredUserSessions = { serverId, userId ->
+            val runtime = mediaServerRegistry.runtimeForServerId(serverId)
+            if (runtime != null) {
+                runtime.discardIgnoredUserSessions(serverId, setOf(userId))
+            } else {
+                activeSessionRepository.deleteByServerAndUsers(serverId, setOf(userId)).also {
+                    (activeSessionRepository as? LiveActiveSessionRepository)?.invalidateCache()
+                }
+            }
+        },
+        onClearSuppressedIgnoredSessions = { serverId ->
+            mediaServerRegistry.clearSuppressedIgnoredSessions(serverId)
+        },
     )
 
 internal fun createDatabaseBackupService(

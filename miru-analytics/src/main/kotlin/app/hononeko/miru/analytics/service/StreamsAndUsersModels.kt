@@ -97,6 +97,13 @@ data class UsersListResult(
     val users: List<UserSummaryItem>,
 )
 
+data class UpdateUserTrackingResult(
+    val userId: String,
+    val serverId: String,
+    val trackingIgnored: Boolean,
+    val discardedStreamCount: Int,
+)
+
 data class UserRecentPlayItem(
     val id: String,
     val serverId: String,

@@ -195,6 +195,19 @@ internal class CrossServerSyncCoordinator(
         return runtime.discardExcludedSessions(serverId, excludedSectionKeys)
     }
 
+    suspend fun discardIgnoredUserSessions(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError, Int> {
+        if (userIds.isEmpty()) return Either.Right(0)
+        val runtime = topology.runtimeForServerId(serverId) ?: return Either.Right(0)
+        return runtime.discardIgnoredUserSessions(serverId, userIds)
+    }
+
+    fun clearSuppressedIgnoredSessions(serverId: String) {
+        topology.runtimeForServerId(serverId)?.clearSuppressedIgnoredSessions()
+    }
+
     fun triggerSectionsCatchUpSyncAsync(
         serverId: String,
         sectionKeys: Set<String>,

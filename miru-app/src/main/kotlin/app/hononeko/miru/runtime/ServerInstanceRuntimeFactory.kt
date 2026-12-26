@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -48,6 +49,7 @@ fun ServerInstanceRuntime(
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     libraryRepository: LibraryRepository? = null,
     featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    ignoredUsersProvider: suspend (String) -> List<UserRecord> = { emptyList() },
 ): ServerInstanceRuntime =
     ServerInstanceRuntime(
         provider = provider,
@@ -70,4 +72,5 @@ fun ServerInstanceRuntime(
         excludedSectionsProvider = excludedSectionsProvider,
         libraryRepository = libraryRepository,
         featurePolicy = featurePolicy,
+        ignoredUsersProvider = ignoredUsersProvider,
     )

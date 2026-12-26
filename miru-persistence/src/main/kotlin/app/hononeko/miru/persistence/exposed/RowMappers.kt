@@ -75,6 +75,7 @@ internal fun ResultRow.toUserRecord(): UserRecord =
         updatedAtMs = this[UsersTable.updatedAtMs],
         deactivatedAtMs = this[UsersTable.deactivatedAtMs],
         alias = this[UsersTable.alias],
+        trackingIgnored = this[UsersTable.trackingIgnored],
     )
 
 internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =

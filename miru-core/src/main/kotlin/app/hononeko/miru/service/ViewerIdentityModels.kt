@@ -12,6 +12,7 @@ data class LinkedUserProfileItem(
     val avatarUrl: String? = null,
     val lastSeenAtMs: Long? = null,
     val sharedLibraries: List<String>? = null,
+    val trackingIgnored: Boolean = false,
 )
 
 data class UserSummaryItem(
@@ -33,4 +34,5 @@ data class UserSummaryItem(
     val totalWatchDurationSec: Long,
     val sharedLibraries: List<String>? = null,
     val linkedProfiles: List<LinkedUserProfileItem> = emptyList(),
+    val trackingIgnored: Boolean = false,
 )

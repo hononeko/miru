@@ -54,6 +54,7 @@
 		health: HealthResponse | null;
 		readiness: ReadinessResponse | null;
 		guardrails: GuardrailRuleDto[];
+		trackingIgnoredUserCount: number;
 		guardrailError: string | null;
 	}
 
@@ -141,8 +142,10 @@
 			]);
 			let nextGuardrailError: string | null = null;
 			let nextGuardrails: GuardrailRuleDto[] = [];
+			let nextTrackingIgnoredUserCount = 0;
 			if (guardrailsRes.data) {
 				nextGuardrails = guardrailsRes.data.rules;
+				nextTrackingIgnoredUserCount = guardrailsRes.data.trackingIgnoredUserCount ?? 0;
 			} else if (guardrailsRes.error) {
 				nextGuardrailError = new MiruApiError(
 					guardrailsRes.response.status,
@@ -154,6 +157,7 @@
 				health: healthRes.data ?? null,
 				readiness: readyRes.data ?? null,
 				guardrails: nextGuardrails,
+				trackingIgnoredUserCount: nextTrackingIgnoredUserCount,
 				guardrailError: nextGuardrailError
 			};
 		}
@@ -495,6 +499,7 @@
 		>
 			<AdminGuardrailsPanel
 				guardrails={adminConsoleQuery.data?.guardrails ?? []}
+				trackingIgnoredUserCount={adminConsoleQuery.data?.trackingIgnoredUserCount ?? 0}
 				guardrailsError={adminConsoleQuery.data?.guardrailError ?? null}
 				loading={adminConsoleQuery.loading}
 				enabled={!legacyAccountsRedirect && guardrailsMounted}

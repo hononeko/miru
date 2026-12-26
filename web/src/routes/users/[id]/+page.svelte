@@ -7,7 +7,7 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, unwrap } from '$api/client';
+	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
 		ActiveStreamDto,
@@ -15,6 +15,7 @@
 		LinkedUserProfileDto,
 		PlayerPlatformStatDto,
 		StatsRange,
+		UpdateUserTrackingResponse,
 		UserDetailResponse,
 		UserStatsResponse,
 		UserSummaryDto,
@@ -31,6 +32,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
+	import IgnoreTrackingConfirmDialog from '$components/miru/IgnoreTrackingConfirmDialog.svelte';
 	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
@@ -41,6 +43,8 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
@@ -67,6 +71,12 @@
 	import { formatDurationSec, getZonedDateTimeParts } from '$lib/format/datetime';
 	import { formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
 	import { formatActiveStreamBadge } from '$lib/format/streams';
+	import {
+		formatTrackingToggleNotice,
+		getTrackingIgnoreSummary,
+		isAnonymousExternalUserId,
+		sortByServerOrder
+	} from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
@@ -85,6 +95,10 @@
 		finishLinking?: {
 			account: AccountResponse;
 			mediaUserId: string | null;
+		};
+		undoAction?: {
+			label: string;
+			onclick: (triggerEl: HTMLButtonElement) => void;
 		};
 	}
 
@@ -132,6 +146,10 @@
 	let createUnclaimedOpen = $state(false);
 	let linkSheetOpen = $state(false);
 	let redirectedAfterDelete = $state(false);
+	let trackingConfirmOpen = $state(false);
+	let trackingConfirmProfile = $state<LinkedUserProfileDto | null>(null);
+	let trackingConfirmTriggerEl = $state<HTMLButtonElement | null>(null);
+	let trackingBusyUserId = $state<string | null>(null);
 
 	$effect(() => {
 		if (manageOpen) {
@@ -180,6 +198,10 @@
 			createUnclaimedOpen = false;
 			linkSheetOpen = false;
 			redirectedAfterDelete = false;
+			trackingConfirmOpen = false;
+			trackingConfirmProfile = null;
+			trackingConfirmTriggerEl = null;
+			trackingBusyUserId = null;
 		}
 	});
 
@@ -325,7 +347,15 @@
 	const linkedProfiles = $derived.by<LinkedUserProfileDto[]>(() => {
 		if (!detail) return [];
 		if (detail.user.linkedProfiles && detail.user.linkedProfiles.length > 0) {
-			return detail.user.linkedProfiles;
+			return sortByServerOrder(
+				detail.user.linkedProfiles,
+				serversStore.servers.map((s) => s.id)
+			);
+		}
+		// Never synthesize a media-user profile from a Miru accountId (e.g. when a server filter
+		// excludes all linked profiles for a multi-server account); PUT /users/{id}/tracking requires users.id.
+		if (detail.user.accountId) {
+			return [];
 		}
 		return [
 			{
@@ -338,10 +368,15 @@
 				displayName: detail.user.displayName,
 				isAdmin: detail.user.isAdmin,
 				avatarUrl: detail.user.avatarUrl,
-				lastSeenAtMs: detail.user.lastSeenAtMs
+				lastSeenAtMs: detail.user.lastSeenAtMs,
+				trackingIgnored: detail.user.trackingIgnored ?? false
 			}
 		];
 	});
+	const toggleableProfiles = $derived(
+		linkedProfiles.filter((p) => !isAnonymousExternalUserId(p.externalUserId))
+	);
+	const trackingSummary = $derived(getTrackingIgnoreSummary(toggleableProfiles));
 	const showServerBadges = $derived(
 		serversStore.hasMultipleServers ||
 			linkedProfiles.length > 1 ||
@@ -494,6 +529,90 @@
 		actionNotice = { tone: 'success', message: notice };
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
+
+	async function handleTrackingChanged(
+		result: UpdateUserTrackingResponse,
+		notice: string,
+		undoAction?: ActionNotice['undoAction']
+	) {
+		await invalidateMiruQueries('users:', 'user:', 'admin:console', 'admin:guardrails');
+		if (result.discardedStreamCount > 0 && !streamsStore.isLive) {
+			void streamsStore.refresh().catch(() => {});
+		}
+		trackingBusyUserId = null;
+		actionNotice = {
+			tone: 'success',
+			message: notice,
+			...(undoAction ? { undoAction } : {})
+		};
+	}
+
+	async function toggleProfileTracking(
+		profile: LinkedUserProfileDto,
+		trackingIgnored: boolean
+	): Promise<string | null> {
+		trackingBusyUserId = profile.userId;
+		try {
+			const res = unwrap(
+				await api.PUT('/api/v1/users/{id}/tracking', {
+					params: { path: { id: profile.userId } },
+					body: { trackingIgnored }
+				})
+			);
+			const notice = formatTrackingToggleNotice({
+				label: profile.displayName || profile.username,
+				serverName: profile.serverName,
+				trackingIgnored: res.trackingIgnored,
+				discardedStreamCount: res.discardedStreamCount
+			});
+			const undoAction = !res.trackingIgnored
+				? {
+						label: 'Turn off again',
+						onclick: (triggerEl: HTMLButtonElement) =>
+							requestToggleProfileTracking(profile, true, triggerEl)
+					}
+				: undefined;
+			await handleTrackingChanged(res, notice, undoAction);
+			return null;
+		} catch (err) {
+			const message = err instanceof MiruApiError ? err.detail : 'Failed to update tracking setting';
+			if (!trackingIgnored) {
+				actionNotice = { tone: 'warning', message };
+			}
+			return message;
+		} finally {
+			trackingBusyUserId = null;
+		}
+	}
+
+	function requestToggleProfileTracking(
+		profile: LinkedUserProfileDto,
+		nextIgnored: boolean,
+		triggerEl: HTMLButtonElement | null
+	) {
+		if (trackingBusyUserId !== null) return;
+		if (nextIgnored) {
+			trackingConfirmProfile = profile;
+			trackingConfirmTriggerEl = triggerEl;
+			trackingConfirmOpen = true;
+			return;
+		}
+		void toggleProfileTracking(profile, false);
+	}
+
+	async function handleConfirmIgnoreProfile(): Promise<string | null> {
+		const profile = trackingConfirmProfile;
+		if (!profile) return null;
+		return toggleProfileTracking(profile, true);
+	}
+
+	const trackingConfirmActiveStreams = $derived.by(() => {
+		const profile = trackingConfirmProfile;
+		if (!profile) return 0;
+		return effectiveActiveStreams.filter(
+			(s) => s.user.id === profile.userId && s.serverId === profile.serverId
+		).length;
+	});
 
 	function handleNameSaved(saved: UserDetailResponse) {
 		// The saved person is the whole of them; with a server picked, the page shows only that server's part.
@@ -708,6 +827,14 @@
 								: 'User'}
 					</Tag>
 				{/if}
+				{#if trackingSummary.badgeLabel}
+					<StatusBadge tone="warning">
+						{#snippet indicator()}
+							<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
+						{/snippet}
+						{trackingSummary.badgeLabel}
+					</StatusBadge>
+				{/if}
 			{/snippet}
 			{#snippet meta()}
 				<p class="text-xs text-fg-secondary">
@@ -734,6 +861,7 @@
 									serverId={profile.serverId}
 									serverType={profile.serverType}
 									serverName={profile.serverName}
+									trackingOff={linkedProfiles.length > 1 && Boolean(profile.trackingIgnored)}
 								/>
 							{/each}
 						{/if}
@@ -763,6 +891,27 @@
 					}}
 				/>
 				<div class="order-1 flex w-full flex-wrap items-center justify-between gap-2 md:order-2 md:w-auto md:justify-end">
+					{#if toggleableProfiles.length === 1 && !toggleableProfiles[0].trackingIgnored}
+						{@const singleProfile = toggleableProfiles[0]}
+						{@const isBusy = trackingBusyUserId === singleProfile.userId}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={trackingBusyUserId !== null}
+							aria-busy={isBusy}
+							onclick={(e) =>
+								requestToggleProfileTracking(
+									singleProfile,
+									true,
+									e.currentTarget as HTMLButtonElement
+								)}
+							class="min-h-11 sm:min-h-8"
+						>
+							<EyeOff class="h-3.5 w-3.5" />
+							{isBusy ? 'Updating…' : 'Turn off tracking'}
+						</Button>
+					{/if}
 					{#if accountsEnabled && accountsMetaReady}
 						{#if linkedAccount}
 							<Button
@@ -793,52 +942,178 @@
 			{/snippet}
 		</PageHeader>
 
-		{#if actionNotice}
-			{@const notice = actionNotice}
-			<div
-				role={notice.tone === 'warning' ? 'alert' : 'status'}
-				class={cn(
-					'animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs',
-					notice.tone === 'warning'
-						? 'border-warning/40 bg-warning-soft text-warning'
-						: 'border-success/40 bg-success-soft text-success'
-				)}
+		{#snippet serverTrackingSection()}
+			<section
+				data-testid="user-detail-tracking-section"
+				class="rounded-xl border border-border bg-surface px-4 py-3 shadow-xs dark:shadow-none"
 			>
-				<div class="flex min-w-0 flex-1 items-center gap-2">
-					{#if notice.tone === 'warning'}
-						<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
-					{/if}
-					<span class="min-w-0 text-pretty">{notice.message}</span>
+				<div class="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+					<div class="flex items-center gap-2">
+						{#if trackingSummary.anyIgnored}
+							<EyeOff class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+						{:else}
+							<Eye class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+						{/if}
+						<h2 class="font-heading text-xs font-semibold text-fg-primary">
+							Live Tracking by Server
+						</h2>
+					</div>
+					<span class="text-xs text-fg-muted">
+						Turning tracking off bypasses Live Activity, history, webhooks, and stream guardrails for that server only.
+					</span>
 				</div>
-				<div class="flex shrink-0 items-center gap-2">
-					{#if notice.finishLinking}
-						{@const finish = notice.finishLinking}
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
-							class="min-h-11 sm:min-h-8"
-						>
-							Finish linking
-						</Button>
-					{/if}
-					<button
-						type="button"
-						onclick={() => (actionNotice = null)}
-						aria-label="Dismiss notice"
-						class={cn(
-							'-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7',
-							notice.tone === 'warning'
-								? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
-								: 'text-success/80 hover:bg-success/15 hover:text-success'
+				<div class="divide-y divide-border/70 border-t border-border/70">
+					{#each toggleableProfiles as profile (profile.userId)}
+						{@const isIgnored = Boolean(profile.trackingIgnored)}
+						{@const isBusy = trackingBusyUserId === profile.userId}
+						<div class="flex flex-wrap items-center justify-between gap-2 py-2 last:pb-0">
+							<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+								<ServerBadge
+									serverId={profile.serverId}
+									serverType={profile.serverType}
+									serverName={profile.serverName}
+									omitRedundantType
+								/>
+								<span class="truncate text-xs font-medium text-fg-primary">
+									{profile.displayName || profile.username}
+								</span>
+								<span class="truncate text-xs text-fg-muted">@{profile.username}</span>
+								{#if isIgnored}
+									<StatusBadge tone="warning">
+										{#snippet indicator()}
+											<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
+										{/snippet}
+										Tracking off
+									</StatusBadge>
+								{/if}
+							</div>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								disabled={trackingBusyUserId !== null}
+								aria-busy={isBusy}
+								aria-label={isIgnored
+									? `Resume tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`
+									: `Turn off tracking for ${profile.displayName || profile.username} on ${profile.serverName || profile.serverId}`}
+								onclick={(e) =>
+									requestToggleProfileTracking(
+										profile,
+										!isIgnored,
+										e.currentTarget as HTMLButtonElement
+									)}
+								class="min-h-11 shrink-0 sm:min-h-7"
+							>
+								{#if isIgnored}
+									<Eye class="h-3.5 w-3.5" />
+									{isBusy ? 'Updating…' : 'Resume'}
+								{:else}
+									<EyeOff class="h-3.5 w-3.5" />
+									{isBusy ? 'Updating…' : 'Turn off'}
+								{/if}
+							</Button>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/snippet}
+
+		{#if toggleableProfiles.length === 1 && toggleableProfiles[0].trackingIgnored}
+			{@const ignoredProfile = toggleableProfiles[0]}
+			{@const isBusy = trackingBusyUserId === ignoredProfile.userId}
+			<div
+				data-testid="user-detail-tracking-ignored-banner"
+				class="flex flex-col items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft/75 px-4 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+			>
+				<div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+					<EyeOff class="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">
+						Live tracking is off for this profile — Live Activity, new history, stats, playback webhooks, and stream guardrails are bypassed. Existing history is kept.
+					</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={trackingBusyUserId !== null}
+					aria-busy={isBusy}
+					onclick={(e) =>
+						requestToggleProfileTracking(
+							ignoredProfile,
+							false,
+							e.currentTarget as HTMLButtonElement
 						)}
-					>
-						<X class="h-3.5 w-3.5" />
-					</button>
-				</div>
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					<Eye class="h-3.5 w-3.5" />
+					{isBusy ? 'Updating…' : 'Resume tracking'}
+				</Button>
 			</div>
+		{:else if toggleableProfiles.length > 1 && trackingSummary.anyIgnored}
+			{@render serverTrackingSection()}
 		{/if}
+
+		<div aria-live="polite" aria-atomic="true" class={actionNotice ? undefined : 'sr-only'}>
+			{#if actionNotice}
+				{@const notice = actionNotice}
+				<div
+					role={notice.tone === 'warning' ? 'alert' : 'status'}
+					class={cn(
+						'animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs',
+						notice.tone === 'warning'
+							? 'border-warning/40 bg-warning-soft text-warning'
+							: 'border-success/40 bg-success-soft text-success'
+					)}
+				>
+					<div class="flex min-w-0 flex-1 items-center gap-2">
+						{#if notice.tone === 'warning'}
+							<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						{/if}
+						<span class="min-w-0 text-pretty">{notice.message}</span>
+					</div>
+					<div class="flex shrink-0 items-center gap-2">
+						{#if notice.finishLinking}
+							{@const finish = notice.finishLinking}
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
+								class="min-h-11 sm:min-h-8"
+							>
+								Finish linking
+							</Button>
+						{/if}
+						{#if notice.undoAction}
+							{@const undo = notice.undoAction}
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								disabled={trackingBusyUserId !== null}
+								onclick={(e) => undo.onclick(e.currentTarget as HTMLButtonElement)}
+								class="min-h-11 sm:min-h-8"
+							>
+								{undo.label}
+							</Button>
+						{/if}
+						<button
+							type="button"
+							onclick={() => (actionNotice = null)}
+							aria-label="Dismiss notice"
+							class={cn(
+								'-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7',
+								notice.tone === 'warning'
+									? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
+									: 'text-success/80 hover:bg-success/15 hover:text-success'
+							)}
+						>
+							<X class="h-3.5 w-3.5" />
+						</button>
+					</div>
+				</div>
+			{/if}
+		</div>
 
 		{#if accountsMetaError}
 			<div
@@ -987,6 +1262,7 @@
 						{userId}
 						loading={statsLoading}
 						smoothHeight
+						headingLevel="h2"
 						class="lg:col-span-2"
 					/>
 
@@ -1124,6 +1400,11 @@
 				{/if}
 			</section>
 
+			<!-- Live Tracking by Server (positioned below operational telemetry when all servers are actively tracked) -->
+			{#if toggleableProfiles.length > 1 && !trackingSummary.anyIgnored}
+				{@render serverTrackingSection()}
+			{/if}
+
 			<!-- Highlights / Year in Review (Wrapped) Section (below operational telemetry) -->
 			<WrappedSection
 				{wrapped}
@@ -1158,6 +1439,7 @@
 				initialTab={manageInitialTab}
 				onupdated={handleAccountUpdated}
 				ondeleted={handleAccountDeleted}
+				ontrackingchanged={handleTrackingChanged}
 			/>
 		{:else if manageAccountSheet.error}
 			<LazyLoadFallback
@@ -1216,4 +1498,21 @@
 			oncreateunclaimed={() => (createUnclaimedOpen = true)}
 		/>
 	{/if}
+
+	<IgnoreTrackingConfirmDialog
+		bind:open={trackingConfirmOpen}
+		onOpenChange={(next) => {
+			trackingConfirmOpen = next;
+		}}
+		id={`user-detail-ignore-${trackingConfirmProfile?.userId ?? 'none'}`}
+		targetName={trackingConfirmProfile
+			? trackingConfirmProfile.displayName || trackingConfirmProfile.username
+			: ''}
+		serverId={trackingConfirmProfile?.serverId ?? null}
+		serverType={trackingConfirmProfile?.serverType ?? null}
+		serverName={trackingConfirmProfile?.serverName ?? null}
+		activeStreamCount={trackingConfirmActiveStreams}
+		onconfirm={handleConfirmIgnoreProfile}
+		returnFocusTo={trackingConfirmTriggerEl}
+	/>
 {/if}

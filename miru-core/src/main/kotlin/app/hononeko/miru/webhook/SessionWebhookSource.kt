@@ -86,8 +86,10 @@ class SessionWebhookSource(
             when (event) {
                 is SessionEvent.SessionStopped -> {
                     cleanupStoppedSessionLocked(event, activeSessions)
-                    emitPlaybackStoppedLocked(event)
-                    emitPlaybackWatchedIfNeededLocked(event)
+                    if (!event.suppressStopWebhook) {
+                        emitPlaybackStoppedLocked(event)
+                        emitPlaybackWatchedIfNeededLocked(event)
+                    }
                     syncBandwidthOnStopLocked(event.serverId, activeSessions)
                 }
 

@@ -56,6 +56,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
+import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
@@ -110,6 +111,7 @@ internal class PersistenceRuntime(
     val webhookTargetRepository: CachingWebhookTargetRepository,
     val webhookDeliveryRepository: ExposedWebhookDeliveryRepository,
     val identityCache: MediaUserIdentityCache,
+    val trackingIgnoredUsersSnapshot: TrackingIgnoredUsersSnapshot,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
     private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
@@ -204,6 +206,7 @@ internal class PersistenceRuntime(
     fun invalidateCaches() {
         mediaServerRepository.invalidateCache()
         identityCache.invalidate()
+        trackingIgnoredUsersSnapshot.invalidate()
         exposedLibraryRepository.invalidateDeepSyncCache()
         cachingLibraryExclusionRepository.invalidateCache()
         cachingLibraryBundleRepository.invalidateCache()
@@ -247,6 +250,8 @@ internal fun createPersistenceRuntime(
             delegate = ExposedAuthAccountRepository(databaseHandle),
             isCacheActive = singleReplicaCacheActive,
         )
+    val rawUserRepository = ExposedUserRepository(databaseHandle)
+    val trackingIgnoredUsersSnapshot = TrackingIgnoredUsersSnapshot(rawUserRepository, isLeader)
     val mediaServerRepository =
         createCachingMediaServerRepository(
             databaseHandle = databaseHandle,
@@ -259,11 +264,16 @@ internal fun createPersistenceRuntime(
             cachingLibraryBundleRepository = cachingLibraryBundleRepository,
             cachingAccountLinksRepository = cachingAccountLinksRepository,
             identityCache = identityCache,
+            trackingIgnoredUsersSnapshot = trackingIgnoredUsersSnapshot,
         )
     val userRepository =
-        ExposedUserRepository(databaseHandle).invalidatingStats(
+        rawUserRepository.invalidatingStats(
             cache = statsCache,
             onMutated = { identityCache.invalidate() },
+            onTrackingIgnoredMutated = {
+                identityCache.invalidate()
+                trackingIgnoredUsersSnapshot.invalidate()
+            },
         )
     val dimensionStore = HistoryDimensionStore()
     val playbackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle, dimensionStore).invalidatingStats(statsCache)
@@ -327,6 +337,7 @@ internal fun createPersistenceRuntime(
         webhookTargetRepository = webhookTargetRepository,
         webhookDeliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle),
         identityCache = identityCache,
+        trackingIgnoredUsersSnapshot = trackingIgnoredUsersSnapshot,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
         cachingLibraryBundleRepository = cachingLibraryBundleRepository,
@@ -348,6 +359,7 @@ private fun createCachingMediaServerRepository(
     cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
     identityCache: MediaUserIdentityCache,
+    trackingIgnoredUsersSnapshot: TrackingIgnoredUsersSnapshot,
 ): CachingMediaServerRepository =
     CachingMediaServerRepository(
         delegate =
@@ -360,6 +372,7 @@ private fun createCachingMediaServerRepository(
                     cachingLibraryExclusionRepository.invalidateCache()
                     cachingLibraryBundleRepository.invalidateCache()
                     cachingAccountLinksRepository.invalidateCache()
+                    trackingIgnoredUsersSnapshot.invalidate()
                 },
                 onMutated = { identityCache.invalidate() },
             ),

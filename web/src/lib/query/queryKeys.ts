@@ -60,6 +60,8 @@ export const queryKeys = {
 
 	users: (serverId: string | null) => `users:${serverId ?? 'all'}`,
 
+	usersUnmerged: () => 'users:unmerged',
+
 	usersAccountsMeta: () => 'users:accounts-meta',
 
 	userDetail: (id: string, serverId: string | null) => `user:detail:${id}:${serverId ?? 'all'}`,
@@ -157,6 +159,8 @@ export const queryKeys = {
 	liveRecent: (serverId: string | null) => `live:recent:${serverId ?? 'all'}`,
 
 	adminConsole: () => 'admin:console',
+
+	adminGuardrails: () => 'admin:guardrails',
 
 	adminServers: () => 'admin:console:servers',
 

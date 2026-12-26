@@ -351,8 +351,8 @@ internal fun StreamingJsonWriter.writeTautulliUsers(users: List<TautulliUserInfo
                 field("is_home_user", 0)
                 field("is_allow_sync", 0)
                 field("is_restricted", 0)
-                field("do_notify", 1)
-                field("keep_history", 1)
+                field("do_notify", if (user.trackingIgnored) 0 else 1)
+                field("keep_history", if (user.trackingIgnored) 0 else 1)
                 field("allow_guest", 0)
                 field("shared_libraries") {
                     arr {

@@ -27,6 +27,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.application
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.sse.ServerSSESession
 import io.ktor.server.sse.sse
@@ -43,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -132,6 +134,18 @@ fun Route.streamsAndUsersRoutes(
                         }
                     call.respondEither(result)
                 }
+
+                put("/{id}/tracking") {
+                    val userId = call.parameters["id"].orEmpty()
+                    val body = call.receive<JsonObject>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            val trackingIgnored = body.requiredTrackingIgnored().bind()
+                            streamsAndUsersService.updateUserTrackingIgnored(principal, userId, trackingIgnored).bind().toResponse()
+                        }
+                    call.respondEither(result)
+                }
             }
         }
     }
@@ -149,6 +163,19 @@ private fun JsonObject.requiredDisplayName(): Either<MiruError.ValidationError, 
         value is JsonNull -> null.right()
         value is JsonPrimitive && value.isString -> value.content.right()
         else -> invalid("must be a string or null")
+    }
+}
+
+private fun JsonObject.requiredTrackingIgnored(): Either<MiruError.ValidationError, Boolean> {
+    val value = this["trackingIgnored"]
+    val invalid = { reason: String ->
+        MiruError.ValidationError("Invalid tracking update", mapOf("trackingIgnored" to reason)).left()
+    }
+    val parsed = (value as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+    return when {
+        value == null -> invalid("is required and must be a boolean")
+        parsed != null -> parsed.right()
+        else -> invalid("must be a boolean")
     }
 }
 

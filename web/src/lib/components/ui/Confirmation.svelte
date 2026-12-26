@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import { prefersReducedMotion, watchReducedMotion } from '$lib/motion';
 	import Button from './Button.svelte';
@@ -7,12 +8,20 @@
 	type Props = {
 		titleId: string;
 		title: string;
+		/** Visual tone for the primary confirmation CTA (`destructive` red vs calm `warning` primary) */
+		tone?: 'destructive' | 'warning';
+		/** Render the title as a semantic 14px heading (recommended inside modal dialogs) */
+		heading?: boolean;
 		/** Optional machine identifier (e.g. backup filename or API key prefix) rendered in monospace for quick verification */
 		target?: string | null;
 		/** Optional concise metadata rendered beside/below the monospace target pill */
 		targetMeta?: string | null;
+		/** Optional custom target header slot (replaces default monospace `target` pill) */
+		targetContent?: Snippet;
 		description?: string;
 		descriptionTone?: 'default' | 'warning';
+		/** Optional structured body slot (replaces flat `description` paragraph) */
+		details?: Snippet;
 		confirmLabel: string;
 		busyLabel: string;
 		busy: boolean;
@@ -31,10 +40,14 @@
 	let {
 		titleId,
 		title,
+		tone = 'destructive',
+		heading = false,
 		target = null,
 		targetMeta = null,
+		targetContent,
 		description,
 		descriptionTone = 'default',
+		details,
 		confirmLabel,
 		busyLabel,
 		busy,
@@ -86,12 +99,30 @@
 				return 'Hold 1s or click twice';
 		}
 	});
+	const confirmVariant = $derived(tone === 'warning' ? 'primary' : 'destructive');
+	const useStackedLayout = $derived(Boolean(heading || targetContent || details));
 </script>
 
 {#snippet messageBlock()}
 	<div class="min-w-0">
-		<p id={titleId} class="font-heading text-xs font-semibold text-fg-primary [overflow-wrap:anywhere]">{title}</p>
-		{#if target}
+		{#if heading}
+			<h2
+				id={titleId}
+				class="font-heading text-sm font-semibold text-fg-primary [overflow-wrap:anywhere]"
+			>
+				{title}
+			</h2>
+		{:else}
+			<p
+				id={titleId}
+				class="font-heading text-xs font-semibold text-fg-primary [overflow-wrap:anywhere]"
+			>
+				{title}
+			</p>
+		{/if}
+		{#if targetContent}
+			{@render targetContent()}
+		{:else if target}
 			<div class="mt-1.5 rounded-md border border-border bg-elevated px-2 py-1">
 				<p class="font-mono text-xs text-fg-primary break-all">{target}</p>
 				{#if targetMeta}
@@ -99,27 +130,33 @@
 				{/if}
 			</div>
 		{/if}
-		{#if description}
+		{#if details}
+			<div id={`${titleId}-description`} class="mt-3">
+				{@render details()}
+			</div>
+		{:else if description}
 			{#if descriptionTone === 'warning'}
 				<p
 					id={`${titleId}-description`}
-					class="mt-1 inline-flex items-start gap-1.5 text-xs font-medium text-pretty text-warning"
+					class="mt-1.5 inline-flex items-start gap-1.5 text-xs font-medium text-pretty text-warning"
 				>
 					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					<span>{description}</span>
 				</p>
 			{:else}
-				<p id={`${titleId}-description`} class="mt-1 text-xs text-pretty text-fg-secondary">{description}</p>
+				<p id={`${titleId}-description`} class="mt-1.5 text-xs text-pretty text-fg-secondary">
+					{description}
+				</p>
 			{/if}
 		{/if}
 		{#if error}
-			<p role="alert" class="mt-1.5 text-xs text-danger">{error}</p>
+			<p role="alert" class="mt-2 text-xs text-danger">{error}</p>
 		{/if}
 	</div>
 {/snippet}
 
 {#if useHoldToConfirm}
-	<div class="flex flex-col gap-2.5">
+	<div class="flex flex-col gap-3">
 		{@render messageBlock()}
 		<HoldToConfirmButton
 			label={resolvedHoldLabel}
@@ -155,6 +192,31 @@
 			</Button>
 		</div>
 	</div>
+{:else if useStackedLayout}
+	<div class="flex flex-col gap-4">
+		{@render messageBlock()}
+		<div class="flex items-center justify-end gap-2">
+			<Button
+				data-confirm-cancel="true"
+				variant="ghost"
+				size="sm"
+				class="min-h-10 md:min-h-8"
+				disabled={busy}
+				onclick={oncancel}
+			>
+				Cancel
+			</Button>
+			<Button
+				variant={confirmVariant}
+				size="sm"
+				class="min-h-10 md:min-h-8"
+				disabled={busy}
+				onclick={onconfirm}
+			>
+				{busy ? busyLabel : confirmLabel}
+			</Button>
+		</div>
+	</div>
 {:else}
 	<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
 		{@render messageBlock()}
@@ -170,7 +232,7 @@
 				Cancel
 			</Button>
 			<Button
-				variant="destructive"
+				variant={confirmVariant}
 				size="sm"
 				class="min-h-10 md:min-h-8"
 				disabled={busy}

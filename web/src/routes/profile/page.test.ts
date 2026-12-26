@@ -90,7 +90,8 @@ function makeUserDetailResponse(
 			isStreaming: false,
 			activeStreamCount: 0,
 			totalPlays: 0,
-			totalWatchDurationSec: 0
+			totalWatchDurationSec: 0,
+			trackingIgnored: false
 		},
 		activeStreams: [],
 		totalPlays: 0,
@@ -1089,7 +1090,8 @@ describe('Profile Personal Hub (/profile)', () => {
 				isStreaming: false,
 				activeStreamCount: 0,
 				totalPlays: 5,
-				totalWatchDurationSec: 3_600
+				totalWatchDurationSec: 3_600,
+				trackingIgnored: false
 			}
 		];
 

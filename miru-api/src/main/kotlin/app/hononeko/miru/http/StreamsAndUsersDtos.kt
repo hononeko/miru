@@ -11,6 +11,7 @@ import app.hononeko.miru.analytics.service.StreamMediaInfo
 import app.hononeko.miru.analytics.service.StreamPlayerInfo
 import app.hononeko.miru.analytics.service.StreamTechnicalInfoView
 import app.hononeko.miru.analytics.service.StreamUserInfo
+import app.hononeko.miru.analytics.service.UpdateUserTrackingResult
 import app.hononeko.miru.analytics.service.UserDetailResult
 import app.hononeko.miru.analytics.service.UserRecentPlayItem
 import app.hononeko.miru.service.UserSummaryItem
@@ -162,6 +163,20 @@ data class LinkedUserProfileDto(
     val avatarUrl: String? = null,
     val lastSeenAtMs: Long? = null,
     val sharedLibraries: List<String>? = null,
+    val trackingIgnored: Boolean = false,
+)
+
+@Serializable
+data class UpdateUserTrackingRequest(
+    val trackingIgnored: Boolean,
+)
+
+@Serializable
+data class UpdateUserTrackingResponse(
+    val userId: String,
+    val serverId: String,
+    val trackingIgnored: Boolean,
+    val discardedStreamCount: Int,
 )
 
 @Serializable
@@ -191,6 +206,7 @@ data class UserSummaryDto(
     val totalWatchDurationSec: Long,
     val sharedLibraries: List<String>? = null,
     val linkedProfiles: List<LinkedUserProfileDto> = emptyList(),
+    val trackingIgnored: Boolean = false,
 )
 
 @Serializable
@@ -357,6 +373,15 @@ fun LinkedUserProfileItem.toDto(): LinkedUserProfileDto =
         avatarUrl = avatarUrl,
         lastSeenAtMs = lastSeenAtMs,
         sharedLibraries = sharedLibraries,
+        trackingIgnored = trackingIgnored,
+    )
+
+fun UpdateUserTrackingResult.toResponse(): UpdateUserTrackingResponse =
+    UpdateUserTrackingResponse(
+        userId = userId,
+        serverId = serverId,
+        trackingIgnored = trackingIgnored,
+        discardedStreamCount = discardedStreamCount,
     )
 
 fun UserSummaryItem.toDto(): UserSummaryDto =
@@ -379,6 +404,7 @@ fun UserSummaryItem.toDto(): UserSummaryDto =
         totalWatchDurationSec = totalWatchDurationSec,
         sharedLibraries = sharedLibraries,
         linkedProfiles = linkedProfiles.map { it.toDto() },
+        trackingIgnored = trackingIgnored,
     )
 
 fun UsersListResult.toResponse(): UsersListResponse =

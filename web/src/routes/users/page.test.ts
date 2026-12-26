@@ -41,6 +41,7 @@ function makeUser(
 		lastSeenAtMs: 1_700_000_000_000,
 		totalPlays: 1,
 		totalWatchDurationSec: 60,
+		trackingIgnored: false,
 		...overrides
 	};
 }
@@ -326,7 +327,8 @@ describe('Users page', () => {
 					username: 'alex_plex',
 					displayName: 'Alex P',
 					isAdmin: false,
-					lastSeenAtMs: 1_700_000_000_000
+					lastSeenAtMs: 1_700_000_000_000,
+					trackingIgnored: false
 				},
 				{
 					userId: 'u-alex-jf',
@@ -337,7 +339,8 @@ describe('Users page', () => {
 					username: 'alex_jf',
 					displayName: 'Alex J',
 					isAdmin: false,
-					lastSeenAtMs: 1_700_000_000_000
+					lastSeenAtMs: 1_700_000_000_000,
+					trackingIgnored: false
 				}
 			]
 		});
@@ -1087,5 +1090,189 @@ describe('Users page', () => {
 		} finally {
 			mutablePage.url = origUrl;
 		}
+	});
+
+	it('renders Tracking off and partial X/Y Tracking off badges, filters via ?tracking=ignored, and toggles unlinked users with confirmation', async () => {
+		let probeIgnored = false;
+		const partialViewer = makeUser('alex_plex', false, 0, {
+			id: 'acc-alex',
+			accountId: 'acc-alex',
+			displayName: 'Alex',
+			trackingIgnored: false,
+			linkedProfiles: [
+				{
+					userId: 'u-alex-plex',
+					serverId: 'srv-1',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					externalUserId: '10',
+					username: 'alex_plex',
+					displayName: 'Alex',
+					isAdmin: false,
+					trackingIgnored: true
+				},
+				{
+					userId: 'u-alex-jf',
+					serverId: 'srv-2',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					externalUserId: '20',
+					username: 'alex_jf',
+					displayName: 'Alex',
+					isAdmin: false,
+					trackingIgnored: false
+				}
+			]
+		});
+
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (url: string, opts?: { body?: { trackingIgnored?: boolean } }) => {
+			if (url === '/api/v1/users/{id}/tracking') {
+				probeIgnored = Boolean(opts?.body?.trackingIgnored);
+				return {
+					data: {
+						userId: 'probe_bot',
+						serverId: 'srv-1',
+						trackingIgnored: probeIgnored,
+						discardedStreamCount: probeIgnored ? 2 : 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: {
+						accounts: [
+							makeAccount('acc-alex', 'alex', 'USER', {
+								linkedMediaUserIds: ['u-alex-plex', 'u-alex-jf']
+							})
+						],
+						emailLinkingEnabled: false
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/guardrails') {
+				return {
+					data: {
+						rules: [],
+						trackingIgnoredUserCount: probeIgnored ? 2 : 1
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/streams') {
+				return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			}
+			const probe = makeUser('probe_bot', false, probeIgnored ? 0 : 2, {
+				displayName: 'Probe Bot',
+				trackingIgnored: probeIgnored
+			});
+			return {
+				data: { users: [partialViewer, probe] },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alex' });
+		const partialBadge = screen.getByText('1/2 Tracking off');
+		expect(partialBadge.closest('[data-badge="status"]')).toBeTruthy();
+
+		// Tracking off filter button includes partially ignored multi-server account Alex and hides tracked Probe Bot
+		const filterBtn = screen.getByTestId('users-tracking-ignored-filter');
+		expect(filterBtn.textContent).toContain('Tracking off (1)');
+		await fireEvent.click(filterBtn);
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Alex' })).toBeTruthy();
+			expect(screen.queryByRole('heading', { name: 'Probe Bot' })).toBeNull();
+			expect(screen.getByTestId('users-tracking-ignored-banner')).toBeTruthy();
+		});
+
+		// Turn off filter via inline Show all button to see Probe Bot, then click Turn off on unlinked card
+		const filterBanner = screen.getByTestId('users-tracking-ignored-banner');
+		await fireEvent.click(within(filterBanner).getByRole('button', { name: 'Show all' }));
+		await screen.findByRole('heading', { name: 'Probe Bot' });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Turn off tracking for Probe Bot' }));
+		await waitFor(() => {
+			const dialog = screen.getByRole('dialog');
+			expect(dialog.textContent).toContain('Turn off tracking for Probe Bot?');
+			expect(dialog.textContent).toContain('2 active streams will be cleared');
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Turn off tracking' }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'probe_bot' } },
+				body: { trackingIgnored: true }
+			});
+			expect(screen.getByText(/2 active streams cleared/)).toBeTruthy();
+		});
+
+		// Resume applies immediately without confirmation and exposes an Undo action
+		const resumeBtn = await screen.findByRole('button', { name: 'Resume tracking for Probe Bot' });
+		await fireEvent.click(resumeBtn);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'probe_bot' } },
+				body: { trackingIgnored: false }
+			});
+			expect(screen.getByRole('button', { name: 'Turn off again' })).toBeTruthy();
+		});
+	});
+
+	it('initializes ?tracking=ignored filter from URL and auto-resets when the last ignored user resumes tracking', async () => {
+		page.url = new URL('http://localhost/users?tracking=ignored');
+		let probeIgnored = true;
+
+		vi.spyOn(api, 'PUT').mockImplementation((async (url: string, opts?: { body?: { trackingIgnored?: boolean } }) => {
+			if (url === '/api/v1/users/{id}/tracking') {
+				probeIgnored = Boolean(opts?.body?.trackingIgnored);
+				return {
+					data: {
+						userId: 'probe_bot',
+						serverId: 'srv-1',
+						trackingIgnored: probeIgnored,
+						discardedStreamCount: 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/streams') {
+				return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					users: [
+						makeUser('alice', false, 0, { displayName: 'Alice', trackingIgnored: false }),
+						makeUser('probe_bot', false, 0, { displayName: 'Probe Bot', trackingIgnored: probeIgnored })
+					]
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Probe Bot' });
+		expect(screen.queryByRole('heading', { name: 'Alice' })).toBeNull();
+
+		// Resume the only ignored user -> filter auto-resets with announcement so Alice reappears
+		await fireEvent.click(screen.getByRole('button', { name: 'Resume tracking for Probe Bot' }));
+		await screen.findByRole('heading', { name: 'Alice' });
+		expect(screen.getByRole('heading', { name: 'Probe Bot' })).toBeTruthy();
+		await waitFor(() => {
+			expect(screen.getByText(/Showing all users\./)).toBeTruthy();
+		});
 	});
 });

@@ -1,10 +1,11 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import Confirmation from './Confirmation.svelte';
 
 	/**
-	 * Controlled modal confirmation for destructive actions launched from an overflow menu
-	 * or sheet (where an anchored popover trigger unmounts or would clip).
+	 * Controlled modal confirmation for destructive or caution-worthy actions launched from
+	 * an overflow menu, card action, or sheet (where an anchored popover trigger unmounts or would clip).
 	 */
 	type Props = {
 		open: boolean;
@@ -12,9 +13,15 @@
 		/** Unique per page; ties the dialog to its title and description for screen readers */
 		id: string;
 		title: string;
+		/** Visual tone: `destructive` uses danger CTA; `warning` uses calm primary CTA for reversible-with-side-effects actions */
+		tone?: 'destructive' | 'warning';
 		target?: string | null;
 		targetMeta?: string | null;
-		description: string;
+		/** Optional custom non-monospace target display slot */
+		targetContent?: Snippet;
+		description?: string;
+		/** Optional structured body slot (e.g., scannable bulleted impact list) */
+		details?: Snippet;
 		confirmLabel: string;
 		busyLabel: string;
 		/** Opt-in hold-to-confirm for irreversible Tier-2 destructive actions (default false) */
@@ -32,9 +39,12 @@
 		onOpenChange,
 		id,
 		title,
+		tone = 'destructive',
 		target = null,
 		targetMeta = null,
+		targetContent,
 		description,
+		details,
 		confirmLabel,
 		busyLabel,
 		holdToConfirm = false,
@@ -87,7 +97,7 @@
 		<Dialog.Content
 			bind:ref={contentEl}
 			aria-labelledby={titleId}
-			aria-describedby={description ? `${titleId}-description` : undefined}
+			aria-describedby={description || details ? `${titleId}-description` : undefined}
 			escapeKeydownBehavior={busy ? 'ignore' : 'close'}
 			interactOutsideBehavior={busy ? 'ignore' : 'close'}
 			onOpenAutoFocus={(e) => {
@@ -105,14 +115,18 @@
 					returnFocusTo.focus();
 				}
 			}}
-			class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-2xl outline-none data-[state=open]:animate-popover-in"
+			class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-4 text-fg-primary shadow-2xl outline-none data-[state=open]:animate-popover-in sm:p-5"
 		>
 			<Confirmation
 				{titleId}
 				{title}
+				heading
+				{tone}
 				{target}
 				{targetMeta}
+				{targetContent}
 				{description}
+				{details}
 				{confirmLabel}
 				{busyLabel}
 				{busy}

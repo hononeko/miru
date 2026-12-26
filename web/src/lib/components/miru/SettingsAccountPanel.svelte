@@ -5,15 +5,22 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import Camera from '@lucide/svelte/icons/camera';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
-	import type { AccountResponse, PrincipalResponse, UserSummaryDto } from '$api/types';
+	import type {
+		AccountResponse,
+		PrincipalResponse,
+		UpdateUserTrackingResponse,
+		UserSummaryDto
+	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -21,10 +28,18 @@
 	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
-	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
+	import { sortByServerOrder } from '$lib/trackingIgnore';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
+	import { serversStore } from '$stores/servers.svelte';
+	import { streamsStore } from '$stores/streams.svelte';
 
 	type Props = {
 		hasDirtyChanges?: boolean;
@@ -83,7 +98,39 @@
 		Boolean(authStore.principal?.hasCustomDisplayName) && !profileDisplayName.trim()
 	);
 	const linkedCount = $derived(authStore.principal?.linkedMediaUserIds?.length ?? 0);
-	const linkedMediaUsers = $derived(authStore.principal?.linkedMediaUsers ?? []);
+	const linkedMediaUsers = $derived(
+		sortByServerOrder(
+			authStore.principal?.linkedMediaUsers ?? [],
+			serversStore.servers.map((s) => s.id)
+		)
+	);
+
+	const adminMediaUsersQuery = createMiruQuery<UserSummaryDto[]>(() => ({
+		key: queryKeys.usersUnmerged(),
+		enabled: authStore.isAdmin && linkedMediaUsers.length > 0,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fallbackError: 'Failed to load media server tracking state',
+		fetcher: async (signal) => {
+			const res = unwrap(
+				await api.GET('/api/v1/users', {
+					params: { query: { merged: false, includeStats: false } },
+					signal
+				})
+			);
+			return Array.isArray(res.users) ? res.users : [];
+		}
+	}));
+
+	const trackingIgnoredByUserId = $derived.by(() => {
+		const map = new Map<string, boolean>();
+		for (const mu of adminMediaUsersQuery.data ?? []) {
+			map.set(mu.id, Boolean(mu.trackingIgnored));
+		}
+		for (const mu of mediaLinksUsers) {
+			map.set(mu.id, Boolean(mu.trackingIgnored));
+		}
+		return map;
+	});
 
 	$effect(() => {
 		hasDirtyChanges = authStore.authenticated && hasDisplayNameChange;
@@ -381,6 +428,23 @@
 			'highlights:',
 			'stats:request-funnel-me:'
 		);
+	}
+
+	async function handleMediaLinksTrackingChanged(result: UpdateUserTrackingResponse) {
+		mediaLinksUsers = mediaLinksUsers.map((mu) =>
+			mu.id === result.userId ? { ...mu, trackingIgnored: result.trackingIgnored } : mu
+		);
+		if (adminMediaUsersQuery.data) {
+			adminMediaUsersQuery.setData(
+				adminMediaUsersQuery.data.map((mu) =>
+					mu.id === result.userId ? { ...mu, trackingIgnored: result.trackingIgnored } : mu
+				)
+			);
+		}
+		await invalidateMiruQueries('users:', 'user:', 'admin:console', 'admin:guardrails');
+		if (result.discardedStreamCount > 0 && !streamsStore.isLive) {
+			void streamsStore.refresh().catch(() => {});
+		}
 	}
 </script>
 
@@ -694,16 +758,27 @@
 			{#if linkedMediaUsers.length > 0}
 				<ul aria-label="Linked media server profiles" class="flex flex-col gap-2">
 					{#each linkedMediaUsers as profile (profile.id)}
-						<li
-							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg bg-elevated px-3.5 py-2.5"
-						>
-							<ServerBadge serverId={profile.serverId} />
-							<div class="flex min-w-0 items-center gap-1.5 text-xs">
-								<span class="truncate font-heading font-semibold text-fg-primary">
-									{profile.displayName || profile.username}
-								</span>
-								{#if profile.displayName && profile.displayName !== profile.username}
-									<span class="truncate text-fg-muted">@{profile.username}</span>
+						{@const isTrackingOff = authStore.isAdmin && Boolean(trackingIgnoredByUserId.get(profile.id))}
+						<li class="flex flex-col gap-1.5 rounded-lg bg-elevated px-3.5 py-2.5">
+							<div class="flex min-w-0 items-center justify-between gap-2">
+								<ServerBadge serverId={profile.serverId} />
+							</div>
+							<div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-xs">
+								<div class="flex min-w-0 items-center gap-1.5">
+									<span class="truncate font-heading font-semibold text-fg-primary">
+										{profile.displayName || profile.username}
+									</span>
+									{#if profile.displayName && profile.displayName !== profile.username}
+										<span class="truncate text-fg-muted">@{profile.username}</span>
+									{/if}
+								</div>
+								{#if isTrackingOff}
+									<StatusBadge tone="warning" class="shrink-0">
+										{#snippet indicator()}
+											<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
+										{/snippet}
+										Tracking off
+									</StatusBadge>
 								{/if}
 							</div>
 						</li>
@@ -731,6 +806,7 @@
 		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
 		initialTab="links"
 		onupdated={handleMediaLinksUpdated}
+		ontrackingchanged={handleMediaLinksTrackingChanged}
 	/>
 {:else if authStore.isAdmin && mediaLinksSheetOpen && manageAccountSheet.error}
 	<LazyLoadFallback

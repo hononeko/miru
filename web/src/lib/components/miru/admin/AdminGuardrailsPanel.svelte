@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { flip } from 'svelte/animate';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
@@ -27,6 +28,7 @@
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { formatGuardrailsExemptNotice } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 
 	interface AdminAuditSnapshot {
@@ -49,13 +51,21 @@
 
 	type Props = {
 		guardrails: ReadonlyArray<GuardrailRuleDto>;
+		trackingIgnoredUserCount?: number;
 		guardrailsError: string | null;
 		loading: boolean;
 		enabled: boolean;
 		onRuleUpdated: (updated: GuardrailRuleDto) => void;
 	};
 
-	let { guardrails, guardrailsError, loading, enabled, onRuleUpdated }: Props = $props();
+	let {
+		guardrails,
+		trackingIgnoredUserCount = 0,
+		guardrailsError,
+		loading,
+		enabled,
+		onRuleUpdated
+	}: Props = $props();
 
 	const badgePulses = createBadgePulseTracker();
 	const auditArrivals = createLogArrivalsTracker();
@@ -336,6 +346,27 @@
 			Automatically warn or stop streams that break a rule. Every rule starts disabled so you can test with Dry-Run Warn before enforcing.
 		</p>
 	</div>
+
+	{#if trackingIgnoredUserCount > 0}
+		<div
+			data-testid="guardrails-ignored-users-notice"
+			class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-warning-soft/70 px-4 py-2.5 text-xs text-warning"
+		>
+			<div class="flex min-w-0 flex-1 items-center gap-2">
+				<EyeOff aria-hidden="true" class="h-3.5 w-3.5 shrink-0" />
+				<span class="min-w-0 text-pretty tabular-nums">
+					{formatGuardrailsExemptNotice(trackingIgnoredUserCount)}
+				</span>
+			</div>
+			<a
+				href="/users?tracking=ignored"
+				class="-my-2 inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 font-heading text-xs font-semibold text-warning underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
+			>
+				<span>Review in Users</span>
+				<span aria-hidden="true">→</span>
+			</a>
+		</div>
+	{/if}
 
 	{#if guardrailNotice}
 		<div

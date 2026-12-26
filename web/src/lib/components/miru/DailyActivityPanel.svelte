@@ -38,6 +38,8 @@
 		smoothHeight?: boolean;
 		/** Optional in-page drill-down callback for filtering the Playback Log to the selected bucket. */
 		onInspectDay?: (window: { from: string; to: string }) => void;
+		/** Heading element level for the panel title (`h3` inside sections like History, `h2` at top level like User Detail). */
+		headingLevel?: 'h2' | 'h3';
 		class?: string;
 	};
 
@@ -52,6 +54,7 @@
 		loading = false,
 		smoothHeight = false,
 		onInspectDay,
+		headingLevel = 'h3',
 		class: className = ''
 	}: Props = $props();
 
@@ -286,12 +289,19 @@
 			onToggleByViewer={toggleByViewer}
 			onToggleHighlightViewer={toggleHighlightViewer}
 			{onInspectDay}
+			{headingLevel}
 		/>
 	{:else}
 		<div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
-			<h3 class="font-heading text-sm font-semibold text-fg-primary">
-				{chartTitle} ({range})
-			</h3>
+			{#if headingLevel === 'h2'}
+				<h2 class="font-heading text-sm font-semibold text-fg-primary">
+					{chartTitle} ({range})
+				</h2>
+			{:else}
+				<h3 class="font-heading text-sm font-semibold text-fg-primary">
+					{chartTitle} ({range})
+				</h3>
+			{/if}
 
 			<div class="flex flex-wrap items-center gap-2.5">
 				{#if peakDay && (metric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}

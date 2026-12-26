@@ -498,6 +498,7 @@ object ViewerIdentityResolver {
             totalWatchDurationSec = totalWatchDurationSec,
             sharedLibraries = sharedLibrariesByProfile[primary.serverId to primary.externalUserId],
             linkedProfiles = profileDtos,
+            trackingIgnored = orderedProfiles.isNotEmpty() && orderedProfiles.all { it.trackingIgnored },
         )
     }
 
@@ -578,6 +579,7 @@ object ViewerIdentityResolver {
             avatarUrl = avatarProxyUrl(),
             lastSeenAtMs = lastSeenAtMs,
             sharedLibraries = sharedLibraries,
+            trackingIgnored = trackingIgnored,
         )
 
     /**

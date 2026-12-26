@@ -232,6 +232,7 @@ class StatsInvalidatingUserRepository(
     private val delegate: UserRepository,
     private val invalidate: () -> Unit,
     private val invalidateUser: (userId: String, serverId: String?) -> Unit = { _, _ -> invalidate() },
+    private val onTrackingIgnoredMutated: () -> Unit = {},
 ) : UserRepository by delegate {
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> =
         invalidatingResult(
@@ -261,6 +262,22 @@ class StatsInvalidatingUserRepository(
             onFailure = invalidate,
             shouldInvalidate = { it },
             write = { delegate.setAliasIfUnset(id, alias, updatedAtMs) },
+        )
+
+    /**
+     * Tracking ignore is strictly forward-looking (no history or rollup changes), so it invalidates
+     * identity and ignored-user snapshots post-commit without flushing [StatsResultCache].
+     */
+    override suspend fun updateTrackingIgnored(
+        id: String,
+        ignored: Boolean,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> =
+        invalidatingWhen(
+            onMatch = onTrackingIgnoredMutated,
+            onFailure = onTrackingIgnoredMutated,
+            shouldInvalidate = { it != null },
+            write = { delegate.updateTrackingIgnored(id, ignored, updatedAtMs) },
         )
 }
 
@@ -1017,6 +1034,7 @@ fun LibraryBundleRepository.invalidatingStats(cache: StatsResultCache): LibraryB
 fun UserRepository.invalidatingStats(
     cache: StatsResultCache,
     onMutated: () -> Unit = {},
+    onTrackingIgnoredMutated: () -> Unit = onMutated,
 ): UserRepository =
     StatsInvalidatingUserRepository(
         delegate = this,
@@ -1028,6 +1046,7 @@ fun UserRepository.invalidatingStats(
             cache.invalidateUser(userId = userId, serverId = serverId)
             onMutated()
         },
+        onTrackingIgnoredMutated = onTrackingIgnoredMutated,
     )
 
 fun MediaServerRepository.invalidatingStats(

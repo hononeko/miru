@@ -24,13 +24,12 @@ private val LEGACY_LARGE_PRODUCTION_FILE_CEILINGS: Map<String, Int> =
         "miru-core/LibraryStatsCollector.kt" to 1_471,
         "miru-analytics/LibraryQueryService.kt" to 1_441,
         "miru-adapters/SiloMediaServerAdapter.kt" to 1_432,
-        "miru-core/ServerInstanceRuntime.kt" to 1_389,
+        "miru-core/ServerInstanceRuntime.kt" to 1_278,
         "miru-persistence/HistoryDimensionStore.kt" to 1_377,
         "miru-persistence/ExposedHistoryMediaQueries.kt" to 1_337,
         "miru-adapters/PlexMediaServerAdapter.kt" to 1_273,
         "miru-persistence/MediaGraphQueries.kt" to 1_254,
         "miru-analytics/StatsOverviewService.kt" to 1_241,
-        "miru-core/SessionStateEngine.kt" to 1_233,
         "miru-persistence/ExposedAnalyticsQueryRepository.kt" to 1_216,
     )
 

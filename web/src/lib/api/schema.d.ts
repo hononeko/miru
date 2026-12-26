@@ -1824,6 +1824,26 @@ export interface paths {
         patch: operations["updateUser"];
         trace?: never;
     };
+    "/api/v1/users/{id}/tracking": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Toggle live tracking ignore for a media-server user (admin only)
+         * @description Enables or disables forward-looking tracking ignore (`users.tracking_ignored`) for a single media-server user profile (`users.id`). Turning tracking off immediately evicts active sessions for that profile without recording playback history and suppresses future Live Activity, history, stats, playback webhooks, live metrics, and stream guardrails for that profile. Existing history is preserved. Rejects Miru account IDs, anonymous client profiles, and unlinked upstream-removed users. Returns `503 Service Unavailable` when called on a standby HA follower.
+         */
+        put: operations["updateUserTracking"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/history": {
         parameters: {
             query?: never;
@@ -3003,6 +3023,25 @@ export interface components {
             lastSeenAtMs?: number | null;
             /** @description Section keys shared with this user on the media server (`null` when all libraries are shared or unknown/unsupported by provider) */
             sharedLibraries?: string[] | null;
+            /**
+             * @description Whether Miru ignores live playback tracking, webhooks, and stream guardrails for this media-server profile
+             * @default false
+             */
+            trackingIgnored: boolean;
+        };
+        UpdateUserTrackingRequest: {
+            /** @description Set `true` to stop tracking live playback for this media-server user, or `false` to resume tracking */
+            trackingIgnored: boolean;
+        };
+        UpdateUserTrackingResponse: {
+            userId: string;
+            serverId: string;
+            trackingIgnored: boolean;
+            /**
+             * Format: int32
+             * @description Number of live active streams immediately evicted without recording playback history
+             */
+            discardedStreamCount: number;
         };
         UserSummaryDto: {
             /** @description Canonical Miru `accountId` when linked and merged across servers, otherwise media server `users.id` */
@@ -3036,6 +3075,11 @@ export interface components {
             linkedProfiles?: components["schemas"]["LinkedUserProfileDto"][];
             /** @description Section keys shared with this user when scoped to a single server (`null` when all libraries are shared, merged across servers, or unsupported) */
             sharedLibraries?: string[] | null;
+            /**
+             * @description Whether live playback tracking is ignored for all profiles represented by this summary (inspect `linkedProfiles[].trackingIgnored` for per-server state on multi-server accounts)
+             * @default false
+             */
+            trackingIgnored: boolean;
         };
         UserRecentPlayDto: {
             id: string;
@@ -5517,6 +5561,12 @@ export interface components {
         };
         GuardrailRulesResponse: {
             rules: components["schemas"]["GuardrailRuleDto"][];
+            /**
+             * Format: int32
+             * @description Count of visible media-server user profiles with tracking ignored (and therefore exempt from stream guardrails)
+             * @default 0
+             */
+            trackingIgnoredUserCount: number;
         };
         UpdateGuardrailRuleRequest: {
             mode: components["schemas"]["GuardrailMode"];
@@ -13521,6 +13571,88 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    updateUserTracking: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Media server user ID (`users.id`; not a Miru account ID) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserTrackingRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated tracking state and count of active streams immediately evicted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateUserTrackingResponse"];
+                };
+            };
+            /** @description Invalid user ID or missing/non-boolean `trackingIgnored` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media user not found (or unlinked upstream-deactivated profile) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Tracking cannot be toggled for anonymous client profiles */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Instance is standing by as a follower during a rolling update */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     listPlaybackHistory: {

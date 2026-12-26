@@ -337,6 +337,7 @@ internal fun createCoreRuntime(
             guardrailsConfig = appConfig.guardrails,
             authAccountRepository = persistenceRuntime.accountRepository,
             webhookEmitter = webhookBundle.rail,
+            trackingIgnoredUsersProvider = persistenceRuntime.trackingIgnoredUsersSnapshot::allIgnoredUsers,
         )
     val catalog =
         createCoreCatalogBundle(

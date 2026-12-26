@@ -52,7 +52,8 @@ const sampleDetail: UserDetailResponse = {
 		lastSeenAtMs: 1_700_000_000_000,
 		totalPlays: 10,
 		totalWatchDurationSec: 36_000,
-		avatarUrl: null
+		avatarUrl: null,
+		trackingIgnored: false
 	},
 	activeStreams: [],
 	recentPlays: [],
@@ -304,7 +305,8 @@ describe('User profile Most Rewatched card', () => {
 						externalUserId: '101',
 						username: 'vehkiya',
 						displayName: 'Vehkiya',
-						isAdmin: true
+						isAdmin: true,
+						trackingIgnored: false
 					},
 					{
 						userId: 'u-jf',
@@ -314,7 +316,8 @@ describe('User profile Most Rewatched card', () => {
 						externalUserId: 'jf-101',
 						username: 'vehkiya_jf',
 						displayName: 'Vehkiya',
-						isAdmin: false
+						isAdmin: false,
+						trackingIgnored: false
 					}
 				]
 			},
@@ -354,9 +357,9 @@ describe('User profile Most Rewatched card', () => {
 		render(UserProfilePage);
 		await waitFor(() => {
 			expect(screen.getByText(/Linked across 2 servers/)).toBeTruthy();
-			expect(screen.getByText('PLEX · Home Plex')).toBeTruthy();
-			expect(screen.getByText('JELLYFIN · Studio Jellyfin · Disconnected')).toBeTruthy();
-			expect(screen.getByText('Studio Jellyfin · Disconnected')).toBeTruthy();
+			expect(screen.getAllByText('PLEX · Home Plex').length).toBeGreaterThan(0);
+			expect(screen.getAllByText('JELLYFIN · Studio Jellyfin · Disconnected').length).toBeGreaterThan(0);
+			expect(screen.getAllByText('Studio Jellyfin · Disconnected').length).toBeGreaterThan(0);
 		});
 
 		const expectedTz = resolveBrowserTimeZone();
@@ -413,7 +416,8 @@ describe('User profile name', () => {
 					externalUserId: '101',
 					username: 'mom42',
 					displayName: 'Margaret',
-					isAdmin: false
+					isAdmin: false,
+					trackingIgnored: false
 				}
 			]
 		}
@@ -909,7 +913,8 @@ describe('User profile flicker prevention (MRU-131)', () => {
 					externalUserId: '101',
 					username: 'vehkiya',
 					displayName: 'Vehkiya',
-					isAdmin: true
+					isAdmin: true,
+					trackingIgnored: false
 				},
 				{
 					userId: 'u-jf',
@@ -919,7 +924,8 @@ describe('User profile flicker prevention (MRU-131)', () => {
 					externalUserId: 'jf-101',
 					username: 'vehkiya_jf',
 					displayName: 'Vehkiya',
-					isAdmin: false
+					isAdmin: false,
+					trackingIgnored: false
 				}
 			]
 		},
@@ -1911,5 +1917,323 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 			expect(screen.getByRole('radio', { name: '90d' }).getAttribute('aria-checked')).toBe('true');
 			expect(screen.getByRole('heading', { name: 'Most Rewatched (90d)' })).toBeTruthy();
 		});
+	});
+
+	it('supports turning off tracking with confirmation and resuming tracking on single-profile and multi-server detail pages', async () => {
+		let ignored = false;
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (url: string, opts?: { body?: { trackingIgnored?: boolean } }) => {
+			if (url === '/api/v1/users/{id}/tracking') {
+				ignored = Boolean(opts?.body?.trackingIgnored);
+				return {
+					data: {
+						userId: 'u-1',
+						serverId: 'srv-1',
+						trackingIgnored: ignored,
+						discardedStreamCount: ignored ? 1 : 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return {
+					data: {
+						...sampleDetail,
+						user: {
+							...sampleDetail.user,
+							trackingIgnored: ignored
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/guardrails') {
+				return {
+					data: {
+						rules: [
+							{
+								ruleType: 'CONCURRENT_STREAMS',
+								mode: 'ENFORCE',
+								threshold: 2,
+								thresholdUnit: 'streams',
+								message: 'Cap',
+								defaultMessage: 'Cap',
+								isOverridden: true
+							}
+						],
+						trackingIgnoredUserCount: ignored ? 1 : 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [{ ...sampleDetail.user, trackingIgnored: ignored }] }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/streams') {
+				return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		const turnOffBtn = await screen.findByRole('button', { name: 'Turn off tracking' });
+		// Activity heading uses h2 under page h1 (no skipped heading level)
+		expect(screen.getByRole('heading', { level: 2, name: /Plays Per Day/i })).toBeTruthy();
+		await fireEvent.click(turnOffBtn);
+
+		// Confirmation dialog warns about guardrails bypass (including active rule)
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Turn off tracking for Vehkiya?' })).toBeTruthy();
+			expect(screen.getByText(/Per-User Concurrent Stream Cap \(Enforce\)/)).toBeTruthy();
+		});
+
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off tracking' })
+		);
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-1' } },
+				body: { trackingIgnored: true }
+			});
+			expect(screen.getByTestId('user-detail-tracking-ignored-banner')).toBeTruthy();
+		});
+
+		// Resume applies immediately without a confirmation dialog and offers Undo
+		const banner = screen.getByTestId('user-detail-tracking-ignored-banner');
+		const resumeBtn = await within(banner).findByRole('button', { name: 'Resume tracking' });
+		// Only the warning banner renders Resume tracking (no duplicate header button)
+		expect(screen.getAllByRole('button', { name: 'Resume tracking' })).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: 'Turn off tracking' })).toBeNull();
+		await fireEvent.click(resumeBtn);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-1' } },
+				body: { trackingIgnored: false }
+			});
+			expect(screen.queryByTestId('user-detail-tracking-ignored-banner')).toBeNull();
+			expect(screen.getByRole('button', { name: 'Turn off again' })).toBeTruthy();
+		});
+	});
+
+	it('renders multi-server Live Tracking by Server rows, partial badges, and surfaces 503 API errors in confirmation dialog without closing', async () => {
+		let plexIgnored = true;
+		let jfIgnored = false;
+		let failNextPut = true;
+
+		const multiDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: {
+				...sampleDetail.user,
+				id: 'acc-multi',
+				accountId: 'acc-multi',
+				trackingIgnored: false,
+				linkedProfiles: [
+					{
+						userId: 'u-plex-1',
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						externalUserId: '10',
+						username: 'vehkiya',
+						displayName: 'Vehkiya',
+						isAdmin: true,
+						trackingIgnored: true
+					},
+					{
+						userId: 'u-jf-1',
+						serverId: 'srv-jf',
+						serverName: 'Studio Jellyfin',
+						serverType: 'jellyfin',
+						externalUserId: '20',
+						username: 'vehkiya_jf',
+						displayName: 'Vehkiya',
+						isAdmin: false,
+						trackingIgnored: false
+					}
+				]
+			}
+		};
+
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (
+			url: string,
+			opts?: { params?: { path?: { id?: string } }; body?: { trackingIgnored?: boolean } }
+		) => {
+			if (url === '/api/v1/users/{id}/tracking') {
+				if (failNextPut) {
+					failNextPut = false;
+					return {
+						error: {
+							status: 503,
+							title: 'Service Unavailable',
+							detail: 'This instance is a standby replica; retry against the leader.'
+						},
+						response: new Response(null, { status: 503 })
+					};
+				}
+				const targetId = opts?.params?.path?.id;
+				if (targetId === 'u-jf-1') jfIgnored = Boolean(opts?.body?.trackingIgnored);
+				if (targetId === 'u-plex-1') plexIgnored = Boolean(opts?.body?.trackingIgnored);
+				return {
+					data: {
+						userId: targetId ?? 'u-jf-1',
+						serverId: targetId === 'u-jf-1' ? 'srv-jf' : 'srv-plex',
+						trackingIgnored: Boolean(opts?.body?.trackingIgnored),
+						discardedStreamCount: 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return {
+					data: {
+						...multiDetail,
+						user: {
+							...multiDetail.user,
+							trackingIgnored: plexIgnored && jfIgnored,
+							linkedProfiles: (multiDetail.user.linkedProfiles ?? []).map((p) =>
+								p.userId === 'u-plex-1'
+									? { ...p, trackingIgnored: plexIgnored }
+									: { ...p, trackingIgnored: jfIgnored }
+							)
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/guardrails') {
+				return { data: { rules: [], trackingIgnoredUserCount: 1 }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/streams') return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		const trackingCard = await screen.findByTestId('user-detail-tracking-section');
+		const partialBadge = screen.getByText('1/2 Tracking off');
+		expect(partialBadge.closest('[data-badge="status"]')).toBeTruthy();
+
+		// Section stays fixed below Recent Plays while a mild top warning banner smoothly scrolls to it
+		const recentPlaysHeading = screen.getByRole('heading', { name: 'Recent Plays' });
+		expect(
+			recentPlaysHeading.compareDocumentPosition(trackingCard) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		const multiBanner = screen.getByTestId('user-detail-tracking-ignored-banner');
+		expect(multiBanner.textContent).toContain('Live tracking is off on Home Plex (1 of 2 servers)');
+		const scrollSpy = vi.fn();
+		trackingCard.scrollIntoView = scrollSpy;
+		await fireEvent.click(within(multiBanner).getByRole('button', { name: 'Manage tracking' }));
+		expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+		expect(document.activeElement).toBe(trackingCard);
+		expect(trackingCard.getAttribute('data-highlighted')).toBe('true');
+
+		// Clicking Turn off for Studio Jellyfin opens confirmation dialog with non-mono ServerBadge target
+		await fireEvent.click(
+			within(trackingCard).getByRole('button', { name: 'Turn off tracking for Vehkiya on Studio Jellyfin' })
+		);
+		await waitFor(() => {
+			const dialog = screen.getByRole('dialog');
+			expect(dialog.textContent).toContain('Vehkiya');
+			expect(dialog.textContent).toContain('Studio Jellyfin');
+		});
+
+		// First attempt returns 503 -> dialog stays open and displays standby replica detail
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off tracking' })
+		);
+		await waitFor(() => {
+			expect(screen.getByText(/standby replica/)).toBeTruthy();
+		});
+
+		// Retry succeeds -> updates only Studio Jellyfin, now 2/2 are ignored ('Tracking off')
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off tracking' })
+		);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-jf-1' } },
+				body: { trackingIgnored: true }
+			});
+			expect(screen.queryByText('1/2 Tracking off')).toBeNull();
+		});
+	});
+
+	it('hides tracking controls when a linked account has no profile on the selected server or for anonymous client profiles', async () => {
+		const scopedEmptyDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: {
+				...sampleDetail.user,
+				id: 'acc-plex-only',
+				accountId: 'acc-plex-only',
+				trackingIgnored: false,
+				linkedProfiles: []
+			}
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') return { data: scopedEmptyDetail, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/users/{id}/stats') return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/streams') return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+		expect(screen.queryByRole('button', { name: 'Turn off tracking' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Resume tracking' })).toBeNull();
+		expect(screen.queryByTestId('user-detail-tracking-section')).toBeNull();
+		expect(screen.queryByTestId('user-detail-tracking-ignored-banner')).toBeNull();
+
+		cleanup();
+
+		// Anonymous client profile (`client:*`) also hides tracking controls
+		const anonDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: {
+				...sampleDetail.user,
+				id: 'u-anon-1',
+				accountId: null,
+				externalUserId: 'client:vlc',
+				trackingIgnored: false,
+				linkedProfiles: []
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') return { data: anonDetail, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/users/{id}/stats') return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/streams') return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+		expect(screen.queryByRole('button', { name: 'Turn off tracking' })).toBeNull();
+		expect(screen.queryByTestId('user-detail-tracking-section')).toBeNull();
 	});
 });

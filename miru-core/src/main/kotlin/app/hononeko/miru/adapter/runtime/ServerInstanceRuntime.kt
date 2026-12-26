@@ -32,6 +32,7 @@ import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
@@ -43,9 +44,12 @@ import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.ExcludedLibrarySessionFilter
 import app.hononeko.miru.session.FeatureGatedSessionFilter
+import app.hononeko.miru.session.IgnoredUserSessionFilter
 import app.hononeko.miru.session.ReconcileTrigger
+import app.hononeko.miru.session.SessionIgnorePolicy
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
+import app.hononeko.miru.session.UserTrackingIgnorePolicy
 import arrow.core.Either
 import arrow.core.flatMap
 import arrow.core.left
@@ -78,153 +82,6 @@ import kotlin.time.Duration.Companion.seconds
 
 private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.ServerInstanceRuntime")
 
-data class ReachabilityTransition(
-    val previousReachable: Boolean?,
-    val effectiveSignal: ReconcileHealthSignal,
-    val recoveredFromFailure: Boolean,
-)
-
-/**
- * Hysteresis state machine for UI/API server reachability.
- *
- * Background reconcile failures on a previously-healthy server keep `reachable = true` until
- * [failureThreshold] consecutive failures or [failureWindowMs] of sustained failures elapse,
- * preventing transient timeouts from flapping servers offline. Auth failures, initial failures
- * before a server has ever succeeded, and explicit live admin health checks update reachability
- * immediately.
- */
-class ServerReachabilityTracker(
-    private val failureThreshold: Int = DEFAULT_UNHEALTHY_FAILURE_THRESHOLD,
-    private val failureWindowMs: Long = DEFAULT_UNHEALTHY_WINDOW_MS,
-) {
-    init {
-        require(failureThreshold >= 1) { "failureThreshold must be >= 1" }
-        require(failureWindowMs >= 0L) { "failureWindowMs must be >= 0" }
-    }
-
-    private val lock = Any()
-    private var hasEverSucceeded = false
-    private var consecutiveFailures = 0
-    private var firstFailureAtMs: Long? = null
-    private var current: ReconcileHealthSignal? = null
-
-    fun currentHealth(): ReconcileHealthSignal? = synchronized(lock) { current }
-
-    fun hasPendingFailuresOrOffline(): Boolean =
-        synchronized(lock) {
-            current?.reachable == false || consecutiveFailures > 0
-        }
-
-    fun reset() {
-        synchronized(lock) {
-            hasEverSucceeded = false
-            consecutiveFailures = 0
-            firstFailureAtMs = null
-            current = null
-        }
-    }
-
-    fun recordReconcileOutcome(
-        outcome: Either<MiruError, Unit>,
-        nowMs: Long,
-        serverId: String?,
-    ): ReachabilityTransition =
-        synchronized(lock) {
-            val previousReachable = current?.reachable
-            val hadPriorFailure = previousReachable == false || consecutiveFailures > 0
-            val next =
-                outcome.fold(
-                    ifRight = {
-                        hasEverSucceeded = true
-                        consecutiveFailures = 0
-                        firstFailureAtMs = null
-                        ReconcileHealthSignal(
-                            reachable = true,
-                            errorMessage = null,
-                            timestampMs = nowMs,
-                            serverId = serverId,
-                        )
-                    },
-                    ifLeft = { err ->
-                        consecutiveFailures++
-                        val firstFail = firstFailureAtMs ?: nowMs.also { firstFailureAtMs = it }
-                        val isAuthError = err is MiruError.UpstreamAuthError
-                        val thresholdReached =
-                            consecutiveFailures >= failureThreshold ||
-                                (nowMs - firstFail) >= failureWindowMs
-                        if (isAuthError || !hasEverSucceeded || thresholdReached) {
-                            ReconcileHealthSignal(
-                                reachable = false,
-                                errorMessage = err.message,
-                                timestampMs = nowMs,
-                                serverId = serverId,
-                            )
-                        } else {
-                            ReconcileHealthSignal(
-                                reachable = true,
-                                errorMessage = null,
-                                timestampMs = current?.timestampMs ?: nowMs,
-                                serverId = serverId ?: current?.serverId,
-                            )
-                        }
-                    },
-                )
-            current = next
-            ReachabilityTransition(
-                previousReachable = previousReachable,
-                effectiveSignal = next,
-                recoveredFromFailure = outcome.isRight() && hadPriorFailure,
-            )
-        }
-
-    fun recordLiveHealthCheck(
-        outcome: Either<MiruError, ServerIdentity>,
-        nowMs: Long,
-        serverId: String?,
-    ): ReachabilityTransition =
-        synchronized(lock) {
-            val previousReachable = current?.reachable
-            val hadPriorFailure = previousReachable == false || consecutiveFailures > 0
-            val next =
-                outcome.fold(
-                    ifRight = {
-                        hasEverSucceeded = true
-                        consecutiveFailures = 0
-                        firstFailureAtMs = null
-                        ReconcileHealthSignal(
-                            reachable = true,
-                            errorMessage = null,
-                            timestampMs = nowMs,
-                            serverId = serverId,
-                        )
-                    },
-                    ifLeft = { err ->
-                        consecutiveFailures = maxOf(consecutiveFailures + 1, failureThreshold)
-                        if (firstFailureAtMs == null) {
-                            firstFailureAtMs = nowMs
-                        }
-                        ReconcileHealthSignal(
-                            reachable = false,
-                            errorMessage = err.message,
-                            timestampMs = nowMs,
-                            serverId = serverId,
-                        )
-                    },
-                )
-            current = next
-            ReachabilityTransition(
-                previousReachable = previousReachable,
-                effectiveSignal = next,
-                recoveredFromFailure = outcome.isRight() && hadPriorFailure,
-            )
-        }
-
-    companion object {
-        const val DEFAULT_UNHEALTHY_FAILURE_THRESHOLD = 3
-        const val DEFAULT_UNHEALTHY_WINDOW_MS = 60_000L
-    }
-}
-
 /**
  * Provider-agnostic runtime managing a single media server instance's adapter, notification source,
  * [SessionReconciler], [SessionStateEngine], and attached sync workers ([LibraryStatsCollector] and
@@ -255,6 +112,8 @@ class ServerInstanceRuntime(
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     private val libraryRepository: LibraryAccessRepository? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    ignoredUsersProvider: suspend (String) -> List<UserRecord> = { emptyList() },
+    sessionIgnorePolicy: SessionIgnorePolicy? = null,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
@@ -422,6 +281,9 @@ class ServerInstanceRuntime(
 
     @Volatile
     private var activeSessionFilter: ExcludedLibrarySessionFilter? = null
+
+    @Volatile
+    private var activeIgnoredUserFilter: IgnoredUserSessionFilter? = null
     private var startupJob: Job? = null
     private var postReloadSyncJob: Job? = null
 
@@ -459,6 +321,14 @@ class ServerInstanceRuntime(
         cachedServerSummary = null
     }
 
+    private val effectiveSessionIgnorePolicy: SessionIgnorePolicy =
+        sessionIgnorePolicy
+            ?: UserTrackingIgnorePolicy(
+                ignoredUsersProvider = ignoredUsersProvider,
+                localOwnerPolicy = provider.localOwnerPolicy,
+                allServerUsersProvider = { sid -> userRepository.findByServer(sid).getOrNull().orEmpty() },
+            )
+
     override val sessionEngine: SessionStateEngine =
         SessionStateEngine(
             serverIdProvider = serverIdProvider,
@@ -472,6 +342,7 @@ class ServerInstanceRuntime(
             onReconcileCompleted = onReconcileCompleted,
             featurePolicy = featurePolicy,
             localOwnerPolicy = provider.localOwnerPolicy,
+            ignoredUserIdsProvider = { sid -> ignoredUsersProvider(sid).mapTo(HashSet()) { it.id } },
         )
 
     /**
@@ -693,6 +564,16 @@ class ServerInstanceRuntime(
             ).map { it.size }
     }
 
+    override suspend fun discardIgnoredUserSessions(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError, Int> =
+        sessionEngine.discardSessionsForUsers(serverId, userIds).map { it.size }
+
+    override fun clearSuppressedIgnoredSessions() {
+        activeIgnoredUserFilter?.clearSuppressed()
+    }
+
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
         val pendingStartup = synchronized(lifecycleLock) { startupJob.also { startupJob = null } }
         pendingStartup?.cancelAndJoin()
@@ -789,6 +670,7 @@ class ServerInstanceRuntime(
     private fun clearActiveStateLocked() {
         adapter.setDelegate(null)
         activeSessionFilter = null
+        activeIgnoredUserFilter = null
         activeBaseUrl = null
         activeMachineId = null
         lastIdentity = null
@@ -932,9 +814,16 @@ class ServerInstanceRuntime(
                 clock = clock,
             )
         activeSessionFilter = sessionFilter
+        val ignoredUserFilter =
+            IgnoredUserSessionFilter(
+                delegate = sessionFilter,
+                serverIdProvider = serverIdProvider,
+                policy = effectiveSessionIgnorePolicy,
+            )
+        activeIgnoredUserFilter = ignoredUserFilter
         val featureGatedSink: ActiveSessionsSink =
             FeatureGatedSessionFilter(
-                delegate = sessionFilter,
+                delegate = ignoredUserFilter,
                 policy = featurePolicy,
             )
         val registrationAwareSink =

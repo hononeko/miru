@@ -7,9 +7,7 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
-import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.ActiveSessionKey
@@ -18,7 +16,6 @@ import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.model.calculateCompletionPercent
 import app.hononeko.miru.persistence.model.moreConvertedStreamTech
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -59,6 +56,7 @@ fun moreConverted(
  * and external I/O (`serverIdProvider`, user lookup/upsert pre-resolution, and section-key lookups
  * during exclusion discard) runs outside [mutex].
  */
+@Suppress("LongParameterList")
 class SessionStateEngine(
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val userRepository: UserRepository,
@@ -74,8 +72,16 @@ class SessionStateEngine(
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
     private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
-    private val localOwnerPolicy: LocalOwnerPolicy? = null,
+    localOwnerPolicy: LocalOwnerPolicy? = null,
+    private val ignoredUserIdsProvider: (suspend (serverId: String) -> Set<String>)? = null,
 ) : ActiveSessionsSink {
+    private val sessionUserResolver =
+        SessionUserResolver(
+            userRepository = userRepository,
+            idGenerator = idGenerator,
+            localOwnerPolicy = localOwnerPolicy,
+            resolveIgnoredUserIds = ::resolveIgnoredUserIds,
+        )
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
         require(userLastSeenThrottleMs >= 0L) { "userLastSeenThrottleMs must be >= 0" }
@@ -619,6 +625,90 @@ class SessionStateEngine(
         return result
     }
 
+    /**
+     * Immediately drops live and persisted active sessions belonging to [userIds] on [serverId]
+     * without writing any rows to `playback_history`, emitting [SessionEvent.SessionStopped] with
+     * `historyRecord = null` and `suppressStopWebhook = true` so live dashboards clear, guardrail
+     * and webhook internal state clean up, and no spurious `playback.stopped` webhook fires.
+     */
+    suspend fun discardSessionsForUsers(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError, List<SessionEvent.SessionStopped>> {
+        if (userIds.isEmpty()) return Either.Right(emptyList())
+        val normalizedUserIds = userIds.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+        if (normalizedUserIds.isEmpty()) return Either.Right(emptyList())
+
+        val result =
+            mutex.withLock {
+                either {
+                    val working = snapshotWorkingStateLocked()
+                    val persisted = activeSessionRepository.findByServer(serverId).bind()
+                    val matchingTargets = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                    for (record in persisted) {
+                        if (record.userId in normalizedUserIds) {
+                            matchingTargets[record.key] = record
+                        }
+                    }
+                    for ((key, entry) in working.tracked) {
+                        if (key.serverId == serverId && entry.record.userId in normalizedUserIds) {
+                            matchingTargets[key] = entry.record
+                        }
+                    }
+                    if (matchingTargets.isEmpty()) {
+                        return@either emptyList()
+                    }
+
+                    val nowMs = clock()
+                    val stoppedEvents =
+                        transactionRunner
+                            .withTransaction("session_discard_ignored_users") {
+                                val events = mutableListOf<SessionEvent.SessionStopped>()
+                                for ((key, record) in matchingTargets) {
+                                    val wasTracked = working.tracked.containsKey(key)
+                                    val deletedFromDb = activeSessionRepository.deleteByKey(key).bind()
+                                    if (!wasTracked && !deletedFromDb) {
+                                        continue
+                                    }
+                                    val lastLiveTech = working.liveTechByKey[key]
+                                    if (wasTracked) {
+                                        removeTrackedSession(key, working)
+                                    } else {
+                                        working.pendingDisallowedKeys.remove(key)
+                                        working.sessionSetChanged = true
+                                    }
+                                    events +=
+                                        SessionEvent.SessionStopped(
+                                            serverId = serverId,
+                                            key = key,
+                                            timestampMs = nowMs,
+                                            session = record,
+                                            historyRecord = null,
+                                            mergedIntoHistory = false,
+                                            reason = StopReason.EXPLICIT_STOP,
+                                            newlyWatched = false,
+                                            suppressStopWebhook = true,
+                                            liveTechnical = lastLiveTech,
+                                        )
+                                }
+                                events.toList()
+                            }.bind()
+
+                    if (stoppedEvents.isNotEmpty()) {
+                        commitWorkingStateLocked(working)
+                    }
+                    stoppedEvents
+                }
+            }
+
+        result.onRight { events ->
+            for (event in events) {
+                _sessionEvents.emit(event)
+            }
+        }
+        return result
+    }
+
     private suspend fun collectDiscardCandidatesOutsideLock(
         serverId: String,
     ): Either<MiruError, Map<ActiveSessionKey, ActiveSessionRecord>> =
@@ -741,11 +831,17 @@ class SessionStateEngine(
     ) {
         if (!working.recovered) {
             val existing = activeSessionRepository.findByServer(serverId).bind()
+            val ignoredUserIds =
+                if (existing.isEmpty()) {
+                    emptySet()
+                } else {
+                    resolveIgnoredUserIds(serverId)
+                }
             working.tracked.clear()
             working.liveTechByKey.clear()
             working.pendingDisallowedKeys.clear()
             for (record in existing) {
-                if (!featurePolicy.isSessionMediaTypeAllowed(record.media.mediaType)) {
+                if (!featurePolicy.isSessionMediaTypeAllowed(record.media.mediaType) || record.userId in ignoredUserIds) {
                     if (purgeDisallowed) {
                         activeSessionRepository.deleteByKey(record.key).map {}.bind()
                     } else {
@@ -771,6 +867,9 @@ class SessionStateEngine(
         }
     }
 
+    private suspend fun resolveIgnoredUserIds(serverId: String): Set<String> =
+        ignoredUserIdsProvider?.invoke(serverId).orEmpty()
+
     private suspend fun Raise<MiruError>.handleNewSnapshot(
         serverId: String,
         key: ActiveSessionKey,
@@ -787,16 +886,24 @@ class SessionStateEngine(
 
         val externalId = snapshot.viewer.storageExternalId
         val userId =
-            resolvedUserIdsInPass[externalId]
-                ?: resolveNewSessionUserInTx(
-                    serverId = serverId,
-                    user = snapshot.user,
-                    preLookedUp = preLookedUpUsers[externalId],
-                    nowMs = nowMs,
-                ).also { resolvedId ->
-                    resolvedUserIdsInPass[externalId] = resolvedId
-                    working.lastPersistedUserSeenMs[resolvedId] = nowMs
+            if (externalId in resolvedUserIdsInPass) {
+                resolvedUserIdsInPass[externalId]?.takeIf { it.isNotEmpty() } ?: return null
+            } else {
+                val resolvedId =
+                    resolveNewSessionUserInTx(
+                        serverId = serverId,
+                        user = snapshot.user,
+                        preLookedUp = preLookedUpUsers[externalId],
+                        nowMs = nowMs,
+                    )
+                if (resolvedId == null) {
+                    resolvedUserIdsInPass[externalId] = ""
+                    return null
                 }
+                resolvedUserIdsInPass[externalId] = resolvedId
+                working.lastPersistedUserSeenMs[resolvedId] = nowMs
+                resolvedId
+            }
         val initialState = snapshot.state.name.lowercase()
         val record =
             buildActiveSessionRecord(
@@ -831,6 +938,31 @@ class SessionStateEngine(
         )
     }
 
+    private suspend fun Raise<MiruError>.discardIgnoredTrackedSession(
+        serverId: String,
+        prev: TrackedSession,
+        nowMs: Long,
+        working: WorkingState,
+        pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
+    ): SessionEvent.SessionStopped {
+        pendingSessionUpserts.remove(prev.record.key)
+        activeSessionRepository.deleteByKey(prev.record.key).map {}.bind()
+        val lastLiveTech = working.liveTechByKey[prev.record.key]
+        removeTrackedSession(prev.record.key, working)
+        return SessionEvent.SessionStopped(
+            serverId = serverId,
+            key = prev.record.key,
+            timestampMs = nowMs,
+            session = prev.record,
+            historyRecord = null,
+            mergedIntoHistory = false,
+            reason = StopReason.EXPLICIT_STOP,
+            newlyWatched = false,
+            suppressStopWebhook = true,
+            liveTechnical = lastLiveTech,
+        )
+    }
+
     private suspend fun Raise<MiruError>.handleOngoingSnapshot(
         serverId: String,
         prev: TrackedSession,
@@ -839,6 +971,10 @@ class SessionStateEngine(
         working: WorkingState,
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
     ): SessionEvent? {
+        if (prev.record.userId in resolveIgnoredUserIds(serverId)) {
+            return discardIgnoredTrackedSession(serverId, prev, nowMs, working, pendingSessionUpserts)
+        }
+
         val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
 
         if (snapshot.state == PlaybackState.STOPPED) {
@@ -894,6 +1030,10 @@ class SessionStateEngine(
         working: WorkingState,
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
     ): SessionEvent? {
+        if (prev.record.userId in resolveIgnoredUserIds(serverId)) {
+            return discardIgnoredTrackedSession(serverId, prev, nowMs, working, pendingSessionUpserts)
+        }
+
         if (prev.fromCrashRecovery) {
             return finalizeSession(
                 serverId = serverId,
@@ -946,57 +1086,6 @@ class SessionStateEngine(
         return null
     }
 
-    private data class FinalizationMetrics(
-        val pausedSec: Int,
-        val watchedSec: Int,
-        val completionPercent: Double,
-        val isWatched: Boolean,
-    )
-
-    private fun computeFinalizationMetrics(
-        record: ActiveSessionRecord,
-        pausedDurationMs: Long,
-        stoppedAtMs: Long,
-    ): FinalizationMetrics {
-        val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / SESSION_MILLIS_PER_SECOND).toInt()
-        val pausedSec = (pausedDurationMs / SESSION_MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
-        val rawWatchedSec = (wallSec - pausedSec).coerceAtLeast(0)
-        val isTrack = MediaPlaybackSemantics.isTrack(record.media.mediaType)
-        // On progress-less music servers (viewOffsetMs == 0), Subsonic retains nowPlaying through a
-        // staleness grace window after track completion; cap wall-clock listen duration at track length.
-        val watchedSec =
-            if (isTrack && record.viewOffsetMs == 0L && record.media.durationMs > 0L) {
-                val trackDurationSec = (record.media.durationMs / SESSION_MILLIS_PER_SECOND).toInt().coerceAtLeast(1)
-                rawWatchedSec.coerceAtMost(trackDurationSec)
-            } else {
-                rawWatchedSec
-            }
-        val effectiveViewOffsetMs =
-            if (isTrack && record.media.durationMs > 0L) {
-                maxOf(record.viewOffsetMs, watchedSec.toLong() * SESSION_MILLIS_PER_SECOND).coerceAtMost(record.media.durationMs)
-            } else {
-                record.viewOffsetMs
-            }
-        val completionPercent =
-            if (MediaPlaybackSemantics.supportsCompletionPercent(record.media.mediaType)) {
-                calculateCompletionPercent(effectiveViewOffsetMs, record.media.durationMs)
-            } else {
-                0.0
-            }
-        val isWatched =
-            if (MediaPlaybackSemantics.usesDurationThresholdForWatched(record.media.mediaType)) {
-                watchedSec >= config.minPlayDurationSeconds
-            } else {
-                completionPercent >= config.watchedThresholdPercent.toDouble()
-            }
-        return FinalizationMetrics(
-            pausedSec = pausedSec,
-            watchedSec = watchedSec,
-            completionPercent = completionPercent,
-            isWatched = isWatched,
-        )
-    }
-
     private suspend fun Raise<MiruError>.finalizeSession(
         serverId: String,
         record: ActiveSessionRecord,
@@ -1007,8 +1096,7 @@ class SessionStateEngine(
         peakStreamTech: StreamTechRecord = record.streamTech,
         working: WorkingState,
     ): SessionEvent.SessionStopped? {
-        val (pausedSec, watchedSec, completionPercent, isWatched) =
-            computeFinalizationMetrics(record = record, pausedDurationMs = pausedDurationMs, stoppedAtMs = stoppedAtMs)
+        val metrics = computeFinalizationMetrics(record, pausedDurationMs, stoppedAtMs, config)
 
         if (!playbackHistoryRepository.claimsActiveSessionOnFinalize) {
             val claimed = activeSessionRepository.deleteByKey(record.key).bind()
@@ -1029,10 +1117,10 @@ class SessionStateEngine(
                 .finalizeActiveSession(
                     SessionFinalizationRequest(
                         session = record.copy(serverId = serverId),
-                        watchedDurationSec = watchedSec,
-                        pausedDurationSec = pausedSec,
-                        completionPercent = completionPercent,
-                        isWatched = isWatched,
+                        watchedDurationSec = metrics.watchedSec,
+                        pausedDurationSec = metrics.pausedSec,
+                        completionPercent = metrics.completionPercent,
+                        isWatched = metrics.isWatched,
                         peakStreamTech = peakStreamTech,
                         stoppedAtMs = stoppedAtMs,
                         minPlayDurationSeconds = config.minPlayDurationSeconds,
@@ -1053,64 +1141,16 @@ class SessionStateEngine(
             }
         }
 
-        return when (outcome) {
-            SessionFinalizationOutcome.AlreadyFinalized -> {
-                logger.debug(
-                    "Active session already finalized elsewhere {} {} {}",
-                    kv("serverId", serverId),
-                    kv("sessionKey", record.sessionKey),
-                    kv("ratingKey", record.media.ratingKey),
-                )
-                null
-            }
-
-            SessionFinalizationOutcome.BelowMinDuration -> {
-                logger.debug(
-                    "Not recording a play shorter than the minimum {} {} {} {}",
-                    kv("serverId", serverId),
-                    kv("watchedSec", watchedSec),
-                    kv("minPlayDurationSec", config.minPlayDurationSeconds),
-                    kv("completionPercent", completionPercent),
-                )
-                SessionEvent.SessionStopped(
-                    serverId = serverId,
-                    key = record.key,
-                    timestampMs = eventTimestampMs,
-                    session = record,
-                    historyRecord = null,
-                    mergedIntoHistory = false,
-                    reason = reason,
-                    newlyWatched = false,
-                    liveTechnical = lastLiveTech,
-                )
-            }
-
-            is SessionFinalizationOutcome.Merged ->
-                SessionEvent.SessionStopped(
-                    serverId = serverId,
-                    key = record.key,
-                    timestampMs = eventTimestampMs,
-                    session = record,
-                    historyRecord = outcome.record,
-                    mergedIntoHistory = true,
-                    reason = reason,
-                    newlyWatched = !outcome.wasPreviouslyWatched && outcome.record.isWatched,
-                    liveTechnical = lastLiveTech,
-                )
-
-            is SessionFinalizationOutcome.Inserted ->
-                SessionEvent.SessionStopped(
-                    serverId = serverId,
-                    key = record.key,
-                    timestampMs = eventTimestampMs,
-                    session = record,
-                    historyRecord = outcome.record,
-                    mergedIntoHistory = false,
-                    reason = reason,
-                    newlyWatched = outcome.record.isWatched,
-                    liveTechnical = lastLiveTech,
-                )
-        }
+        return outcome.toSessionStoppedEvent(
+            serverId = serverId,
+            record = record,
+            metrics = metrics,
+            config = config,
+            reason = reason,
+            eventTimestampMs = eventTimestampMs,
+            lastLiveTech = lastLiveTech,
+            logger = logger,
+        )
     }
 
     private fun removeTrackedSession(
@@ -1127,89 +1167,10 @@ class SessionStateEngine(
         user: StreamUser,
         preLookedUp: UserRecord?,
         nowMs: Long,
-    ): String {
-        if (preLookedUp != null) {
-            if (preLookedUp.isDeactivated) {
-                userRepository.upsert(preLookedUp.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).map {}.bind()
-                return preLookedUp.id
-            }
-            if (userRepository.updateLastSeen(preLookedUp.id, lastSeenAtMs = nowMs).bind()) {
-                return preLookedUp.id
-            }
+    ): String? =
+        with(sessionUserResolver) {
+            resolveNewSessionUser(serverId, user, preLookedUp, nowMs)
         }
-        return resolveUserId(serverId, user, nowMs)
-    }
-
-    private suspend fun Raise<MiruError>.resolveUserId(
-        serverId: String,
-        user: StreamUser,
-        nowMs: Long,
-    ): String {
-        val identity = user.identity
-        val storageExternalId = identity.storageExternalId
-        val existing = userRepository.findByExternalId(serverId, storageExternalId).bind()
-        if (existing != null) {
-            if (existing.isDeactivated) {
-                // Someone who is streaming has access again; the next user sync would reactivate them anyway.
-                userRepository.upsert(existing.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).map {}.bind()
-            } else {
-                userRepository.updateLastSeen(existing.id, lastSeenAtMs = nowMs).map {}.bind()
-            }
-            return existing.id
-        }
-
-        return when (identity) {
-            is ViewerIdentity.Authenticated -> {
-                val policy = localOwnerPolicy
-                val isLocalOwnerPlaceholder = policy != null && policy.isPlaceholder(identity.externalUserId)
-                if (isLocalOwnerPlaceholder) {
-                    val existingUsers = userRepository.findByServer(serverId).bind()
-                    val matchedOwner = policy.findFallbackOwner(existingUsers, identity.username)
-                    if (matchedOwner != null) {
-                        userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).map {}.bind()
-                        return matchedOwner.id
-                    }
-                }
-                userRepository
-                    .upsert(
-                        UserRecord(
-                            id = idGenerator(),
-                            serverId = serverId,
-                            externalUserId = identity.storageExternalId,
-                            username = identity.username,
-                            displayName = identity.username,
-                            thumbUrl = identity.thumbUrl,
-                            isAdmin = isLocalOwnerPlaceholder,
-                            lastSeenAtMs = nowMs,
-                            createdAtMs = nowMs,
-                            updatedAtMs = nowMs,
-                        ),
-                    ).bind()
-                    .id
-            }
-
-            is ViewerIdentity.AnonymousClient -> {
-                // Persist a bounded non-admin client-app row to satisfy NOT NULL user_id FK constraints
-                // without applying authenticated owner heuristics or treating anonymous clients as admins.
-                userRepository
-                    .upsert(
-                        UserRecord(
-                            id = idGenerator(),
-                            serverId = serverId,
-                            externalUserId = identity.storageExternalId,
-                            username = identity.displayLabel,
-                            displayName = identity.displayLabel,
-                            thumbUrl = null,
-                            isAdmin = false,
-                            lastSeenAtMs = nowMs,
-                            createdAtMs = nowMs,
-                            updatedAtMs = nowMs,
-                        ),
-                    ).bind()
-                    .id
-            }
-        }
-    }
 
     private fun snapshotKey(
         serverId: String,

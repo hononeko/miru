@@ -46,6 +46,7 @@
 		onToggleByViewer: () => void;
 		onToggleHighlightViewer: (label: string) => void;
 		onInspectDay?: (window: { from: string; to: string }) => void;
+		headingLevel?: 'h2' | 'h3';
 	};
 
 	let {
@@ -66,7 +67,8 @@
 		formatTick,
 		onToggleByViewer,
 		onToggleHighlightViewer,
-		onInspectDay
+		onInspectDay,
+		headingLevel = 'h3'
 	}: Props = $props();
 
 	const WINDOW_SIZE = 7;
@@ -265,9 +267,15 @@
 	<!-- Header -->
 	<div class="flex flex-col gap-1.5">
 		<div class="flex items-center justify-between gap-2">
-			<h3 class="font-heading text-sm font-semibold text-fg-primary">
-				{chartTitle} ({range})
-			</h3>
+			{#if headingLevel === 'h2'}
+				<h2 class="font-heading text-sm font-semibold text-fg-primary">
+					{chartTitle} ({range})
+				</h2>
+			{:else}
+				<h3 class="font-heading text-sm font-semibold text-fg-primary">
+					{chartTitle} ({range})
+				</h3>
+			{/if}
 			{#if legend.length > 1}
 				<button
 					type="button"

@@ -257,6 +257,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     mediaServerSlugUpdateTests(ctx)
     userTests(ctx)
     userAliasInvariantTests(ctx)
+    userTrackingIgnoreTests(ctx)
     activeSessionTests(ctx)
     playbackHistoryTests(ctx)
     ipv6PlaybackPersistenceTests(ctx)
@@ -1039,6 +1040,130 @@ private fun FunSpecRootScope.userAliasInvariantTests(ctxProvider: () -> Contract
                 .shouldNotBeNull()
                 .displayName shouldBe null
             ctx.users.findById("user-linked").shouldBeRight()?.alias shouldBe null
+        }
+    }
+}
+
+private fun FunSpecRootScope.userTrackingIgnoreTests(ctxProvider: () -> ContractContext) {
+    context("UserRepository tracking ignore & cascade parity") {
+        test("defaults trackingIgnored to false, toggles cleanly, and preserves flag across upserts") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+
+            val probe =
+                ctx.users
+                    .upsert(sampleUser(id = "u-probe", serverId = "srv-1", externalUserId = "ext-probe", username = "probe"))
+                    .shouldBeRight()
+            val viewer =
+                ctx.users
+                    .upsert(sampleUser(id = "u-viewer", serverId = "srv-2", externalUserId = "ext-viewer", username = "viewer"))
+                    .shouldBeRight()
+
+            probe.trackingIgnored shouldBe false
+            viewer.trackingIgnored shouldBe false
+            ctx.users.findAllTrackingIgnored().shouldBeRight().shouldBeEmpty()
+
+            // Unknown id returns null
+            ctx.users.updateTrackingIgnored("missing-user", ignored = true, updatedAtMs = 5_000L).shouldBeRight().shouldBeNull()
+
+            // Toggle true
+            val ignoredProbe =
+                ctx.users.updateTrackingIgnored(probe.id, ignored = true, updatedAtMs = 6_000L).shouldBeRight().shouldNotBeNull()
+            ignoredProbe.trackingIgnored shouldBe true
+            ignoredProbe.updatedAtMs shouldBe 6_000L
+            ctx.users.findAllTrackingIgnored().shouldBeRight().map { it.id } shouldContainExactly listOf(probe.id)
+
+            // Upsert by same ID (simulating MediaUserSyncService) never clobbers trackingIgnored
+            val reupsertedById =
+                ctx.users
+                    .upsert(
+                        probe.copy(
+                            displayName = "Probe Renamed",
+                            updatedAtMs = 7_000L,
+                            trackingIgnored = false,
+                        ),
+                    ).shouldBeRight()
+            reupsertedById.displayName shouldBe "Probe Renamed"
+            reupsertedById.trackingIgnored shouldBe true
+
+            // Conflict upsert by (serverId, externalUserId) with a different id also preserves trackingIgnored
+            val reupsertedByExternal =
+                ctx.users
+                    .upsert(
+                        sampleUser(
+                            id = "u-probe-duplicate-id",
+                            serverId = "srv-1",
+                            externalUserId = "ext-probe",
+                            username = "probe_new",
+                        ).copy(updatedAtMs = 8_000L, trackingIgnored = false),
+                    ).shouldBeRight()
+            reupsertedByExternal.id shouldBe probe.id
+            reupsertedByExternal.username shouldBe "probe_new"
+            reupsertedByExternal.trackingIgnored shouldBe true
+
+            // Toggle back to false
+            val resumed =
+                ctx.users.updateTrackingIgnored(probe.id, ignored = false, updatedAtMs = 9_000L).shouldBeRight().shouldNotBeNull()
+            resumed.trackingIgnored shouldBe false
+            ctx.users.findAllTrackingIgnored().shouldBeRight().shouldBeEmpty()
+        }
+
+        test("TrackingIgnoredUsersSnapshot caches on leader, bypasses on follower, and reflects server cascade delete") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "ext-1", username = "bot1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "ext-2", username = "bot2")).shouldBeRight()
+            ctx.users.updateTrackingIgnored("u-1", ignored = true, updatedAtMs = 2_000L).shouldBeRight()
+
+            var isLeader = true
+            val snapshot =
+                app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot(
+                    userRepository = ctx.users,
+                    isCacheActive = { isLeader },
+                )
+
+            snapshot.ignoredUsersForServer("srv-1").shouldBeRight().map { it.id } shouldContainExactly listOf("u-1")
+            snapshot.ignoredUsersForServer("srv-2").shouldBeRight().shouldBeEmpty()
+
+            // Underlying write without invalidation is hidden while leader cache is warm
+            ctx.users.updateTrackingIgnored("u-2", ignored = true, updatedAtMs = 3_000L).shouldBeRight()
+            snapshot.ignoredUsersForServer("srv-2").shouldBeRight().shouldBeEmpty()
+
+            // Follower bypasses cache immediately
+            isLeader = false
+            snapshot.ignoredUsersForServer("srv-2").shouldBeRight().map { it.id } shouldContainExactly listOf("u-2")
+
+            // Back to leader after invalidation sees both
+            isLeader = true
+            snapshot.invalidate()
+            snapshot.allIgnoredUsers().shouldBeRight().map { it.id } shouldContainExactly listOf("u-1", "u-2")
+
+            // Deleting server cascades away its ignored user; invalidation clears it from snapshot
+            ctx.servers.delete("srv-1").shouldBeRight() shouldBe true
+            snapshot.invalidate()
+            snapshot.allIgnoredUsers().shouldBeRight().map { it.id } shouldContainExactly listOf("u-2")
+            snapshot.ignoredUsersForServer("srv-1").shouldBeRight().shouldBeEmpty()
+        }
+
+        test("ActiveSessionRepository.deleteByServerAndUsers scopes deletions strictly to server and user set") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", externalUserId = "2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-3", serverId = "srv-2", externalUserId = "3")).shouldBeRight()
+
+            val s1a = sampleSession(serverId = "srv-1", sessionKey = "sk-1", ratingKey = "rk-1", userId = "u-1")
+            val s1b = sampleSession(serverId = "srv-1", sessionKey = "sk-2", ratingKey = "rk-2", userId = "u-1")
+            val s2 = sampleSession(serverId = "srv-1", sessionKey = "sk-3", ratingKey = "rk-3", userId = "u-2")
+            val s3 = sampleSession(serverId = "srv-2", sessionKey = "sk-4", ratingKey = "rk-4", userId = "u-3")
+            ctx.sessions.upsertBatch(listOf(s1a, s1b, s2, s3)).shouldBeRight()
+
+            ctx.sessions.deleteByServerAndUsers("srv-1", emptySet()).shouldBeRight() shouldBe 0
+            ctx.sessions.deleteByServerAndUsers("srv-1", setOf("u-1")).shouldBeRight() shouldBe 2
+            ctx.sessions.findAll().shouldBeRight().map { it.key } shouldContainExactly listOf(s2.key, s3.key)
         }
     }
 }

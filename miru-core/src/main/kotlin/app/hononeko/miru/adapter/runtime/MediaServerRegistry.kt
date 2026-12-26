@@ -166,6 +166,16 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     ): Either<MiruError, Int> =
         sessionEngine.discardSessionsForSections(serverId, excludedSectionKeys).map { it.size }
 
+    /** Drops live sessions belonging to ignored [userIds] without recording them to playback history. */
+    suspend fun discardIgnoredUserSessions(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError, Int> =
+        sessionEngine.discardSessionsForUsers(serverId, userIds).map { it.size }
+
+    /** Clears absorbed WebSocket keys so re-enabled users are picked up on the next playback event. */
+    fun clearSuppressedIgnoredSessions() = Unit
+
     /**
      * Records a live health probe result into the runtime's latest reachability snapshot without
      * emitting onto [reconcileHealth] (which feeds consecutive-failure webhooks).
@@ -343,6 +353,15 @@ class MediaServerRegistry(
         excludedSectionKeys: Set<String>,
     ): Either<MiruError, Int> =
         syncCoordinator.discardExcludedSessions(serverId, excludedSectionKeys)
+
+    suspend fun discardIgnoredUserSessions(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError, Int> =
+        syncCoordinator.discardIgnoredUserSessions(serverId, userIds)
+
+    fun clearSuppressedIgnoredSessions(serverId: String) =
+        syncCoordinator.clearSuppressedIgnoredSessions(serverId)
 
     fun triggerSectionsCatchUpSyncAsync(
         serverId: String,

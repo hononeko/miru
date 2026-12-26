@@ -72,6 +72,12 @@ internal fun createMediaServerInfrastructure(
                 excludedSectionsProvider = excludedSectionsProvider,
                 libraryRepository = persistenceRuntime.libraryRepository,
                 featurePolicy = featurePolicy,
+                ignoredUsersProvider = { sid ->
+                    persistenceRuntime.trackingIgnoredUsersSnapshot
+                        .ignoredUsersForServer(sid)
+                        .getOrNull()
+                        .orEmpty()
+                },
             )
         }
     val mediaServerRegistry =

@@ -63,7 +63,8 @@ const MULTI_USERS: UserSummaryDto[] = [
 		activeStreamCount: 0,
 		lastSeenAtMs: 1_700_000_000_000,
 		totalPlays: 4,
-		totalWatchDurationSec: 240
+		totalWatchDurationSec: 240,
+		trackingIgnored: false
 	},
 	{
 		id: 'u-jf-alice',
@@ -79,7 +80,8 @@ const MULTI_USERS: UserSummaryDto[] = [
 		activeStreamCount: 0,
 		lastSeenAtMs: 1_700_000_000_000,
 		totalPlays: 2,
-		totalWatchDurationSec: 120
+		totalWatchDurationSec: 120,
+		trackingIgnored: false
 	}
 ];
 
@@ -309,7 +311,8 @@ describe('Multi-server Admin & Users views', () => {
 					username: 'elena',
 					displayName: 'Elena',
 					isAdmin: false,
-					lastSeenAtMs: 1_700_000_000_000
+					lastSeenAtMs: 1_700_000_000_000,
+					trackingIgnored: false
 				},
 				{
 					userId: 'u-jf-elena',
@@ -320,9 +323,11 @@ describe('Multi-server Admin & Users views', () => {
 					username: 'elena_jf',
 					displayName: 'Elena',
 					isAdmin: false,
-					lastSeenAtMs: 1_700_000_000_000
+					lastSeenAtMs: 1_700_000_000_000,
+					trackingIgnored: false
 				}
-			]
+			],
+			trackingIgnored: false
 		};
 
 		vi.spyOn(api, 'GET').mockImplementation((async () => ({

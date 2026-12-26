@@ -69,7 +69,8 @@ function makeMediaUsers(): UserSummaryDto[] {
 			activeStreamCount: 0,
 			lastSeenAtMs: 1_700_000_000_000,
 			totalPlays: 4,
-			totalWatchDurationSec: 1200
+			totalWatchDurationSec: 1200,
+			trackingIgnored: false
 		},
 		{
 			id: 'u-plex-bob',
@@ -85,7 +86,8 @@ function makeMediaUsers(): UserSummaryDto[] {
 			activeStreamCount: 0,
 			lastSeenAtMs: 1_700_000_000_000,
 			totalPlays: 2,
-			totalWatchDurationSec: 600
+			totalWatchDurationSec: 600,
+			trackingIgnored: false
 		},
 		{
 			id: 'u-jf-alice',
@@ -101,7 +103,8 @@ function makeMediaUsers(): UserSummaryDto[] {
 			activeStreamCount: 0,
 			lastSeenAtMs: 1_700_000_000_000,
 			totalPlays: 1,
-			totalWatchDurationSec: 300
+			totalWatchDurationSec: 300,
+			trackingIgnored: false
 		}
 	];
 }
@@ -717,7 +720,8 @@ describe('ManageAccountSheet', () => {
 				totalPlays: 10,
 				totalWatchDurationSec: 500,
 				isStreaming: false,
-				activeStreamCount: 0
+				activeStreamCount: 0,
+				trackingIgnored: false
 			},
 			{
 				id: 'mu-other-plex',
@@ -733,7 +737,8 @@ describe('ManageAccountSheet', () => {
 				totalPlays: 2,
 				totalWatchDurationSec: 100,
 				isStreaming: false,
-				activeStreamCount: 0
+				activeStreamCount: 0,
+				trackingIgnored: false
 			}
 		];
 
@@ -1309,5 +1314,151 @@ describe('ManageAccountSheet', () => {
 				'Linked 1 media server profile.'
 			);
 		});
+	});
+
+	it('renders per-linked-profile immediate Live Tracking controls in Links tab and confirms before ignoring', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const linkedBob: AccountResponse = {
+			...bob,
+			linkedMediaUserIds: ['u-plex-alice', 'u-jf-alice']
+		};
+		const ontrackingchanged = vi.fn();
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { rules: [], trackingIgnoredUserCount: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (url: string, opts?: { body?: { trackingIgnored?: boolean } }) => {
+			if (url === '/api/v1/users/{id}/tracking') {
+				return {
+					data: {
+						userId: 'u-plex-alice',
+						serverId: 'srv-plex',
+						trackingIgnored: Boolean(opts?.body?.trackingIgnored),
+						discardedStreamCount: 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: linkedBob,
+				accounts: [admin, linkedBob, carol],
+				mediaUsers: makeMediaUsers(),
+				initialTab: 'links',
+				ontrackingchanged
+			}
+		});
+
+		const trackingSection = screen.getByTestId('manage-account-tracking-section');
+		expect(trackingSection.textContent).toContain('Applies immediately');
+		// Only linked profiles (u-plex-alice and u-jf-alice) appear — unlinked u-plex-bob does NOT
+		expect(within(trackingSection).queryByText('@bob')).toBeNull();
+
+		await fireEvent.click(
+			within(trackingSection).getByRole('button', {
+				name: 'Turn off tracking for Alice on Home Plex'
+			})
+		);
+		await waitFor(() => {
+			expect(screen.getByText(/Turn off tracking for Alice\?/)).toBeTruthy();
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Turn off tracking' }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-plex-alice' } },
+				body: { trackingIgnored: true }
+			});
+			expect(ontrackingchanged).toHaveBeenCalledTimes(1);
+			const badge = within(trackingSection).getByText('Tracking off');
+			expect(badge.closest('[data-badge="status"]')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Dismiss notice' })).toBeTruthy();
+		});
+
+		// Notice can be dismissed cleanly
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+		await waitFor(() => {
+			expect(screen.queryByRole('button', { name: 'Dismiss notice' })).toBeNull();
+		});
+
+		// Resume applies immediately without confirmation modal
+		await fireEvent.click(
+			within(trackingSection).getByRole('button', {
+				name: 'Resume tracking for Alice on Home Plex'
+			})
+		);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/tracking', {
+				params: { path: { id: 'u-plex-alice' } },
+				body: { trackingIgnored: false }
+			});
+			expect(within(trackingSection).queryByText('Tracking off')).toBeNull();
+		});
+	});
+
+	it('preserves unsaved Profile draft and shows fail-safe guardrails warning when /api/v1/admin/guardrails fails', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const linkedBob: AccountResponse = {
+			...bob,
+			linkedMediaUserIds: ['u-plex-alice']
+		};
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			error: { status: 500, title: 'Internal Error', detail: 'DB unavailable' },
+			response: new Response(null, { status: 500 })
+		} as never);
+		vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: {
+				userId: 'u-plex-alice',
+				serverId: 'srv-plex',
+				trackingIgnored: true,
+				discardedStreamCount: 0
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: linkedBob,
+				accounts: [admin, linkedBob, carol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+
+		// Edit Profile Display Name draft without saving
+		const displayNameInput = screen.getByLabelText('Display Name') as HTMLInputElement;
+		await fireEvent.input(displayNameInput, { target: { value: 'Bob Draft Name' } });
+
+		// Switch to Links tab and open ignore confirmation while guardrails endpoint fails (500)
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+
+		const trackingSection = screen.getByTestId('manage-account-tracking-section');
+		await fireEvent.click(
+			within(trackingSection).getByRole('button', {
+				name: 'Turn off tracking for Alice on Home Plex'
+			})
+		);
+
+		// Explicit guardrail-fetch failure notice renders alongside fail-safe bypass copy
+		await waitFor(() => {
+			expect(
+				screen.getByText(/Could not check active guardrail rules — all active rules will still be bypassed\./)
+			).toBeTruthy();
+			expect(screen.getByText(/all stream guardrails will be bypassed/)).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Turn off tracking' }));
+		await waitFor(() => {
+			expect(within(trackingSection).getByText('Tracking off')).toBeTruthy();
+		});
+
+		// Switching back to Profile tab shows the unsaved Display Name draft is completely intact
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Profile/i }));
+		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob Draft Name');
 	});
 });

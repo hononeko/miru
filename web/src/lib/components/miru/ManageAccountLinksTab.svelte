@@ -1,12 +1,17 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Info from '@lucide/svelte/icons/info';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
+	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
+	import { isAnonymousExternalUserId } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 
 	type Props = {
@@ -17,6 +22,9 @@
 		emailLinkingEnabled: boolean;
 		preselectMediaUserId: string | null;
 		linksChanged: boolean;
+		linkedMediaUsers: ReadonlyArray<UserSummaryDto>;
+		trackingOverrides: Readonly<Record<string, boolean>>;
+		trackingBusyUserId: string | null;
 		mediaUsers: ReadonlyArray<UserSummaryDto>;
 		selectedMediaUserIds: ReadonlyArray<string>;
 		mediaUserOwnerById: ReadonlyMap<string, AccountResponse>;
@@ -27,6 +35,7 @@
 		confirmEmailLinkingOpen: boolean;
 		tabTransitionClass: string;
 		onToggleMediaUser: (id: string) => void;
+		onToggleTracking: (mediaUser: UserSummaryDto, nextIgnored: boolean, triggerEl: HTMLButtonElement | null) => void;
 		onUseEmailLinking: () => void | Promise<void>;
 		onBannerTransitionStart: () => void;
 		onBannerTransitionEnd: () => void;
@@ -40,6 +49,9 @@
 		emailLinkingEnabled,
 		preselectMediaUserId,
 		linksChanged,
+		linkedMediaUsers,
+		trackingOverrides,
+		trackingBusyUserId,
 		mediaUsers,
 		selectedMediaUserIds,
 		mediaUserOwnerById,
@@ -50,10 +62,19 @@
 		confirmEmailLinkingOpen = $bindable(false),
 		tabTransitionClass,
 		onToggleMediaUser,
+		onToggleTracking,
 		onUseEmailLinking,
 		onBannerTransitionStart,
 		onBannerTransitionEnd
 	}: Props = $props();
+
+	function isMediaUserIgnored(mu: UserSummaryDto): boolean {
+		return trackingOverrides[mu.id] ?? Boolean(mu.trackingIgnored);
+	}
+
+	const toggleableLinkedMediaUsers = $derived(
+		linkedMediaUsers.filter((mu) => !isAnonymousExternalUserId(mu.externalUserId))
+	);
 </script>
 
 <div
@@ -235,4 +256,75 @@
 		ontoggle={onToggleMediaUser}
 		ownerById={mediaUserOwnerById}
 	/>
+
+	{#if !linksOnly && toggleableLinkedMediaUsers.length > 0}
+		<div
+			data-testid="manage-account-tracking-section"
+			class="flex flex-col gap-2.5 rounded-xl bg-elevated px-3.5 py-3"
+		>
+			<div class="flex flex-col gap-1">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="font-heading text-xs font-semibold text-fg-primary">Live Tracking</span>
+						<Tag tone="neutral">Applies immediately</Tag>
+					</div>
+				</div>
+				<p class="text-xs text-fg-muted text-pretty">
+					Turn off tracking for individual servers without splitting this account.
+					{#if linksChanged}
+						Save link changes below before adjusting tracking on newly linked profiles.
+					{/if}
+				</p>
+			</div>
+			<div class="divide-y divide-border/70 border-t border-border/70">
+				{#each toggleableLinkedMediaUsers as mu (mu.id)}
+					{@const ignored = isMediaUserIgnored(mu)}
+					{@const busy = trackingBusyUserId === mu.id}
+					<div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
+						<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+							<ServerBadge
+								serverId={mu.serverId}
+								serverType={mu.serverType}
+								serverName={mu.serverName}
+								omitRedundantType
+							/>
+							<span class="truncate text-xs font-medium text-fg-primary">
+								{mu.displayName || mu.username}
+							</span>
+							<span class="truncate text-xs text-fg-muted">@{mu.username}</span>
+							{#if ignored}
+								<StatusBadge tone="warning">
+									{#snippet indicator()}
+										<EyeOff class="h-3 w-3 shrink-0" aria-hidden="true" />
+									{/snippet}
+									Tracking off
+								</StatusBadge>
+							{/if}
+						</div>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={busy || trackingBusyUserId !== null || submitting}
+							aria-busy={busy}
+							aria-label={ignored
+								? `Resume tracking for ${mu.displayName || mu.username} on ${mu.serverName || mu.serverId}`
+								: `Turn off tracking for ${mu.displayName || mu.username} on ${mu.serverName || mu.serverId}`}
+							onclick={(e) =>
+								onToggleTracking(mu, !ignored, e.currentTarget as HTMLButtonElement)}
+							class="min-h-11 shrink-0 sm:min-h-7"
+						>
+							{#if ignored}
+								<Eye class="h-3.5 w-3.5" />
+								{busy ? 'Updating…' : 'Resume'}
+							{:else}
+								<EyeOff class="h-3.5 w-3.5" />
+								{busy ? 'Updating…' : 'Turn off'}
+							{/if}
+						</Button>
+					</div>
+				{/each}
+			</div>
+		</div>
+	{/if}
 </div>

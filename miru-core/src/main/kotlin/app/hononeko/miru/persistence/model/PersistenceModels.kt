@@ -88,6 +88,13 @@ data class UserRecord(
      * name, so linking moves the alias there (see `AuthAccountRepository.replaceLinkedMediaUserIds`).
      */
     val alias: String? = null,
+    /**
+     * Admin-managed tracking opt-out flag (MRU-319). When `true`, Miru drops live sessions for this media user ahead
+     * of `SessionStateEngine` (suppressing Live Activity, playback history, playback webhooks, live metrics, and
+     * stream guardrails) while keeping historical plays intact. Orthogonal to `auth_accounts.disabled` and
+     * [deactivatedAtMs]; preserved across upstream user syncs.
+     */
+    val trackingIgnored: Boolean = false,
 ) {
     val isDeactivated: Boolean get() = deactivatedAtMs != null
 

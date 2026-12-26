@@ -24,6 +24,22 @@ interface ActiveSessionRepository {
 
     suspend fun deleteByKey(key: ActiveSessionKey): Either<MiruError.PersistenceError, Boolean>
 
+    suspend fun deleteByServerAndUsers(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError.PersistenceError, Int> =
+        either {
+            if (userIds.isEmpty()) return@either 0
+            val matching = findByServer(serverId).bind().filter { it.userId in userIds }
+            var deleted = 0
+            for (session in matching) {
+                if (deleteByKey(session.key).bind()) {
+                    deleted++
+                }
+            }
+            deleted
+        }
+
     suspend fun deleteStaleMissing(
         serverId: String,
         activeKeys: Set<ActiveSessionKey>,

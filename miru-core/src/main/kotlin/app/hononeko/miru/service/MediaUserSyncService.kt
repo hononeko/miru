@@ -256,8 +256,9 @@ class MediaUserSyncService(
             updatedAtMs = nowMs,
             // Listed by the media server, so they have access (again).
             deactivatedAtMs = null,
-            // Only an admin sets the alias; upsert does not write it, and this keeps the record whole.
+            // Only an admin sets the alias and trackingIgnored; upsert never overwrites them, and this keeps the record whole.
             alias = existing?.alias,
+            trackingIgnored = existing?.trackingIgnored ?: false,
         )
     }
 

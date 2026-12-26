@@ -85,6 +85,7 @@ class ExposedUserRepository(
                     it[createdAtMs] = user.createdAtMs
                     it[updatedAtMs] = user.updatedAtMs
                     it[deactivatedAtMs] = user.deactivatedAtMs
+                    it[trackingIgnored] = user.trackingIgnored
                 }
                 UsersTable
                     .selectAll()
@@ -141,6 +142,15 @@ class ExposedUserRepository(
             UsersTable
                 .selectAll()
                 .orderBy(UsersTable.username to SortOrder.ASC, UsersTable.id to SortOrder.ASC)
+                .map { it.toUserRecord() }
+        }
+
+    override suspend fun findAllTrackingIgnored(): Either<MiruError.PersistenceError, List<UserRecord>> =
+        readDatabase.exposedReadQuery("user_find_all_tracking_ignored") {
+            UsersTable
+                .selectAll()
+                .where { UsersTable.trackingIgnored eq true }
+                .orderBy(UsersTable.serverId to SortOrder.ASC, UsersTable.username to SortOrder.ASC, UsersTable.id to SortOrder.ASC)
                 .map { it.toUserRecord() }
         }
 
@@ -216,6 +226,28 @@ class ExposedUserRepository(
                     it[UsersTable.alias] = alias
                     it[UsersTable.updatedAtMs] = updatedAtMs
                 } > 0
+            }
+        }
+
+    override suspend fun updateTrackingIgnored(
+        id: String,
+        ignored: Boolean,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> =
+        database.exposedQuery("user_update_tracking_ignored") {
+            val updatedRows =
+                UsersTable.update({ UsersTable.id eq id }) {
+                    it[UsersTable.trackingIgnored] = ignored
+                    it[UsersTable.updatedAtMs] = updatedAtMs
+                }
+            if (updatedRows == 0) {
+                null
+            } else {
+                UsersTable
+                    .selectAll()
+                    .where { UsersTable.id eq id }
+                    .singleOrNull()
+                    ?.toUserRecord()
             }
         }
 }

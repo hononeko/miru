@@ -11,6 +11,7 @@ import arrow.core.Either
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
@@ -168,6 +169,18 @@ class ExposedActiveSessionRepository(
                     (ActiveSessionsTable.ratingKey eq key.ratingKey)
             } > 0
         }
+
+    override suspend fun deleteByServerAndUsers(
+        serverId: String,
+        userIds: Set<String>,
+    ): Either<MiruError.PersistenceError, Int> {
+        if (userIds.isEmpty()) return Either.Right(0)
+        return database.exposedQuery("active_session_delete_by_server_and_users") {
+            ActiveSessionsTable.deleteWhere {
+                (ActiveSessionsTable.serverId eq serverId) and (ActiveSessionsTable.userId inList userIds)
+            }
+        }
+    }
 
     override suspend fun deleteStaleMissing(
         serverId: String,

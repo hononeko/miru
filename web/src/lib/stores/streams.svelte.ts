@@ -205,7 +205,7 @@ export class StreamsStore {
 
 	async refresh(): Promise<void> {
 		const res = await api.GET('/api/v1/streams');
-		if (res.data) {
+		if (res.data && Array.isArray(res.data.streams)) {
 			this.applySnapshot(res.data);
 		}
 	}

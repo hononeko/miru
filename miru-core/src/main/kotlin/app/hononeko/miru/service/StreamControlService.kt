@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.model.StreamTerminationAuditRecord
 import app.hononeko.miru.persistence.model.TerminationAuditAction
 import app.hononeko.miru.persistence.model.TerminationAuditFilter
 import app.hononeko.miru.persistence.model.TerminationAuditSource
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
@@ -67,6 +68,8 @@ class StreamControlService(
     /** Names the users in the audit by their account's name, like the rest of Miru does. */
     private val authAccountRepository: AuthAccountRepository? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val trackingIgnoredUsersProvider: suspend () -> Either<MiruError.PersistenceError, List<UserRecord>> =
+        { userRepository.findAllTrackingIgnored() },
 ) {
     constructor(
         adapter: MediaServerAdapter,
@@ -223,9 +226,35 @@ class StreamControlService(
         either {
             principal.requireAdmin().bind()
             val storedByType = guardrailRuleRepository.findAll().bind().associateBy { it.ruleType }
+            val trackingIgnoredUserCount = countVisibleTrackingIgnoredUsers().bind()
             GuardrailRulesListResult(
                 rules = GuardrailRuleType.entries.map { type -> buildRuleDto(type, storedByType[type]) },
+                trackingIgnoredUserCount = trackingIgnoredUserCount,
             )
+        }
+
+    /**
+     * Counts media-server profiles with `trackingIgnored = true` using the exact same visibility
+     * predicate as `StreamsAndUsersService.listUsers` (linked to a Miru account, or active on a
+     * server supporting viewer identity) so `/admin#guardrails` matches `/users?tracking=ignored`.
+     */
+    private suspend fun countVisibleTrackingIgnoredUsers(): Either<MiruError, Int> =
+        either {
+            val ignoredUsers = trackingIgnoredUsersProvider().bind()
+            if (ignoredUsers.isEmpty()) return@either 0
+            val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
+            val identitySupportedByServer = HashMap<String, Boolean>()
+            ignoredUsers.count { user ->
+                if (user.id in linksByMediaUser) {
+                    true
+                } else if (user.isDeactivated) {
+                    false
+                } else {
+                    identitySupportedByServer.getOrPut(user.serverId) {
+                        adapterResolver.capabilitiesForServer(user.serverId).supportsUserIdentity
+                    }
+                }
+            }
         }
 
     suspend fun updateGuardrail(

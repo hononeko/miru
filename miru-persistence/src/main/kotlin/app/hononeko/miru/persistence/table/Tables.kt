@@ -35,6 +35,7 @@ object UsersTable : Table("users") {
     val updatedAtMs = long("updated_at_ms")
     val deactivatedAtMs = long("deactivated_at_ms").nullable()
     val alias = text("alias").nullable()
+    val trackingIgnored = bool("tracking_ignored").default(false)
 
     override val primaryKey = PrimaryKey(id)
 

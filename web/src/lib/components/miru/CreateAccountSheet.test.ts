@@ -19,7 +19,8 @@ const mediaUser: UserSummaryDto = {
 	activeStreamCount: 0,
 	lastSeenAtMs: 1_700_000_000_000,
 	totalPlays: 5,
-	totalWatchDurationSec: 300
+	totalWatchDurationSec: 300,
+	trackingIgnored: false
 };
 
 const createdAccount: AccountResponse = {

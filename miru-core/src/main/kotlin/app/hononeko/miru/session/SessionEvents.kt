@@ -47,6 +47,7 @@ sealed interface SessionEvent {
         val mergedIntoHistory: Boolean,
         val reason: StopReason,
         val newlyWatched: Boolean = false,
+        val suppressStopWebhook: Boolean = false,
         override val liveTechnical: StreamTechnicalInfo? = null,
     ) : SessionEvent
 }

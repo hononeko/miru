@@ -86,6 +86,8 @@ export type LinkedUserProfileDto = Schemas['LinkedUserProfileDto'];
 export type UserSummaryDto = Schemas['UserSummaryDto'];
 export type UserDetailResponse = Schemas['UserDetailResponse'];
 export type UserRecentPlayDto = Schemas['UserRecentPlayDto'];
+export type UpdateUserTrackingRequest = Schemas['UpdateUserTrackingRequest'];
+export type UpdateUserTrackingResponse = Schemas['UpdateUserTrackingResponse'];
 
 export type HistoryItemDto = Schemas['HistoryItemDto'];
 export type HistoryListResponse = Schemas['HistoryListResponse'];

@@ -592,6 +592,7 @@ class RuntimeBundlesTest :
                         webhookTargetRepository = base.webhookTargetRepository,
                         webhookDeliveryRepository = base.webhookDeliveryRepository,
                         identityCache = base.identityCache,
+                        trackingIgnoredUsersSnapshot = base.trackingIgnoredUsersSnapshot,
                         exposedLibraryRepository = mockk(relaxed = true),
                         cachingLibraryExclusionRepository = mockk(relaxed = true),
                         cachingLibraryBundleRepository = mockk(relaxed = true),

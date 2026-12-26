@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import {
@@ -18,6 +19,8 @@
 		wrap?: boolean;
 		/** Omit redundant `PLEX · ` / `JELLYFIN · ` prefix when the type glyph is shown and the name already includes the server type */
 		omitRedundantType?: boolean;
+		/** Show a subtle trailing indicator when live tracking is turned off for this server profile */
+		trackingOff?: boolean;
 		class?: string;
 	};
 
@@ -28,6 +31,7 @@
 		compact = false,
 		wrap = false,
 		omitRedundantType = false,
+		trackingOff = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -72,8 +76,15 @@
 		class={cn('max-w-full min-w-0', wrap && 'whitespace-normal', className)}
 	>
 		<ServerProviderGlyph serverType={resolvedType} class="h-3 w-3 shrink-0 text-fg-secondary" />
-		<span class={wrap ? 'min-w-0 break-words' : 'min-w-0 truncate'} title={wrap ? undefined : badgeLabel}>
+		<span
+			class={wrap ? 'min-w-0 break-words' : 'min-w-0 truncate'}
+			title={trackingOff ? `${badgeLabel} · Tracking off` : wrap ? undefined : badgeLabel}
+		>
 			{badgeLabel}
 		</span>
+		{#if trackingOff}
+			<EyeOff class="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
+			<span class="sr-only">Tracking off</span>
+		{/if}
 	</Tag>
 {/if}

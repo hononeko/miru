@@ -13,7 +13,8 @@ const profiles: LinkedUserProfileDto[] = [
 		externalUserId: '1',
 		username: 'Vehkiya',
 		displayName: 'Sergiu',
-		isAdmin: true
+		isAdmin: true,
+		trackingIgnored: false
 	},
 	{
 		userId: 'mu-jf',
@@ -23,7 +24,8 @@ const profiles: LinkedUserProfileDto[] = [
 		externalUserId: 'jf-1',
 		username: 'vehkiya',
 		displayName: null,
-		isAdmin: false
+		isAdmin: false,
+		trackingIgnored: false
 	}
 ];
 
@@ -40,7 +42,8 @@ const person: UserSummaryDto = {
 	activeStreamCount: 0,
 	totalPlays: 0,
 	totalWatchDurationSec: 0,
-	linkedProfiles: profiles
+	linkedProfiles: profiles,
+	trackingIgnored: false
 };
 
 const detailOf = (user: UserSummaryDto): UserDetailResponse => ({

@@ -2540,4 +2540,90 @@ describe('Admin console System Status release update badge & sheet', () => {
 			window.history.replaceState(null, '', `/admin${originalHash}`);
 		}
 	});
+
+	it('renders the guardrails exemption notice linking to /users?tracking=ignored when ignored profiles exist', async () => {
+		const originalHash = window.location.hash;
+		try {
+			window.history.replaceState(null, '', '/admin#guardrails');
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/guardrails') {
+					return {
+						data: { rules: makeRules(), trackingIgnoredUserCount: 2 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails/audit') {
+					return {
+						data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/servers') {
+					return { data: { servers: [], activeCount: 0, maxServers: 10 }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/healthz') {
+					return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/readyz') {
+					return { data: { status: 'ready', checks: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as unknown as typeof api.GET);
+
+			render(AdminPage);
+			const notice = await screen.findByTestId('guardrails-ignored-users-notice');
+			expect(notice.textContent).toContain(
+				'2 server profiles have tracking off and are exempt from stream guardrails.'
+			);
+			const reviewLink = within(notice).getByRole('link', { name: 'Review in Users' });
+			expect(reviewLink.getAttribute('href')).toBe('/users?tracking=ignored');
+			expect(reviewLink.className).toContain('min-h-11');
+			expect(reviewLink.className).toContain('sm:min-h-6');
+		} finally {
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
+
+	it('hides the guardrails exemption notice when trackingIgnoredUserCount is 0', async () => {
+		const originalHash = window.location.hash;
+		try {
+			window.history.replaceState(null, '', '/admin#guardrails');
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/guardrails') {
+					return {
+						data: { rules: makeRules(), trackingIgnoredUserCount: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails/audit') {
+					return {
+						data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/servers') {
+					return { data: { servers: [], activeCount: 0, maxServers: 10 }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/healthz') {
+					return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/readyz') {
+					return { data: { status: 'ready', checks: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as unknown as typeof api.GET);
+
+			render(AdminPage);
+			await screen.findByText('Stream Guardrails');
+			expect(screen.queryByTestId('guardrails-ignored-users-notice')).toBeNull();
+		} finally {
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
 });

@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.auth.MiruPrincipal
@@ -37,6 +38,9 @@ import app.hononeko.miru.service.ResolvedViewer
 import app.hononeko.miru.service.UserSummaryItem
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.resolveOptionalServerId
+import org.slf4j.LoggerFactory
+
+private val streamsAndUsersLogger = LoggerFactory.getLogger("app.hononeko.miru.analytics.service.StreamsAndUsersService")
 
 private const val MILLIS_PER_SECOND = 1_000L
 private const val PERCENT_SCALE = 100.0
@@ -49,6 +53,7 @@ private val SHARED_LIBRARY_KEY_ORDER: Comparator<String> =
 /**
  * Application service backing the live streams and media users REST + SSE endpoints.
  */
+@Suppress("LongParameterList")
 class StreamsAndUsersService(
     private val activeSessionRepository: ActiveSessionRepository,
     private val userRepository: UserRepository,
@@ -66,6 +71,9 @@ class StreamsAndUsersService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val identityCache: MediaUserIdentityCache? = null,
     private val capabilitiesForServer: suspend (String) -> MediaServerCapabilities = { MediaServerCapabilities.FULL },
+    private val onDiscardIgnoredUserSessions: suspend (serverId: String, userId: String) -> Either<MiruError, Int> =
+        { _, _ -> Either.Right(0) },
+    private val onClearSuppressedIgnoredSessions: (serverId: String) -> Unit = {},
 ) {
     constructor(
         activeSessionRepository: ActiveSessionRepository,
@@ -81,6 +89,9 @@ class StreamsAndUsersService(
         transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
         identityCache: MediaUserIdentityCache? = null,
         capabilitiesForServer: suspend (String) -> MediaServerCapabilities = { MediaServerCapabilities.FULL },
+        onDiscardIgnoredUserSessions: suspend (serverId: String, userId: String) -> Either<MiruError, Int> =
+            { _, _ -> Either.Right(0) },
+        onClearSuppressedIgnoredSessions: (serverId: String) -> Unit = {},
     ) : this(
         activeSessionRepository = activeSessionRepository,
         userRepository = userRepository,
@@ -97,6 +108,8 @@ class StreamsAndUsersService(
         transactionRunner = transactionRunner,
         identityCache = identityCache,
         capabilitiesForServer = capabilitiesForServer,
+        onDiscardIgnoredUserSessions = onDiscardIgnoredUserSessions,
+        onClearSuppressedIgnoredSessions = onClearSuppressedIgnoredSessions,
     )
     private data class ActiveStreamsDbSnapshot(
         val serversById: Map<String, MediaServerRecord>,
@@ -756,6 +769,73 @@ class StreamsAndUsersService(
                 onAccountProfileChanged(updatedAccountId)
             }
             getUserDetail(principal, trimmedId).bind()
+        }
+
+    /**
+     * Toggles [trackingIgnored] for a single media-server user (`users.id`), strictly rejecting
+     * unknown/account IDs, anonymous client profiles, and unlinked upstream-deactivated profiles.
+     */
+    suspend fun updateUserTrackingIgnored(
+        principal: MiruPrincipal,
+        userId: String,
+        trackingIgnored: Boolean,
+    ): Either<MiruError, UpdateUserTrackingResult> =
+        either {
+            principal.requireAdmin().bind()
+            val trimmedId = userId.trim()
+            ensure(trimmedId.isNotEmpty()) {
+                MiruError.ValidationError("Invalid user id", fieldErrors = mapOf("id" to "must not be blank"))
+            }
+            val existing =
+                userRepository.findById(trimmedId).bind()
+                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+            ensure(!ViewerIdentity.isAnonymousStorageId(existing.externalUserId)) {
+                MiruError.Conflict("Tracking cannot be toggled for anonymous client profiles")
+            }
+            val linkedAccountId = authAccountRepository?.findAccountIdByMediaUserId(existing.id)?.bind()
+            if (existing.isDeactivated && linkedAccountId == null) {
+                raise(MiruError.NotFound(resource = "User", id = trimmedId))
+            }
+
+            val updated =
+                userRepository.updateTrackingIgnored(existing.id, trackingIgnored, clock()).bind()
+                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+
+            val discardedStreamCount =
+                if (trackingIgnored) {
+                    onDiscardIgnoredUserSessions(updated.serverId, updated.id).fold(
+                        ifLeft = { err ->
+                            streamsAndUsersLogger.warn(
+                                "Failed to discard active sessions for newly ignored user '{}' on server '{}': {}",
+                                updated.id,
+                                updated.serverId,
+                                err.message,
+                            )
+                            0
+                        },
+                        ifRight = { it },
+                    )
+                } else {
+                    onClearSuppressedIgnoredSessions(updated.serverId)
+                    0
+                }
+
+            streamsAndUsersLogger.info(
+                "Admin action=update_user_tracking admin={} userId={} serverId={} username={} trackingIgnored={} discardedStreams={}",
+                principal.username,
+                updated.id,
+                updated.serverId,
+                updated.username,
+                updated.trackingIgnored,
+                discardedStreamCount,
+            )
+
+            UpdateUserTrackingResult(
+                userId = updated.id,
+                serverId = updated.serverId,
+                trackingIgnored = updated.trackingIgnored,
+                discardedStreamCount = discardedStreamCount,
+            )
         }
 
     private fun validateDisplayName(raw: String?): Either<MiruError.ValidationError, String?> =

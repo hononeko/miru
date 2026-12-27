@@ -345,6 +345,8 @@ describe('LibraryBundlesPanel', () => {
 				supportsMediaDetails: true,
 				supportsPlaybackProgress: true,
 				supportsUserIdentity: true,
+				supportsMediaRequests: false,
+				supportsReportedIssues: false,
 				supportedMediaTypes: ['movie' as const, 'episode' as const],
 				historyExportMode: 'PER_PLAY_LOG' as const
 			}
@@ -362,6 +364,8 @@ describe('LibraryBundlesPanel', () => {
 				supportsMediaDetails: false,
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: false,
+				supportsMediaRequests: false,
+				supportsReportedIssues: false,
 				supportedMediaTypes: ['live_tv' as const],
 				historyExportMode: 'NONE' as const
 			}

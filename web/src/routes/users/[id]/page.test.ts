@@ -1799,6 +1799,8 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 			supportsMediaDetails: true,
 			supportsPlaybackProgress: true,
 			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['movie' as const, 'episode' as const],
 			historyExportMode: 'PER_PLAY_LOG' as const
 		};
@@ -1843,6 +1845,8 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 					supportsMediaDetails: false,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: false,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['live_tv' as const],
 					historyExportMode: 'NONE' as const
 				}

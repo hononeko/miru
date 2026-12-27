@@ -8,6 +8,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -16,6 +17,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.MediaSectionAccessChecker
@@ -82,6 +84,12 @@ class IntegrationRuntime(
 
     val mediaSeerrContextResolver: MediaSeerrContextResolver?
         get() = seerr?.mediaSeerrContextResolver
+
+    suspend fun canonicalRequestContributions(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> =
+        activeIntegrations.values.flatMap { it.canonicalRequestSources() }
+
+    suspend fun canonicalIssueContributions(): List<CanonicalExternalSourceContribution<CanonicalIssueProvider>> =
+        activeIntegrations.values.flatMap { it.canonicalIssueSources() }
 
     fun registerRoutes(
         route: Route,

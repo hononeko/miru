@@ -71,6 +71,8 @@ describe('getServerStatus', () => {
 			supportsMediaDetails: false,
 			supportsPlaybackProgress: false,
 			supportsUserIdentity: false,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['live_tv'] as const,
 			historyExportMode: 'NONE' as const
 		};

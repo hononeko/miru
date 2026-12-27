@@ -11,7 +11,9 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaDetailsCapability
+import app.hononeko.miru.adapter.MediaIssuesCapability
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaRequestsCapability
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
@@ -27,15 +29,17 @@ import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_REQUEST_TIMEOUT_MS
 import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
-import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
 import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.createMediaServerRestHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.http.requireAllowedHttpOrigin
+import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.deriveSiloSeriesId
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.issues.CanonicalIssueProvider
+import app.hononeko.miru.requests.CanonicalRequestProvider
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
@@ -62,7 +66,6 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -87,8 +90,6 @@ private const val MAX_SESSION_ID_LENGTH = 256
 private const val MAX_TERMINATE_REASON_LENGTH = 500
 private const val MAX_HISTORY_CURSOR_LENGTH = 4_096
 private const val HISTORY_CURSOR_PREFIX = "silo:v1:"
-private const val ASCII_SPACE = 0x20
-private const val ASCII_DEL = 0x7F
 private const val ARTWORK_ACCEPT_HEADER = "image/jpeg, image/png, image/webp, image/*;q=0.8"
 private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/png, image/*;q=0.8"
 private const val DEFAULT_ARTWORK_CONTENT_TYPE = "image/jpeg"
@@ -138,9 +139,17 @@ class SiloMediaServerAdapter(
     SessionControlCapability,
     MediaDetailsCapability,
     HistoryExportCapability,
-    RealtimeEventSource {
+    RealtimeEventSource,
+    MediaRequestsCapability,
+    MediaIssuesCapability {
     override val serverType: String = PROVIDER_NAME
     override val declaredCapabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
+
+    override fun bindMediaRequests(source: CanonicalSourceRef): CanonicalRequestProvider =
+        SiloMediaRequestsAdapter(source = source, baseUrl = baseUrl, sharedHttp = sharedHttp)
+
+    override fun bindMediaIssues(source: CanonicalSourceRef): CanonicalIssueProvider =
+        SiloMediaIssuesAdapter(source = source, baseUrl = baseUrl, sharedHttp = sharedHttp)
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')
@@ -1337,74 +1346,18 @@ class SiloMediaServerAdapter(
     private fun validateId(
         id: String,
         fieldName: String,
-    ): Either<MiruError.ValidationError, String> =
-        either {
-            val trimmed = id.trim()
-            ensure(
-                trimmed.isNotEmpty() &&
-                    !hasControlChars(id) &&
-                    '/' !in trimmed &&
-                    '\\' !in trimmed &&
-                    ".." !in trimmed,
-            ) {
-                MiruError.ValidationError(
-                    message = "Invalid $fieldName",
-                    fieldErrors = mapOf(fieldName to "must be a non-empty identifier without path separators"),
-                )
-            }
-            trimmed
-        }
+    ): Either<MiruError.ValidationError, String> = validateSiloId(id, fieldName)
 
     private fun validateArtworkParams(
         path: String,
         width: Int?,
         height: Int?,
-    ): Either<MiruError.ValidationError, Unit> =
-        either {
-            validateArtworkPath(path).map {}.bind()
-            if (width != null) {
-                ensure(width in 1..MAX_ARTWORK_DIMENSION) {
-                    MiruError.ValidationError(
-                        message = "Invalid artwork width",
-                        fieldErrors = mapOf("width" to "must be between 1 and $MAX_ARTWORK_DIMENSION"),
-                    )
-                }
-            }
-            if (height != null) {
-                ensure(height in 1..MAX_ARTWORK_DIMENSION) {
-                    MiruError.ValidationError(
-                        message = "Invalid artwork height",
-                        fieldErrors = mapOf("height" to "must be between 1 and $MAX_ARTWORK_DIMENSION"),
-                    )
-                }
-            }
-        }
+    ): Either<MiruError.ValidationError, Unit> = validateSiloArtworkParams(path, width, height)
 
     private fun validateArtworkPath(path: String): Either<MiruError.ValidationError, String> =
-        either {
-            val trimmed = path.trim()
-            val lower = trimmed.lowercase(Locale.ROOT)
-            val invalid =
-                trimmed.isEmpty() ||
-                    !trimmed.startsWith("/") ||
-                    trimmed.startsWith("//") ||
-                    '\\' in trimmed ||
-                    hasControlChars(trimmed) ||
-                    ".." in lower ||
-                    "%2e" in lower ||
-                    "%2f" in lower ||
-                    "%5c" in lower
-            ensure(!invalid) {
-                MiruError.ValidationError(
-                    message = "Invalid artwork path",
-                    fieldErrors = mapOf("path" to "must be a safe relative path starting with '/'"),
-                )
-            }
-            trimmed
-        }
+        validateSiloArtworkPath(path)
 
-    private fun hasControlChars(value: String): Boolean =
-        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+    private fun hasControlChars(value: String): Boolean = hasSiloControlChars(value)
 
     private fun sanitizeMessage(raw: String?): String = redactSiloSecrets(raw, config.apiKey)
 

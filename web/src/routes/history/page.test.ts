@@ -3880,6 +3880,8 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					historyExportMode: 'PER_PLAY_LOG',
 					supportedMediaTypes: ['movie', 'episode']
 				}

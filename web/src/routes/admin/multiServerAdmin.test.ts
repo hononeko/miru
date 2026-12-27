@@ -1107,6 +1107,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 				supportsMediaDetails: true,
 				supportsPlaybackProgress: true,
 				supportsUserIdentity: true,
+				supportsMediaRequests: false,
+				supportsReportedIssues: false,
 				supportedMediaTypes: ['artist', 'album', 'track'],
 				historyExportMode: 'NONE'
 			}
@@ -1166,6 +1168,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 				supportsMediaDetails: true,
 				supportsPlaybackProgress: true,
 				supportsUserIdentity: true,
+				supportsMediaRequests: false,
+				supportsReportedIssues: false,
 				supportedMediaTypes: ['movie', 'episode'],
 				historyExportMode: 'PER_PLAY_LOG'
 			}
@@ -1186,6 +1190,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 				supportsMediaDetails: false,
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: false,
+				supportsMediaRequests: false,
+				supportsReportedIssues: false,
 				supportedMediaTypes: ['live_tv'],
 				historyExportMode: 'NONE'
 			}

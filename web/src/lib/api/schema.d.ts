@@ -5045,6 +5045,16 @@ export interface components {
              * @enum {string}
              */
             historyExportMode: "NONE" | "PER_PLAY_LOG" | "LAST_PLAYED_ONLY";
+            /**
+             * @description True when the media server exposes a native media requests queue and triage API.
+             * @default false
+             */
+            supportsMediaRequests: boolean;
+            /**
+             * @description True when the media server exposes user-reported media issues and diagnostics.
+             * @default false
+             */
+            supportsReportedIssues: boolean;
         };
         MediaServerSummaryDto: {
             id: string;

@@ -41,6 +41,11 @@ internal data class SeerrPageInfoDto(
 )
 
 @Serializable
+internal data class SeerrRequestSeasonDto(
+    val seasonNumber: Int? = null,
+)
+
+@Serializable
 internal data class SeerrRequestDto(
     val id: Long,
     val status: Int = 0,
@@ -48,6 +53,7 @@ internal data class SeerrRequestDto(
     val is4k: Boolean = false,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    val seasons: List<SeerrRequestSeasonDto> = emptyList(),
     val media: SeerrRequestMediaDto? = null,
     val requestedBy: SeerrRequestUserDto? = null,
 )

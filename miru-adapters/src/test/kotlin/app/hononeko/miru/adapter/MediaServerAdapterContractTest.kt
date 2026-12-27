@@ -445,6 +445,8 @@ class MediaServerAdapterContractTest :
                     serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
+                    supportsMediaRequests = true,
+                    supportsReportedIssues = true,
                 )
 
             fun serverRecord(
@@ -965,6 +967,8 @@ private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
             serverSideImageScaling = false,
             historyExportMode = HistoryExportMode.PER_PLAY_LOG,
             supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
+            supportsMediaRequests = true,
+            supportsReportedIssues = true,
         )
     override val supportsShowCounts = false
 

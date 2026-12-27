@@ -1002,6 +1002,8 @@ describe('Users page', () => {
 			supportsMediaDetails: true,
 			supportsPlaybackProgress: true,
 			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['movie' as const, 'episode' as const],
 			historyExportMode: 'PER_PLAY_LOG' as const
 		};
@@ -1016,6 +1018,8 @@ describe('Users page', () => {
 			supportsMediaDetails: false,
 			supportsPlaybackProgress: false,
 			supportsUserIdentity: false,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['live_tv' as const],
 			historyExportMode: 'NONE' as const
 		};

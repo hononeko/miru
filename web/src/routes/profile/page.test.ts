@@ -720,6 +720,8 @@ describe('Profile Personal Hub (/profile)', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['movie', 'show'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}

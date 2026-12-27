@@ -99,6 +99,14 @@ interface MediaServerAdapter {
     val realtimeEvents: RealtimeEventSource?
         get() = this as? RealtimeEventSource
 
+    /** Typed optional capability for native media request queues and triage decisions. */
+    val mediaRequests: MediaRequestsCapability?
+        get() = this as? MediaRequestsCapability
+
+    /** Typed optional capability for user-reported media issues and diagnostics. */
+    val mediaIssues: MediaIssuesCapability?
+        get() = this as? MediaIssuesCapability
+
     companion object {
         const val DEFAULT_HISTORY_PAGE_SIZE = 200
     }

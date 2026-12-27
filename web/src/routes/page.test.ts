@@ -1158,6 +1158,8 @@ describe('Live Activity page', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					historyExportMode: 'NONE',
 					supportedMediaTypes: ['artist', 'album', 'track']
 				}

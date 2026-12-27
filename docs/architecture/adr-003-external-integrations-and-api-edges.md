@@ -158,3 +158,13 @@ When the first external integration (`MRU-165`) is implemented, add the followin
 1. **Extract a `:miru-integrations` Gradle module** when Miru ships `>= 3` external integrations (e.g. Seerr + Radarr/Sonarr + Maintainerr) or when integration adapters measurably increase `:miru-app` compile/test scope.
 2. **Allow multi-instance external integrations** if users need multiple instances of the same provider (e.g. separate 1080p and 4K Seerr servers): drop `UNIQUE(integration_type)` on `external_integrations` and add a display name / server-scope column without rewriting `CredentialCrypto` AAD bindings or the core port.
 3. **Introduce `/api/v2` or split external vs. UI APIs** only if Miru faces genuinely incompatible breaking contract changes or needs divergent SLAs/auth models for third-party API consumers versus the bundled PWA.
+
+---
+
+## 8. Addendum (MRU-325): Bidirectional Canonical Requests & Issues SPI
+
+To unify media-server-backed request/issue providers (such as Silo in `:miru-adapters`) and external-integration-backed providers (such as Seerr in `:miru-app`) behind a single Anti-Corruption Layer without Silo/Seerr branching in core, analytics, persistence, or HTTP layers:
+
+- **Pure SPI packages in `:miru-core`:** `app.hononeko.miru.canonical`, `app.hononeko.miru.requests`, and `app.hononeko.miru.issues` define framework-free models (`CanonicalSourceRef`, `CanonicalPage`, `CanonicalAccessMode`, `CanonicalMirrorRef`, `CanonicalMediaRequest`, `CanonicalMediaIssue`, sealed decision types), bidirectional ports (`CanonicalRequestProvider`, `CanonicalIssueProvider`), and async, non-decrypting, fault-isolated composite registry ports (`CanonicalRequestSourceRegistry`, `CanonicalIssueSourceRegistry`).
+- **Dual-edge binding:** Media servers expose optional binder facets (`MediaRequestsCapability`, `MediaIssuesCapability`) on `MediaServerAdapter` (forwarded via hot-reload-safe delegating providers in `DelegatingMediaServerAdapter`), while external integrations contribute providers via generic hooks on `ActivatedExternalIntegration` (`ExternalIntegrationModule.kt`). Both are combined by `CompositeCanonicalRequestSourceRegistry` and `CompositeCanonicalIssueSourceRegistry` in `:miru-app`.
+- **Shared Ktor-free contract specs:** `CanonicalRequestProviderContractSpec` and `CanonicalIssueProviderContractSpec` live in `:miru-core` `testFixtures` and verify both Silo and Seerr adapters against uniform pagination, validation, deep-link, decision round-trip, `UpstreamAuthReason`, `429 Retry-After`, and secret-redaction invariants.

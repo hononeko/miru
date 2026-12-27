@@ -1,7 +1,10 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
+import app.hononeko.miru.issues.CanonicalIssueProvider
+import app.hononeko.miru.requests.CanonicalRequestProvider
 import arrow.core.Either
 import kotlinx.coroutines.flow.Flow
 
@@ -166,4 +169,23 @@ interface ImageScalingCapability {
  */
 fun interface RealtimeEventSource {
     fun events(): Flow<MediaServerEvent>
+}
+
+/**
+ * Optional [MediaServerAdapter] capability for media servers exposing a native media-requests queue
+ * and triage API (e.g. Silo `/api/v2/admin/requests*`).
+ *
+ * Binds fresh [CanonicalSourceRef] metadata per lookup so server renames or `externalUrl` edits
+ * never go stale on long-lived adapters.
+ */
+fun interface MediaRequestsCapability {
+    fun bindMediaRequests(source: CanonicalSourceRef): CanonicalRequestProvider
+}
+
+/**
+ * Optional [MediaServerAdapter] capability for media servers exposing reported media issues and
+ * diagnostics (e.g. Silo `/api/v2/admin/issues*`).
+ */
+fun interface MediaIssuesCapability {
+    fun bindMediaIssues(source: CanonicalSourceRef): CanonicalIssueProvider
 }

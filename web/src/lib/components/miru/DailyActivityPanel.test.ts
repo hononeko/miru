@@ -422,6 +422,8 @@ describe('DailyActivityPanel', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['movie', 'episode'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}
@@ -445,6 +447,8 @@ describe('DailyActivityPanel', () => {
 					supportsMediaDetails: false,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: false,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}

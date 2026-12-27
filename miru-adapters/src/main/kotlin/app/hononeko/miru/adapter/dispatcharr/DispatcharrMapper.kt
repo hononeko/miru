@@ -18,6 +18,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.net.InetAddress
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -38,9 +41,13 @@ private val DIMENSION_REGEX = Regex("""(\d{3,4})\s*[xX×]\s*(\d{3,4})""")
 private val PREVIEW_STREAM_HASH_REGEX = Regex("""^[0-9a-fA-F]{64}(?:\.p\d+)?$""")
 private val PREVIEW_WORKER_SUFFIX_REGEX = Regex("""^.+\.p\d+$""")
 private val SAFE_DISPATCHARR_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+private val CATCHUP_WALL_CLOCK_REGEX =
+    Regex("""^(\d{4})-(\d{2})-(\d{2})[:_ ](\d{2})[-:](\d{2})(?:[-:](\d{2}))?$""")
 private const val VOD_SESSION_PREFIX = "vod:"
 private const val CATCHUP_SESSION_PREFIX = "catchup:"
 private const val MILLIS_PER_SECOND = 1_000L
+private const val EPOCH_SECONDS_DIGITS = 10
+private const val EPOCH_MILLIS_DIGITS = 13
 
 /** Parsed target for [DispatcharrMediaServerAdapter.terminateSession]. */
 sealed interface DispatcharrSessionTarget {
@@ -108,6 +115,9 @@ object DispatcharrMapper {
 
     fun logoArtworkPath(logoId: Int?): String? =
         logoId?.takeIf { it > 0 }?.let { "/api/channels/logos/$it/cache" }
+
+    fun vodLogoArtworkPath(logoId: Int?): String? =
+        logoId?.takeIf { it > 0 }?.let { "/api/vod/vodlogos/$it/cache" }
 
     /**
      * Detects Dispatcharr web UI stream-preview worker IDs (`{64-hex-stream-hash}` or
@@ -236,13 +246,23 @@ object DispatcharrMapper {
     fun mapVodSessions(
         vod: DispatcharrVodStatsResponseDto,
         usersByExternalId: Map<String, MediaUser> = emptyMap(),
-    ): List<ActiveStreamSnapshot> = mapDispatcharrVodSessions(vod, usersByExternalId)
+        vodLogoIdsByUrl: Map<String, Int> = emptyMap(),
+    ): List<ActiveStreamSnapshot> = mapDispatcharrVodSessions(vod, usersByExternalId, vodLogoIdsByUrl)
 
     fun mapCatchupSessions(
         catchup: DispatcharrTimeshiftStatsResponseDto,
         channelsByUuid: Map<String, DispatcharrChannelDto> = emptyMap(),
         usersByExternalId: Map<String, MediaUser> = emptyMap(),
-    ): List<ActiveStreamSnapshot> = mapDispatcharrCatchupSessions(catchup, channelsByUuid, usersByExternalId)
+        catchupProgramsBySessionId: Map<String, DispatcharrCatchupProgramDto> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<ActiveStreamSnapshot> =
+        mapDispatcharrCatchupSessions(
+            catchup = catchup,
+            channelsByUuid = channelsByUuid,
+            usersByExternalId = usersByExternalId,
+            catchupProgramsBySessionId = catchupProgramsBySessionId,
+            nowMs = nowMs,
+        )
 
     internal fun parseUserAgent(rawUa: String?): Pair<String, String?> = parseDispatcharrUserAgent(rawUa)
 
@@ -519,6 +539,7 @@ private fun buildDispatcharrClientIdentity(
 private fun mapDispatcharrVodSessions(
     vod: DispatcharrVodStatsResponseDto,
     usersByExternalId: Map<String, MediaUser>,
+    vodLogoIdsByUrl: Map<String, Int>,
 ): List<ActiveStreamSnapshot> {
     if (vod.vodConnections.isEmpty()) return emptyList()
     val snapshots = ArrayList<ActiveStreamSnapshot>()
@@ -543,7 +564,8 @@ private fun mapDispatcharrVodSessions(
             val durationMs = parseLenientDouble(meta?.durationSecs)?.let { (it * MILLIS_PER_SECOND).toLong() }?.takeIf { it > 0L }
             val positionMs = parseLenientDouble(conn.positionSeconds)?.let { (it * MILLIS_PER_SECOND).toLong() }?.coerceAtLeast(0L) ?: 0L
             val viewOffsetMs = if (durationMs != null) positionMs.coerceAtMost(durationMs) else positionMs
-            val media = mapVodStreamMedia(mediaType, contentUuid, contentName, meta, durationMs)
+            val thumbPath = meta?.logoUrl?.trim()?.let(vodLogoIdsByUrl::get)?.let(DispatcharrMapper::vodLogoArtworkPath)
+            val media = mapVodStreamMedia(mediaType, contentUuid, contentName, meta, durationMs, thumbPath)
             val (user, player) =
                 buildDispatcharrClientIdentity(
                     rawIp = conn.clientIp,
@@ -569,12 +591,14 @@ private fun mapDispatcharrVodSessions(
     return snapshots
 }
 
+@Suppress("LongParameterList")
 private fun mapVodStreamMedia(
     mediaType: MediaType,
     contentUuid: String,
     contentName: String?,
     meta: DispatcharrVodMetadataDto?,
     durationMs: Long?,
+    thumbPath: String?,
 ): StreamMedia {
     val guids = buildVodExternalGuids(meta)
     return if (mediaType == MediaType.EPISODE) {
@@ -592,6 +616,7 @@ private fun mapVodStreamMedia(
             index = parseLenientNonNegativeInt(meta?.episodeNumber),
             year = parseLenientInt(meta?.seriesYear) ?: parseLenientInt(meta?.year),
             durationMs = durationMs,
+            thumbPath = thumbPath,
             providerGuid = guids.firstOrNull(),
             externalGuids = guids,
         )
@@ -603,6 +628,7 @@ private fun mapVodStreamMedia(
             title = movieTitle,
             year = parseLenientInt(meta?.year),
             durationMs = durationMs,
+            thumbPath = thumbPath,
             providerGuid = guids.firstOrNull(),
             externalGuids = guids,
         )
@@ -623,6 +649,8 @@ private fun mapDispatcharrCatchupSessions(
     catchup: DispatcharrTimeshiftStatsResponseDto,
     channelsByUuid: Map<String, DispatcharrChannelDto>,
     usersByExternalId: Map<String, MediaUser>,
+    catchupProgramsBySessionId: Map<String, DispatcharrCatchupProgramDto>,
+    nowMs: Long,
 ): List<ActiveStreamSnapshot> {
     if (catchup.timeshiftSessions.isEmpty()) return emptyList()
     val channelsById =
@@ -648,14 +676,10 @@ private fun mapDispatcharrCatchupSessions(
                 ?: "Channel $channelKey"
         val logoId = session.logoId ?: channelInfo?.effectiveLogoId ?: channelInfo?.logoId
         val playbackState = if (session.paused) PlaybackState.PAUSED else PlaybackState.PLAYING
-        val media =
-            StreamMedia(
-                ratingKey = DispatcharrMapper.channelRatingKey(channelKey),
-                mediaType = MediaType.LIVE_TV,
-                title = "$channelName (Catch-up)",
-                grandparentTitle = channelName,
-                thumbPath = DispatcharrMapper.logoArtworkPath(logoId),
-            )
+        val catchupProgram = catchupProgramsBySessionId[rawSessionId]
+        val durationMs = resolveCatchupDurationMs(catchupProgram)
+        val viewOffsetMs = computeCatchupOffsetMs(session, catchupProgram, durationMs, nowMs)
+        val media = mapCatchupStreamMedia(channelKey, channelName, logoId, catchupProgram, durationMs)
         val terminateId = "$CATCHUP_SESSION_PREFIX$rawSessionId"
         for (conn in session.connections) {
             val clientId = conn.clientId.trim().ifEmpty { rawSessionId }
@@ -684,7 +708,7 @@ private fun mapDispatcharrCatchupSessions(
                     sessionId = terminateId,
                     sessionKey = "$terminateId:$clientId",
                     state = playbackState,
-                    viewOffsetMs = 0L,
+                    viewOffsetMs = viewOffsetMs,
                     media = media,
                     user = user,
                     player = player,
@@ -693,6 +717,92 @@ private fun mapDispatcharrCatchupSessions(
         }
     }
     return snapshots
+}
+
+private fun mapCatchupStreamMedia(
+    channelKey: String,
+    channelName: String,
+    logoId: Int?,
+    program: DispatcharrCatchupProgramDto?,
+    durationMs: Long?,
+): StreamMedia {
+    val programTitle = program?.title?.trim()?.takeIf { it.isNotEmpty() }
+    val title = programTitle ?: "$channelName (Catch-up)"
+    val parentTitle =
+        if (programTitle != null) {
+            program.subTitle?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals(channelName, ignoreCase = true)
+            } ?: "Catch-up"
+        } else {
+            null
+        }
+    return StreamMedia(
+        ratingKey = DispatcharrMapper.channelRatingKey(channelKey),
+        mediaType = MediaType.LIVE_TV,
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = channelName,
+        durationMs = durationMs,
+        thumbPath = DispatcharrMapper.logoArtworkPath(logoId),
+    )
+}
+
+private fun resolveCatchupDurationMs(program: DispatcharrCatchupProgramDto?): Long? {
+    if (program == null) return null
+    val fromSecs = parseLenientDouble(program.durationSecs)?.let { (it * MILLIS_PER_SECOND).toLong() }?.takeIf { it > 0L }
+    if (fromSecs != null) return fromSecs
+    val startMs = IsoTimestampParser.parseEpochMillis(program.startTime) ?: return null
+    val endMs = IsoTimestampParser.parseEpochMillis(program.endTime) ?: return null
+    return (endMs - startMs).takeIf { it > 0L }
+}
+
+private fun computeCatchupOffsetMs(
+    session: DispatcharrTimeshiftSessionDto,
+    program: DispatcharrCatchupProgramDto?,
+    durationMs: Long?,
+    nowMs: Long,
+): Long {
+    val anchorSecs = parseLenientDouble(session.positionAnchorAt)
+    val elapsedSecs =
+        if (!session.paused && anchorSecs != null && anchorSecs > 0.0) {
+            ((nowMs / MILLIS_PER_SECOND.toDouble()) - anchorSecs).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+    val baseSecs = parseLenientDouble(session.playbackBaseSecs)
+    val positionSecs =
+        if (baseSecs != null) {
+            baseSecs + elapsedSecs
+        } else {
+            val urlStartMs = parseCatchupStartMillis(session.programmeStart) ?: return 0L
+            val epgStartMs = IsoTimestampParser.parseEpochMillis(program?.startTime) ?: return 0L
+            ((urlStartMs - epgStartMs) / MILLIS_PER_SECOND.toDouble()) + elapsedSecs
+        }
+    val rawMs = (positionSecs.coerceAtLeast(0.0) * MILLIS_PER_SECOND).toLong()
+    return if (durationMs != null) rawMs.coerceIn(0L, durationMs) else rawMs
+}
+
+private fun parseCatchupStartMillis(raw: String?): Long? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (trimmed.all(Char::isDigit)) {
+        return when (trimmed.length) {
+            EPOCH_SECONDS_DIGITS -> trimmed.toLongOrNull()?.times(MILLIS_PER_SECOND)
+            EPOCH_MILLIS_DIGITS -> trimmed.toLongOrNull()
+            else -> null
+        }
+    }
+    IsoTimestampParser.parseEpochMillis(trimmed)?.let { return it }
+    val match = CATCHUP_WALL_CLOCK_REGEX.matchEntire(trimmed) ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val month = match.groupValues[2].toIntOrNull() ?: return null
+    val day = match.groupValues[3].toIntOrNull() ?: return null
+    val hour = match.groupValues[4].toIntOrNull() ?: return null
+    val minute = match.groupValues[5].toIntOrNull() ?: return null
+    val second = match.groupValues[6].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+    return Either
+        .catch { LocalDateTime.of(year, month, day, hour, minute, second).toInstant(ZoneOffset.UTC).toEpochMilli() }
+        .getOrNull()
+        ?.takeIf { it >= Instant.EPOCH.toEpochMilli() }
 }
 
 private fun parseLenientInt(primitive: JsonPrimitive?): Int? =

@@ -218,6 +218,20 @@ data class DispatcharrVodMetadataDto(
     @SerialName("episode_number") val episodeNumber: JsonPrimitive? = null,
     @SerialName("tmdb_id") val tmdbId: JsonPrimitive? = null,
     @SerialName("imdb_id") val imdbId: String? = null,
+    @SerialName("logo_url") val logoUrl: String? = null,
+)
+
+@Serializable
+data class DispatcharrVodLogoDto(
+    val id: Int,
+    val name: String? = null,
+    val url: String? = null,
+)
+
+@Serializable
+data class DispatcharrPaginatedVodLogosDto(
+    val results: List<DispatcharrVodLogoDto> = emptyList(),
+    val next: String? = null,
 )
 
 @Serializable
@@ -233,6 +247,9 @@ data class DispatcharrTimeshiftSessionDto(
     @SerialName("channel_uuid") val channelUuid: String? = null,
     @SerialName("channel_name") val channelName: String? = null,
     @SerialName("logo_id") val logoId: Int? = null,
+    @SerialName("programme_start") val programmeStart: String? = null,
+    @SerialName("position_anchor_at") val positionAnchorAt: JsonPrimitive? = null,
+    @SerialName("playback_base_secs") val playbackBaseSecs: JsonPrimitive? = null,
     val paused: Boolean = false,
     val resolution: String? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
@@ -240,6 +257,36 @@ data class DispatcharrTimeshiftSessionDto(
     @SerialName("audio_channels") val audioChannels: JsonPrimitive? = null,
     @SerialName("stream_type") val streamType: String? = null,
     val connections: List<DispatcharrTimeshiftConnectionDto> = emptyList(),
+)
+
+@Serializable
+data class DispatcharrCatchupProgramRequestItemDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("channel_uuid") val channelUuid: String,
+    @SerialName("programme_start") val programmeStart: String,
+)
+
+@Serializable
+data class DispatcharrCatchupProgramsRequestDto(
+    val sessions: List<DispatcharrCatchupProgramRequestItemDto>,
+)
+
+@Serializable
+data class DispatcharrCatchupProgramDto(
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("channel_uuid") val channelUuid: String? = null,
+    @SerialName("programme_start") val programmeStart: String? = null,
+    val title: String? = null,
+    @SerialName("sub_title") val subTitle: String? = null,
+    val description: String? = null,
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("end_time") val endTime: String? = null,
+    @SerialName("duration_secs") val durationSecs: JsonPrimitive? = null,
+)
+
+@Serializable
+data class DispatcharrCatchupProgramsResponseDto(
+    val sessions: List<DispatcharrCatchupProgramDto> = emptyList(),
 )
 
 @Serializable

@@ -713,6 +713,15 @@ interface MediaServerProvider {
         plainSecret: String?,
     ): CredentialRevocationResult = CredentialRevocationResult(revoked = false, notice = null)
 
+    /**
+     * Auth-method-aware entrypoint invoked on disconnect so multi-auth providers can distinguish
+     * token revocation from username/password disconnects. Defaults to delegating to [revokeCredentials].
+     */
+    suspend fun revokeStoredCredentials(
+        record: MediaServerRecord,
+        credentials: ServerCredentials?,
+    ): CredentialRevocationResult = revokeCredentials(record, credentials?.secretValue())
+
     companion object {
         const val DEFAULT_SORT_ORDER = 100
     }

@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
@@ -67,7 +68,7 @@ class MediaServerManagementService(
 
             // Decrypt any stored secret before clearing DB storage so the provider can attempt revocation; never log or serialize it.
             val encryptedToken = record.encryptedToken
-            val plainSecret =
+            val decryptedCredentials =
                 if (!encryptedToken.isNullOrBlank()) {
                     CredentialCrypto
                         .decrypt(
@@ -77,7 +78,8 @@ class MediaServerManagementService(
                             recordId = record.machineId,
                         ).getOrNull()
                         ?.let { decrypted ->
-                            ServerCredentialsCodec.decode(decrypted).getOrNull()?.secretValue() ?: decrypted
+                            ServerCredentialsCodec.decode(decrypted).getOrNull()
+                                ?: decrypted.trim().takeIf { it.isNotEmpty() }?.let(ServerCredentials::Token)
                         }
                 } else {
                     null
@@ -90,7 +92,7 @@ class MediaServerManagementService(
             onServerDisconnected(record.id)
 
             val revocation =
-                mediaServerRegistry.providerForType(record.serverType)?.revokeCredentials(record, plainSecret)
+                mediaServerRegistry.providerForType(record.serverType)?.revokeStoredCredentials(record, decryptedCredentials)
                     ?: CredentialRevocationResult(revoked = false, notice = null)
 
             logger.info(

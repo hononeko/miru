@@ -9,10 +9,12 @@ import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.MediaServerProviderDescriptor
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAuthMethod
+import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import io.ktor.client.HttpClient
@@ -104,12 +106,85 @@ class DispatcharrMediaServerProvider(
         record: MediaServerRecord,
         plainSecret: String?,
     ): CredentialRevocationResult =
-        CredentialRevocationResult(
-            revoked = false,
-            notice =
-                "Dispatcharr credentials were removed from Miru. Revoke the Personal API Key or rotate " +
-                    "the Dispatcharr account password directly in Dispatcharr if needed.",
+        revokeStoredCredentials(
+            record = record,
+            credentials = plainSecret?.trim()?.takeIf { it.isNotEmpty() }?.let(ServerCredentials::Token),
         )
+
+    override suspend fun revokeStoredCredentials(
+        record: MediaServerRecord,
+        credentials: ServerCredentials?,
+    ): CredentialRevocationResult =
+        when (credentials) {
+            null ->
+                CredentialRevocationResult(
+                    revoked = false,
+                    notice =
+                        "Stored credentials were cleared locally, but could not be decrypted to revoke remotely. " +
+                            "Revoke the Personal API Key or rotate the Dispatcharr password directly in Dispatcharr if needed.",
+                )
+
+            is ServerCredentials.UsernamePassword ->
+                CredentialRevocationResult(
+                    revoked = false,
+                    notice =
+                        "Dispatcharr credentials were removed from Miru. Rotate the Dispatcharr account password " +
+                            "directly in Dispatcharr if needed.",
+                )
+
+            is ServerCredentials.Token -> revokeApiKeyToken(record, credentials)
+        }
+
+    private suspend fun revokeApiKeyToken(
+        record: MediaServerRecord,
+        credentials: ServerCredentials.Token,
+    ): CredentialRevocationResult {
+        val restClient =
+            createDispatcharrHttpClient(
+                engine = httpClientEngineFactory?.invoke() ?: sharedHttpEngine?.engine,
+                allowedOrigins = dispatcharrAllowedOrigins(record.baseUrl),
+            )
+        val authSession =
+            DispatcharrAuthSession(
+                baseUrl = record.baseUrl,
+                credentials = credentials,
+                httpClient = restClient,
+            )
+        val outcome: Either<MiruError, String> =
+            try {
+                authSession.postJson(
+                    path = "/api/accounts/api-keys/revoke/",
+                    jsonBody = "{}",
+                    resourceHint = "revoke API key",
+                )
+            } finally {
+                Either.catch { restClient.close() }.onLeft { err ->
+                    dispatcharrProviderLogger.debug("Failed to close Dispatcharr revocation HTTP client: {}", err.message)
+                }
+            }
+        return outcome.fold(
+            ifLeft = { err ->
+                dispatcharrProviderLogger.warn(
+                    "Best-effort Dispatcharr API key revocation failed for server '{}' ({}): {}",
+                    record.name,
+                    record.id,
+                    authSession.sanitize(err.message),
+                )
+                CredentialRevocationResult(
+                    revoked = false,
+                    notice =
+                        "Disconnected locally, but could not revoke the Personal API Key on Dispatcharr. " +
+                            "Revoke it manually in Dispatcharr Settings -> API Keys if needed.",
+                )
+            },
+            ifRight = {
+                CredentialRevocationResult(
+                    revoked = true,
+                    notice = "The Dispatcharr Personal API Key was revoked on Dispatcharr.",
+                )
+            },
+        )
+    }
 
     companion object {
         val DESCRIPTOR: MediaServerProviderDescriptor = MediaServerProviderCatalog.DISPATCHARR_DESCRIPTOR

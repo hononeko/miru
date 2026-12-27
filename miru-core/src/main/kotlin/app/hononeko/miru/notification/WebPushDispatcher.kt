@@ -123,11 +123,18 @@ class WebPushDispatcher(
                 }
             workerJob =
                 scope.launch {
-                    val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+                    // Provision VAPID keys proactively on leader startup so follower GET reads stay read-only.
+                    webPushService.ensureVapidProvisioned().onLeft { err ->
+                        logger.warn("Failed to provision Web Push VAPID keys on startup: {}", err.message)
+                    }
+                    val workerCount = maxConcurrency.coerceAtLeast(1)
+                    val semaphore = Semaphore(workerCount)
                     coroutineScope {
-                        for (notification in channel) {
+                        repeat(workerCount) {
                             launch {
-                                dispatchNotification(notification, semaphore)
+                                for (notification in channel) {
+                                    dispatchNotification(notification, semaphore)
+                                }
                             }
                         }
                     }

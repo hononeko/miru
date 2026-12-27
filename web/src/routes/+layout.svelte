@@ -140,7 +140,10 @@
 		}
 
 		const accountKey = authStore.principal?.accountId ?? 'default';
-		untrack(() => toastsStore.bindAccount(accountKey));
+		untrack(() => {
+			toastsStore.bindAccount(accountKey);
+			streamsStore.bindAccount(accountKey);
+		});
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);
 		}

@@ -236,6 +236,11 @@ export class BrowserNotificationsController {
 	bindAccount(accountId: string | null): void {
 		const normalized = accountId?.trim() || null;
 		const changed = this.accountId !== normalized;
+		if (changed) {
+			this.syncSeq++;
+			this.opSeq++;
+			this.clearOpenNotifications();
+		}
 		this.accountId = normalized;
 		this.pushSupported = isPushManagerSupported();
 		this.isIosNonStandalone = detectIosNonStandalone();
@@ -273,6 +278,7 @@ export class BrowserNotificationsController {
 	async setEnabled(next: boolean): Promise<{ enabled: boolean; permission: BrowserNotificationPermissionState }> {
 		const currentPermission = this.refreshPermission();
 		if (!next) {
+			this.syncSeq++;
 			this.opSeq++;
 			this.enabled = false;
 			writeOptInForAccount(this.accountId, false);
@@ -321,6 +327,7 @@ export class BrowserNotificationsController {
 	 * invalidated on explicit logout so signed-out accounts stop receiving pushes on shared devices.
 	 */
 	async unsubscribeOnSignOut(): Promise<void> {
+		this.syncSeq++;
 		this.opSeq++;
 		if (!this.accountId || !this.pushSupported) return;
 		await Promise.race([
@@ -465,6 +472,12 @@ export class BrowserNotificationsController {
 				}
 			} else {
 				this.pushSubscribed = false;
+				// If this browser holds a PushSubscription not registered to the active account
+				// (e.g., left behind after another user's session expired on a shared browser),
+				// unsubscribe it locally so the previous account's pushes cannot leak to this user.
+				if (existing && !existingRegisteredOnServer && !this.enabled) {
+					await existing.unsubscribe().catch(() => false);
+				}
 			}
 		} catch {
 			if (seq === this.syncSeq) {
@@ -480,6 +493,9 @@ export class BrowserNotificationsController {
 		const opSeq = ++this.opSeq;
 		const isCancelled = () =>
 			this.accountId !== expectedAccountId || !this.active || this.opSeq !== opSeq;
+		// Only roll back (unsubscribe) when notifications were actually disabled or account changed,
+		// never when superseded by a newer active subscribe call sharing the same PushSubscription.
+		const shouldRollBack = () => this.accountId !== expectedAccountId || !this.active;
 
 		if (!expectedAccountId || !this.active || !this.pushSupported) {
 			this.pushSubscribed = false;
@@ -512,7 +528,9 @@ export class BrowserNotificationsController {
 				});
 			}
 			if (isCancelled()) {
-				await subscription.unsubscribe().catch(() => {});
+				if (shouldRollBack()) {
+					await subscription.unsubscribe().catch(() => {});
+				}
 				return false;
 			}
 			const keys = extractSubscriptionKeys(subscription);
@@ -525,10 +543,12 @@ export class BrowserNotificationsController {
 				keys
 			});
 			if (isCancelled()) {
-				if (ok) {
-					await this.webPushApi.unsubscribe(subscription.endpoint).catch(() => false);
+				if (shouldRollBack()) {
+					if (ok) {
+						await this.webPushApi.unsubscribe(subscription.endpoint).catch(() => false);
+					}
+					await subscription.unsubscribe().catch(() => false);
 				}
-				await subscription.unsubscribe().catch(() => false);
 				return false;
 			}
 			this.pushSubscribed = ok;

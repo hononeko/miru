@@ -117,6 +117,21 @@ describe('Toaster', () => {
 			new PointerEvent('pointerleave', { pointerType: 'mouse', bubbles: false })
 		);
 		expect(viewport.dataset.paused).toBe('false');
+
+		// Hover + keyboard focus track independently: pointerleave must not resume while focused.
+		await fireEvent(
+			viewport,
+			new PointerEvent('pointerenter', { pointerType: 'mouse', bubbles: false })
+		);
+		await fireEvent.focusIn(viewport);
+		await fireEvent(
+			viewport,
+			new PointerEvent('pointerleave', { pointerType: 'mouse', bubbles: false })
+		);
+		expect(viewport.dataset.paused).toBe('true');
+
+		await fireEvent.focusOut(viewport, { relatedTarget: document.body });
+		expect(viewport.dataset.paused).toBe('false');
 	});
 
 	it('opens and closes HTML popover top-layer when supported', async () => {

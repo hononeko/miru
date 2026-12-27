@@ -88,28 +88,48 @@ internal fun FunSpecRootScope.webPushRepositoryTests(handleProvider: () -> Datab
 
             webPush.findSubscriptionByEndpointHash("acc-wp-1", "hash-d1").shouldBeRight()?.id shouldBe "sub-1"
 
-            // Delivery success & failure counters
-            webPush.recordDeliveryFailure("sub-1", 3_100L).shouldBeRight() shouldBe 1
-            webPush.recordDeliveryFailure("sub-1", 3_200L).shouldBeRight() shouldBe 2
+            // Delivery success & failure counters: failure must NOT bump updatedAtMs so healthy endpoints outrank failing ones
+            webPush.recordDeliveryFailure("sub-1", 9_999L).shouldBeRight() shouldBe 1
+            webPush.recordDeliveryFailure("sub-1", 9_999L).shouldBeRight() shouldBe 2
+            val afterFailures = webPush.findSubscriptionByEndpointHash("acc-wp-1", "hash-d1").shouldBeRight()!!
+            afterFailures.failureCount shouldBe 2
+            afterFailures.updatedAtMs shouldBe 3_000L
             webPush.recordDeliverySuccess("sub-1", 3_300L).shouldBeRight()
             val afterSuccess = webPush.findSubscriptionByEndpointHash("acc-wp-1", "hash-d1").shouldBeRight()!!
             afterSuccess.failureCount shouldBe 0
             afterSuccess.lastSuccessAtMs shouldBe 3_300L
+            afterSuccess.updatedAtMs shouldBe 3_300L
 
-            // Trimming retains newest subscriptions per account
+            // Trimming keeps healthy subscriptions ahead of failing ones, then newest updatedAtMs
             val sub2 = sub1.copy(id = "sub-2", endpoint = "https://push.example/d2", endpointHash = "hash-d2", updatedAtMs = 4_000L)
             val sub3 = sub1.copy(id = "sub-3", endpoint = "https://push.example/d3", endpointHash = "hash-d3", updatedAtMs = 5_000L)
             webPush.upsertSubscription(sub2).shouldBeRight()
             webPush.upsertSubscription(sub3).shouldBeRight()
+            webPush.recordDeliveryFailure("sub-3", 9_000L).shouldBeRight() shouldBe 1
             webPush.trimAccountSubscriptions("acc-wp-1", maxKeep = 2).shouldBeRight() shouldBe 1
-            webPush.listSubscriptionsForAccount("acc-wp-1").shouldBeRight().map { it.id } shouldBe listOf("sub-3", "sub-2")
+            webPush.listSubscriptionsForAccount("acc-wp-1").shouldBeRight().map { it.id } shouldBe listOf("sub-2", "sub-1")
+
+            // Shared browser reclamation: when acc-wp-2 subscribes with hash-d2, acc-wp-1 loses hash-d2 atomically
+            val reclaimed =
+                webPush
+                    .upsertSubscription(
+                        sub2.copy(id = "sub-reclaimed", accountId = "acc-wp-2", updatedAtMs = 6_000L),
+                    ).shouldBeRight()
+            reclaimed.accountId shouldBe "acc-wp-2"
+            webPush.findSubscriptionByEndpointHash("acc-wp-1", "hash-d2").shouldBeRight() shouldBe null
+            webPush.listSubscriptionsForAccount("acc-wp-2").shouldBeRight().map { it.id } shouldBe listOf("sub-reclaimed")
+
+            // Bulk account cleanup removes all subscriptions for that account only
+            webPush.deleteSubscriptionsForAccount("acc-wp-2").shouldBeRight() shouldBe 1
+            webPush.listSubscriptionsForAccount("acc-wp-2").shouldBeRight() shouldHaveSize 0
 
             // Account-scoped delete refuses deleting another account's row
-            webPush.deleteSubscription("acc-wp-2", "sub-3").shouldBeRight() shouldBe false
-            webPush.deleteSubscriptionByEndpointHash("acc-wp-1", "hash-d3").shouldBeRight() shouldBe true
-            webPush.listSubscriptionsForAccount("acc-wp-1").shouldBeRight() shouldHaveSize 1
+            webPush.deleteSubscription("acc-wp-2", "sub-1").shouldBeRight() shouldBe false
+            webPush.deleteSubscriptionByEndpointHash("acc-wp-1", "hash-d1").shouldBeRight() shouldBe true
+            webPush.listSubscriptionsForAccount("acc-wp-1").shouldBeRight() shouldHaveSize 0
 
-            // Deleting the owning account cascades to web_push_subscriptions
+            // Re-insert and verify deleting the owning account cascades to web_push_subscriptions
+            webPush.upsertSubscription(sub1.copy(id = "sub-cascade")).shouldBeRight()
             accounts.delete("acc-wp-1").shouldBeRight() shouldBe true
             webPush.listSubscriptionsForAccount("acc-wp-1").shouldBeRight() shouldHaveSize 0
         }

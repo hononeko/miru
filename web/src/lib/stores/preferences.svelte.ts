@@ -278,7 +278,12 @@ export class PreferencesStore {
 	 * Mutations are serialized in order; on error, only the unsaved patched keys roll back before rethrowing.
 	 * Refuses to write when initial account preferences failed to load so defaults cannot overwrite saved server values.
 	 */
-	updateImmediate(patch: ImmediatePreferencesPatch): Promise<UserPreferencesResponse> {
+	updateImmediate(
+		patch: ImmediatePreferencesPatch,
+		options?: { inlineScope?: string | null }
+	): Promise<UserPreferencesResponse> {
+		const inlineScope =
+			options?.inlineScope === undefined ? 'settings:preferences' : options.inlineScope;
 		if (this.loadFailed && this.loadedAccountId === null) {
 			return Promise.reject(
 				new Error(this.error ?? 'Preferences failed to load. Retry before saving.')
@@ -421,7 +426,7 @@ export class PreferencesStore {
 						title: 'Couldn’t save preferences',
 						detail: this.error,
 						dedupeKey: 'settings:preferences:save-error',
-						inlineScope: 'settings:preferences',
+						inlineScope,
 						action: { label: 'Open settings', href: '/settings#preferences' },
 						notifyInBackground: false
 					});
@@ -433,7 +438,9 @@ export class PreferencesStore {
 
 	async setTheme(nextTheme: ThemePreference): Promise<UserPreferencesResponse> {
 		try {
-			return await this.updateImmediate({ theme: nextTheme });
+			// Invoked from global chrome (sidebar/mobile sheet), so never suppress error toasts
+			// when the user happens to be viewing `/settings#preferences`.
+			return await this.updateImmediate({ theme: nextTheme }, { inlineScope: null });
 		} catch {
 			return this.prefs;
 		}

@@ -160,19 +160,34 @@
 	$effect(() => {
 		const el = viewportEl;
 		if (!el) return;
+		let isHovered = false;
+		let isFocused = false;
+		const syncPause = () => {
+			if (isHovered || isFocused) {
+				toastsStore.pauseTimers();
+			} else {
+				toastsStore.resumeTimers();
+			}
+		};
 		const onEnter = (event: PointerEvent) => {
 			if (event.pointerType === 'touch') return;
-			toastsStore.pauseTimers();
+			isHovered = true;
+			syncPause();
 		};
 		const onLeave = (event: PointerEvent) => {
 			if (event.pointerType === 'touch') return;
-			toastsStore.resumeTimers();
+			isHovered = false;
+			syncPause();
 		};
-		const onFocusIn = () => toastsStore.pauseTimers();
+		const onFocusIn = () => {
+			isFocused = true;
+			syncPause();
+		};
 		const onFocusOut = (event: FocusEvent) => {
 			const next = event.relatedTarget as Node | null;
 			if (!next || !el.contains(next)) {
-				toastsStore.resumeTimers();
+				isFocused = false;
+				syncPause();
 			}
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -195,6 +210,11 @@
 			el.removeEventListener('focusin', onFocusIn);
 			el.removeEventListener('focusout', onFocusOut);
 			el.removeEventListener('keydown', onKeyDown);
+			if (isHovered || isFocused) {
+				isHovered = false;
+				isFocused = false;
+				toastsStore.resumeTimers();
+			}
 		};
 	});
 

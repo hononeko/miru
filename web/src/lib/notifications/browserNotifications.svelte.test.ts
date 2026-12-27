@@ -397,6 +397,76 @@ describe('BrowserNotificationsController', () => {
 			await vi.waitFor(() => expect(closeSwNotif).toHaveBeenCalled());
 			fastToggle.reset();
 			hydrated.reset();
+
+			// Shared browser hygiene (#1): signing in as another account that has not enabled push
+			// unsubscribes any leftover PushSubscription from a previous account.
+			const staleUnsub = vi.fn(async () => true);
+			currentSub = {
+				endpoint: 'https://push.example/prev-account-device',
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: staleUnsub
+			} as unknown as PushSubscription;
+			const cleanUserTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: []
+				}))
+			});
+			const sharedBrowserUser = new BrowserNotificationsController({ webPushApi: cleanUserTransport });
+			sharedBrowserUser.bindAccount('acc-shared-b');
+			await vi.waitFor(() => expect(staleUnsub).toHaveBeenCalledTimes(1));
+			expect(sharedBrowserUser.pushSubscribed).toBe(false);
+			sharedBrowserUser.reset();
+
+			// Cancelling syncServerPushConfig (#3): setEnabled(false) prevents an in-flight config sync
+			// from silently re-enabling notifications after the user disabled them.
+			let resolveConfig!: (val: {
+				enabled: boolean;
+				vapidPublicKey: string;
+				subscriptions: Array<{
+					id: string;
+					endpointHash: string;
+					userAgent: string | null;
+					createdAtMs: number;
+					updatedAtMs: number;
+					lastSuccessAtMs: number | null;
+				}>;
+			}) => void;
+			const slowConfigPromise = new Promise<Parameters<typeof resolveConfig>[0]>((resolve) => {
+				resolveConfig = resolve;
+			});
+			currentSub = {
+				endpoint: hydratedEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: vi.fn(async () => true)
+			} as unknown as PushSubscription;
+			const raceTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(() => slowConfigPromise)
+			});
+			const raceCtrl = new BrowserNotificationsController({ webPushApi: raceTransport });
+			raceCtrl.bindAccount('acc-race');
+			await raceCtrl.setEnabled(false);
+			resolveConfig({
+				enabled: true,
+				vapidPublicKey: vapidB64,
+				subscriptions: [
+					{
+						id: 'sub-race',
+						endpointHash: expectedHash,
+						userAgent: 'Chrome',
+						createdAtMs: 1_000,
+						updatedAtMs: 1_000,
+						lastSuccessAtMs: null
+					}
+				]
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(raceCtrl.enabled).toBe(false);
+			expect(raceCtrl.pushSubscribed).toBe(false);
+			raceCtrl.reset();
 		} finally {
 			if (originalPushManager === undefined) {
 				delete (window as unknown as Record<string, unknown>).PushManager;

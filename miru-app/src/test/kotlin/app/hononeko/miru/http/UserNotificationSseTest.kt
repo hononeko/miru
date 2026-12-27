@@ -414,6 +414,7 @@ class UserNotificationSseTest :
                         .shouldBeRight()
                 val startCursor = harness.notificationBus.currentCursor()
                 var failSync = false
+                var conflictSync = false
                 var partialFailedSections = 0
 
                 testApplication {
@@ -426,20 +427,23 @@ class UserNotificationSseTest :
                                     libraryQueryService = harness.libraryQueryService,
                                     librarySyncTrigger =
                                         LibrarySyncTrigger { deep, _ ->
-                                            if (failSync) {
-                                                Either.Left(MiruError.UpstreamUnavailable("plex", "Server offline"))
-                                            } else {
-                                                Either.Right(
-                                                    LibrarySyncSummary(
-                                                        mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
-                                                        syncedSections = 3,
-                                                        failedSections = partialFailedSections,
-                                                        totalItemsSynced = 120,
-                                                        snapshotsCreated = 3,
-                                                        prunedItems = 0,
-                                                        syncedAtMs = 1_000L,
-                                                    ),
-                                                )
+                                            when {
+                                                conflictSync ->
+                                                    Either.Left(MiruError.Conflict("No library-capable servers configured"))
+                                                failSync ->
+                                                    Either.Left(MiruError.UpstreamUnavailable("plex", "Server offline"))
+                                                else ->
+                                                    Either.Right(
+                                                        LibrarySyncSummary(
+                                                            mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
+                                                            syncedSections = 3,
+                                                            failedSections = partialFailedSections,
+                                                            totalItemsSynced = 120,
+                                                            snapshotsCreated = 3,
+                                                            prunedItems = 0,
+                                                            syncedAtMs = 1_000L,
+                                                        ),
+                                                    )
                                             }
                                         },
                                 ),
@@ -485,6 +489,15 @@ class UserNotificationSseTest :
                         }
                     partialSyncResp.status shouldBe HttpStatusCode.OK
                     partialFailedSections = 0
+
+                    // Client/conflict errors on library sync must NOT emit LIBRARY_SYNC_FAILED.
+                    conflictSync = true
+                    val conflictSyncResp =
+                        client.post("/api/v1/libraries/sync") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    conflictSyncResp.status shouldBe HttpStatusCode.Conflict
+                    conflictSync = false
 
                     // 3. Failing library sync emits LIBRARY_SYNC_FAILED (IN_APP_AND_PUSH).
                     failSync = true

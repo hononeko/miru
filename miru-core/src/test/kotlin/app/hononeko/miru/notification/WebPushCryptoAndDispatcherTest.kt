@@ -72,6 +72,9 @@ private class InMemoryWebPushRepository : WebPushRepository {
     override suspend fun upsertSubscription(
         record: WebPushSubscriptionRecord,
     ): Either<MiruError.PersistenceError, WebPushSubscriptionRecord> {
+        subscriptions.entries.removeIf { (_, value) ->
+            value.endpointHash == record.endpointHash && value.accountId != record.accountId
+        }
         val existing = subscriptions.values.firstOrNull { it.accountId == record.accountId && it.endpointHash == record.endpointHash }
         val saved =
             if (existing != null) {
@@ -112,12 +115,24 @@ private class InMemoryWebPushRepository : WebPushRepository {
     override suspend fun deleteSubscriptionById(id: String): Either<MiruError.PersistenceError, Boolean> =
         Either.Right(subscriptions.remove(id) != null)
 
+    override suspend fun deleteSubscriptionsForAccount(accountId: String): Either<MiruError.PersistenceError, Int> {
+        var removed = 0
+        val iter = subscriptions.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value.accountId == accountId) {
+                iter.remove()
+                removed++
+            }
+        }
+        return Either.Right(removed)
+    }
+
     override suspend fun recordDeliverySuccess(
         id: String,
         atMs: Long,
     ): Either<MiruError.PersistenceError, Unit> {
         subscriptions[id]?.let {
-            subscriptions[id] = it.copy(lastSuccessAtMs = atMs, failureCount = 0)
+            subscriptions[id] = it.copy(lastSuccessAtMs = atMs, updatedAtMs = atMs, failureCount = 0)
         }
         return Either.Right(Unit)
     }
@@ -128,7 +143,7 @@ private class InMemoryWebPushRepository : WebPushRepository {
     ): Either<MiruError.PersistenceError, Int?> {
         val existing = subscriptions[id] ?: return Either.Right(null)
         val nextCount = existing.failureCount + 1
-        subscriptions[id] = existing.copy(failureCount = nextCount, updatedAtMs = atMs)
+        subscriptions[id] = existing.copy(failureCount = nextCount)
         return Either.Right(nextCount)
     }
 
@@ -136,7 +151,10 @@ private class InMemoryWebPushRepository : WebPushRepository {
         accountId: String,
         maxKeep: Int,
     ): Either<MiruError.PersistenceError, Int> {
-        val ordered = subscriptions.values.filter { it.accountId == accountId }.sortedByDescending { it.updatedAtMs }
+        val ordered =
+            subscriptions.values
+                .filter { it.accountId == accountId }
+                .sortedWith(compareBy<WebPushSubscriptionRecord> { it.failureCount }.thenByDescending { it.updatedAtMs })
         val toRemove = ordered.drop(maxKeep.coerceAtLeast(0))
         toRemove.forEach { subscriptions.remove(it.id) }
         return Either.Right(toRemove.size)
@@ -394,6 +412,24 @@ class WebPushCryptoAndDispatcherTest :
                     encryptionKey = null,
                 )
             noKeyService.isAvailable shouldBe false
+
+            // Read-only follower getAccountConfig(allowProvision = false) does not write VAPID config when absent,
+            // and reads persisted VAPID config once provisioned on the leader.
+            val sharedRepo = InMemoryWebPushRepository()
+            val followerService =
+                WebPushService(
+                    repository = sharedRepo,
+                    config = WebPushConfig(enabled = true),
+                    encryptionKey = TestCredentials.encryptionKey(),
+                )
+            val followerBefore = followerService.getAccountConfig(principal, allowProvision = false).shouldBeRight()
+            followerBefore.enabled shouldBe false
+            sharedRepo.getVapidConfig().shouldBeRight() shouldBe null
+
+            followerService.ensureVapidProvisioned().shouldBeRight()
+            val followerAfter = followerService.getAccountConfig(principal, allowProvision = false).shouldBeRight()
+            followerAfter.enabled shouldBe true
+            followerAfter.vapidPublicKey shouldNotBe null
 
             val loaded =
                 AppConfigLoader

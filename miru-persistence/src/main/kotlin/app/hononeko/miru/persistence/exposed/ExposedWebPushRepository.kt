@@ -15,6 +15,8 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -88,6 +90,12 @@ class ExposedWebPushRepository(
         record: WebPushSubscriptionRecord,
     ): Either<MiruError.PersistenceError, WebPushSubscriptionRecord> =
         database.exposedQuery("web_push_upsert_subscription") {
+            // A browser PushManager endpoint belongs to a single active Miru account on that device;
+            // reclaim it atomically from any previous account to prevent cross-account push leaks.
+            WebPushSubscriptionsTable.deleteWhere {
+                (WebPushSubscriptionsTable.endpointHash eq record.endpointHash) and
+                    (WebPushSubscriptionsTable.accountId neq record.accountId)
+            }
             val inserted =
                 WebPushSubscriptionsTable.insertIgnore {
                     it[id] = record.id
@@ -181,6 +189,11 @@ class ExposedWebPushRepository(
             WebPushSubscriptionsTable.deleteWhere { WebPushSubscriptionsTable.id eq id } > 0
         }
 
+    override suspend fun deleteSubscriptionsForAccount(accountId: String): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("web_push_delete_subscriptions_for_account") {
+            WebPushSubscriptionsTable.deleteWhere { WebPushSubscriptionsTable.accountId eq accountId }
+        }
+
     override suspend fun recordDeliverySuccess(
         id: String,
         atMs: Long,
@@ -189,6 +202,7 @@ class ExposedWebPushRepository(
             WebPushSubscriptionsTable
                 .update(where = { WebPushSubscriptionsTable.id eq id }) {
                     it[lastSuccessAtMs] = atMs
+                    it[updatedAtMs] = atMs
                     it[failureCount] = 0
                 }.let {}
         }
@@ -198,20 +212,21 @@ class ExposedWebPushRepository(
         atMs: Long,
     ): Either<MiruError.PersistenceError, Int?> =
         database.exposedQuery("web_push_record_delivery_failure") {
-            val current =
-                WebPushSubscriptionsTable
-                    .selectAll()
-                    .where { WebPushSubscriptionsTable.id eq id }
-                    .limit(1)
-                    .singleOrNull()
-                    ?.get(WebPushSubscriptionsTable.failureCount)
-                    ?: return@exposedQuery null
-            val nextCount = current + 1
-            WebPushSubscriptionsTable.update(where = { WebPushSubscriptionsTable.id eq id }) {
-                it[failureCount] = nextCount
-                it[updatedAtMs] = atMs
+            // Atomic SQL increment; intentionally leaves updatedAtMs untouched so failing endpoints
+            // do not outrank healthy subscriptions during trimAccountSubscriptions().
+            val updatedRows =
+                WebPushSubscriptionsTable.update(where = { WebPushSubscriptionsTable.id eq id }) {
+                    it[failureCount] = failureCount + 1
+                }
+            if (updatedRows == 0) {
+                return@exposedQuery null
             }
-            nextCount
+            WebPushSubscriptionsTable
+                .selectAll()
+                .where { WebPushSubscriptionsTable.id eq id }
+                .limit(1)
+                .singleOrNull()
+                ?.get(WebPushSubscriptionsTable.failureCount)
         }
 
     override suspend fun trimAccountSubscriptions(
@@ -223,8 +238,10 @@ class ExposedWebPushRepository(
                 WebPushSubscriptionsTable
                     .selectAll()
                     .where { WebPushSubscriptionsTable.accountId eq accountId }
-                    .orderBy(WebPushSubscriptionsTable.updatedAtMs to SortOrder.DESC)
-                    .map { it[WebPushSubscriptionsTable.id] }
+                    .orderBy(
+                        WebPushSubscriptionsTable.failureCount to SortOrder.ASC,
+                        WebPushSubscriptionsTable.updatedAtMs to SortOrder.DESC,
+                    ).map { it[WebPushSubscriptionsTable.id] }
             val safeKeep = maxKeep.coerceAtLeast(0)
             if (orderedIds.size <= safeKeep) {
                 return@exposedQuery 0

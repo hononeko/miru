@@ -107,6 +107,7 @@ private fun composeAuthCore(
         supportsUserIdentityProvider = { serverId ->
             adapterResolver?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
         },
+        webPushRepository = persistenceRuntime.webPushRepository,
         emailLinkerFactory = { credentialAuth, accountProfiles ->
             val profileAutoImporter =
                 if (artworkProxyService != null && profileImportScope != null) {

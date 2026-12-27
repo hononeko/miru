@@ -66,7 +66,10 @@ fun Route.webPushRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webPushService.getAccountConfig(principal).bind().toDto()
+                        webPushService
+                            .getAccountConfig(principal, allowProvision = leadershipState.isLeader)
+                            .bind()
+                            .toDto()
                     }
                 call.respondEither(result)
             }

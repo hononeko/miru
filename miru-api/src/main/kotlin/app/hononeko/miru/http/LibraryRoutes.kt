@@ -88,20 +88,22 @@ private fun emitLibrarySyncNotification(
     val nowMs = System.currentTimeMillis()
     result.fold(
         ifLeft = { error ->
-            emitter.emit(
-                UserNotification(
-                    targetAccountId = accountId,
-                    kind = UserNotificationKind.LIBRARY_SYNC_FAILED,
-                    severity = UserNotificationSeverity.ERROR,
-                    title = "Library sync failed",
-                    detail = error.toProblemDetails().detail,
-                    dedupeKey = dedupeKey,
-                    inlineScope = "libraries:sync",
-                    actionHref = "/libraries",
-                    actionLabel = "View libraries",
-                    createdAtMs = nowMs,
-                ),
-            )
+            if (error !is MiruError.ValidationError && error !is MiruError.NotFound && error !is MiruError.Conflict) {
+                emitter.emit(
+                    UserNotification(
+                        targetAccountId = accountId,
+                        kind = UserNotificationKind.LIBRARY_SYNC_FAILED,
+                        severity = UserNotificationSeverity.ERROR,
+                        title = "Library sync failed",
+                        detail = error.toProblemDetails().detail,
+                        dedupeKey = dedupeKey,
+                        inlineScope = "libraries:sync",
+                        actionHref = "/libraries",
+                        actionLabel = "View libraries",
+                        createdAtMs = nowMs,
+                    ),
+                )
+            }
         },
         ifRight = { summary ->
             val sectionsLabel = if (summary.syncedSections == 1) "section" else "sections"

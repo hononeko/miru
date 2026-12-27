@@ -205,6 +205,21 @@ describe('ToastsStore', () => {
 		reloaded.reset();
 	});
 
+	it('moves coalesced dedupeKey updates to the end so hidden overflow toasts resurface', () => {
+		store.push({ tone: 'info', title: 'First', dedupeKey: 'job:1', durationMs: null });
+		store.push({ tone: 'info', title: 'Second', durationMs: null });
+		store.push({ tone: 'info', title: 'Third', durationMs: null });
+		store.push({ tone: 'info', title: 'Fourth', durationMs: null });
+
+		store.push({ tone: 'success', title: 'First updated', dedupeKey: 'job:1', durationMs: null });
+		expect(store.items.map((item) => item.title)).toEqual([
+			'Second',
+			'Third',
+			'Fourth',
+			'First updated'
+		]);
+	});
+
 	it('evicts oldest non-error toast first when bursting past MAX_RETAINED_TOASTS', () => {
 		store.push({ tone: 'error', title: 'Critical failure' });
 		for (let i = 1; i <= MAX_RETAINED_TOASTS + 2; i++) {

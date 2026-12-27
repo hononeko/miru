@@ -39,24 +39,35 @@ export function computeStreamBandwidthTotals(
 
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
-const LAST_NOTIFICATION_CURSOR_STORAGE_KEY = 'miru-sse-last-notification-id';
+const LAST_NOTIFICATION_CURSOR_STORAGE_KEY_PREFIX = 'miru-sse-last-notification-id:';
+const LEGACY_LAST_NOTIFICATION_CURSOR_STORAGE_KEY = 'miru-sse-last-notification-id';
 
-function readStoredNotificationCursor(): string | null {
+function cursorStorageKeyFor(accountId: string | null): string | null {
+	return accountId ? `${LAST_NOTIFICATION_CURSOR_STORAGE_KEY_PREFIX}${accountId}` : null;
+}
+
+function readStoredNotificationCursor(accountId: string | null): string | null {
 	if (typeof window === 'undefined') return null;
+	const key = cursorStorageKeyFor(accountId);
+	if (!key) return null;
 	try {
-		return window.sessionStorage?.getItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY)?.trim() || null;
+		return window.sessionStorage?.getItem(key)?.trim() || null;
 	} catch {
 		return null;
 	}
 }
 
-function writeStoredNotificationCursor(cursor: string | null): void {
+function writeStoredNotificationCursor(accountId: string | null, cursor: string | null): void {
 	if (typeof window === 'undefined') return;
 	try {
+		// Remove unscoped legacy key if present so previous releases cannot leak cursors across accounts.
+		window.sessionStorage?.removeItem(LEGACY_LAST_NOTIFICATION_CURSOR_STORAGE_KEY);
+		const key = cursorStorageKeyFor(accountId);
+		if (!key) return;
 		if (cursor) {
-			window.sessionStorage?.setItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY, cursor);
+			window.sessionStorage?.setItem(key, cursor);
 		} else {
-			window.sessionStorage?.removeItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY);
+			window.sessionStorage?.removeItem(key);
 		}
 	} catch {
 		// Ignore private-mode / quota failures
@@ -92,7 +103,8 @@ export class StreamsStore {
 	private active = false;
 	private serverStatusListeners = new Set<(payload: MediaServersResponse) => void>();
 	private userNotificationListeners = new Set<(payload: UserNotificationEventDto) => void>();
-	private lastNotificationCursor: string | null = readStoredNotificationCursor();
+	private boundAccountId: string | null = null;
+	private lastNotificationCursor: string | null = null;
 	private readonly onStreamsChange?: (streams: ReadonlyArray<ActiveStreamDto>) => void;
 
 	constructor(options?: StreamsStoreOptions) {
@@ -179,6 +191,27 @@ export class StreamsStore {
 		return this.bandwidthTotals.wan;
 	}
 
+	/**
+	 * Binds the SSE stream and its replay cursor to a specific account. Switching accounts while
+	 * already connected forces a fresh EventSource so the new session never reuses the old stream
+	 * or replay cursor.
+	 */
+	bindAccount(accountId: string | null): void {
+		const normalized = accountId?.trim() || null;
+		if (this.boundAccountId === normalized) return;
+		this.boundAccountId = normalized;
+		this.lastNotificationCursor = readStoredNotificationCursor(normalized);
+		if (!normalized) {
+			if (this.active) {
+				this.disconnect();
+			}
+			return;
+		}
+		if (this.active) {
+			this.reconnectNow();
+		}
+	}
+
 	connect(): void {
 		if (!browser || this.active) return;
 		this.active = true;
@@ -230,7 +263,8 @@ export class StreamsStore {
 		}
 		if (options?.clearCursor) {
 			this.lastNotificationCursor = null;
-			writeStoredNotificationCursor(null);
+			writeStoredNotificationCursor(this.boundAccountId, null);
+			this.boundAccountId = null;
 		}
 		this.streams = [];
 		this.lastEventAtMs = null;
@@ -325,7 +359,7 @@ export class StreamsStore {
 		const trimmed = cursor?.trim();
 		if (!trimmed) return;
 		this.lastNotificationCursor = trimmed;
-		writeStoredNotificationCursor(trimmed);
+		writeStoredNotificationCursor(this.boundAccountId, trimmed);
 	}
 
 	private openEventSource(): void {

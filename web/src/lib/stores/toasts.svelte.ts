@@ -280,8 +280,12 @@ export class ToastsStore {
 		};
 
 		if (existingIdx >= 0) {
-			const next = [...this.items];
-			next[existingIdx] = toast;
+			// Move the updated toast to the end so coalesced items hidden in overflow become visible.
+			const next = [
+				...this.items.slice(0, existingIdx),
+				...this.items.slice(existingIdx + 1),
+				toast
+			];
 			this.items = next;
 		} else {
 			let next = [...this.items, toast];

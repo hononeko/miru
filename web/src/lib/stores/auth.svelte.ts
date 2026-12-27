@@ -5,6 +5,8 @@ import { clearRouteCache, type RouteCacheScope } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 import { preferencesStore } from './preferences.svelte';
+import { streamsStore } from './streams.svelte';
+import { toastsStore } from './toasts.svelte';
 
 function computeRouteCacheScopeFingerprint(principal: PrincipalResponse | null): string | null {
 	if (principal === null) return null;
@@ -107,6 +109,8 @@ export class AuthStore {
 		clearRouteCache();
 		preferencesStore.clearLoadedAccount();
 		clearDismissedHighlightsWindowKey();
+		streamsStore.disconnect({ clearCursor: true });
+		toastsStore.reset();
 	}
 
 	async login(username: string, password: string): Promise<PrincipalResponse> {

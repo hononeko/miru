@@ -174,11 +174,12 @@
 	}
 </script>
 
-<!-- Dedicated WCAG 2.2 AA screen-reader live regions so dismissing one toast never re-reads others -->
-<div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="toast-announcer-polite">
+<!-- Dedicated WCAG 2.2 AA screen-reader live regions so dismissing one toast never re-reads others.
+     Uses aria-live without permanent role="status"/"alert" so idle pages do not expose empty global landmarks. -->
+<div class="sr-only" aria-live="polite" aria-atomic="true" data-testid="toast-announcer-polite">
 	{toastsStore.latestPoliteAnnouncement}
 </div>
-<div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-testid="toast-announcer-assertive">
+<div class="sr-only" aria-live="assertive" aria-atomic="true" data-testid="toast-announcer-assertive">
 	{toastsStore.latestAssertiveAnnouncement}
 </div>
 

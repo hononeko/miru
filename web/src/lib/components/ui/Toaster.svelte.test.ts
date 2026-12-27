@@ -19,6 +19,12 @@ describe('Toaster', () => {
 	it('renders notifications with tone, detail, action link, and dismiss button', async () => {
 		render(Toaster);
 
+		// Idle live regions must not expose phantom empty role="status" / role="alert" nodes globally.
+		expect(screen.queryByRole('status')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.getByTestId('toast-announcer-polite').getAttribute('aria-live')).toBe('polite');
+		expect(screen.getByTestId('toast-announcer-assertive').getAttribute('aria-live')).toBe('assertive');
+
 		toastsStore.push({
 			tone: 'success',
 			title: 'Backup created',

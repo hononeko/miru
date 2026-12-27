@@ -374,6 +374,28 @@ describe('BrowserNotificationsController', () => {
 			await vi.waitFor(() => expect(hydrated.pushSubscribed).toBe(true));
 			expect(hydrated.enabled).toBe(true);
 			expect(hydrateTransport.subscribe).not.toHaveBeenCalled();
+
+			// Enabling before initial config finishes only posts subscribe once (no re-entrant double POST).
+			currentSub = null;
+			const singlePostTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: []
+				}))
+			});
+			const fastToggle = new BrowserNotificationsController({ webPushApi: singlePostTransport });
+			fastToggle.bindAccount('acc-2');
+			await fastToggle.setEnabled(true);
+			expect(singlePostTransport.subscribe).toHaveBeenCalledTimes(1);
+
+			// Returning to visible closes SW push-delivered notifications even when openTags is empty.
+			const closeSwNotif = vi.fn();
+			(fakeRegistration as unknown as { getNotifications: () => Promise<Notification[]> }).getNotifications =
+				vi.fn(async () => [{ close: closeSwNotif } as unknown as Notification]);
+			setVisibility('visible');
+			await vi.waitFor(() => expect(closeSwNotif).toHaveBeenCalled());
+			fastToggle.reset();
 			hydrated.reset();
 		} finally {
 			if (originalPushManager === undefined) {

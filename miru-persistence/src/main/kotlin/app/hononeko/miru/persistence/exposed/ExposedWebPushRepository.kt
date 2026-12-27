@@ -17,6 +17,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
@@ -110,9 +111,25 @@ class ExposedWebPushRepository(
                             (WebPushSubscriptionsTable.accountId eq record.accountId) and
                                 (WebPushSubscriptionsTable.endpointHash eq record.endpointHash)
                         }.limit(1)
-                        .single()
-                        .toWebPushSubscriptionRecord()
-                updateExistingSubscription(existing, record)
+                        .singleOrNull()
+                        ?.toWebPushSubscriptionRecord()
+                if (existing != null) {
+                    updateExistingSubscription(existing, record)
+                } else {
+                    WebPushSubscriptionsTable.insert {
+                        it[id] = record.id
+                        it[accountId] = record.accountId
+                        it[endpoint] = record.endpoint
+                        it[endpointHash] = record.endpointHash
+                        it[encryptedKeys] = record.encryptedKeys
+                        it[userAgent] = record.userAgent
+                        it[createdAtMs] = record.createdAtMs
+                        it[updatedAtMs] = record.updatedAtMs
+                        it[lastSuccessAtMs] = record.lastSuccessAtMs
+                        it[failureCount] = record.failureCount
+                    }
+                    record
+                }
             }
         }
 

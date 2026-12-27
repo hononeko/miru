@@ -29,7 +29,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.InetAddress
@@ -384,5 +386,71 @@ class WebPushCryptoAndDispatcherTest :
                             "WEB_PUSH_SUBJECT" to "http://insecure.example.com",
                         ),
                 ).shouldBeLeft()
+        }
+
+        test("WebPushDispatcher isolates per-target timeouts without cancelling healthy sibling devices") {
+            val repo = InMemoryWebPushRepository()
+            val service =
+                WebPushService(
+                    repository = repo,
+                    config = WebPushConfig(enabled = true),
+                    encryptionKey = TestCredentials.encryptionKey(),
+                    clock = { 1_700_000_000_000L },
+                )
+            val user =
+                MiruPrincipal(
+                    accountId = "acc-timeout",
+                    username = "bob",
+                    role = MiruRole.USER,
+                    authSource = AuthSource.SESSION_COOKIE,
+                )
+            val p256dh = WebPushCrypto.generateVapidKeyPair().publicKeyBase64Url
+            val authB64 = base64Url.encodeToString(ByteArray(16) { 5 })
+
+            val slowSub = service.subscribe(user, "https://push.example/slow-tarpit", p256dh, authB64).shouldBeRight()
+            val fastSub = service.subscribe(user, "https://push.example/fast-phone", p256dh, authB64).shouldBeRight()
+
+            val fastDelivered = CompletableDeferred<Unit>()
+            val bus = UserNotificationBus(clock = { 1_700_000_000_000L })
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val dispatcher =
+                WebPushDispatcher(
+                    notificationBus = bus,
+                    webPushService = service,
+                    poster = { req, _ ->
+                        if (req.endpointUrl.endsWith("slow-tarpit")) {
+                            delay(5_000L)
+                            WebPushHttpResponse(201)
+                        } else {
+                            fastDelivered.complete(Unit)
+                            WebPushHttpResponse(201)
+                        }
+                    },
+                    scope = scope,
+                    dnsResolver = { arrayOf(InetAddress.getByName("93.184.216.34")) },
+                    clock = { 1_700_000_000_000L },
+                    deliveryTimeout = 100.milliseconds,
+                )
+
+            try {
+                dispatcher.dispatchNotification(
+                    UserNotification(
+                        id = "n-timeout-1",
+                        targetAccountId = "acc-timeout",
+                        kind = UserNotificationKind.BACKUP_CREATED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Backup created",
+                        createdAtMs = 1_700_000_000_000L,
+                    ),
+                )
+                fastDelivered.isCompleted shouldBe true
+                val rows = repo.listSubscriptionsForAccount("acc-timeout").shouldBeRight().associateBy { it.id }
+                rows[slowSub.id]?.failureCount shouldBe 1
+                rows[fastSub.id]?.failureCount shouldBe 0
+                rows[fastSub.id]?.lastSuccessAtMs shouldBe 1_700_000_000_000L
+            } finally {
+                dispatcher.stop()
+                scope.cancel()
+            }
         }
     })

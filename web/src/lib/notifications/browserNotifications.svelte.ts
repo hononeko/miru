@@ -211,6 +211,7 @@ export class BrowserNotificationsController {
 	private readonly tabId = generateTabId();
 	private vapidPublicKey: string | null = null;
 	private syncSeq = 0;
+	private opSeq = 0;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -272,6 +273,7 @@ export class BrowserNotificationsController {
 	async setEnabled(next: boolean): Promise<{ enabled: boolean; permission: BrowserNotificationPermissionState }> {
 		const currentPermission = this.refreshPermission();
 		if (!next) {
+			this.opSeq++;
 			this.enabled = false;
 			writeOptInForAccount(this.accountId, false);
 			await this.unsubscribeWebPush();
@@ -319,6 +321,7 @@ export class BrowserNotificationsController {
 	 * invalidated on explicit logout so signed-out accounts stop receiving pushes on shared devices.
 	 */
 	async unsubscribeOnSignOut(): Promise<void> {
+		this.opSeq++;
 		if (!this.accountId || !this.pushSupported) return;
 		await Promise.race([
 			this.unsubscribeWebPush(),
@@ -378,14 +381,22 @@ export class BrowserNotificationsController {
 		}
 		this.activeNotifications.clear();
 
-		if (this.openTags.size === 0) return;
+		const hadLocalTags = this.openTags.size > 0;
 		const tags = Array.from(this.openTags);
 		this.openTags.clear();
+		if (!hadLocalTags && !this.active) return;
+
 		if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
 			void navigator.serviceWorker
 				.getRegistration()
 				.then(async (reg) => {
 					if (!reg || typeof reg.getNotifications !== 'function') return;
+					if (this.active) {
+						// Close both tab-local and SW push-delivered notifications when the user returns.
+						const all = await reg.getNotifications();
+						for (const item of all) item.close();
+						return;
+					}
 					for (const tag of tags) {
 						const list = await reg.getNotifications({ tag });
 						for (const item of list) item.close();
@@ -397,6 +408,7 @@ export class BrowserNotificationsController {
 
 	reset(): void {
 		this.syncSeq++;
+		this.opSeq++;
 		this.clearOpenNotifications();
 		this.detachLifecycle();
 		this.accountId = null;
@@ -410,7 +422,11 @@ export class BrowserNotificationsController {
 		this.claimedNotificationWinners.clear();
 	}
 
-	private async syncServerPushConfig(expectedAccountId: string): Promise<void> {
+	private async syncServerPushConfig(
+		expectedAccountId: string,
+		options: { autoSubscribe?: boolean } = {}
+	): Promise<void> {
+		const autoSubscribe = options.autoSubscribe ?? true;
 		const seq = ++this.syncSeq;
 		try {
 			const config = await this.webPushApi.getConfig();
@@ -444,7 +460,7 @@ export class BrowserNotificationsController {
 			if (this.active && this.serverPushEnabled && this.vapidPublicKey) {
 				if (existingRegisteredOnServer) {
 					this.pushSubscribed = true;
-				} else {
+				} else if (autoSubscribe) {
 					await this.ensureWebPushSubscription();
 				}
 			} else {
@@ -460,33 +476,44 @@ export class BrowserNotificationsController {
 	}
 
 	private async ensureWebPushSubscription(): Promise<boolean> {
-		if (!this.accountId || !this.active || !this.pushSupported) {
+		const expectedAccountId = this.accountId;
+		const opSeq = ++this.opSeq;
+		const isCancelled = () =>
+			this.accountId !== expectedAccountId || !this.active || this.opSeq !== opSeq;
+
+		if (!expectedAccountId || !this.active || !this.pushSupported) {
 			this.pushSubscribed = false;
 			return false;
 		}
 		if (!this.serverPushEnabled || !this.vapidPublicKey) {
-			await this.syncServerPushConfig(this.accountId);
-			if (!this.serverPushEnabled || !this.vapidPublicKey) {
+			await this.syncServerPushConfig(expectedAccountId, { autoSubscribe: false });
+			if (isCancelled() || !this.serverPushEnabled || !this.vapidPublicKey) {
 				this.pushSubscribed = false;
 				return false;
 			}
 		}
 		const reg = await this.getActiveServiceWorkerRegistration();
-		if (!reg?.pushManager) {
+		if (isCancelled() || !reg?.pushManager) {
 			this.pushSubscribed = false;
 			return false;
 		}
 		try {
 			let subscription = await reg.pushManager.getSubscription();
+			if (isCancelled()) return false;
 			if (subscription && !sameApplicationServerKey(subscription, this.vapidPublicKey)) {
 				await subscription.unsubscribe().catch(() => {});
 				subscription = null;
 			}
+			if (isCancelled()) return false;
 			if (!subscription) {
 				subscription = await reg.pushManager.subscribe({
 					userVisibleOnly: true,
 					applicationServerKey: urlBase64ToUint8Array(this.vapidPublicKey)
 				});
+			}
+			if (isCancelled()) {
+				await subscription.unsubscribe().catch(() => {});
+				return false;
 			}
 			const keys = extractSubscriptionKeys(subscription);
 			if (!keys) {
@@ -497,6 +524,13 @@ export class BrowserNotificationsController {
 				endpoint: subscription.endpoint,
 				keys
 			});
+			if (isCancelled()) {
+				if (ok) {
+					await this.webPushApi.unsubscribe(subscription.endpoint).catch(() => false);
+				}
+				await subscription.unsubscribe().catch(() => false);
+				return false;
+			}
 			this.pushSubscribed = ok;
 			return ok;
 		} catch {

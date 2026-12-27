@@ -15,7 +15,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
@@ -100,6 +99,7 @@ class WebPushDispatcher(
     private val queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
     private val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
     private val stopTimeout: Duration = DEFAULT_STOP_TIMEOUT,
+    private val deliveryTimeout: Duration = DEFAULT_DELIVERY_TIMEOUT,
 ) : RealtimeLifecycle {
     private val lifecycleLock = Any()
     private var collectorJob: Job? = null
@@ -125,9 +125,7 @@ class WebPushDispatcher(
                     coroutineScope {
                         for (notification in channel) {
                             launch {
-                                semaphore.withPermit {
-                                    dispatchNotification(notification)
-                                }
+                                dispatchNotification(notification, semaphore)
                             }
                         }
                     }
@@ -153,7 +151,10 @@ class WebPushDispatcher(
         }
     }
 
-    internal suspend fun dispatchNotification(notification: UserNotification) {
+    internal suspend fun dispatchNotification(
+        notification: UserNotification,
+        semaphore: Semaphore = Semaphore(maxConcurrency.coerceAtLeast(1)),
+    ) {
         val bundle =
             webPushService.resolveDeliveryBundle(notification.targetAccountId).fold(
                 ifLeft = { err ->
@@ -178,8 +179,14 @@ class WebPushDispatcher(
                 ).toByteArray(Charsets.UTF_8)
 
         val urgency = if (notification.severity == UserNotificationSeverity.ERROR) "high" else "normal"
-        for (target in bundle.targets) {
-            deliverToTarget(bundle, target, payloadBytes, urgency)
+        coroutineScope {
+            for (target in bundle.targets) {
+                launch {
+                    semaphore.withPermit {
+                        deliverToTarget(bundle, target, payloadBytes, urgency)
+                    }
+                }
+            }
         }
     }
 
@@ -231,7 +238,7 @@ class WebPushDispatcher(
 
         val response =
             Either.catch {
-                withTimeout(DEFAULT_DELIVERY_TIMEOUT) {
+                withTimeoutOrNull(deliveryTimeout) {
                     poster.post(
                         request =
                             WebPushHttpRequest(
@@ -252,6 +259,11 @@ class WebPushDispatcher(
                 webPushService.recordDeliveryFailure(target.subscriptionId)
             },
             ifRight = { res ->
+                if (res == null) {
+                    logger.debug("Web Push delivery timed out for subscription '{}'", target.subscriptionId)
+                    webPushService.recordDeliveryFailure(target.subscriptionId)
+                    return
+                }
                 when (res.statusCode) {
                     in HTTP_OK_MIN..HTTP_OK_MAX -> webPushService.recordDeliverySuccess(target.subscriptionId)
                     HTTP_NOT_FOUND, HTTP_GONE -> {

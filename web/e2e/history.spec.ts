@@ -283,11 +283,12 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 	let fixture: TautulliFixture;
 
 	test.beforeAll(async () => {
-		mockPlex = await startMockPlexServer();
+		mockPlex = await startMockPlexServer({ includeMusicSection: true });
 		miru = await startMiruServer({ mockPlex, extraEnv: { ENABLE_MUSIC: 'true' } });
 		fixture = createTautulliFixture(undefined, { includeMusic: true });
 
 		const cookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		await miru.waitForLibrariesPopulated(cookie, 3, 3);
 		await miru.waitForUsers(cookie, 2);
 		await miru.apiImportTautulli(cookie, fixture.filePath, false);
 	});

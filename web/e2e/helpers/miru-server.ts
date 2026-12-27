@@ -55,6 +55,14 @@ export interface ApiServerSummary {
 	websocketState: string;
 }
 
+export interface ApiLibrarySummary {
+	id: string;
+	sectionKey: string;
+	title: string;
+	itemCount: number;
+	totalSizeBytes: number;
+}
+
 export interface MiruServer {
 	readonly port: number;
 	readonly baseUrl: string;
@@ -68,10 +76,16 @@ export interface MiruServer {
 	apiImportTautulli(cookie: string, dbFilePath: string, dryRun?: boolean): Promise<Record<string, unknown>>;
 	apiGetUsers(cookie: string): Promise<ApiUserSummary[]>;
 	apiGetServers(cookie: string): Promise<ApiServerSummary[]>;
-	apiGetLibraries(cookie: string): Promise<Array<{ id: string; sectionKey: string; title: string }>>;
+	apiGetLibraries(cookie: string): Promise<ApiLibrarySummary[]>;
 	apiTriggerLibrarySync(cookie: string, deep?: boolean): Promise<Record<string, unknown>>;
 	waitForUsers(cookie: string, minCount: number, timeoutMs?: number): Promise<ApiUserSummary[]>;
-	waitForLibraries(cookie: string, minCount: number, timeoutMs?: number): Promise<Array<{ id: string; sectionKey: string; title: string }>>;
+	waitForLibraries(cookie: string, minCount: number, timeoutMs?: number): Promise<ApiLibrarySummary[]>;
+	waitForLibrariesPopulated(
+		cookie: string,
+		minCount: number,
+		minNonZeroSizeCount: number,
+		timeoutMs?: number
+	): Promise<ApiLibrarySummary[]>;
 	stop(): Promise<void>;
 }
 
@@ -269,14 +283,14 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		return data.servers;
 	};
 
-	const apiGetLibraries = async (cookie: string) => {
+	const apiGetLibraries = async (cookie: string): Promise<ApiLibrarySummary[]> => {
 		const res = await fetch(`${baseUrl}/api/v1/libraries`, {
 			headers: { Cookie: cookie }
 		});
 		if (!res.ok) {
 			throw new Error(`Fetch libraries failed: HTTP ${res.status}`);
 		}
-		const data = (await res.json()) as { libraries: Array<{ id: string; sectionKey: string; title: string }> };
+		const data = (await res.json()) as { libraries: ApiLibrarySummary[] };
 		return data.libraries;
 	};
 
@@ -302,15 +316,35 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		throw new Error(`Timed out waiting for >= ${minCount} users (got ${latest.length})`);
 	};
 
-	const waitForLibraries = async (cookie: string, minCount: number, timeoutMs = 15_000) => {
+	const waitForLibraries = async (cookie: string, minCount: number, timeoutMs = 15_000): Promise<ApiLibrarySummary[]> => {
 		const deadline = Date.now() + timeoutMs;
-		let latest: Array<{ id: string; sectionKey: string; title: string }> = [];
+		let latest: ApiLibrarySummary[] = [];
 		while (Date.now() < deadline) {
 			latest = await apiGetLibraries(cookie);
 			if (latest.length >= minCount) return latest;
 			await new Promise((r) => setTimeout(r, 200));
 		}
 		throw new Error(`Timed out waiting for >= ${minCount} library sections (got ${latest.length})`);
+	};
+
+	const waitForLibrariesPopulated = async (
+		cookie: string,
+		minCount: number,
+		minNonZeroSizeCount: number,
+		timeoutMs = 15_000
+	): Promise<ApiLibrarySummary[]> => {
+		const deadline = Date.now() + timeoutMs;
+		let latest: ApiLibrarySummary[] = [];
+		while (Date.now() < deadline) {
+			latest = await apiGetLibraries(cookie);
+			const nonZeroCount = latest.filter((lib) => lib.totalSizeBytes > 0).length;
+			if (latest.length >= minCount && nonZeroCount >= minNonZeroSizeCount) return latest;
+			await new Promise((r) => setTimeout(r, 200));
+		}
+		const nonZeroCount = latest.filter((lib) => lib.totalSizeBytes > 0).length;
+		throw new Error(
+			`Timed out waiting for >= ${minCount} libraries with >= ${minNonZeroSizeCount} populated (got ${latest.length} total, ${nonZeroCount} populated)`
+		);
 	};
 
 	const stop = async () => {
@@ -343,6 +377,7 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		apiTriggerLibrarySync,
 		waitForUsers,
 		waitForLibraries,
+		waitForLibrariesPopulated,
 		stop
 	};
 }

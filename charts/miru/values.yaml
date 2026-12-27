@@ -388,6 +388,12 @@ telemetry:
   # -- When true, sets DO_NOT_TRACK=1 to opt out of anonymous version telemetry regardless of telemetry.enabled.
   doNotTrack: false
 
+# -- Web Push (VAPID) notifications for closed/suspended mobile PWAs (zero outbound traffic unless a user opts in).
+webPush:
+  enabled: true
+  # -- Optional RFC 8292 VAPID contact subject (mailto: or https:// URI). Leave empty for default.
+  subject: ""
+
 # -- Chunked Tautulli SQLite database import settings.
 tautulliImport:
   # -- Maximum uncompressed Tautulli SQLite database size in bytes (1 MiB to 4 GiB; default 1 GiB).

@@ -588,6 +588,13 @@
         "doNotTrack": { "type": "boolean" }
       }
     },
+    "webPush": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "subject": { "type": "string" }
+      }
+    },
     "tautulliImport": {
       "type": "object",
       "properties": {

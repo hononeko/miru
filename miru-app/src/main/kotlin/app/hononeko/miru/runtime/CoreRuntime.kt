@@ -27,6 +27,9 @@ import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.createTautulliCompatService
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.UserNotificationBus
+import app.hononeko.miru.notification.WebPushDispatcher
+import app.hononeko.miru.notification.WebPushPoster
+import app.hononeko.miru.notification.delivery.PinnedWebPushHttpPoster
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -51,6 +54,7 @@ import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
+import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.service.http.ReleaseCheckService
 import app.hononeko.miru.service.http.VersionTelemetryService
@@ -104,6 +108,7 @@ internal data class CoreRuntimeOverrides(
     val jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
     val activeSessionRepository: ActiveSessionRepository? = null,
     val userNotificationBus: UserNotificationBus? = null,
+    val webPushPoster: WebPushPoster? = null,
     val extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
 )
 
@@ -139,6 +144,9 @@ internal class CoreRuntime(
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
     val userNotificationBus: UserNotificationBus = UserNotificationBus(),
+    val webPushService: WebPushService? = null,
+    val webPushDispatcher: WebPushDispatcher? = null,
+    private val webPushScope: CoroutineScope? = null,
 ) : RuntimeBundle {
     override val name: String = "core"
 
@@ -148,6 +156,7 @@ internal class CoreRuntime(
             CacheInvalidatable { mediaInfrastructure.liveActiveSessionRepository.invalidateCache() },
             CacheInvalidatable { mediaInfrastructure.sectionAccessChecker.invalidateCache() },
             CacheInvalidatable { userNotificationBus.clear() },
+            CacheInvalidatable { webPushService?.invalidateCache() },
         )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
@@ -174,6 +183,9 @@ internal class CoreRuntime(
             syncServices.scheduledJobService?.let { scheduler ->
                 add(leaderManagedLifecycle("scheduled-jobs", start = scheduler::start, stop = scheduler::stop))
             }
+            webPushDispatcher?.let { dispatcher ->
+                add(leaderManagedLifecycle("web-push-dispatcher", start = dispatcher::start, stop = dispatcher::stop))
+            }
         }
 
     override val alwaysOnStartHooks: List<() -> Unit> =
@@ -199,6 +211,7 @@ internal class CoreRuntime(
             syncServices.guardrailScope?.let { scope -> add { scope.cancel() } }
             syncServices.webhookScope?.let { scope -> add { scope.cancel() } }
             syncServices.scheduledJobScope?.let { scope -> add { scope.cancel() } }
+            webPushScope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.scope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.dedicatedServer?.let { server ->
                 add {
@@ -273,6 +286,7 @@ private data class CoreOperationsBundle(
     val metricsRuntime: MetricsRuntime?,
 )
 
+@Suppress("LongMethod")
 internal fun createCoreRuntime(
     appConfig: AppConfig,
     appVersion: String,
@@ -376,6 +390,7 @@ internal fun createCoreRuntime(
             authRuntime = authRuntime,
         )
 
+    val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, overrides)
     return CoreRuntime(
         mediaInfrastructure = mediaInfrastructure,
         mediaServerStatusService = onboarding.mediaServerStatusService,
@@ -401,8 +416,48 @@ internal fun createCoreRuntime(
         databaseBackupService = operations.databaseBackupService,
         syncServices = operations.syncServices,
         metricsRuntime = operations.metricsRuntime,
-        userNotificationBus = overrides.userNotificationBus ?: UserNotificationBus(),
+        userNotificationBus = webPush.bus,
+        webPushService = webPush.service,
+        webPushDispatcher = webPush.dispatcher,
+        webPushScope = webPush.scope,
     )
+}
+
+private data class CoreWebPushComponents(
+    val bus: UserNotificationBus,
+    val service: WebPushService,
+    val dispatcher: WebPushDispatcher?,
+    val scope: CoroutineScope?,
+)
+
+private fun createCoreWebPushComponents(
+    appConfig: AppConfig,
+    persistenceRuntime: PersistenceRuntime,
+    overrides: CoreRuntimeOverrides,
+): CoreWebPushComponents {
+    val bus = overrides.userNotificationBus ?: UserNotificationBus()
+    val service =
+        WebPushService(
+            repository = persistenceRuntime.webPushRepository,
+            config = appConfig.webPush,
+            encryptionKey = appConfig.security.encryptionKey,
+        )
+    val scope =
+        if (service.isAvailable) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("web-push-dispatcher"))
+        } else {
+            null
+        }
+    val dispatcher =
+        scope?.let {
+            WebPushDispatcher(
+                notificationBus = bus,
+                webPushService = service,
+                poster = overrides.webPushPoster ?: PinnedWebPushHttpPoster(),
+                scope = it,
+            )
+        }
+    return CoreWebPushComponents(bus = bus, service = service, dispatcher = dispatcher, scope = scope)
 }
 
 @Suppress("LongParameterList")

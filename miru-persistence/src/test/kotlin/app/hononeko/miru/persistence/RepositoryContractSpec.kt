@@ -239,6 +239,7 @@ private fun contractSpecSuite(
             handle.dataSource.connection.use { conn ->
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate("DELETE FROM auth_accounts")
+                    stmt.executeUpdate("DELETE FROM web_push_config")
                     stmt.executeUpdate("DELETE FROM media_servers")
                     stmt.executeUpdate(
                         "UPDATE stats_rollup_state SET history_row_count = 0, history_max_stopped_at_ms = NULL, " +
@@ -352,6 +353,7 @@ private fun FunSpecRootScope.registerAuthAndOpsContractTests(ctx: () -> Contract
     apiKeyTests(ctx)
     apiKeyContextTests(ctx)
     userPreferencesTests(ctx)
+    webPushRepositoryTests { ctx().handle }
     userLibraryAccessTests(ctx)
     scheduledJobRepositoryTests { ctx().handle }
     guardrailAndAuditTests(ctx)

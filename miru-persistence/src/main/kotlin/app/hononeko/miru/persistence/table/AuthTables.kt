@@ -87,3 +87,33 @@ object UserPreferencesTable : Table("user_preferences") {
 
     override val primaryKey = PrimaryKey(accountId)
 }
+
+object WebPushConfigTable : Table("web_push_config") {
+    val id = integer("id")
+    val publicKey = text("public_key")
+    val encryptedPrivateKey = text("encrypted_private_key")
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+object WebPushSubscriptionsTable : Table("web_push_subscriptions") {
+    val id = text("id")
+    val accountId = text("account_id").references(AuthAccountsTable.id, onDelete = ReferenceOption.CASCADE)
+    val endpoint = text("endpoint")
+    val endpointHash = text("endpoint_hash")
+    val encryptedKeys = text("encrypted_keys")
+    val userAgent = text("user_agent").nullable()
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+    val lastSuccessAtMs = long("last_success_at_ms").nullable()
+    val failureCount = integer("failure_count").default(0)
+
+    override val primaryKey = PrimaryKey(id)
+
+    init {
+        uniqueIndex(accountId, endpointHash)
+        index(isUnique = false, accountId)
+    }
+}

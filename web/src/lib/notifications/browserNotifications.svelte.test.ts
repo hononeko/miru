@@ -1,5 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserNotificationsController } from './browserNotifications.svelte';
+import {
+	BrowserNotificationsController,
+	bytesToBase64Url,
+	urlBase64ToUint8Array,
+	type WebPushApiTransport
+} from './browserNotifications.svelte';
+
+function createFakeWebPushTransport(overrides: Partial<WebPushApiTransport> = {}): WebPushApiTransport {
+	return {
+		getConfig: vi.fn(async () => ({ enabled: false, vapidPublicKey: null, subscriptions: [] })),
+		subscribe: vi.fn(async () => true),
+		unsubscribe: vi.fn(async () => true),
+		...overrides
+	};
+}
 
 class MockNotification {
 	static permission: NotificationPermission = 'default';
@@ -85,7 +99,7 @@ describe('BrowserNotificationsController', () => {
 			return 'granted';
 		});
 
-		const controller = new BrowserNotificationsController();
+		const controller = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
 		controller.bindAccount('acc-1');
 		expect(controller.enabled).toBe(false);
 
@@ -106,7 +120,7 @@ describe('BrowserNotificationsController', () => {
 	it('fires OS notifications only while hidden and closes them when returning to the tab', async () => {
 		MockNotification.permission = 'granted';
 		const navigated: string[] = [];
-		const controller = new BrowserNotificationsController();
+		const controller = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
 		controller.setNavigateHandler((href) => navigated.push(href));
 		controller.bindAccount('acc-1');
 		await controller.setEnabled(true);
@@ -157,7 +171,7 @@ describe('BrowserNotificationsController', () => {
 
 	it('supports explicit test notifications when granted and stays disabled when denied', async () => {
 		MockNotification.permission = 'denied';
-		const controller = new BrowserNotificationsController();
+		const controller = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
 		controller.bindAccount('acc-1');
 		const deniedResult = await controller.setEnabled(true);
 		expect(deniedResult).toEqual({ enabled: false, permission: 'denied' });
@@ -183,8 +197,8 @@ describe('BrowserNotificationsController', () => {
 		try {
 			MockNotification.permission = 'granted';
 			setVisibility('hidden');
-			const tabA = new BrowserNotificationsController();
-			const tabB = new BrowserNotificationsController();
+			const tabA = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
+			const tabB = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
 			tabA.bindAccount('acc-1');
 			tabB.bindAccount('acc-1');
 			await tabA.setEnabled(true);
@@ -210,7 +224,7 @@ describe('BrowserNotificationsController', () => {
 
 	it('syncs opt-in state across tabs via window storage events so disabled tabs stop firing OS alerts', async () => {
 		MockNotification.permission = 'granted';
-		const controller = new BrowserNotificationsController();
+		const controller = new BrowserNotificationsController({ webPushApi: createFakeWebPushTransport() });
 		controller.bindAccount('acc-1');
 		await controller.setEnabled(true);
 		expect(controller.active).toBe(true);
@@ -230,5 +244,174 @@ describe('BrowserNotificationsController', () => {
 		expect(await controller.notifyIfBackgrounded({ id: 'after-disable', title: 'Should not fire' })).toBe(false);
 		expect(MockNotification.instances).toHaveLength(0);
 		controller.reset();
+	});
+
+	it('subscribes via PushManager, skips duplicate local OS alerts for server pushes, and unsubscribes on disable/sign-out', async () => {
+		const sampleVapidBytes = new Uint8Array(65);
+		sampleVapidBytes[0] = 0x04;
+		sampleVapidBytes[1] = 0x42;
+		const vapidB64 = bytesToBase64Url(sampleVapidBytes);
+		expect(Array.from(urlBase64ToUint8Array(vapidB64))).toEqual(Array.from(sampleVapidBytes));
+
+		const p256dhBytes = new Uint8Array(65).fill(7);
+		p256dhBytes[0] = 0x04;
+		const authBytes = new Uint8Array(16).fill(9);
+
+		let currentSub: PushSubscription | null = null;
+		const unsubscribeMock = vi.fn(async () => {
+			currentSub = null;
+			return true;
+		});
+		const subscribeMock = vi.fn(async () => {
+			currentSub = {
+				endpoint: 'https://push.example/device-abc',
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: unsubscribeMock
+			} as unknown as PushSubscription;
+			return currentSub;
+		});
+		const fakeRegistration = {
+			active: {} as ServiceWorker,
+			pushManager: {
+				getSubscription: vi.fn(async () => currentSub),
+				subscribe: subscribeMock
+			},
+			showNotification: vi.fn(async () => undefined)
+		} as unknown as ServiceWorkerRegistration;
+
+		const originalPushManager = (window as unknown as Record<string, unknown>).PushManager;
+		const originalSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+		Object.defineProperty(window, 'PushManager', { configurable: true, writable: true, value: function PushManager() {} });
+		Object.defineProperty(navigator, 'serviceWorker', {
+			configurable: true,
+			value: {
+				getRegistration: vi.fn(async () => fakeRegistration),
+				ready: Promise.resolve(fakeRegistration)
+			}
+		});
+
+		const transport = createFakeWebPushTransport({
+			getConfig: vi.fn(async () => ({
+				enabled: true,
+				vapidPublicKey: vapidB64,
+				subscriptions: []
+			}))
+		});
+
+		try {
+			MockNotification.permission = 'granted';
+			const controller = new BrowserNotificationsController({ webPushApi: transport });
+			controller.bindAccount('acc-1');
+			await vi.waitFor(() => expect(controller.serverPushEnabled).toBe(true));
+
+			await controller.setEnabled(true);
+			expect(subscribeMock).toHaveBeenCalledTimes(1);
+			expect(transport.subscribe).toHaveBeenCalledWith({
+				endpoint: 'https://push.example/device-abc',
+				keys: {
+					p256dh: bytesToBase64Url(p256dhBytes),
+					auth: bytesToBase64Url(authBytes)
+				}
+			});
+			expect(controller.pushSubscribed).toBe(true);
+
+			// Server-originated notifications skip local OS alert while Web Push is active (SW handles them).
+			setVisibility('hidden');
+			expect(
+				await controller.notifyIfBackgrounded({
+					id: 'srv-1',
+					title: 'Import complete',
+					fromServer: true
+				})
+			).toBe(false);
+			// Client-only alerts (e.g. stream termination) still fire locally when hidden.
+			expect(
+				await controller.notifyIfBackgrounded({
+					id: 'local-1',
+					title: 'Stream stopped',
+					fromServer: false
+				})
+			).toBe(true);
+
+			// Explicit sign-out unsubscribes both server and browser push subscription.
+			await controller.unsubscribeOnSignOut();
+			expect(transport.unsubscribe).toHaveBeenCalledWith('https://push.example/device-abc');
+			expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+			expect(controller.pushSubscribed).toBe(false);
+			controller.reset();
+
+			// Hydrates enabled + pushSubscribed without a redundant POST if localStorage was cleared
+			// while an active server-registered PushSubscription still exists (e.g. iOS Safari ITP).
+			localStorage.clear();
+			const hydratedEndpoint = 'https://push.example/hydrated-device';
+			const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(hydratedEndpoint));
+			const expectedHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+			currentSub = {
+				endpoint: hydratedEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: unsubscribeMock
+			} as unknown as PushSubscription;
+			const hydrateTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: [
+						{
+							id: 'sub-hydrated',
+							endpointHash: expectedHash,
+							userAgent: 'Safari',
+							createdAtMs: 1_000,
+							updatedAtMs: 1_000,
+							lastSuccessAtMs: null
+						}
+					]
+				}))
+			});
+			const hydrated = new BrowserNotificationsController({ webPushApi: hydrateTransport });
+			hydrated.bindAccount('acc-1');
+			await vi.waitFor(() => expect(hydrated.pushSubscribed).toBe(true));
+			expect(hydrated.enabled).toBe(true);
+			expect(hydrateTransport.subscribe).not.toHaveBeenCalled();
+
+			// Enabling before initial config finishes only posts subscribe once (no re-entrant double POST).
+			currentSub = null;
+			const singlePostTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: []
+				}))
+			});
+			const fastToggle = new BrowserNotificationsController({ webPushApi: singlePostTransport });
+			fastToggle.bindAccount('acc-2');
+			await fastToggle.setEnabled(true);
+			expect(singlePostTransport.subscribe).toHaveBeenCalledTimes(1);
+
+			// Returning to visible closes SW push-delivered notifications even when openTags is empty.
+			const closeSwNotif = vi.fn();
+			(fakeRegistration as unknown as { getNotifications: () => Promise<Notification[]> }).getNotifications =
+				vi.fn(async () => [{ close: closeSwNotif } as unknown as Notification]);
+			setVisibility('visible');
+			await vi.waitFor(() => expect(closeSwNotif).toHaveBeenCalled());
+			fastToggle.reset();
+			hydrated.reset();
+		} finally {
+			if (originalPushManager === undefined) {
+				delete (window as unknown as Record<string, unknown>).PushManager;
+			} else {
+				Object.defineProperty(window, 'PushManager', {
+					configurable: true,
+					writable: true,
+					value: originalPushManager
+				});
+			}
+			if (originalSw) {
+				Object.defineProperty(navigator, 'serviceWorker', originalSw);
+			} else {
+				delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+			}
+		}
 	});
 });

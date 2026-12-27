@@ -155,22 +155,78 @@ sw.addEventListener('fetch', (event) => {
 	}
 });
 
+function sanitizeNotificationHref(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null;
+	if (
+		!raw.startsWith('/') ||
+		raw.startsWith('//') ||
+		raw.startsWith('/\\') ||
+		/[\s\u0000-\u001f\u007f\\]/.test(raw)
+	) {
+		return null;
+	}
+	return raw;
+}
+
+function isSameOriginClient(client: Client): boolean {
+	try {
+		return new URL(client.url).origin === sw.location.origin;
+	} catch {
+		return false;
+	}
+}
+
+sw.addEventListener('push', (event) => {
+	let payload: {
+		id?: unknown;
+		title?: unknown;
+		detail?: unknown;
+		actionHref?: unknown;
+	} | null = null;
+	try {
+		payload = event.data ? (event.data.json() as typeof payload) : null;
+	} catch {
+		const text = event.data?.text()?.trim();
+		if (text) {
+			payload = { title: text };
+		}
+	}
+
+	const title =
+		typeof payload?.title === 'string' && payload.title.trim()
+			? payload.title.trim()
+			: 'Miru notification';
+	const detail = typeof payload?.detail === 'string' && payload.detail.trim() ? payload.detail.trim() : undefined;
+	const tag = typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : 'miru-push';
+	const href = sanitizeNotificationHref(payload?.actionHref);
+
+	event.waitUntil(
+		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
+			// Skip OS banner when this device already has a visible Miru tab handling in-app feedback.
+			const hasVisibleTab = clients.some(
+				(client) => isSameOriginClient(client) && client.visibilityState === 'visible'
+			);
+			if (hasVisibleTab) return;
+
+			await sw.registration.showNotification(title, {
+				body: detail,
+				icon: '/icon-192.png',
+				badge: '/icon-192.png',
+				tag,
+				data: href ? { href } : undefined
+			});
+		})
+	);
+});
+
 sw.addEventListener('notificationclick', (event) => {
 	event.notification.close();
-	const rawHref = (event.notification.data as { href?: unknown } | undefined)?.href;
-	const href =
-		typeof rawHref === 'string' &&
-		rawHref.startsWith('/') &&
-		!rawHref.startsWith('//') &&
-		!rawHref.startsWith('/\\') &&
-		!/[\s\u0000-\u001f\u007f\\]/.test(rawHref)
-			? rawHref
-			: null;
+	const href = sanitizeNotificationHref((event.notification.data as { href?: unknown } | undefined)?.href);
 
 	event.waitUntil(
 		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
 			for (const client of clients) {
-				if (new URL(client.url).origin !== sw.location.origin) continue;
+				if (!isSameOriginClient(client)) continue;
 				if ('focus' in client) {
 					await client.focus();
 				}

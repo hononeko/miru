@@ -1,7 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import type { Snippet } from 'svelte';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import type { UserNotificationEventDto } from '$api/types';
@@ -140,7 +140,7 @@
 		}
 
 		const accountKey = authStore.principal?.accountId ?? 'default';
-		toastsStore.bindAccount(accountKey);
+		untrack(() => toastsStore.bindAccount(accountKey));
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);
 		}

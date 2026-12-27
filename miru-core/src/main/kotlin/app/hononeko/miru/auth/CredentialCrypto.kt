@@ -51,6 +51,14 @@ enum class CredentialPurpose(
         hkdfInfo = "miru:credential:v2:external_integrations.encrypted_secret",
         aadPrefix = "external_integrations:encrypted_secret",
     ),
+    WEB_PUSH_VAPID_PRIVATE_KEY(
+        hkdfInfo = "miru:credential:v2:web_push_config.encrypted_private_key",
+        aadPrefix = "web_push_config:encrypted_private_key",
+    ),
+    WEB_PUSH_SUBSCRIPTION_KEYS(
+        hkdfInfo = "miru:credential:v2:web_push_subscriptions.encrypted_keys",
+        aadPrefix = "web_push_subscriptions:encrypted_keys",
+    ),
 }
 
 /**

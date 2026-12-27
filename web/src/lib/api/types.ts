@@ -40,6 +40,10 @@ export type SessionUpdatedEventDto = Schemas['SessionUpdatedEventDto'];
 export type SessionStoppedEventDto = Schemas['SessionStoppedEventDto'];
 export type UserNotificationSeverity = Schemas['UserNotificationSeverity'];
 export type UserNotificationEventDto = Schemas['UserNotificationEventDto'];
+export type WebPushConfigResponse = Schemas['WebPushConfigResponse'];
+export type WebPushSubscriptionDto = Schemas['WebPushSubscriptionDto'];
+export type SubscribeWebPushRequest = Schemas['SubscribeWebPushRequest'];
+export type UnsubscribeWebPushRequest = Schemas['UnsubscribeWebPushRequest'];
 export type TerminateStreamRequest = Schemas['TerminateStreamRequest'];
 export type TerminateStreamResponse = Schemas['TerminateStreamResponse'];
 

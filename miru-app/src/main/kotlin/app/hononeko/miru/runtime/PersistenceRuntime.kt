@@ -45,6 +45,7 @@ import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditReposi
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.ExposedWebPushRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
@@ -59,6 +60,7 @@ import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.WebPushRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineName
@@ -96,6 +98,7 @@ internal class PersistenceRuntime(
     val sessionRepository: ExposedAuthSessionRepository,
     val apiKeyRepository: ApiKeyRepository,
     val userPreferencesRepository: UserPreferencesRepository,
+    val webPushRepository: WebPushRepository = ExposedWebPushRepository(databaseHandle),
     val wrappedSnapshotRepository: WrappedSnapshotRepository,
     val personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
     val activeSessionRepository: ExposedActiveSessionRepository,
@@ -322,6 +325,7 @@ internal fun createPersistenceRuntime(
         sessionRepository = ExposedAuthSessionRepository(databaseHandle),
         apiKeyRepository = ExposedApiKeyRepository(databaseHandle),
         userPreferencesRepository = cachingUserPreferencesRepository,
+        webPushRepository = ExposedWebPushRepository(databaseHandle),
         wrappedSnapshotRepository = wrappedSnapshotRepository,
         personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
         activeSessionRepository = ExposedActiveSessionRepository(databaseHandle),

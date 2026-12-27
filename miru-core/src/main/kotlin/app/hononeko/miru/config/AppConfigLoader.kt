@@ -45,6 +45,7 @@ object AppConfigLoader {
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
             val updateCheck = parseUpdateCheckConfig(get, errors)
             val telemetry = parseTelemetryConfig(get, errors)
+            val webPush = parseWebPushConfig(get, errors)
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -72,6 +73,7 @@ object AppConfigLoader {
                 leaderElection = leaderElection,
                 updateCheck = updateCheck,
                 telemetry = telemetry,
+                webPush = webPush,
             )
         }
 
@@ -324,6 +326,22 @@ private fun parseTelemetryConfig(
     val dntRaw = get("DO_NOT_TRACK", "miru.telemetry.doNotTrack", null)
     val doNotTrack = dntRaw != null && (dntRaw == "1" || dntRaw.equals("true", ignoreCase = true))
     return TelemetryConfig(enabled = enabled && !doNotTrack)
+}
+
+private fun parseWebPushConfig(
+    get: ConfigLookup,
+    errors: MutableMap<String, String>,
+): WebPushConfig {
+    val enabled = parseBooleanFlag("WEB_PUSH_ENABLED", "miru.webPush.enabled", true, get, errors)
+    val subject = get("WEB_PUSH_SUBJECT", "miru.webPush.subject", null) ?: WebPushConfig.DEFAULT_SUBJECT
+    val validSubject =
+        subject.length <= WebPushConfig.MAX_SUBJECT_LENGTH &&
+            (subject.startsWith("mailto:") || subject.startsWith("https://")) &&
+            subject.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }
+    if (!validSubject) {
+        errors["WEB_PUSH_SUBJECT"] = "must be a valid mailto: or https:// URI (max ${WebPushConfig.MAX_SUBJECT_LENGTH} chars)"
+    }
+    return WebPushConfig(enabled = enabled, subject = subject)
 }
 
 private fun parseMetricsConfig(

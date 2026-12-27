@@ -1,0 +1,231 @@
+# Kubernetes Deployments & ClusterIP Services for:
+#   1. `miru-demo-mocks` — Miru's 5-server mock media suite (internal only)
+#   2. `miru-demo-proxy` — Fail-closed read-only Demo Edge Proxy fronting `http://miru-demo:8080`
+#
+# Both pods adhere to the Kubernetes `restricted` Pod Security Standard (UID/GID 10001,
+# readOnlyRootFilesystem: true, cap_drop: ALL). Point your public Ingress / HTTPRoute /
+# Cloudflare Tunnel ONLY at `miru-demo-proxy:8080` (never directly at `miru-demo:8080`).
+#
+# Build & push the companion image first from repository root:
+#   docker build -f demo/Dockerfile.mocks -t ghcr.io/hononeko/miru-demo-mocks:latest .
+#   docker build -f demo/Dockerfile.demo --build-arg MIRU_IMAGE=ghcr.io/hononeko/miru:edge \
+#     -t ghcr.io/hononeko/miru-demo:edge .
+#
+# Apply into the same namespace as your Miru Helm release:
+#   kubectl apply -n miru-demo -f demo/k8s-mocks.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: miru-demo-mocks
+  labels:
+    app.kubernetes.io/name: miru-demo-mocks
+    app.kubernetes.io/part-of: miru-demo
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: miru-demo-mocks
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: miru-demo-mocks
+        app.kubernetes.io/part-of: miru-demo
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mocks
+          image: ghcr.io/hononeko/miru-demo-mocks:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: MOCK_BIND_HOST
+              value: "0.0.0.0"
+            - name: MOCK_AUTO_SIMULATE
+              value: "true"
+          ports:
+            - name: plex
+              containerPort: 32400
+            - name: jellyfin
+              containerPort: 8096
+            - name: silo
+              containerPort: 8090
+            - name: navidrome
+              containerPort: 4533
+            - name: dispatcharr
+              containerPort: 9191
+            - name: healthz
+              containerPort: 19000
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 192Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: miru-demo-mocks
+  labels:
+    app.kubernetes.io/name: miru-demo-mocks
+    app.kubernetes.io/part-of: miru-demo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: miru-demo-mocks
+  ports:
+    - name: plex
+      port: 32400
+      targetPort: plex
+    - name: jellyfin
+      port: 8096
+      targetPort: jellyfin
+    - name: silo
+      port: 8090
+      targetPort: silo
+    - name: navidrome
+      port: 4533
+      targetPort: navidrome
+    - name: dispatcharr
+      port: 9191
+      targetPort: dispatcharr
+    - name: healthz
+      port: 19000
+      targetPort: healthz
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: miru-demo-proxy
+  labels:
+    app.kubernetes.io/name: miru-demo-proxy
+    app.kubernetes.io/part-of: miru-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: miru-demo-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: miru-demo-proxy
+        app.kubernetes.io/part-of: miru-demo
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          image: ghcr.io/hononeko/miru-demo-mocks:latest
+          imagePullPolicy: IfNotPresent
+          command: ["bun", "/app/proxy/server.mjs"]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: DEMO_PROXY_BIND_HOST
+              value: "0.0.0.0"
+            - name: DEMO_PROXY_PORT
+              value: "8080"
+            - name: DEMO_UPSTREAM_URL
+              value: "http://miru-demo:8080"
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /proxy-healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /proxy-healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 48Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: miru-demo-proxy
+  labels:
+    app.kubernetes.io/name: miru-demo-proxy
+    app.kubernetes.io/part-of: miru-demo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: miru-demo-proxy
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

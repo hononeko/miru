@@ -1,0 +1,259 @@
+# Self-contained Miru Public Demo Stack
+# (5 mock media servers + unmodified Miru with static banner overlay + read-only edge proxy).
+#
+# Quickstart:
+#   1. Build the base Miru image (or export MIRU_IMAGE=ghcr.io/hononeko/miru:edge):
+#        docker build -t miru:local .
+#   2. Seed & finalize the golden read-only SQLite database once:
+#        docker compose -f demo/docker-compose.yml --profile seed run --rm seeder
+#        docker compose -f demo/docker-compose.yml --profile seed stop miru-seed-backend
+#        docker compose -f demo/docker-compose.yml --profile seed run --rm finalize-db
+#   3. Launch the public read-only demo stack (golden seed mounted :ro, Miru kept internal):
+#        docker compose -f demo/docker-compose.yml up -d
+#   4. Open http://127.0.0.1:8080
+
+x-miru-demo-env: &miru-demo-env
+  MIRU_HOST: "0.0.0.0"
+  MIRU_PORT: "8080"
+  MIRU_TRUST_PROXY_HEADERS: "true"
+  AUTH_MODE: "none"
+  DB_ENGINE: "sqlite"
+  SQLITE_PATH: "/data/miru.db"
+  ENABLE_MUSIC: "true"
+  ENABLE_LIVE_TV: "true"
+  MEDIA_SERVERS_POLL_INTERVAL_SECONDS: "5"
+  TELEMETRY_ENABLED: "false"
+  UPDATE_CHECK_ENABLED: "false"
+  BACKUP_AUTO_ENABLED: "false"
+  ARTWORK_CACHE_DISK_MAX_MB: "0"
+  MIRU_ENCRYPTION_KEY: "${MIRU_DEMO_ENCRYPTION_KEY:-miru-demo-local-encryption-key-0123456789abcdef}"
+
+  # Declarative mock servers (internal compose network only)
+  MEDIA_SERVER_PLEX_TYPE: "plex"
+  MEDIA_SERVER_PLEX_NAME: "Home Plex"
+  MEDIA_SERVER_PLEX_SLUG: "home-plex"
+  MEDIA_SERVER_PLEX_URL: "http://mocks:32400"
+  MEDIA_SERVER_PLEX_TOKEN: "mock-plex-token"
+
+  MEDIA_SERVER_JELLYFIN_TYPE: "jellyfin"
+  MEDIA_SERVER_JELLYFIN_NAME: "Studio Jellyfin"
+  MEDIA_SERVER_JELLYFIN_SLUG: "studio-jellyfin"
+  MEDIA_SERVER_JELLYFIN_URL: "http://mocks:8096"
+  MEDIA_SERVER_JELLYFIN_TOKEN: "mock-jellyfin-apikey"
+
+  MEDIA_SERVER_SILO_TYPE: "silo"
+  MEDIA_SERVER_SILO_NAME: "Cinema Silo"
+  MEDIA_SERVER_SILO_SLUG: "cinema-silo"
+  MEDIA_SERVER_SILO_URL: "http://mocks:8090"
+  MEDIA_SERVER_SILO_TOKEN: "mock-silo-apikey"
+
+  MEDIA_SERVER_NAVIDROME_TYPE: "navidrome"
+  MEDIA_SERVER_NAVIDROME_NAME: "Hi-Res Navidrome"
+  MEDIA_SERVER_NAVIDROME_SLUG: "hires-navidrome"
+  MEDIA_SERVER_NAVIDROME_URL: "http://mocks:4533"
+  MEDIA_SERVER_NAVIDROME_USERNAME: "elena"
+  MEDIA_SERVER_NAVIDROME_PASSWORD: "mock-dev-password"
+
+  MEDIA_SERVER_DISPATCHARR_TYPE: "dispatcharr"
+  MEDIA_SERVER_DISPATCHARR_NAME: "Live TV Dispatcharr"
+  MEDIA_SERVER_DISPATCHARR_SLUG: "livetv-dispatcharr"
+  MEDIA_SERVER_DISPATCHARR_URL: "http://mocks:9191"
+  MEDIA_SERVER_DISPATCHARR_TOKEN: "mock-dispatcharr-apikey"
+
+services:
+  mocks:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.mocks
+    image: ${MIRU_MOCKS_IMAGE:-miru-demo-mocks:local}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    environment:
+      MOCK_BIND_HOST: "0.0.0.0"
+      MOCK_AUTO_SIMULATE: "true"
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - 'const r = await fetch("http://127.0.0.1:19000/healthz"); process.exit(r.ok ? 0 : 1);'
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # Copies the golden read-only seed DB into a disposable runtime scratch volume on every start.
+  init-demo-db:
+    image: ${MIRU_MOCKS_IMAGE:-miru-demo-mocks:local}
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.mocks
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - miru_demo_seed:/seed:ro
+      - miru_demo_runtime:/data
+    entrypoint:
+      - bun
+      - -e
+      - |
+        import fs from 'node:fs';
+        if (!fs.existsSync('/seed/miru.db')) {
+          console.error('[init-demo-db] Missing /seed/miru.db — run the seed profile first.');
+          process.exit(1);
+        }
+        for (const f of ['miru.db', 'miru.db-wal', 'miru.db-shm', 'miru.db-journal']) {
+          fs.rmSync('/data/' + f, { force: true });
+        }
+        fs.copyFileSync('/seed/miru.db', '/data/miru.db');
+        fs.chmodSync('/data/miru.db', 0o644);
+        console.log('[init-demo-db] Copied golden /seed/miru.db -> /data/miru.db');
+
+  # Unmodified Miru backend + thin demo banner static overlay; kept internal-only (no host port).
+  miru:
+    image: ${MIRU_DEMO_IMAGE:-miru-demo:local}
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.demo
+      args:
+        MIRU_IMAGE: ${MIRU_IMAGE:-miru:local}
+    restart: unless-stopped
+    depends_on:
+      mocks:
+        condition: service_healthy
+      init-demo-db:
+        condition: service_completed_successfully
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    volumes:
+      - miru_demo_runtime:/data
+    environment:
+      <<: *miru-demo-env
+      MIN_PLAY_DURATION_SECONDS: "86400"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Publicly exposed fail-closed read-only edge proxy fronting internal Miru.
+  proxy:
+    image: ${MIRU_MOCKS_IMAGE:-miru-demo-mocks:local}
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.mocks
+    restart: unless-stopped
+    depends_on:
+      - miru
+    ports:
+      - "${MIRU_DEMO_BIND:-127.0.0.1}:${MIRU_DEMO_PORT:-8080}:8080"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    environment:
+      DEMO_PROXY_BIND_HOST: "0.0.0.0"
+      DEMO_PROXY_PORT: "8080"
+      DEMO_UPSTREAM_URL: "http://miru:8080"
+    entrypoint:
+      - bun
+      - /app/proxy/server.mjs
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - 'const r = await fetch("http://127.0.0.1:8080/proxy-healthz"); process.exit(r.ok ? 0 : 1);'
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # --- One-shot seeding profile (populates & finalizes the golden miru_demo_seed volume) ---
+  miru-seed-backend:
+    profiles: ["seed"]
+    image: ${MIRU_IMAGE:-miru:local}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      mocks:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    volumes:
+      - miru_demo_seed:/data
+    environment:
+      <<: *miru-demo-env
+      MIN_PLAY_DURATION_SECONDS: "30"
+
+  seeder:
+    profiles: ["seed"]
+    image: ${MIRU_MOCKS_IMAGE:-miru-demo-mocks:local}
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.mocks
+    depends_on:
+      mocks:
+        condition: service_healthy
+      miru-seed-backend:
+        condition: service_started
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - miru_demo_seed:/data
+    entrypoint:
+      - bun
+      - /app/seed/seed-demo.mjs
+      - --miru-url=http://miru-seed-backend:8080
+      - --db-path=/data/miru.db
+
+  finalize-db:
+    profiles: ["seed"]
+    image: ${MIRU_MOCKS_IMAGE:-miru-demo-mocks:local}
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile.mocks
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - miru_demo_seed:/data
+    entrypoint:
+      - bun
+      - /app/seed/seed-demo.mjs
+      - --finalize-db=/data/miru.db
+
+volumes:
+  miru_demo_seed:
+  miru_demo_runtime:

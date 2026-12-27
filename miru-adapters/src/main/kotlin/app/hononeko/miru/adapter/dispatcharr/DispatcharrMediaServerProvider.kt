@@ -21,6 +21,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 
 private val dispatcharrProviderLogger =
@@ -177,11 +180,33 @@ class DispatcharrMediaServerProvider(
                             "Revoke it manually in Dispatcharr Settings -> API Keys if needed.",
                 )
             },
-            ifRight = {
-                CredentialRevocationResult(
-                    revoked = true,
-                    notice = "The Dispatcharr Personal API Key was revoked on Dispatcharr.",
-                )
+            ifRight = { rawBody ->
+                val confirmed =
+                    Either
+                        .catch {
+                            (DispatcharrJson.parseToJsonElement(rawBody) as? JsonObject)
+                                ?.get("success")
+                                ?.jsonPrimitive
+                                ?.booleanOrNull == true
+                        }.getOrNull() == true
+                if (confirmed) {
+                    CredentialRevocationResult(
+                        revoked = true,
+                        notice = "The Dispatcharr Personal API Key was revoked on Dispatcharr.",
+                    )
+                } else {
+                    dispatcharrProviderLogger.warn(
+                        "Dispatcharr API key revocation returned an unexpected 2xx payload for server '{}' ({})",
+                        record.name,
+                        record.id,
+                    )
+                    CredentialRevocationResult(
+                        revoked = false,
+                        notice =
+                            "Disconnected locally, but Dispatcharr did not confirm Personal API Key revocation. " +
+                                "Revoke it manually in Dispatcharr Settings -> API Keys if needed.",
+                    )
+                }
             },
         )
     }

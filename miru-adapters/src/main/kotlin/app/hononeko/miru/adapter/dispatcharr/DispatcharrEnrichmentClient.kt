@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.dispatcharr
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import io.ktor.http.HttpStatusCode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -17,7 +18,11 @@ private const val VOD_LOGO_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_VOD_LOGO_CACHE_ENTRIES = 512
 private const val ENRICHMENT_CACHE_INITIAL_CAPACITY = 64
 private const val MAX_CATCHUP_PROGRAMS_BATCH = 50
-private const val VOD_LOGO_SEARCH_PAGE_SIZE = 5
+private const val VOD_LOGO_SEARCH_PAGE_SIZE = 10
+private const val MAX_VOD_LOGO_LOOKUPS_PER_POLL = 10
+private const val MAX_VOD_LOGO_URL_LENGTH = 2_048
+private const val ASCII_SPACE_CODE = 0x20
+private const val ASCII_DEL_CODE = 0x7F
 private const val CATCHUP_PROGRAMS_PATH = "/proxy/catchup/programs/"
 private const val VOD_LOGOS_PATH = "/api/vod/vodlogos/"
 
@@ -37,7 +42,6 @@ internal class DispatcharrEnrichmentClient(
     private data class CachedCatchupProgram(
         val program: DispatcharrCatchupProgramDto?,
         val cachedAtMs: Long,
-        val endTimeMs: Long?,
     ) {
         fun isFresh(nowMs: Long): Boolean = nowMs - cachedAtMs < CATCHUP_EPG_CACHE_TTL_MS
 
@@ -90,7 +94,9 @@ internal class DispatcharrEnrichmentClient(
         val cacheKeyBySessionId = LinkedHashMap<String, String>()
 
         for (session in sessions) {
+            if (session.connections.isEmpty()) continue
             val sessionId = session.sessionId.trim()
+            if (sessionId.isEmpty() || sessionId in cacheKeyBySessionId) continue
             val programmeStart = session.programmeStart?.trim().orEmpty()
             val channelUuid =
                 (
@@ -98,7 +104,7 @@ internal class DispatcharrEnrichmentClient(
                         ?: session.channelId?.contentOrNull?.trim()?.let { channelsById[it]?.uuid?.trim() }
                             ?.takeIf { it.isNotEmpty() }
                 ).orEmpty()
-            if (sessionId.isEmpty() || programmeStart.isEmpty() || channelUuid.isEmpty()) continue
+            if (programmeStart.isEmpty() || channelUuid.isEmpty()) continue
 
             val cacheKey = "$sessionId|$channelUuid|$programmeStart"
             cacheKeyBySessionId[sessionId] = cacheKey
@@ -120,7 +126,11 @@ internal class DispatcharrEnrichmentClient(
         val raw =
             authSession.postJson(CATCHUP_PROGRAMS_PATH, payload, resourceHint = "catchup programs").fold(
                 ifLeft = { err ->
-                    if (err is MiruError.NotFound) {
+                    // Django's SPA TemplateView catch-all returns 405 Method Not Allowed for unknown POST routes.
+                    val isUnsupported =
+                        err is MiruError.NotFound ||
+                            (err is MiruError.UpstreamUnavailable && err.httpStatusCode == HttpStatusCode.MethodNotAllowed.value)
+                    if (isUnsupported) {
                         catchupProgramsUnsupported = true
                     } else {
                         logger.debug("Dispatcharr catch-up EPG lookup failed (continuing fail-open): {}", err.message)
@@ -152,10 +162,9 @@ internal class DispatcharrEnrichmentClient(
         for (req in staleRequests) {
             val cacheKey = cacheKeyBySessionId[req.sessionId] ?: continue
             val prog = fetchedBySessionId[req.sessionId]?.takeIf { !it.title.isNullOrBlank() }
-            val endTimeMs = DispatcharrMapper.parseIsoEpochMillis(prog?.endTime)
             catchupProgramCache.put(
                 cacheKey,
-                CachedCatchupProgram(program = prog, cachedAtMs = updatedAtMs, endTimeMs = endTimeMs),
+                CachedCatchupProgram(program = prog, cachedAtMs = updatedAtMs),
             )
             if (prog != null) {
                 resolved[req.sessionId] = prog
@@ -168,15 +177,16 @@ internal class DispatcharrEnrichmentClient(
         if (vodLogosUnsupported || vodStats.vodConnections.isEmpty()) return emptyMap()
         val distinctUrls = LinkedHashSet<String>()
         for (group in vodStats.vodConnections) {
-            group.contentMetadata?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(distinctUrls::add)
+            group.contentMetadata?.logoUrl?.trim()?.takeIf(::isSafeVodLogoSearchUrl)?.let(distinctUrls::add)
             for (conn in group.connections) {
-                conn.contentMetadata?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(distinctUrls::add)
+                conn.contentMetadata?.logoUrl?.trim()?.takeIf(::isSafeVodLogoSearchUrl)?.let(distinctUrls::add)
             }
         }
         if (distinctUrls.isEmpty()) return emptyMap()
 
         val nowMs = clock()
         val resolved = LinkedHashMap<String, Int>()
+        var uncachedLookups = 0
         for (logoUrl in distinctUrls) {
             if (vodLogosUnsupported) break
             val cached = vodLogoCache.get(logoUrl)
@@ -184,11 +194,18 @@ internal class DispatcharrEnrichmentClient(
                 cached.logoId?.let { resolved[logoUrl] = it }
                 continue
             }
+            if (uncachedLookups >= MAX_VOD_LOGO_LOOKUPS_PER_POLL) continue
+            uncachedLookups++
             val fetchedId = fetchVodLogoId(logoUrl) ?: continue
             resolved[logoUrl] = fetchedId
         }
         return resolved
     }
+
+    private fun isSafeVodLogoSearchUrl(raw: String): Boolean =
+        raw.isNotEmpty() &&
+            raw.length <= MAX_VOD_LOGO_URL_LENGTH &&
+            raw.none { it.code < ASCII_SPACE_CODE || it.code == ASCII_DEL_CODE }
 
     private suspend fun fetchVodLogoId(logoUrl: String): Int? {
         val encoded = URLEncoder.encode(logoUrl, StandardCharsets.UTF_8)

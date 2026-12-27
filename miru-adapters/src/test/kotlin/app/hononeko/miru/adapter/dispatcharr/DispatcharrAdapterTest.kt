@@ -1246,8 +1246,10 @@ class DispatcharrAdapterTest :
                                 req.headers["X-API-Key"] shouldBe apiKey
                                 if (failRevoke.get() == 0) {
                                     respond("""{"success":true}""", HttpStatusCode.OK, jsonHeaders())
-                                } else {
+                                } else if (failRevoke.get() == 1) {
                                     respond("""{"detail":"failed for $apiKey"}""", HttpStatusCode.InternalServerError, jsonHeaders())
+                                } else {
+                                    respond("<!DOCTYPE html><html></html>", HttpStatusCode.OK)
                                 }
                             } else {
                                 respond("", HttpStatusCode.NotFound)
@@ -1289,9 +1291,16 @@ class DispatcharrAdapterTest :
             errResult.revoked shouldBe false
             errResult.notice.shouldNotBeNull() shouldNotContain apiKey
             revokeCalls.get() shouldBe 2
+
+            // Unexpected 200 HTML body does NOT falsely claim revocation succeeded
+            failRevoke.set(2)
+            val htmlResult = provider.revokeStoredCredentials(record, ServerCredentials.Token(apiKey))
+            htmlResult.revoked shouldBe false
+            htmlResult.notice.shouldNotBeNull() shouldContain "did not confirm"
+            revokeCalls.get() shouldBe 3
         }
 
-        test("DispatcharrEnrichmentClient disables catch-up EPG and VOD logo lookups stickily on 404 or SPA HTML") {
+        test("DispatcharrEnrichmentClient disables catch-up EPG and VOD logo lookups stickily on 404, 405, or SPA HTML") {
             val apiKey = TestCredentials.apiKey(seed = "disp-enrich-fallback")
             val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
             val catchupCalls = AtomicInteger(0)
@@ -1315,7 +1324,8 @@ class DispatcharrAdapterTest :
 
                         "/proxy/catchup/programs/" -> {
                             catchupCalls.incrementAndGet()
-                            respond("<!DOCTYPE html><html></html>", HttpStatusCode.OK)
+                            // Django TemplateView SPA catch-all returns 405 Method Not Allowed for unknown POST routes
+                            respond("", HttpStatusCode.MethodNotAllowed)
                         }
 
                         "/api/vod/vodlogos/" -> {

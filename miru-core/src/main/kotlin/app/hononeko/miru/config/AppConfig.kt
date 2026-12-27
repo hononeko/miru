@@ -18,10 +18,18 @@ data class SecurityConfig(
 }
 
 data class SessionConfig(
-    val minPlayDurationSeconds: Int = 120,
-    val resumeMergeWindowSeconds: Int = 120,
-    val watchedThresholdPercent: Int = 85,
-)
+    val minPlayDurationSeconds: Int = DEFAULT_MIN_PLAY_DURATION_SECONDS,
+    val resumeMergeWindowSeconds: Int = DEFAULT_RESUME_MERGE_WINDOW_SECONDS,
+    val continuationMergeWindowSeconds: Int = DEFAULT_CONTINUATION_MERGE_WINDOW_SECONDS,
+    val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+) {
+    companion object {
+        const val DEFAULT_MIN_PLAY_DURATION_SECONDS = 120
+        const val DEFAULT_RESUME_MERGE_WINDOW_SECONDS = 120
+        const val DEFAULT_CONTINUATION_MERGE_WINDOW_SECONDS = 1_800
+        const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
+    }
+}
 
 enum class MiruFeature(
     val displayName: String,

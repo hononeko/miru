@@ -106,6 +106,7 @@ data:
   {{- end }}
   MIN_PLAY_DURATION_SECONDS: {{ .Values.session.minPlayDurationSeconds | int | quote }}
   RESUME_MERGE_WINDOW_SECONDS: {{ .Values.session.resumeMergeWindowSeconds | int | quote }}
+  CONTINUATION_MERGE_WINDOW_SECONDS: {{ .Values.session.continuationMergeWindowSeconds | int | quote }}
   WATCHED_THRESHOLD_PERCENT: {{ .Values.session.watchedThresholdPercent | int | quote }}
   ENABLE_TAUTULLI_COMPAT_API: {{ .Values.tautulliCompat.enabled | quote }}
   {{- with .Values.integrations }}

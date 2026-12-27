@@ -60,6 +60,7 @@ object ActiveSessionsTable : Table("active_sessions") {
     val thumbPath = text("thumb_path").nullable()
     val librarySectionKey = text("library_section_key").nullable()
     val durationMs = long("duration_ms")
+    val initialViewOffsetMs = long("initial_view_offset_ms").nullable()
     val viewOffsetMs = long("view_offset_ms")
     val state = text("state")
     val streamDecision = text("stream_decision")

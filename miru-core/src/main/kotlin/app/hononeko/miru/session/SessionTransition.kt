@@ -15,6 +15,8 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 
 internal const val SESSION_MILLIS_PER_SECOND = 1_000L
+private const val STARTUP_SEEK_GRACE_MS = 60_000L
+private const val STARTUP_SEEK_JUMP_BUFFER_MS = 15_000L
 internal val SESSION_PLAYING_STATE = PlaybackState.PLAYING.name.lowercase()
 internal val SESSION_BUFFERING_STATE = PlaybackState.BUFFERING.name.lowercase()
 internal val SESSION_PAUSED_STATE = PlaybackState.PAUSED.name.lowercase()
@@ -87,6 +89,7 @@ internal fun requiresActiveSessionPersist(
     if (activeSessionPersistThrottleMs <= 0L || prev.fromCrashRecovery) return true
     if (nowMs - prev.lastPersistedAtMs >= activeSessionPersistThrottleMs) return true
     return prev.record.state != updated.state ||
+        prev.record.initialViewOffsetMs != updated.initialViewOffsetMs ||
         prev.record.pausedDurationSec != updated.pausedDurationSec ||
         prev.record.pausedAtMs != updated.pausedAtMs ||
         prev.record.missedPolls != updated.missedPolls ||
@@ -122,6 +125,7 @@ internal fun computeOngoingSessionTransition(
                 val record =
                     prev.record.copy(
                         state = nextState,
+                        initialViewOffsetMs = resolveNextInitialViewOffsetMs(prev.record, nextViewOffsetMs, nowMs, totalPausedMs),
                         viewOffsetMs = nextViewOffsetMs,
                         lastSeenAtMs = nowMs,
                         pausedDurationSec = pausedSec,
@@ -151,6 +155,7 @@ internal fun computeOngoingSessionTransition(
                         key = prev.record.key,
                         userId = prev.record.userId,
                         snapshot = snapshot.copy(viewOffsetMs = nextViewOffsetMs),
+                        initialViewOffsetMs = resolveNextInitialViewOffsetMs(prev.record, nextViewOffsetMs, nowMs, totalPausedMs),
                         startedAtMs = prev.record.startedAtMs,
                         lastSeenAtMs = nowMs,
                         pausedDurationSec = pausedSec,
@@ -220,11 +225,45 @@ private fun resolveEffectiveViewOffsetMs(
         else -> incomingOffsetMs
     }
 
+internal fun resolveNextInitialViewOffsetMs(
+    prevRecord: ActiveSessionRecord,
+    nextViewOffsetMs: Long,
+    nowMs: Long,
+    totalPausedMs: Long = 0L,
+): Long? {
+    val currentInitial = prevRecord.initialViewOffsetMs
+    if (currentInitial != 0L || prevRecord.viewOffsetMs > 0L || nextViewOffsetMs <= 0L) {
+        return currentInitial
+    }
+    val activeElapsedMs = ((nowMs - prevRecord.startedAtMs).coerceAtLeast(0L) - totalPausedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+    return if (activeElapsedMs <= STARTUP_SEEK_GRACE_MS && nextViewOffsetMs > activeElapsedMs + STARTUP_SEEK_JUMP_BUFFER_MS) {
+        (nextViewOffsetMs - activeElapsedMs).coerceAtLeast(0L)
+    } else {
+        currentInitial
+    }
+}
+
+internal fun resolveStoppedInitialViewOffsetMs(
+    prevRecord: ActiveSessionRecord,
+    stoppedViewOffsetMs: Long,
+    nowMs: Long,
+    totalPausedMs: Long = 0L,
+): Long? {
+    val settled = resolveNextInitialViewOffsetMs(prevRecord, stoppedViewOffsetMs, nowMs, totalPausedMs)
+    if (settled != 0L || prevRecord.viewOffsetMs > 0L || stoppedViewOffsetMs <= 0L) {
+        return settled
+    }
+    val activeElapsedMs = ((nowMs - prevRecord.startedAtMs).coerceAtLeast(0L) - totalPausedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+    return if (stoppedViewOffsetMs > activeElapsedMs + STARTUP_SEEK_JUMP_BUFFER_MS) null else settled
+}
+
+@Suppress("LongParameterList")
 internal fun buildActiveSessionRecord(
     serverId: String,
     key: ActiveSessionKey,
     userId: String,
     snapshot: ActiveStreamSnapshot,
+    initialViewOffsetMs: Long?,
     startedAtMs: Long,
     lastSeenAtMs: Long,
     pausedDurationSec: Int,
@@ -237,6 +276,7 @@ internal fun buildActiveSessionRecord(
         sessionId = snapshot.sessionId,
         userId = userId,
         media = snapshot.media.toMetadataRecord(fallbackDurationMs),
+        initialViewOffsetMs = initialViewOffsetMs,
         viewOffsetMs = snapshot.viewOffsetMs,
         state = snapshot.state.name.lowercase(),
         streamTech = snapshot.technical.toStreamTechRecord(),

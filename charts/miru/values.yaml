@@ -363,6 +363,7 @@ mediaServers:
 session:
   minPlayDurationSeconds: 120
   resumeMergeWindowSeconds: 120
+  continuationMergeWindowSeconds: 1800
   watchedThresholdPercent: 85
 
 # -- Read-only Tautulli compatibility API (/tautulli/{serverRef}/api/v2).

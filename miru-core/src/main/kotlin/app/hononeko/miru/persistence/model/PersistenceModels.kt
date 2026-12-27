@@ -173,6 +173,7 @@ data class ActiveSessionRecord(
     val sessionId: String? = null,
     val userId: String,
     val media: MediaMetadataRecord,
+    val initialViewOffsetMs: Long? = null,
     val viewOffsetMs: Long,
     val state: String,
     val streamTech: StreamTechRecord,
@@ -217,6 +218,7 @@ data class SessionFinalizationRequest(
     val stoppedAtMs: Long,
     val minPlayDurationSeconds: Int,
     val resumeMergeWindowSeconds: Int,
+    val continuationMergeWindowSeconds: Int = 0,
     val watchedThresholdPercent: Int,
 )
 
@@ -353,13 +355,18 @@ fun mergeHistoryCandidate(
                 mergedCompletion >= request.watchedThresholdPercent.toDouble()
             }
     val mergedStreamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech)
+    val interSessionGapSec = (record.startedAtMs - candidate.stoppedAtMs).coerceAtLeast(0L) / 1_000L
+    val mergedPausedDurationSec =
+        (candidate.pausedDurationSec.toLong() + request.pausedDurationSec.toLong() + interSessionGapSec)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     val merged =
         PlaybackWriteEnricher.enrich(
             candidate.copy(
                 media = mergedMedia,
                 viewOffsetMs = mergedViewOffsetMs,
                 watchedDurationSec = mergedWatchedDurationSec,
-                pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
+                pausedDurationSec = mergedPausedDurationSec,
                 completionPercent = mergedCompletion,
                 isWatched = mergedIsWatched,
                 streamTech = mergedStreamTech,

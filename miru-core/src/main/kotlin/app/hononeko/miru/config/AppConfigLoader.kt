@@ -570,23 +570,35 @@ private fun parseSessionConfig(
     get: ConfigLookup,
     errors: MutableMap<String, String>,
 ): SessionConfig {
-    val minPlayRaw = get("MIN_PLAY_DURATION_SECONDS", "miru.session.minPlayDurationSeconds", null) ?: "120"
+    val minPlayRaw =
+        get("MIN_PLAY_DURATION_SECONDS", "miru.session.minPlayDurationSeconds", null)
+            ?: SessionConfig.DEFAULT_MIN_PLAY_DURATION_SECONDS.toString()
     val minPlay = minPlayRaw.toIntOrNull()
     if (minPlay == null || minPlay < 0) {
         errors["MIN_PLAY_DURATION_SECONDS"] = "must be an integer >= 0"
     }
 
-    val mergeRaw = get("RESUME_MERGE_WINDOW_SECONDS", "miru.session.resumeMergeWindowSeconds", null) ?: "120"
+    val mergeRaw =
+        get("RESUME_MERGE_WINDOW_SECONDS", "miru.session.resumeMergeWindowSeconds", null)
+            ?: SessionConfig.DEFAULT_RESUME_MERGE_WINDOW_SECONDS.toString()
     val mergeWindow = mergeRaw.toIntOrNull()
     if (mergeWindow == null || mergeWindow < 0) {
         errors["RESUME_MERGE_WINDOW_SECONDS"] = "must be an integer >= 0"
+    }
+
+    val continuationMergeRaw =
+        get("CONTINUATION_MERGE_WINDOW_SECONDS", "miru.session.continuationMergeWindowSeconds", null)
+            ?: SessionConfig.DEFAULT_CONTINUATION_MERGE_WINDOW_SECONDS.toString()
+    val continuationMergeWindow = continuationMergeRaw.toIntOrNull()
+    if (continuationMergeWindow == null || continuationMergeWindow < 0) {
+        errors["CONTINUATION_MERGE_WINDOW_SECONDS"] = "must be an integer >= 0"
     }
 
     val threshold =
         parseBoundedInt(
             envKey = "WATCHED_THRESHOLD_PERCENT",
             hoconPath = "miru.session.watchedThresholdPercent",
-            default = 85,
+            default = SessionConfig.DEFAULT_WATCHED_THRESHOLD_PERCENT,
             min = 1,
             max = MAX_PERCENT,
             get = get,
@@ -594,8 +606,10 @@ private fun parseSessionConfig(
         )
 
     return SessionConfig(
-        minPlayDurationSeconds = minPlay ?: 120,
-        resumeMergeWindowSeconds = mergeWindow ?: 120,
+        minPlayDurationSeconds = minPlay ?: SessionConfig.DEFAULT_MIN_PLAY_DURATION_SECONDS,
+        resumeMergeWindowSeconds = mergeWindow ?: SessionConfig.DEFAULT_RESUME_MERGE_WINDOW_SECONDS,
+        continuationMergeWindowSeconds =
+            continuationMergeWindow ?: SessionConfig.DEFAULT_CONTINUATION_MERGE_WINDOW_SECONDS,
         watchedThresholdPercent = threshold,
     )
 }

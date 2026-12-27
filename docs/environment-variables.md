@@ -105,7 +105,8 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MIN_PLAY_DURATION_SECONDS` | `120` | Plays shorter than this, in seconds, are not recorded in the history. At least 0. |
-| `RESUME_MERGE_WINDOW_SECONDS` | `120` | When a user resumes the same item on the same player within this many seconds of stopping, Miru extends the earlier history entry instead of adding a new one. `0` turns merging off. |
+| `RESUME_MERGE_WINDOW_SECONDS` | `120` | When a user resumes the same item on the same player within this many seconds of stopping, Miru extends the earlier history entry instead of adding a new one (skipping completed restarts from the beginning). `0` turns all resume and continuation merging off. |
+| `CONTINUATION_MERGE_WINDOW_SECONDS` | `1800` | Extended window, in seconds, for merging paused/disconnected movie or episode continuations on the same player when playback resumes near the previous stop offset (avoiding false merges on rewatches or restarts from the beginning). `0` disables extended continuation merging while keeping `RESUME_MERGE_WINDOW_SECONDS`. |
 | `WATCHED_THRESHOLD_PERCENT` | `85` | Progress, in percent, at which a play counts as watched. From 1 to 100. Also the default for Tautulli imports. |
 
 ## Stats cache

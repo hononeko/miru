@@ -49,6 +49,7 @@ import java.sql.Connection
 import app.hononeko.miru.persistence.repository.PLAYBACK_MILLIS_PER_SECOND
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.canMergeFinalizedCandidate
+import app.hononeko.miru.persistence.repository.effectiveMergeWindowSeconds
 import app.hononeko.miru.persistence.repository.meetsMinPlayDuration
 
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
@@ -365,8 +366,9 @@ class ExposedPlaybackWriteRepository(
                 return@exposedQuery SessionFinalizationOutcome.AlreadyFinalized to PendingDimensionCacheUpdates()
             }
 
-            if (request.resumeMergeWindowSeconds > 0) {
-                val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * PLAYBACK_MILLIS_PER_SECOND
+            val mergeWindowSec = effectiveMergeWindowSeconds(request)
+            if (mergeWindowSec > 0) {
+                val minStoppedAtMs = record.startedAtMs - mergeWindowSec.toLong() * PLAYBACK_MILLIS_PER_SECOND
                 val playerMachineId = record.player.playerMachineId
                 val deviceIds = dimensionStore.findDeviceIdsByMachineId(playerMachineId)
                 val playerCond: Op<Boolean>? =

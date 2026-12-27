@@ -100,6 +100,7 @@ internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =
                 providerGuid = this[ActiveSessionsTable.providerGuid],
                 grandparentProviderGuid = this[ActiveSessionsTable.grandparentProviderGuid],
             ),
+        initialViewOffsetMs = this[ActiveSessionsTable.initialViewOffsetMs],
         viewOffsetMs = this[ActiveSessionsTable.viewOffsetMs],
         state = this[ActiveSessionsTable.state],
         streamTech =

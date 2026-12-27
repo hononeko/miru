@@ -216,14 +216,14 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 			defaultCapabilities: {
 				supportsLibraries: false,
 				supportsLibraryAccess: false,
-				supportsUserRoster: false,
-				supportsTermination: false,
+				supportsUserRoster: true,
+				supportsTermination: true,
 				supportsRealtime: false,
 				supportsDeepLinks: false,
 				supportsMediaChildren: false,
 				supportsMediaDetails: false,
 				supportsPlaybackProgress: false,
-				supportsUserIdentity: false,
+				supportsUserIdentity: true,
 				supportedMediaTypes: [...LIVE_TV_MEDIA_TYPES],
 				historyExportMode: 'NONE'
 			}

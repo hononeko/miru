@@ -390,6 +390,7 @@ class StreamsAndUsersService(
                     username = user?.username,
                     displayName = identity?.displayName ?: user?.shownName,
                     avatarUrl = identity?.avatarUrl,
+                    anonymous = user != null && ViewerIdentity.isAnonymousStorageId(user.externalUserId),
                 ),
             media =
                 StreamMediaInfo(
@@ -483,7 +484,7 @@ class StreamsAndUsersService(
                         rawUsers.filter { user ->
                             if (user.id in linksByMediaUser) {
                                 true
-                            } else if (user.isDeactivated) {
+                            } else if (user.isDeactivated || ViewerIdentity.isAnonymousStorageId(user.externalUserId)) {
                                 false
                             } else {
                                 identitySupportedByServer.getOrPut(user.serverId) {

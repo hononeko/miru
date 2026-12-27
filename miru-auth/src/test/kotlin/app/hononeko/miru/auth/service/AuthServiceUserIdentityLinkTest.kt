@@ -128,5 +128,26 @@ class AuthServiceUserIdentityLinkTest :
                         mediaUserIds = setOf("u-plex-1"),
                     ).shouldBeRight()
             linked.linkedMediaUserIds shouldBe setOf("u-plex-1")
+
+            // Hybrid server (supportsUserIdentity = true): authenticated user links cleanly, but anonymous client:* profile is rejected
+            val hybridAuthService =
+                AuthService(
+                    accountRepository = accountRepo,
+                    sessionRepository = sessionRepo,
+                    apiKeyRepository = apiKeyRepo,
+                    userRepository = userRepo,
+                    passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                    authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret()),
+                    supportsUserIdentityProvider = { true },
+                )
+            val hybridAnonErr =
+                hybridAuthService
+                    .setLinkedMediaUsers(
+                        accountId = "acc-1",
+                        mediaUserIds = setOf("u-disp-1"),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            hybridAnonErr.fieldErrors shouldContainKey "linkedMediaUserIds"
+            hybridAnonErr.message shouldContain "anonymous client"
         }
     })

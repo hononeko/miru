@@ -19,6 +19,7 @@
 		mediaUserLabel
 	} from '$lib/format/streams';
 	import { modalBanner } from '$lib/motion';
+	import { isAnonymousExternalUserId } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -126,6 +127,7 @@
 				{@const showViewerLink =
 					authStore.isAdmin &&
 					!play.userDeactivated &&
+					!isAnonymousExternalUserId(play.userId) &&
 					serversStore.supportsUserIdentity(data.serverId, data.serverType)}
 				{@const showCompletion = hasHistoricalCompletion(play.mediaType)}
 				{@const showChildLink =

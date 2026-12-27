@@ -24,6 +24,7 @@ import app.hononeko.miru.persistence.rollup.queryTopMusicTracks
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.PreparedQuery
+import app.hononeko.miru.persistence.appendAnonymousViewerCondition
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
@@ -923,22 +924,20 @@ private fun buildTopStatsSqlSpec(
                 TopStatsEntity.ARTISTS -> andRaw("LOWER(m.media_type) = 'track'")
                 TopStatsEntity.CHANNELS -> andRaw("LOWER(m.media_type) = 'live_tv'")
                 TopStatsEntity.USERS ->
-                    if (sortedAnonymous.isNotEmpty()) {
-                        and {
-                            append("NOT (")
-                            inStrings("ph.server_id", sortedAnonymous)
-                            append(" AND link.account_id IS NULL)")
-                        }
+                    and {
+                        append("NOT (")
+                        appendAnonymousViewerCondition(sortedAnonymous)
+                        append(" AND link.account_id IS NULL)")
                     }
             }
         }
     val groupKeyExpr = topStatsGroupKeyExpr(query.entity, query.serverId)
     val displayTitleExpr = topStatsDisplayTitleExpr(query.entity)
     val canonicalViewerFragment =
-        if (query.entity != TopStatsEntity.USERS && sortedAnonymous.isNotEmpty()) {
+        if (query.entity != TopStatsEntity.USERS) {
             buildSql(dialect) {
                 append("CASE WHEN ")
-                inStrings("ph.server_id", sortedAnonymous)
+                appendAnonymousViewerCondition(sortedAnonymous)
                 append(" AND link.account_id IS NULL THEN NULL ELSE COALESCE(link.account_id, ph.user_id) END")
             }
         } else {
@@ -953,6 +952,7 @@ private fun buildTopStatsSqlSpec(
                 SELECT COUNT(DISTINCT $groupKeyExpr)
                 FROM playback_history ph
                 JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN users u ON u.id = ph.user_id
                 LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
                 """.trimIndent(),
             )
@@ -971,10 +971,7 @@ private fun buildTopStatsSqlSpec(
             limit = limit,
             offset = offset,
         )
-    return TopStatsSqlSpec(
-        countQuery = countQuery,
-        pageQuery = pageQuery,
-    )
+    return TopStatsSqlSpec(countQuery = countQuery, pageQuery = pageQuery)
 }
 
 private fun buildTopStatsPageQuery(
@@ -1013,6 +1010,7 @@ private fun buildTopStatsPageQuery(
                     ph.id
                 FROM playback_history ph
                 JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN users u ON u.id = ph.user_id
                 LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
             """.trimIndent(),
         )

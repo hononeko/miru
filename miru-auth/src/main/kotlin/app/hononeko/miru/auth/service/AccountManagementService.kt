@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.PasswordPolicy
@@ -777,6 +778,18 @@ class AccountManagementService(
                             ),
                     )
                 }
+            }
+            val anonymousUsers = users.filter { ViewerIdentity.isAnonymousStorageId(it.externalUserId) }
+            ensure(anonymousUsers.isEmpty()) {
+                val offending = anonymousUsers.sortedBy { it.username }.joinToString(", ") { "'${it.username}'" }
+                MiruError.ValidationError(
+                    message = "Cannot link anonymous client profiles to a Miru account",
+                    fieldErrors =
+                        mapOf(
+                            "linkedMediaUserIds" to
+                                "cannot link $offending because anonymous client profiles do not represent individual users",
+                        ),
+                )
             }
             val sameServer = users.groupBy { it.serverId }.values.firstOrNull { it.size > 1 }
             ensure(sameServer == null) {

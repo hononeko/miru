@@ -80,6 +80,9 @@ open class InMemoryAnalyticsQueryRepository(
     private val viewerLinksProvider: suspend () -> Either<MiruError.PersistenceError, Map<String, String>> = {
         Either.Right(emptyMap())
     },
+    private val anonymousUserIdsProvider: suspend () -> Either<MiruError.PersistenceError, Set<String>> = {
+        Either.Right(emptySet())
+    },
     private val personalMoviePlaysProvider: suspend (
         serverId: String?,
         userIds: Set<String>,
@@ -775,9 +778,9 @@ open class InMemoryAnalyticsQueryRepository(
             if (query.userIds?.isEmpty() == true) {
                 return@either TopStatsPageRecord.EMPTY
             }
+            val anonymousUserIds = anonymousUserIdsProvider().bind()
             val needsLinks =
-                (query.entity == TopStatsEntity.USERS && (query.serverId == null || anonymousServerIds.isNotEmpty())) ||
-                    query.includeUniqueViewers
+                query.entity == TopStatsEntity.USERS || query.includeUniqueViewers
             val viewerLinks = if (needsLinks) loadCanonicalViewerLinks().bind() else emptyMap()
             val buckets = HashMap<String, RawTopStatsBucket>()
 
@@ -787,7 +790,7 @@ open class InMemoryAnalyticsQueryRepository(
                 fromMs = query.fromMs,
                 toMs = query.toMs,
             ) { row ->
-                accumulateRawTopStatsRow(buckets, query, anonymousServerIds, viewerLinks, row)
+                accumulateRawTopStatsRow(buckets, query, anonymousServerIds, anonymousUserIds, viewerLinks, row)
             }.bind()
 
             paginateRawTopStatsBuckets(buckets, query)
@@ -916,6 +919,7 @@ private fun accumulateRawTopStatsRow(
     buckets: MutableMap<String, RawTopStatsBucket>,
     query: TopStatsQuery,
     anonymousServerIds: Set<String>,
+    anonymousUserIds: Set<String>,
     viewerLinks: Map<String, String>,
     row: PlaybackHistoryStatsRow,
 ) {
@@ -933,7 +937,8 @@ private fun accumulateRawTopStatsRow(
     if (expectedMediaType != null && !row.mediaType.equals(expectedMediaType, ignoreCase = true)) {
         return
     }
-    val isUnlinkedAnonymousViewer = row.serverId in anonymousServerIds && row.userId !in viewerLinks
+    val isUnlinkedAnonymousViewer =
+        (row.serverId in anonymousServerIds || row.userId in anonymousUserIds) && row.userId !in viewerLinks
     if (query.entity == TopStatsEntity.USERS && isUnlinkedAnonymousViewer) {
         return
     }

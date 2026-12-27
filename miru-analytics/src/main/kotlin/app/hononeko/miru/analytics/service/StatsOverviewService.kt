@@ -612,6 +612,8 @@ class StatsOverviewService(
                         findExcludedAnonymousRawUserIds(
                             rawActiveUserIds = rawActiveUserIds,
                             allLinks = allLinks,
+                            userRepository = userRepository,
+                            capabilitiesForServer = capabilitiesForServer,
                         )
                     val realRawActiveUserIds =
                         if (excludedAnonymousRawUserIds.isEmpty()) {
@@ -1216,26 +1218,5 @@ class StatsOverviewService(
                     candidate.playCount > current.playCount
                 }
         }
-    }
-
-    private suspend fun findExcludedAnonymousRawUserIds(
-        rawActiveUserIds: Set<String>,
-        allLinks: Map<String, String>,
-    ): Set<String> {
-        if (rawActiveUserIds.isEmpty()) return emptySet()
-        val capLookup = capabilitiesForServer ?: return emptySet()
-        val users = userRepository.findByIds(rawActiveUserIds).getOrNull() ?: return emptySet()
-        val serverByUserId = users.associate { it.id to it.serverId }
-        val identitySupportedByServer = HashMap<String, Boolean>()
-        val excluded = HashSet<String>()
-        for (rawId in rawActiveUserIds) {
-            if (rawId in allLinks) continue
-            val serverId = serverByUserId[rawId] ?: continue
-            val supportsIdentity = identitySupportedByServer.getOrPut(serverId) { capLookup(serverId).supportsUserIdentity }
-            if (!supportsIdentity) {
-                excluded += rawId
-            }
-        }
-        return excluded
     }
 }

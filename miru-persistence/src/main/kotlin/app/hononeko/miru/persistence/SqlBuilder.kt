@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.adapter.ViewerIdentity
 import org.jetbrains.exposed.v1.core.BooleanColumnType
 import org.jetbrains.exposed.v1.core.DoubleColumnType
 import org.jetbrains.exposed.v1.core.IColumnType
@@ -10,6 +11,21 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
+
+/**
+ * Appends a dialect-safe predicate matching either anonymous proxy/client profiles (`client:*`) or
+ * plays from servers in [sortedAnonymousServerIds].
+ */
+internal fun SqlBuilder.appendAnonymousViewerCondition(sortedAnonymousServerIds: List<String>) {
+    val prefix = ViewerIdentity.ANONYMOUS_EXTERNAL_ID_PREFIX
+    append("(SUBSTR(COALESCE(u.external_user_id, ''), 1, ${prefix.length}) = ")
+    param(prefix)
+    if (sortedAnonymousServerIds.isNotEmpty()) {
+        append(" OR ")
+        inStrings("ph.server_id", sortedAnonymousServerIds)
+    }
+    append(")")
+}
 
 /**
  * Typed SQL parameter value bound via [SqlBuilder] / [PreparedQuery] to make positional `?`

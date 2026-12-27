@@ -76,7 +76,7 @@ export function useStreamCardState(options: UseStreamCardStateOptions) {
 		serversStore.supportsPlaybackProgress(stream.serverId, stream.serverType)
 	);
 	const hasUserIdentity = $derived(
-		serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
+		!stream.user.anonymous && serversStore.supportsUserIdentity(stream.serverId, stream.serverType)
 	);
 
 	const durationMs = $derived(stream.media.durationMs ?? 0);

@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.config.GuardrailsConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -247,7 +248,7 @@ class StreamControlService(
             ignoredUsers.count { user ->
                 if (user.id in linksByMediaUser) {
                     true
-                } else if (user.isDeactivated) {
+                } else if (user.isDeactivated || ViewerIdentity.isAnonymousStorageId(user.externalUserId)) {
                     false
                 } else {
                     identitySupportedByServer.getOrPut(user.serverId) {
@@ -390,14 +391,22 @@ class StreamControlService(
     ) {
         val session = decision.session
         val capabilities = adapterResolver.capabilitiesForServer(session.serverId)
-        if (decision.ruleType == GuardrailRuleType.CONCURRENT_STREAMS && !capabilities.supportsUserIdentity) {
-            logger.debug(
-                "Skipping concurrent-stream guardrail for server without viewer identity {} {} {}",
-                kv("rule", decision.ruleType.name),
-                kv("serverId", session.serverId),
-                kv("sessionKey", session.sessionKey),
-            )
-            return
+        if (decision.ruleType == GuardrailRuleType.CONCURRENT_STREAMS) {
+            val isAnonymousViewer =
+                !capabilities.supportsUserIdentity ||
+                    userRepository
+                        .findById(session.userId)
+                        .getOrNull()
+                        ?.let { ViewerIdentity.isAnonymousStorageId(it.externalUserId) } == true
+            if (isAnonymousViewer) {
+                logger.debug(
+                    "Skipping concurrent-stream guardrail for session without viewer identity {} {} {}",
+                    kv("rule", decision.ruleType.name),
+                    kv("serverId", session.serverId),
+                    kv("sessionKey", session.sessionKey),
+                )
+                return
+            }
         }
         if (decision.mode == GuardrailMode.ENFORCE && !capabilities.supportsTermination) {
             logger.debug(

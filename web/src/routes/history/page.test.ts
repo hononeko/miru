@@ -4020,6 +4020,7 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 							username: 'Infuse',
 							displayName: 'Infuse',
 							userDeactivated: false,
+							userAnonymous: true,
 							ratingKey: 'channel:espn',
 							mediaType: 'live_tv',
 							title: 'SportsCenter',

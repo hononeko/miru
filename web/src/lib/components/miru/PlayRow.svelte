@@ -29,6 +29,7 @@
 		username?: string | null;
 		displayName?: string | null;
 		userDeactivated?: boolean;
+		userAnonymous?: boolean;
 		mediaAvailable?: boolean | null;
 	};
 </script>
@@ -108,7 +109,7 @@
 		})
 	);
 	const hasUserIdentity = $derived(
-		serversStore.supportsUserIdentity(play.serverId, play.serverType)
+		!play.userAnonymous && serversStore.supportsUserIdentity(play.serverId, play.serverType)
 	);
 	const who = $derived(
 		showUser && hasUserIdentity

@@ -971,7 +971,13 @@ describe('StreamCard layout with a long server name', () => {
 			serverId: 'srv-disp',
 			serverType: 'dispatcharr',
 			serverName: 'Dispatcharr',
-			user: { id: 'u-tivimate', username: 'TiviMate', displayName: 'TiviMate', avatarUrl: null },
+			user: {
+				id: 'u-tivimate',
+				username: 'TiviMate',
+				displayName: 'TiviMate',
+				avatarUrl: null,
+				anonymous: true
+			},
 			media: {
 				ratingKey: 'channel:espn',
 				mediaType: 'live_tv',
@@ -1023,7 +1029,8 @@ describe('StreamCard layout with a long server name', () => {
 		expect(elapsedWatching.className).toContain('font-sans');
 		expect(elapsedWatching.textContent?.trim()).toMatch(/Watching \d+m/);
 		expect(elapsedWatching.querySelector('.font-mono')?.textContent?.trim()).toMatch(/\d+m/);
-		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
+		// Dispatcharr supports per-client stream termination (POST /proxy/ts/stop_client/{channel_id})
+		expect(screen.getByRole('button', { name: 'Terminate' })).toBeTruthy();
 
 		// Anonymous synthetic user renders plain label without /users/ link or duplicate "TiviMate · TiviMate"
 		expect(container.querySelector('a[href*="/users/"]')).toBeNull();

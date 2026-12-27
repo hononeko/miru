@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.dispatcharr
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
@@ -27,10 +28,16 @@ private const val RESOLUTION_1440_HEIGHT = 1440
 private const val RESOLUTION_1080_HEIGHT = 1080
 private const val RESOLUTION_720_HEIGHT = 720
 private const val RESOLUTION_480_HEIGHT = 480
+private const val ADMIN_USER_LEVEL = 10
+private const val ASCII_SPACE_CODE = 0x20
+private const val ASCII_DEL_CODE = 0x7F
 private val INACTIVE_CHANNEL_STATES = setOf("stopping", "stopped", "error")
 private val BUFFERING_CHANNEL_STATES = setOf("buffering", "initializing", "connecting")
 private val PASSTHROUGH_PROFILE_KEYWORDS = setOf("proxy", "redirect", "passthrough", "copy", "direct", "default")
 private val DIMENSION_REGEX = Regex("""(\d{3,4})\s*[xX×]\s*(\d{3,4})""")
+private val PREVIEW_STREAM_HASH_REGEX = Regex("""^[0-9a-fA-F]{64}(?:\.p\d+)?$""")
+private val PREVIEW_WORKER_SUFFIX_REGEX = Regex("""^.+\.p\d+$""")
+private val SAFE_DISPATCHARR_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
 
 /**
  * Pure translation functions mapping Dispatcharr proxy status, channel catalog, and EPG payloads
@@ -83,10 +90,71 @@ object DispatcharrMapper {
     fun logoArtworkPath(logoId: Int?): String? =
         logoId?.takeIf { it > 0 }?.let { "/api/channels/logos/$it/cache" }
 
+    /**
+     * Detects Dispatcharr web UI stream-preview worker IDs (`{64-hex-stream-hash}` or
+     * `{64-hex-stream-hash}.p{m3u_profile_id}`, matching upstream `parse_preview_worker_id`)
+     * that leak into `GET /proxy/ts/status` and are not real channels.
+     */
+    fun isPreviewWorkerId(channelId: String): Boolean {
+        val trimmed = channelId.trim()
+        if (trimmed.isEmpty()) return false
+        return PREVIEW_STREAM_HASH_REGEX.matches(trimmed) || PREVIEW_WORKER_SUFFIX_REGEX.matches(trimmed)
+    }
+
+    internal fun normalizePositiveUserId(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parsed = trimmed.toLongOrNull() ?: return null
+        return if (parsed > 0L) parsed.toString() else null
+    }
+
+    fun encodeSessionId(
+        channelId: String,
+        clientId: String,
+    ): String = "${channelId.trim()}:${clientId.trim()}"
+
+    fun parseSessionId(sessionId: String): Pair<String, String>? {
+        val trimmed = sessionId.trim()
+        val colonIndex = trimmed.indexOf(':')
+        if (colonIndex <= 0 || colonIndex >= trimmed.lastIndex) return null
+        val channelId = trimmed.substring(0, colonIndex).trim()
+        val clientId = trimmed.substring(colonIndex + 1).trim()
+        val isUnsafeChannel = channelId.isEmpty() || ".." in channelId || !SAFE_DISPATCHARR_CHANNEL_ID_REGEX.matches(channelId)
+        if (isUnsafeChannel || isPreviewWorkerId(channelId)) {
+            return null
+        }
+        if (clientId.isEmpty() || clientId.any { it.code < ASCII_SPACE_CODE || it.code == ASCII_DEL_CODE }) {
+            return null
+        }
+        return channelId to clientId
+    }
+
+    fun mapUser(dto: DispatcharrUserDto): MediaUser? {
+        val externalId = normalizePositiveUserId(dto.id?.contentOrNull) ?: return null
+        val username = dto.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val fullName =
+            listOfNotNull(
+                dto.firstName?.trim()?.takeIf { it.isNotEmpty() },
+                dto.lastName?.trim()?.takeIf { it.isNotEmpty() },
+            ).joinToString(" ")
+        val displayName = fullName.ifEmpty { username }
+        val email = dto.email?.trim()?.takeIf { it.isNotEmpty() }
+        val level = dto.userLevel?.contentOrNull?.trim()?.toIntOrNull() ?: 0
+        val isAdmin = level >= ADMIN_USER_LEVEL || dto.isSuperuser || dto.isStaff
+        return MediaUser(
+            externalId = externalId,
+            username = username,
+            displayName = displayName,
+            email = email,
+            thumbUrl = null,
+            isAdmin = isAdmin,
+        )
+    }
+
     fun mapActiveSessions(
         status: DispatcharrProxyStatusResponseDto,
         channelsByUuid: Map<String, DispatcharrChannelDto> = emptyMap(),
         currentProgramsByUuid: Map<String, DispatcharrCurrentProgramDto> = emptyMap(),
+        usersByExternalId: Map<String, MediaUser> = emptyMap(),
         nowMs: Long = System.currentTimeMillis(),
     ): List<ActiveStreamSnapshot> {
         if (status.channels.isEmpty()) return emptyList()
@@ -97,7 +165,7 @@ object DispatcharrMapper {
             if (channel.clients.isEmpty()) continue
 
             val channelId = channel.channelId.trim()
-            if (channelId.isEmpty()) continue
+            if (channelId.isEmpty() || isPreviewWorkerId(channelId)) continue
 
             val channelInfo = channelsByUuid[channelId]
             val epgProgram = currentProgramsByUuid[channelId]
@@ -109,12 +177,13 @@ object DispatcharrMapper {
             for (client in channel.clients) {
                 val clientId = client.clientId.trim()
                 if (clientId.isEmpty()) continue
-                val (user, player) = mapClientIdentity(client)
+                val (user, player) = mapClientIdentity(client, usersByExternalId)
                 val technical = mapTechnicalInfo(channel, client)
+                val encodedSessionId = encodeSessionId(channelId, clientId)
                 snapshots +=
                     ActiveStreamSnapshot(
-                        sessionId = null,
-                        sessionKey = "$channelId:$clientId",
+                        sessionId = encodedSessionId,
+                        sessionKey = encodedSessionId,
                         state = playbackState,
                         viewOffsetMs = epgOffsetMs,
                         media = media,
@@ -160,7 +229,10 @@ object DispatcharrMapper {
         )
     }
 
-    private fun mapClientIdentity(client: DispatcharrProxyClientDto): Pair<StreamUser, StreamPlayer> {
+    private fun mapClientIdentity(
+        client: DispatcharrProxyClientDto,
+        usersByExternalId: Map<String, MediaUser>,
+    ): Pair<StreamUser, StreamPlayer> {
         val ip = client.ipAddress?.trim()?.takeIf { it.isNotEmpty() }
         val ua = client.userAgent?.trim()?.takeIf { it.isNotEmpty() }
         val (product, platform) = parseUserAgent(ua)
@@ -168,9 +240,19 @@ object DispatcharrMapper {
         val isLocal = isLocalAddress(ip)
         val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
 
-        // Key anonymous viewers on normalized app/product so the users table stays bounded across
-        // DHCP/IPv6/mobile IP rotations; exact client IP is preserved on StreamPlayer + playback_history.
-        val viewerIdentity = ViewerIdentity.fromClientProduct(product)
+        val authenticatedUserId = normalizePositiveUserId(client.userId?.contentOrNull)
+        val viewerIdentity =
+            if (authenticatedUserId != null) {
+                val resolvedUsername = usersByExternalId[authenticatedUserId]?.username ?: "User $authenticatedUserId"
+                ViewerIdentity.Authenticated(
+                    externalUserId = authenticatedUserId,
+                    username = resolvedUsername,
+                )
+            } else {
+                // Key anonymous M3U/HDHR viewers on normalized app/product so the users table stays bounded
+                // across DHCP/IPv6/mobile IP rotations; exact client IP is preserved on StreamPlayer + playback_history.
+                ViewerIdentity.fromClientProduct(product)
+            }
         val user = StreamUser.fromIdentity(viewerIdentity)
         val player =
             StreamPlayer(
@@ -225,153 +307,161 @@ object DispatcharrMapper {
         return false
     }
 
-    internal fun parseUserAgent(rawUa: String?): Pair<String, String?> {
-        val ua = rawUa?.trim()?.takeIf { it.isNotEmpty() } ?: return "IPTV Client" to "IPTV"
-        val lower = ua.lowercase(Locale.ROOT)
-        return when {
-            "tivimate" in lower -> "TiviMate" to "Android TV"
-            "vlc" in lower || "libvlc" in lower -> "VLC" to inferPlatform(lower)
-            "kodi" in lower -> "Kodi" to inferPlatform(lower)
-            "plex" in lower -> "Plex" to inferPlatform(lower)
-            "jellyfin" in lower -> "Jellyfin" to inferPlatform(lower)
-            "emby" in lower -> "Emby" to inferPlatform(lower)
-            "infuse" in lower -> "Infuse" to "Apple TV"
-            "channels" in lower -> "Channels DVR" to inferPlatform(lower)
-            "smarters" in lower -> "IPTV Smarters" to inferPlatform(lower)
-            "sparkle" in lower -> "Sparkle TV" to "Android TV"
-            "exoplayer" in lower || "androidx.media3" in lower -> "ExoPlayer" to "Android"
-            "lavf" in lower || "ffmpeg" in lower -> "FFmpeg" to "Linux"
-            "mpv" in lower -> "mpv" to inferPlatform(lower)
-            "chrome" in lower && "edg" !in lower -> "Chrome" to inferPlatform(lower)
-            "safari" in lower && "chrome" !in lower -> "Safari" to inferPlatform(lower)
-            "firefox" in lower -> "Firefox" to inferPlatform(lower)
-            else -> {
-                val token = ua.substringBefore('/').substringBefore(' ').trim().take(32)
-                (token.ifEmpty { "IPTV Client" }) to inferPlatform(lower)
-            }
-        }
-    }
+    internal fun parseUserAgent(rawUa: String?): Pair<String, String?> = parseDispatcharrUserAgent(rawUa)
 
-    private fun inferPlatform(lowerUa: String): String? =
-        when {
-            "android tv" in lowerUa || "aft" in lowerUa -> "Android TV"
-            "android" in lowerUa -> "Android"
-            "appletv" in lowerUa || "tvos" in lowerUa -> "tvOS"
-            "iphone" in lowerUa || "ipad" in lowerUa || "ios" in lowerUa -> "iOS"
-            "macintosh" in lowerUa || "mac os" in lowerUa || "darwin" in lowerUa -> "macOS"
-            "windows" in lowerUa -> "Windows"
-            "linux" in lowerUa -> "Linux"
-            else -> null
-        }
+    internal fun normalizeResolution(raw: String?): String? = normalizeDispatcharrResolution(raw)
 
-    internal fun normalizeResolution(raw: String?): String? {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val match = DIMENSION_REGEX.find(trimmed)
-        val height =
-            match?.groupValues?.getOrNull(2)?.toIntOrNull()
-                ?: trimmed.lowercase(Locale.ROOT).removeSuffix("p").removeSuffix("i").toIntOrNull()
-        return when {
-            height == null -> trimmed.lowercase(Locale.ROOT)
-            height >= RESOLUTION_4K_HEIGHT -> "4k"
-            height >= RESOLUTION_1440_HEIGHT -> "1440p"
-            height >= RESOLUTION_1080_HEIGHT -> "1080p"
-            height >= RESOLUTION_720_HEIGHT -> "720p"
-            height >= RESOLUTION_480_HEIGHT -> "480p"
-            height > 0 -> "${height}p"
-            else -> null
-        }
-    }
-
-    internal fun parseAudioChannels(raw: String?): Int? {
-        val cleaned =
-            raw
-                ?.trim()
-                ?.substringBefore('(')
-                ?.trim()
-                ?.lowercase(Locale.ROOT)
-                ?.takeIf { it.isNotEmpty() }
-                ?: return null
-        cleaned.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
-        return when (cleaned) {
-            "mono" -> 1
-            "stereo", "2.0" -> 2
-            "2.1" -> 3
-            "quad", "4.0" -> 4
-            "5.1" -> 6
-            "7.1" -> 8
-            else -> {
-                val dotIdx = cleaned.indexOf('.')
-                if (dotIdx > 0) {
-                    val validMain = cleaned.substring(0, dotIdx).toIntOrNull()?.takeIf { it > 0 }
-                    val validLfe = cleaned.substring(dotIdx + 1).toIntOrNull()?.takeIf { it >= 0 }
-                    if (validMain != null && validLfe != null) validMain + validLfe else null
-                } else {
-                    null
-                }
-            }
-        }
-    }
-
-    private fun resolveEpgDurationMs(program: DispatcharrCurrentProgramDto?): Long? {
-        val startMs = parseIsoEpochMillis(program?.startTime) ?: return null
-        val endMs = parseIsoEpochMillis(program?.endTime) ?: return null
-        return (endMs - startMs).takeIf { it > 0L }
-    }
-
-    private fun resolveEpgOffsetMs(
-        program: DispatcharrCurrentProgramDto?,
-        durationMs: Long?,
-        nowMs: Long,
-    ): Long {
-        val startMs = parseIsoEpochMillis(program?.startTime) ?: return 0L
-        val dur = durationMs?.takeIf { it > 0L } ?: return 0L
-        return (nowMs - startMs).coerceIn(0L, dur)
-    }
+    internal fun parseAudioChannels(raw: String?): Int? = parseDispatcharrAudioChannels(raw)
 
     internal fun parseIsoEpochMillis(raw: String?): Long? = IsoTimestampParser.parseEpochMillis(raw)
 
-    internal fun isLocalAddress(rawIp: String?): Boolean {
-        val firstHop = rawIp?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        val host =
-            if (firstHop.startsWith("[")) {
-                firstHop.substringAfter('[').substringBefore(']')
-            } else if (firstHop.count { it == ':' } == 1) {
-                firstHop.substringBefore(':')
-            } else {
-                firstHop
-            }
-        val literal = host.substringBefore('%').trim()
-        if (literal.equals("localhost", ignoreCase = true)) return true
-        val addr = Either.catch { InetAddress.ofLiteral(literal) }.getOrNull() ?: return false
-        if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) return true
-        val bytes = addr.address
-        // RFC 6598 CGNAT 100.64.0.0/10
-        if (bytes.size == IPV4_BYTES && (bytes[0].toInt() and BYTE_MASK) == CGNAT_FIRST_OCTET) {
-            val second = bytes[1].toInt() and BYTE_MASK
-            if (second in CGNAT_SECOND_MIN..CGNAT_SECOND_MAX) return true
+    internal fun isLocalAddress(rawIp: String?): Boolean = isDispatcharrLocalAddress(rawIp)
+}
+
+private fun parseDispatcharrUserAgent(rawUa: String?): Pair<String, String?> {
+    val ua = rawUa?.trim()?.takeIf { it.isNotEmpty() } ?: return "IPTV Client" to "IPTV"
+    val lower = ua.lowercase(Locale.ROOT)
+    return when {
+        "tivimate" in lower -> "TiviMate" to "Android TV"
+        "vlc" in lower || "libvlc" in lower -> "VLC" to inferDispatcharrPlatform(lower)
+        "kodi" in lower -> "Kodi" to inferDispatcharrPlatform(lower)
+        "plex" in lower -> "Plex" to inferDispatcharrPlatform(lower)
+        "jellyfin" in lower -> "Jellyfin" to inferDispatcharrPlatform(lower)
+        "emby" in lower -> "Emby" to inferDispatcharrPlatform(lower)
+        "infuse" in lower -> "Infuse" to "Apple TV"
+        "channels" in lower -> "Channels DVR" to inferDispatcharrPlatform(lower)
+        "smarters" in lower -> "IPTV Smarters" to inferDispatcharrPlatform(lower)
+        "sparkle" in lower -> "Sparkle TV" to "Android TV"
+        "exoplayer" in lower || "androidx.media3" in lower -> "ExoPlayer" to "Android"
+        "lavf" in lower || "ffmpeg" in lower -> "FFmpeg" to "Linux"
+        "mpv" in lower -> "mpv" to inferDispatcharrPlatform(lower)
+        "chrome" in lower && "edg" !in lower -> "Chrome" to inferDispatcharrPlatform(lower)
+        "safari" in lower && "chrome" !in lower -> "Safari" to inferDispatcharrPlatform(lower)
+        "firefox" in lower -> "Firefox" to inferDispatcharrPlatform(lower)
+        else -> {
+            val token = ua.substringBefore('/').substringBefore(' ').trim().take(32)
+            (token.ifEmpty { "IPTV Client" }) to inferDispatcharrPlatform(lower)
         }
-        // RFC 4193 IPv6 ULA fc00::/7
-        if (bytes.size == IPV6_BYTES && (bytes[0].toInt() and ULA_MASK) == ULA_PREFIX) {
-            return true
-        }
-        return false
+    }
+}
+
+private fun inferDispatcharrPlatform(lowerUa: String): String? =
+    when {
+        "android tv" in lowerUa || "aft" in lowerUa -> "Android TV"
+        "android" in lowerUa -> "Android"
+        "appletv" in lowerUa || "tvos" in lowerUa -> "tvOS"
+        "iphone" in lowerUa || "ipad" in lowerUa || "ios" in lowerUa -> "iOS"
+        "macintosh" in lowerUa || "mac os" in lowerUa || "darwin" in lowerUa -> "macOS"
+        "windows" in lowerUa -> "Windows"
+        "linux" in lowerUa -> "Linux"
+        else -> null
     }
 
-    private fun sha256Hex(value: String): String =
-        MessageDigest
-            .getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-
-    private const val IPV4_BYTES = 4
-    private const val IPV6_BYTES = 16
-    private const val BYTE_MASK = 0xFF
-    private const val CGNAT_FIRST_OCTET = 100
-    private const val CGNAT_SECOND_MIN = 64
-    private const val CGNAT_SECOND_MAX = 127
-    private const val ULA_MASK = 0xFE
-    private const val ULA_PREFIX = 0xFC
+private fun normalizeDispatcharrResolution(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val match = DIMENSION_REGEX.find(trimmed)
+    val height =
+        match?.groupValues?.getOrNull(2)?.toIntOrNull()
+            ?: trimmed.lowercase(Locale.ROOT).removeSuffix("p").removeSuffix("i").toIntOrNull()
+    return when {
+        height == null -> trimmed.lowercase(Locale.ROOT)
+        height >= RESOLUTION_4K_HEIGHT -> "4k"
+        height >= RESOLUTION_1440_HEIGHT -> "1440p"
+        height >= RESOLUTION_1080_HEIGHT -> "1080p"
+        height >= RESOLUTION_720_HEIGHT -> "720p"
+        height >= RESOLUTION_480_HEIGHT -> "480p"
+        height > 0 -> "${height}p"
+        else -> null
+    }
 }
+
+private fun parseDispatcharrAudioChannels(raw: String?): Int? {
+    val cleaned =
+        raw
+            ?.trim()
+            ?.substringBefore('(')
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+    cleaned.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+    return when (cleaned) {
+        "mono" -> 1
+        "stereo", "2.0" -> 2
+        "2.1" -> 3
+        "quad", "4.0" -> 4
+        "5.1" -> 6
+        "7.1" -> 8
+        else -> {
+            val dotIdx = cleaned.indexOf('.')
+            if (dotIdx > 0) {
+                val validMain = cleaned.substring(0, dotIdx).toIntOrNull()?.takeIf { it > 0 }
+                val validLfe = cleaned.substring(dotIdx + 1).toIntOrNull()?.takeIf { it >= 0 }
+                if (validMain != null && validLfe != null) validMain + validLfe else null
+            } else {
+                null
+            }
+        }
+    }
+}
+
+private fun resolveEpgDurationMs(program: DispatcharrCurrentProgramDto?): Long? {
+    val startMs = IsoTimestampParser.parseEpochMillis(program?.startTime) ?: return null
+    val endMs = IsoTimestampParser.parseEpochMillis(program?.endTime) ?: return null
+    return (endMs - startMs).takeIf { it > 0L }
+}
+
+private fun resolveEpgOffsetMs(
+    program: DispatcharrCurrentProgramDto?,
+    durationMs: Long?,
+    nowMs: Long,
+): Long {
+    val startMs = IsoTimestampParser.parseEpochMillis(program?.startTime) ?: return 0L
+    val dur = durationMs?.takeIf { it > 0L } ?: return 0L
+    return (nowMs - startMs).coerceIn(0L, dur)
+}
+
+private fun isDispatcharrLocalAddress(rawIp: String?): Boolean {
+    val firstHop = rawIp?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val host =
+        if (firstHop.startsWith("[")) {
+            firstHop.substringAfter('[').substringBefore(']')
+        } else if (firstHop.count { it == ':' } == 1) {
+            firstHop.substringBefore(':')
+        } else {
+            firstHop
+        }
+    val literal = host.substringBefore('%').trim()
+    if (literal.equals("localhost", ignoreCase = true)) return true
+    val addr = Either.catch { InetAddress.ofLiteral(literal) }.getOrNull() ?: return false
+    if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) return true
+    val bytes = addr.address
+    // RFC 6598 CGNAT 100.64.0.0/10
+    if (bytes.size == IPV4_BYTES && (bytes[0].toInt() and BYTE_MASK) == CGNAT_FIRST_OCTET) {
+        val second = bytes[1].toInt() and BYTE_MASK
+        if (second in CGNAT_SECOND_MIN..CGNAT_SECOND_MAX) return true
+    }
+    // RFC 4193 IPv6 ULA fc00::/7
+    if (bytes.size == IPV6_BYTES && (bytes[0].toInt() and ULA_MASK) == ULA_PREFIX) {
+        return true
+    }
+    return false
+}
+
+private fun sha256Hex(value: String): String =
+    MessageDigest
+        .getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+private const val IPV4_BYTES = 4
+private const val IPV6_BYTES = 16
+private const val BYTE_MASK = 0xFF
+private const val CGNAT_FIRST_OCTET = 100
+private const val CGNAT_SECOND_MIN = 64
+private const val CGNAT_SECOND_MAX = 127
+private const val ULA_MASK = 0xFE
+private const val ULA_PREFIX = 0xFC
 
 private fun parseLenientDouble(primitive: JsonPrimitive?): Double? =
     primitive?.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }

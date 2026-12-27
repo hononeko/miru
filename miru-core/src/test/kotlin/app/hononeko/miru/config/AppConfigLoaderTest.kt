@@ -43,6 +43,17 @@ class AppConfigLoaderTest :
             val bounds =
                 listOf(
                     Bound("MIRU_PORT", listOf("1", "65535"), listOf("0", "65536", "-1", "2147483648", "80.0")),
+                    Bound(
+                        "MIRU_MAX_HEADER_SIZE_BYTES",
+                        listOf("${ServerConfig.MIN_MAX_HEADER_SIZE_BYTES}", "${ServerConfig.MAX_MAX_HEADER_SIZE_BYTES}"),
+                        listOf(
+                            "${ServerConfig.MIN_MAX_HEADER_SIZE_BYTES - 1}",
+                            "0",
+                            "-1",
+                            "${ServerConfig.MAX_MAX_HEADER_SIZE_BYTES + 1}",
+                            "large",
+                        ),
+                    ),
                     Bound("METRICS_PORT", listOf("1", "65535"), listOf("0", "65536")),
                     Bound("SQLITE_READ_POOL_SIZE", listOf("1"), listOf("0", "-1")),
                     Bound("DATABASE_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
@@ -749,6 +760,43 @@ class AppConfigLoaderTest :
                     "AUTH_RATE_LIMIT_ACCOUNT_MAX_FAILURES",
                     "AUTH_RATE_LIMIT_SETUP_MAX_ATTEMPTS",
                 )
+        }
+
+        test("loads and validates MIRU_MAX_HEADER_SIZE_BYTES from env and HOCON") {
+            val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaults.server.maxHeaderSizeBytes shouldBe ServerConfig.DEFAULT_MAX_HEADER_SIZE_BYTES
+            defaults.server.maxHeaderSizeBytes shouldBe 32_768
+
+            val fromEnv =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("MIRU_MAX_HEADER_SIZE_BYTES" to "49152")))
+                    .shouldBeRight()
+            fromEnv.server.maxHeaderSizeBytes shouldBe 49_152
+
+            val hocon = ConfigSource.of("miru.server.maxHeaderSizeBytes" to "24576")
+            val fromHocon =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(), hocon = hocon)
+                    .shouldBeRight()
+            fromHocon.server.maxHeaderSizeBytes shouldBe 24_576
+
+            val envOverridesHocon =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("MIRU_MAX_HEADER_SIZE_BYTES" to "65536")), hocon = hocon)
+                    .shouldBeRight()
+            envOverridesHocon.server.maxHeaderSizeBytes shouldBe 65_536
+
+            val tooSmall =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("MIRU_MAX_HEADER_SIZE_BYTES" to "8191")))
+                    .shouldBeLeft()
+            tooSmall.fieldErrors.keys shouldBe setOf("MIRU_MAX_HEADER_SIZE_BYTES")
+
+            val tooLarge =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("MIRU_MAX_HEADER_SIZE_BYTES" to "65537")))
+                    .shouldBeLeft()
+            tooLarge.fieldErrors.keys shouldBe setOf("MIRU_MAX_HEADER_SIZE_BYTES")
         }
 
         test("loads and validates METRICS_* settings from env and HOCON") {

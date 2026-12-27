@@ -529,3 +529,13 @@ tests:
         equal:
           path: data.LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS
           value: "10"
+
+  - it: renders server.maxHeaderSizeBytes default and custom override into ConfigMap
+    set:
+      server:
+        maxHeaderSizeBytes: 49152
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MIRU_MAX_HEADER_SIZE_BYTES
+          value: "49152"

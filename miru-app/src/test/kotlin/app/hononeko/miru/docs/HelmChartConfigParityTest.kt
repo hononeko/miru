@@ -154,6 +154,7 @@ class HelmChartConfigParityTest :
             valuesYaml shouldContain """tag: "edge""""
             val expectedYamlKeys =
                 listOf(
+                    "maxHeaderSizeBytes:",
                     "statsCache:",
                     "readPoolSize:",
                     "brinIndexEnabled:",
@@ -169,6 +170,7 @@ class HelmChartConfigParityTest :
             }
             val expectedSchemaKeys =
                 listOf(
+                    "\"maxHeaderSizeBytes\"",
                     "\"statsCache\"",
                     "\"readPoolSize\"",
                     "\"brinIndexEnabled\"",

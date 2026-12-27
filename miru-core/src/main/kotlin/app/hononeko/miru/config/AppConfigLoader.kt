@@ -134,6 +134,16 @@ private fun parseServerConfig(
     val staticWebDir = get("STATIC_WEB_DIR", "miru.server.staticWebDir", null)
     val trustProxyHeaders =
         parseBooleanFlag("MIRU_TRUST_PROXY_HEADERS", "miru.server.trustProxyHeaders", false, get, errors)
+    val maxHeaderSizeBytes =
+        parseBoundedInt(
+            envKey = "MIRU_MAX_HEADER_SIZE_BYTES",
+            hoconPath = "miru.server.maxHeaderSizeBytes",
+            default = ServerConfig.DEFAULT_MAX_HEADER_SIZE_BYTES,
+            min = ServerConfig.MIN_MAX_HEADER_SIZE_BYTES,
+            max = ServerConfig.MAX_MAX_HEADER_SIZE_BYTES,
+            get = get,
+            errors = errors,
+        )
 
     return ServerConfig(
         host = host,
@@ -141,6 +151,7 @@ private fun parseServerConfig(
         corsAllowedOrigins = origins,
         staticWebDir = staticWebDir,
         trustProxyHeaders = trustProxyHeaders,
+        maxHeaderSizeBytes = maxHeaderSizeBytes,
     )
 }
 

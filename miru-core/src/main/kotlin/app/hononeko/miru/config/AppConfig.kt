@@ -8,7 +8,14 @@ data class ServerConfig(
     val corsAllowedOrigins: List<String> = emptyList(),
     val staticWebDir: String? = null,
     val trustProxyHeaders: Boolean = false,
-)
+    val maxHeaderSizeBytes: Int = DEFAULT_MAX_HEADER_SIZE_BYTES,
+) {
+    companion object {
+        const val DEFAULT_MAX_HEADER_SIZE_BYTES = 32_768
+        const val MIN_MAX_HEADER_SIZE_BYTES = 8_192
+        const val MAX_MAX_HEADER_SIZE_BYTES = 65_536
+    }
+}
 
 data class SecurityConfig(
     val encryptionKey: String? = null,

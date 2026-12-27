@@ -204,8 +204,11 @@
 	--animate-drawer-in: miru-drawer-in 220ms var(--ease-out-quart) backwards;
 	--animate-popover-in: miru-popover-in 160ms var(--ease-out-quart) backwards;
 	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
+	--animate-content-settle: miru-content-settle 160ms var(--ease-out-quart) both;
 	--animate-slide-from-left: miru-slide-from-left 180ms var(--ease-out-quart) both;
 	--animate-slide-from-right: miru-slide-from-right 180ms var(--ease-out-quart) both;
+	--animate-step-from-left: miru-step-from-left 170ms var(--ease-out-quart) both;
+	--animate-step-from-right: miru-step-from-right 170ms var(--ease-out-quart) both;
 	--animate-shake: miru-shake 340ms var(--ease-out-quart);
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
@@ -427,9 +430,60 @@
 	}
 }
 
+@keyframes miru-content-settle {
+	from {
+		opacity: 0.45;
+		transform: translateY(2px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes miru-content-settle-reduced {
+	from {
+		opacity: 0.75;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes miru-step-from-left {
+	from {
+		opacity: 0.82;
+		transform: translateX(-8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes miru-step-from-right {
+	from {
+		opacity: 0.82;
+		transform: translateX(8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes miru-step-reduced {
+	from {
+		opacity: 0.85;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
 @keyframes miru-slide-from-left {
 	from {
-		opacity: 0;
+		opacity: 0.25;
 		transform: translateX(-10px);
 	}
 	to {
@@ -440,7 +494,7 @@
 
 @keyframes miru-slide-from-right {
 	from {
-		opacity: 0;
+		opacity: 0.25;
 		transform: translateX(10px);
 	}
 	to {
@@ -1018,32 +1072,32 @@
 
 	.miru-segmented-indicator[data-animate='true'][data-direction='right'] {
 		transition:
-			right 230ms var(--ease-in-out) 0ms,
-			left 230ms var(--ease-in-out) 45ms,
-			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms,
-			background-color 180ms var(--ease-in-out) 0ms,
-			border-color 180ms var(--ease-in-out) 0ms;
+			right 145ms var(--ease-in-out) 0ms,
+			left 145ms var(--ease-in-out) 20ms,
+			top 145ms var(--ease-in-out) 0ms,
+			height 145ms var(--ease-in-out) 0ms,
+			background-color 140ms var(--ease-in-out) 0ms,
+			border-color 140ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
 		transition:
-			left 230ms var(--ease-in-out) 0ms,
-			right 230ms var(--ease-in-out) 45ms,
-			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms,
-			background-color 180ms var(--ease-in-out) 0ms,
-			border-color 180ms var(--ease-in-out) 0ms;
+			left 145ms var(--ease-in-out) 0ms,
+			right 145ms var(--ease-in-out) 20ms,
+			top 145ms var(--ease-in-out) 0ms,
+			height 145ms var(--ease-in-out) 0ms,
+			background-color 140ms var(--ease-in-out) 0ms,
+			border-color 140ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
 		transition:
-			left 230ms var(--ease-in-out) 0ms,
-			right 230ms var(--ease-in-out) 0ms,
-			top 230ms var(--ease-in-out) 0ms,
-			height 230ms var(--ease-in-out) 0ms,
-			background-color 180ms var(--ease-in-out) 0ms,
-			border-color 180ms var(--ease-in-out) 0ms;
+			left 145ms var(--ease-in-out) 0ms,
+			right 145ms var(--ease-in-out) 0ms,
+			top 145ms var(--ease-in-out) 0ms,
+			height 145ms var(--ease-in-out) 0ms,
+			background-color 140ms var(--ease-in-out) 0ms,
+			border-color 140ms var(--ease-in-out) 0ms;
 	}
 
 	.miru-switch-thumb {
@@ -1475,6 +1529,14 @@
 			.animate-pulse,
 			.animate-spin {
 				animation: none !important;
+			}
+
+			[class*='animate-step-from-'] {
+				animation: miru-step-reduced 90ms ease-out both !important;
+			}
+
+			[class*='animate-content-settle'] {
+				animation: miru-content-settle-reduced 90ms ease-out both !important;
 			}
 
 			.miru-popover[data-state='open'] {

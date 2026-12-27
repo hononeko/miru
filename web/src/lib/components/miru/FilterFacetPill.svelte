@@ -1,6 +1,7 @@
 <script lang="ts" generics="T extends string">
 	import { tick } from 'svelte';
 	import MultiSelect from '$components/ui/MultiSelect.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
@@ -49,7 +50,6 @@
 	let triggerEl: HTMLButtonElement | null = $state(null);
 	let listboxEl: HTMLDivElement | undefined = $state();
 	let popoverContentEl: HTMLDivElement | null = $state(null);
-	let suppressClickForValue: string | null = null;
 
 	const hasSelection = $derived(values.length > 0);
 	const isSearchable = $derived(options.length > SEARCHABLE_THRESHOLD);
@@ -91,9 +91,9 @@
 				activeIndex = 0;
 				void tick().then(() => {
 					if (shouldAutoFocusInput()) {
-						searchInputEl?.focus();
+						searchInputEl?.focus({ preventScroll: true });
 					} else {
-						popoverContentEl?.focus();
+						popoverContentEl?.focus({ preventScroll: true });
 					}
 				});
 			} else {
@@ -114,22 +114,7 @@
 		onchange(next);
 	}
 
-	function handleOptionPointerUp(e: PointerEvent, option: SelectOption<T>) {
-		if (e.button !== 0 || option.disabled) return;
-		suppressClickForValue = option.value;
-		queueMicrotask(() => {
-			if (suppressClickForValue === option.value) {
-				suppressClickForValue = null;
-			}
-		});
-		toggleSearchableOption(option);
-	}
-
 	function handleOptionClick(option: SelectOption<T>) {
-		if (suppressClickForValue === option.value) {
-			suppressClickForValue = null;
-			return;
-		}
 		toggleSearchableOption(option);
 	}
 
@@ -196,14 +181,14 @@
 			onOpenAutoFocus={(e) => {
 				e.preventDefault();
 				if (shouldAutoFocusInput()) {
-					searchInputEl?.focus();
+					searchInputEl?.focus({ preventScroll: true });
 				} else {
-					popoverContentEl?.focus();
+					popoverContentEl?.focus({ preventScroll: true });
 				}
 			}}
 			onCloseAutoFocus={(e) => {
 				e.preventDefault();
-				triggerEl?.focus();
+				triggerEl?.focus({ preventScroll: true });
 			}}
 			onkeydown={handleSearchKeydown}
 			class="z-[60] min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden p-1"
@@ -266,7 +251,7 @@
 								aria-label={`Clear ${label.toLowerCase()} search`}
 								onclick={() => {
 									searchQuery = '';
-									searchInputEl?.focus();
+									searchInputEl?.focus({ preventScroll: true });
 								}}
 								class="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 							>
@@ -275,42 +260,45 @@
 						{/if}
 					</div>
 
-					<div
-						bind:this={listboxEl}
-						role="listbox"
-						aria-multiselectable="true"
-						aria-label={ariaLabel}
-						class="max-h-60 overflow-y-auto"
-					>
-						{#if options.length === 0}
-							<p class="px-2.5 py-2 text-xs text-fg-muted">{emptyMessage}</p>
-						{:else if filteredOptions.length === 0}
-							<p role="status" aria-live="polite" class="px-2.5 py-3 text-center text-xs text-fg-muted">
-								No matching {label.toLowerCase()}
-							</p>
-						{:else}
-							{#each filteredOptions as option, idx (option.value)}
-								{@const selected = selectedSet.has(option.value)}
-								<button
-									type="button"
-									role="option"
-									aria-selected={selected}
-									disabled={option.disabled}
-									onmouseenter={() => (activeIndex = idx)}
-									onpointerup={(e) => handleOptionPointerUp(e, option)}
-									onclick={() => handleOptionClick(option)}
-									class={cn(
-										'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-										idx === activeIndex && 'bg-elevated',
-										selected && 'font-medium text-accent-hi',
-										mono && 'font-mono tabular-nums'
-									)}
-								>
-									<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
-									<span class="truncate">{option.label}</span>
-								</button>
-							{/each}
-						{/if}
+					<div class="relative">
+						<div
+							bind:this={listboxEl}
+							role="listbox"
+							aria-multiselectable="true"
+							aria-label={ariaLabel}
+							class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
+						>
+							{#if options.length === 0}
+								<p class="px-2.5 py-2 text-xs text-fg-muted">{emptyMessage}</p>
+							{:else if filteredOptions.length === 0}
+								<p role="status" aria-live="polite" class="px-2.5 py-3 text-center text-xs text-fg-muted">
+									No matching {label.toLowerCase()}
+								</p>
+							{:else}
+								{#each filteredOptions as option, idx (option.value)}
+									{@const selected = selectedSet.has(option.value)}
+									<button
+										type="button"
+										role="option"
+										aria-selected={selected}
+										disabled={option.disabled}
+										onmouseenter={() => (activeIndex = idx)}
+										onmousedown={(e) => e.preventDefault()}
+										onclick={() => handleOptionClick(option)}
+										class={cn(
+											'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+											idx === activeIndex && 'bg-elevated',
+											selected && 'font-medium text-accent-hi',
+											mono && 'font-mono tabular-nums'
+										)}
+									>
+										<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
+										<span class="truncate">{option.label}</span>
+									</button>
+								{/each}
+							{/if}
+						</div>
+						<OverlayScrollbar target={listboxEl} alwaysVisible />
 					</div>
 		</Popover>
 	{:else}

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Popover from '$components/ui/Popover.svelte';
 	import { api, unwrap } from '$api/client';
@@ -13,7 +12,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import { smoothResize } from '$lib/actions/smoothResize';
+	import { easeInQuad, modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -45,6 +44,7 @@
 		range: HeatmapRange;
 		metric?: AnalyticsMetricPreference;
 		loading?: boolean;
+		refreshing?: boolean;
 		error?: string | null;
 		onRetry?: () => void;
 		serverId?: string | null;
@@ -59,6 +59,7 @@
 		range,
 		metric = 'plays',
 		loading = false,
+		refreshing = false,
 		error = null,
 		onRetry,
 		serverId = null,
@@ -152,6 +153,8 @@
 	});
 
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
+	const primaryDays = $derived(days.slice(0, 7));
+	const extraDays = $derived(days.slice(7));
 
 	// Fast path: when oldest and newest timestamps share the same short TZ label (no DST change in window),
 	// reuse a single string across all 720 cells instead of running Intl.DateTimeFormat.formatToParts 720 times.
@@ -293,8 +296,10 @@
 </script>
 
 <div
-	use:smoothResize
-	class="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+	class={cn(
+		'flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 dark:shadow-none',
+		refreshing && days.length > 0 && 'opacity-65'
+	)}
 >
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div>
@@ -330,7 +335,8 @@
 		/>
 	</div>
 
-	{#if error && days.length === 0}
+	<div class="[overflow-anchor:none]">
+		{#if error && days.length === 0}
 		<div
 			role="alert"
 			data-testid="heatmap-error"
@@ -421,11 +427,10 @@
 				</span>
 			</div>
 
-			<!-- One row per calendar date, newest first, with subtle weekly dividers in 30d -->
-			{#each days as day, row (day.date)}
-				{@const startsNewWeek = days.length > 7 && row > 0 && days[row - 1].dayOfWeek === 0}
+			<!-- First 7 calendar days stay anchored; days 8..30 unfold/collapse synchronously with zero hollow void -->
+			{#each primaryDays as day, row (day.date)}
 				<div
-					class={cn('flex items-center gap-2', startsNewWeek && 'mt-1.5 border-t border-border/60 pt-1.5')}
+					class="flex items-center gap-2"
 					data-testid="heatmap-day"
 				>
 					<span class="w-18 shrink-0 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted tabular-nums">
@@ -487,8 +492,82 @@
 					</span>
 				</div>
 			{/each}
+
+			{#if extraDays.length > 0}
+				<div
+					in:modalBanner={{ duration: prefersReducedMotion() ? 0 : 210, slideY: 0 }}
+					out:modalBanner={{ duration: prefersReducedMotion() ? 0 : 165, slideY: 0, easing: easeInQuad }}
+					class="flex flex-col gap-1 [overflow-anchor:none]"
+				>
+					{#each extraDays as day, extraIdx (day.date)}
+						{@const row = extraIdx + 7}
+						{@const startsNewWeek = days[row - 1]?.dayOfWeek === 0}
+						<div
+							class={cn('flex items-center gap-2', startsNewWeek && 'mt-1.5 border-t border-border/60 pt-1.5')}
+							data-testid="heatmap-day"
+						>
+							<span class="w-18 shrink-0 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted tabular-nums">
+								<span class="font-medium text-fg-secondary">{day.dayName}</span>
+								{formatCalendarMonthDay(day.date, dateFormat)}
+							</span>
+							<div class="grid flex-1 grid-cols-4 gap-2">
+								{#each QUADRANTS as quadrant (quadrant[0])}
+									<div class="grid grid-cols-6 gap-[3px]">
+										{#each quadrant as hour (hour)}
+											{@const cell = day.cells[hour]}
+											{#if cell}
+												{@const isTabStop = activeCell ? isSameCell(activeCell, cell) : false}
+												{@const isPopoverCell = isSameCell(popoverCell, cell)}
+												{@const isPeakCell = Boolean(
+													heatmap?.peakDate === cell.date &&
+														heatmap?.peakHour === cell.hour &&
+														cell.playCount > 0
+												)}
+												{@const desc = heatmapCellDescription(cell, dateFormat, timeFormat, cellZoneLabel(cell, day.cells))}
+												<button
+													type="button"
+													data-row={row}
+													data-hour={cell.hour}
+													data-peak={isPeakCell ? 'true' : undefined}
+													tabindex={isTabStop ? 0 : -1}
+													aria-label={desc}
+													aria-haspopup="dialog"
+													aria-expanded={isPopoverCell}
+													title={desc}
+													onmouseenter={() => (hoveredCell = cell)}
+													onfocus={() => selectCell(cell)}
+													onclick={(e) => toggleCellPopover(cell, e.currentTarget, e)}
+													onkeydown={(e) => moveFocus(e, row, cell.hour)}
+													class={`${CELL_BASE_CLASS} ${heatmapCellIntensityClass(cell, heatmap, metric)}${isPopoverCell ? ` ${POPOVER_RING_CLASS}` : ''}`}
+												>
+													{#if isPeakCell}
+														<span
+															aria-hidden="true"
+															data-testid="heatmap-peak-marker"
+															class="h-1.5 w-1.5 rounded-full bg-surface shadow-xs"
+														></span>
+													{/if}
+												</button>
+											{/if}
+										{/each}
+									</div>
+								{/each}
+							</div>
+							<span
+								class={cn(
+									'w-11 shrink-0 text-right font-mono text-xs tabular-nums',
+									day.totalPlays > 0 ? 'font-medium text-fg-secondary' : 'text-fg-muted'
+								)}
+							>
+								{formatCompactDayTotal(day, metric)}
+							</span>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{/if}
+	</div>
 
 	<Popover
 		open={popoverCell !== null}
@@ -586,11 +665,7 @@
 								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
-								{#if onInspectHour}
-									<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-								{:else}
-									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-								{/if}
+								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 							</a>
 						{/if}
 					</div>

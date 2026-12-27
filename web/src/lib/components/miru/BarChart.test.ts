@@ -192,19 +192,19 @@ describe('BarChart', () => {
 		expect(labelGroups[6].className).toContain('items-center');
 	});
 
-	it('fits 30d series without forced desktop min-w-[24px] and aligns edge x-axis labels inward', () => {
+	it('fits 30d series without forced desktop min-w-[24px] using zero-gap full-pitch hit buttons and aligns edge x-axis labels inward', () => {
 		const { container } = render(BarChart, { props: { points: makeSeries(30) } });
 		const track = screen.getByRole('group', { name: 'Bar chart' });
 		const bars = screen.getAllByRole('button');
 		const labelGroups = container.querySelectorAll<HTMLElement>('[data-testid="bar-label-group"]');
 
 		expect(bars).toHaveLength(30);
-		expect(track.className).toContain('gap-0.5');
-		expect(track.className).toContain('sm:gap-1');
+		expect(track.className).toContain('gap-0');
 		for (const bar of bars) {
 			expect(bar.className).toContain('h-full');
 			expect(bar.className).toContain('flex-1');
-			expect(bar.className).toContain('min-w-[14px]');
+			expect(bar.className).toContain('min-w-[20px]');
+			expect(bar.className).toContain('px-0.5');
 			expect(bar.className).toContain('sm:min-w-0');
 			expect(bar.className).not.toContain('min-w-[24px]');
 		}

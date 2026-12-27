@@ -225,8 +225,8 @@ describe('PlayRow', () => {
 		expect(row.textContent).not.toContain('0%');
 		expect(row.textContent).toContain('Mock Dispatcharr');
 		expect(row.textContent).not.toContain('DISPATCHARR · Mock Dispatcharr');
-		expect(row.textContent).toContain('192.168.1.88');
-		expect(row.textContent).not.toContain('Infuse (192.168.1.88)');
+		expect(screen.queryByTestId('play-row-user')).toBeNull();
+		expect(row.textContent).toContain('Infuse (192.168.1.88)');
 		expect(screen.queryByRole('button', { name: /ESPN HD/ })).toBeNull();
 	});
 });

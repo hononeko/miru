@@ -127,9 +127,13 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(page.getByRole('heading', { name: 'Activity Overview' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: /Viewing Heatmap/ })).toHaveCount(0);
 
-		// 6. Navigate via Analytics & History link -> Activity Overview first, Playback Log second
+		// 6. Navigate via Analytics & History link -> Playback Log tab by default, Analytics peer tab
 		await page.getByRole('link', { name: 'Analytics & History →' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
+		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();
+
+		await page.getByRole('tab', { name: 'Analytics' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/history?tab=analytics`);
 
 		const overviewMetrics = page.getByRole('region', { name: 'Overview metrics' });
 		const topWatchedCard = page
@@ -172,7 +176,6 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Transcode Root Causes' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();
 	});
 
 	test('admins can terminate an active stream with custom reason while USER principals cannot see or invoke termination', async ({

@@ -107,11 +107,16 @@
 			mediaType: play.mediaType
 		})
 	);
+	const hasUserIdentity = $derived(
+		serversStore.supportsUserIdentity(play.serverId, play.serverType)
+	);
 	const who = $derived(
-		showUser ? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated) : null
+		showUser && hasUserIdentity
+			? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated)
+			: null
 	);
 	const rawPlayer = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
-	const player = $derived(formatViewerPlayerSuffix(who, rawPlayer));
+	const player = $derived(who ? formatViewerPlayerSuffix(who, rawPlayer) : rawPlayer);
 
 	function openMedia(event: MouseEvent) {
 		if (!canOpenMediaDetails) return;
@@ -178,7 +183,9 @@
 	<div class="mt-auto flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 pt-0.5">
 		<div class="flex flex-col items-start gap-0.5">
 			<div class="flex flex-wrap items-center gap-1">
-				<StatusBadge tone={decision.tone} class="px-2">{decision.label}</StatusBadge>
+				<StatusBadge tone={decision.tone} hollow={decision.kind === 'audio_transcode'} class="px-2">
+					{decision.label}
+				</StatusBadge>
 				{#if showServer}
 					<ServerBadge
 						serverId={play.serverId}
@@ -201,7 +208,7 @@
 					type="button"
 					onclick={onopen}
 					title={`View play details for ${titles.primary}`}
-					class="-my-1.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 font-sans text-xs font-medium text-fg-muted transition-[background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:my-0 sm:-mr-1.5 sm:min-h-7 sm:px-1.5"
+					class="-my-1.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-2 py-1 font-sans text-xs font-medium text-fg-muted transition-[background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-colors motion-reduce:active:scale-100 sm:my-0 sm:-mr-1.5 sm:min-h-7 sm:px-1.5"
 				>
 					<span>Details</span>
 					<ChevronRight aria-hidden="true" class="h-3 w-3 text-fg-muted" />
@@ -256,7 +263,8 @@
 					<button
 						type="button"
 						onclick={openMedia}
-						class="-my-2 inline-flex min-h-11 max-w-full cursor-pointer items-center rounded-sm py-2 text-left text-fg-primary hover:text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6 sm:py-0"
+						title={`View media details for ${titles.primary}`}
+						class="-my-2 inline-flex min-h-11 max-w-full cursor-pointer items-center rounded-sm py-2 text-left text-fg-primary underline decoration-border-strong/75 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6 sm:py-0"
 					>
 						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 					</button>

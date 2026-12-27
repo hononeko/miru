@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Component } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import Button, { buttonVariants } from './Button.svelte';
 	import { cn } from '$lib/utils';
 
@@ -22,9 +22,18 @@
 		/** A line inside a card rather than a panel of its own */
 		compact?: boolean;
 		class?: string;
+		children?: Snippet;
 	};
 
-	let { title, description, icon: Icon, action, compact = false, class: className = '' }: Props = $props();
+	let {
+		title,
+		description,
+		icon: Icon,
+		action,
+		compact = false,
+		class: className = '',
+		children
+	}: Props = $props();
 </script>
 
 {#snippet actionControl()}
@@ -52,6 +61,9 @@
 		{#if description}
 			<p class="max-w-sm text-xs text-pretty text-fg-secondary">{description}</p>
 		{/if}
+		{#if children}
+			{@render children()}
+		{/if}
 		{@render actionControl()}
 	</div>
 {:else}
@@ -70,6 +82,9 @@
 		<p class="font-heading text-sm font-semibold text-balance text-fg-primary">{title}</p>
 		{#if description}
 			<p class="max-w-sm text-xs text-pretty text-fg-secondary">{description}</p>
+		{/if}
+		{#if children}
+			{@render children()}
 		{/if}
 		{#if action}
 			<div class="mt-1">{@render actionControl()}</div>

@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { Select as BitsSelect } from 'bits-ui';
 	import Checkbox from './Checkbox.svelte';
+	import OverlayScrollbar from './OverlayScrollbar.svelte';
 	import type { SelectOption } from './Select.svelte';
 	import { cn } from '$lib/utils';
 
@@ -34,6 +35,8 @@
 		contentClass = '',
 		trigger
 	}: Props = $props();
+
+	let viewportEl = $state<HTMLDivElement | null>(null);
 
 	const items = $derived(
 		options.map((opt) => ({
@@ -80,28 +83,34 @@
 				contentClass
 			)}
 		>
-			<BitsSelect.Viewport class="max-h-60 overflow-y-auto">
-				{#if options.length === 0}
-					<p class="px-2.5 py-2 text-xs text-fg-muted">{emptyMessage}</p>
-				{:else}
-					{#each options as option (option.value)}
-						<BitsSelect.Item
-							value={option.value}
-							label={option.label}
-							disabled={option.disabled}
-							class={cn(
-								'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
-								mono && 'font-mono tabular-nums'
-							)}
-						>
-							{#snippet children({ selected })}
-								<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
-								<span class="truncate">{option.label}</span>
-							{/snippet}
-						</BitsSelect.Item>
-					{/each}
-				{/if}
-			</BitsSelect.Viewport>
+			<div class="relative">
+				<BitsSelect.Viewport
+					bind:ref={viewportEl}
+					class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
+				>
+					{#if options.length === 0}
+						<p class="px-2.5 py-2 text-xs text-fg-muted">{emptyMessage}</p>
+					{:else}
+						{#each options as option (option.value)}
+							<BitsSelect.Item
+								value={option.value}
+								label={option.label}
+								disabled={option.disabled}
+								class={cn(
+									'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
+									mono && 'font-mono tabular-nums'
+								)}
+							>
+								{#snippet children({ selected })}
+									<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
+									<span class="truncate">{option.label}</span>
+								{/snippet}
+							</BitsSelect.Item>
+						{/each}
+					{/if}
+				</BitsSelect.Viewport>
+				<OverlayScrollbar target={viewportEl} alwaysVisible />
+			</div>
 		</BitsSelect.Content>
 	</BitsSelect.Portal>
 </BitsSelect.Root>

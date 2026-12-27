@@ -1,5 +1,5 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Popover from '$components/ui/Popover.svelte';
 	import type {
 		AnalyticsMetricPreference,
@@ -336,9 +336,9 @@
 	</div>
 {:else if isMobile.current}
 	<div
-		use:smoothResize
+		use:smoothResize={{ duration: 220, collapseDuration: 165 }}
 		class={cn(
-			'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+			'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 dark:shadow-none',
 			refreshing && clientStats && 'opacity-65'
 		)}
 		data-testid="clients-codecs-mobile"
@@ -373,7 +373,7 @@
 			aria-labelledby={`breakdown-tab-${activeGroup.id}`}
 			class="flex flex-col gap-3"
 		>
-			<div class="flex items-start justify-between gap-2">
+			<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
 				<div>
 					<h3 class="font-heading text-sm font-semibold text-fg-primary">{activeGroup.title}</h3>
 					{#if activeGroup.subtitle}
@@ -395,7 +395,7 @@
 {:else}
 	<div
 		class={cn(
-			'flex flex-col gap-3 transition-opacity duration-150 motion-reduce:transition-none',
+			'flex flex-col gap-3 transition-opacity duration-150',
 			refreshing && clientStats && 'opacity-65'
 		)}
 	>
@@ -411,14 +411,19 @@
 				{/if}
 			</div>
 		{/if}
-		<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+		<div
+			use:smoothResize={{ duration: 220, collapseDuration: 165 }}
+			class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+		>
 			{#each groups as group (group.id)}
 				<div
-					use:smoothResize
-					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+					class={cn(
+						'flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
+						group.id === 'codecs' && 'md:col-span-2 xl:col-span-1'
+					)}
 				>
-					<div class="flex items-start justify-between gap-2">
-						<div>
+					<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+						<div class="min-w-0">
 							<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
 							{#if group.subtitle}
 								<p class="mt-0.5 text-xs text-fg-muted">{group.subtitle}</p>
@@ -497,7 +502,7 @@
 						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						<span>Filter in Playback Log</span>
-						<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
 				</div>
 			{/if}

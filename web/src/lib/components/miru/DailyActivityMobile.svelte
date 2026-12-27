@@ -1,5 +1,4 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -264,58 +263,59 @@
 </script>
 
 <div class="flex flex-col gap-3" data-testid="daily-activity-mobile">
-	<!-- Header -->
-	<div class="flex flex-col gap-1.5">
-		<div class="flex items-center justify-between gap-2">
-			{#if headingLevel === 'h2'}
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					{chartTitle} ({range})
-				</h2>
-			{:else}
-				<h3 class="font-heading text-sm font-semibold text-fg-primary">
-					{chartTitle} ({range})
-				</h3>
-			{/if}
-			{#if legend.length > 1}
-				<button
-					type="button"
-					aria-pressed={byViewer}
-					onclick={onToggleByViewer}
-					class={cn(
-						'inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
-						byViewer
-							? 'border-accent/60 bg-accent-soft text-accent-hi'
-							: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
-					)}
-				>
-					By viewer
-				</button>
-			{/if}
-		</div>
+	<!-- Header: title on row 1, Peak + By viewer combined on one compact metadata row -->
+	<div class="flex flex-col gap-2">
+		{#if headingLevel === 'h2'}
+			<h2 class="font-heading text-sm font-semibold text-fg-primary">
+				{chartTitle} ({range})
+			</h2>
+		{:else}
+			<h3 class="font-heading text-sm font-semibold text-fg-primary">
+				{chartTitle} ({range})
+			</h3>
+		{/if}
 
-		{#if peakDay && dayValue(peakDay) > 0}
-			{@const peakText =
-				metric === 'duration'
-					? formatDurationSec(peakDay.watchDurationSec)
-					: formatCount(peakDay.playCount, 'play', 'plays')}
-			{@const peakDateShort = formatActivityBucketShort(peakDay, granularity, dateFormat)}
-			<div class="flex items-center justify-between gap-2 text-xs">
-				{#if !peakInCurrentWindow || selectedDay?.date !== peakDay.date}
+		{#if (peakDay && dayValue(peakDay) > 0) || legend.length > 1}
+			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+				{#if peakDay && dayValue(peakDay) > 0}
+					{@const peakText =
+						metric === 'duration'
+							? formatDurationSec(peakDay.watchDurationSec)
+							: formatCount(peakDay.playCount, 'play', 'plays')}
+					{@const peakDateShort = formatActivityBucketShort(peakDay, granularity, dateFormat)}
+					{#if !peakInCurrentWindow || selectedDay?.date !== peakDay.date}
+						<button
+							type="button"
+							onclick={jumpToPeak}
+							class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/70 px-2.5 py-0.5 text-xs text-accent-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent/65 hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						>
+							<span class="font-medium">Peak</span>
+							<span aria-hidden="true" class="text-accent-hi/60">·</span>
+							<span class="font-mono font-semibold tabular-nums">{peakText} ({peakDateShort})</span>
+						</button>
+					{:else}
+						<span class="inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-elevated/70 px-2.5 py-0.5 text-xs text-fg-secondary">
+							<span class="font-medium">Peak</span>
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+							<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
+						</span>
+					{/if}
+				{/if}
+
+				{#if legend.length > 1}
 					<button
 						type="button"
-						onclick={jumpToPeak}
-						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/70 px-2.5 py-0.5 text-xs text-accent-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-accent/65 hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						aria-pressed={byViewer}
+						onclick={onToggleByViewer}
+						class={cn(
+							'ml-auto inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+							byViewer
+								? 'border-accent/60 bg-accent-soft text-accent-hi'
+								: 'border-input-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+						)}
 					>
-						<span class="font-medium">Peak</span>
-						<span aria-hidden="true" class="text-accent-hi/60">·</span>
-						<span class="font-mono font-semibold tabular-nums">{peakText} ({peakDateShort})</span>
+						By viewer
 					</button>
-				{:else}
-					<span class="inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-elevated/70 px-2.5 py-0.5 text-xs text-fg-secondary">
-						<span class="font-medium">Peak</span>
-						<span aria-hidden="true" class="text-fg-muted">·</span>
-						<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
-					</span>
 				{/if}
 			</div>
 		{/if}
@@ -338,8 +338,8 @@
 						active
 							? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
 							: highlightedViewer !== null
-								? 'border-border bg-surface text-fg-muted opacity-65'
-								: 'border-border bg-surface text-fg-primary'
+								? 'border-input-border bg-surface text-fg-muted opacity-65'
+								: 'border-input-border bg-surface text-fg-primary'
 					)}
 				>
 					<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
@@ -540,7 +540,7 @@
 								{#if canLinkViewer}
 									<a
 										href={`/users/${encodeURIComponent(viewer.userId)}`}
-										class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-accent/60 hover:text-accent-hi"
+										class="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-input-border bg-surface px-2 py-1 text-xs text-fg-primary transition-colors hover:border-accent/60 hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										{#if viewerColor}
 											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
@@ -553,7 +553,7 @@
 								{:else}
 									<span
 										class={cn(
-											'inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs',
+											'inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-xs',
 											viewer.deactivated ? 'text-fg-secondary' : 'text-fg-primary'
 										)}
 									>
@@ -572,11 +572,11 @@
 
 					{#if selectedDay.media.length > 0}
 						<div class="border-t border-border/70">
-							<div class="relative -mr-2.5">
+							<div class="relative">
 								<div
 									bind:this={playedMediaScrollEl}
 									data-testid="daily-mobile-played-media-list"
-									class="miru-overlay-scroll flex max-h-48 flex-col divide-y divide-border/70 overflow-y-auto overscroll-contain pt-1 pr-2.5"
+									class="miru-overlay-scroll flex max-h-48 flex-col divide-y divide-border/70 overflow-y-auto overscroll-contain pt-1 pr-2"
 								>
 									{#each selectedDay.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
 										{@const normalizedType = item.mediaType.toLowerCase()}
@@ -650,11 +650,7 @@
 							class="inline-flex min-h-9 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<span>{onInspectDay ? 'Filter in Playback Log' : 'View plays in log'}</span>
-							{#if onInspectDay}
-								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-							{:else}
-								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-							{/if}
+							<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 						</a>
 					</div>
 				{/if}

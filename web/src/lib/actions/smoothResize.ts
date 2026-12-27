@@ -4,8 +4,12 @@ import { prefersReducedMotion } from '$lib/motion';
 export interface SmoothResizeOptions {
 	/** Animation duration in milliseconds (default 240). */
 	duration?: number;
+	/** Optional faster duration in milliseconds when shrinking height (defaults to `duration`). */
+	collapseDuration?: number;
 	/** CSS easing function (default Miru ease-out-quart). */
 	easing?: string;
+	/** Optional CSS easing function when shrinking height (defaults to `easing`). */
+	collapseEasing?: string;
 	/** Minimum pixel height delta required to animate (default 2). */
 	threshold?: number;
 	/** When false, height changes are tracked silently without animating (default true). */
@@ -94,11 +98,16 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		animating = true;
 		lastHeight = toHeight;
 
+		const shrinking = toHeight < fromHeight;
 		const anim = node.animate(
 			[{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
 			{
-				duration: options.duration ?? 240,
-				easing: options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)',
+				duration: shrinking
+					? (options.collapseDuration ?? options.duration ?? 240)
+					: (options.duration ?? 240),
+				easing: shrinking
+					? (options.collapseEasing ?? options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)')
+					: (options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)'),
 				fill: 'both'
 			}
 		);

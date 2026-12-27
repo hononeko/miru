@@ -176,4 +176,66 @@ describe('HistoryAnalyticsSection uncontrolled range cold-load protection', () =
 		expect(summary.textContent).toContain('3 Direct Play (99.8% of time)');
 		expect(summary.textContent).toContain('1 HW Transcode (<1% of time)');
 	});
+
+	it('auto-selects All Conversions with a 0 video transcodes pill when videoTranscodePlays is 0 and lightweight conversions exist (F23)', async () => {
+		preferencesStore.loadedAccountId = 'acc-1';
+		vi.mocked(api.GET).mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+			if (url === '/api/v1/stats/transcode-causes') {
+				const scope = init?.params?.query?.scope ?? 'video_transcode';
+				if (scope === 'video_transcode') {
+					return ok({
+						range: '30d',
+						scope: 'video_transcode',
+						totalPlays: 20,
+						analyzedPlays: 0,
+						analyzedWatchDurationSec: 0,
+						videoTranscodePlays: 0,
+						hwTranscodePlays: 0,
+						swTranscodePlays: 0,
+						lightweightConversionPlays: 12,
+						takeaways: [],
+						causes: [],
+						clientCauses: [],
+						affectedFormats: []
+					});
+				}
+				return ok({
+					range: '30d',
+					scope: 'all_conversions',
+					totalPlays: 20,
+					analyzedPlays: 12,
+					analyzedWatchDurationSec: 9_000,
+					videoTranscodePlays: 0,
+					hwTranscodePlays: 0,
+					swTranscodePlays: 0,
+					lightweightConversionPlays: 12,
+					takeaways: [],
+					causes: [
+						{
+							cause: 'audio_codec',
+							label: 'Audio Codec Transcode',
+							playCount: 12,
+							watchDurationSec: 9_000,
+							percent: 100,
+							hwCount: 0,
+							swCount: 0,
+							topDetails: [],
+							topPlayers: ['Infuse']
+						}
+					],
+					clientCauses: [],
+					affectedFormats: []
+				});
+			}
+			return ok({ range: '30d', totalPlays: 20, cells: [], players: [], platforms: [], videoCodecs: [], audioCodecs: [] });
+		}) as never);
+
+		render(HistoryAnalyticsSection, { props: { selectedServerId: null } });
+
+		const list = await screen.findByTestId('transcode-causes-list');
+		expect(list.textContent).toContain('Audio Codec Transcode');
+		const pill = screen.getByTestId('zero-video-transcodes-pill');
+		expect(pill.textContent).toContain('0 video transcodes');
+		expect(screen.getByRole('radio', { name: /All Conversions/ }).getAttribute('aria-checked')).toBe('true');
+	});
 });

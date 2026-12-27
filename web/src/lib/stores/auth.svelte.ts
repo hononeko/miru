@@ -85,6 +85,12 @@ export class AuthStore {
 
 			if (!providers.setupRequired && meRes.data) {
 				this.principal = meRes.data;
+				// Kick off preferences hydration synchronously before `loading = false` mounts routes,
+				// preventing cold-load analytics queries from firing and aborting mid-flight.
+				const accountKey = meRes.data.accountId ?? 'default';
+				if (preferencesStore.loadedAccountId !== accountKey) {
+					void preferencesStore.loadForAccount(accountKey);
+				}
 			} else {
 				this.principal = null;
 			}

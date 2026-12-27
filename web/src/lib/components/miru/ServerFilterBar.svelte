@@ -1,4 +1,5 @@
 <script lang="ts">
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Popover, { type PopoverAlign } from '$components/ui/Popover.svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -138,14 +139,14 @@
 	function focusPickerContent(event: Event) {
 		if (showSearch && searchInputEl) {
 			event.preventDefault();
-			searchInputEl.focus();
+			searchInputEl.focus({ preventScroll: true });
 			return;
 		}
 		const opts = optionButtons();
 		const selected = opts.find((el) => el.getAttribute('aria-selected') === 'true') ?? opts[0];
 		if (selected) {
 			event.preventDefault();
-			selected.focus();
+			selected.focus({ preventScroll: true });
 		}
 	}
 
@@ -400,14 +401,15 @@
 			</button>
 		</div>
 	{:else}
-		<div
-			bind:this={listboxEl}
-			role="listbox"
-			tabindex={-1}
-			aria-label="Media servers"
-			onkeydown={handleListboxKeydown}
-			class="flex max-h-[min(55dvh,22rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain focus:outline-none"
-		>
+		<div class="relative">
+			<div
+				bind:this={listboxEl}
+				role="listbox"
+				tabindex={-1}
+				aria-label="Media servers"
+				onkeydown={handleListboxKeydown}
+				class="miru-overlay-scroll flex max-h-[min(55dvh,22rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain focus:outline-none"
+			>
 			{#if showAllOption}
 				{@const allActive = selectedServerId === null}
 				<button
@@ -512,6 +514,8 @@
 					{/if}
 				</button>
 			{/each}
+			</div>
+			<OverlayScrollbar target={listboxEl} alwaysVisible />
 		</div>
 	{/if}
 {/snippet}

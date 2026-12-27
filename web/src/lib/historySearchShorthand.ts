@@ -18,6 +18,13 @@ export interface HistorySearchPromotion {
 	platforms: string[];
 }
 
+export interface SearchTokenSuggestion {
+	/** Concise button label, e.g. `decision:sw`. */
+	label: string;
+	/** Replacement token inserted into search input, e.g. `decision:sw `. */
+	token: string;
+}
+
 export interface UnrecognizedSearchToken {
 	/** Raw token text typed by the user, e.g. `decision:bogus` or `user:nobody`. */
 	token: string;
@@ -27,6 +34,8 @@ export interface UnrecognizedSearchToken {
 	values: string[];
 	/** Actionable hint naming valid options for this facet. */
 	hint: string;
+	/** Clickable replacement token suggestions using short aliases. */
+	suggestions: SearchTokenSuggestion[];
 }
 
 export interface HistorySearchParseOptions {
@@ -60,10 +69,58 @@ function buildMediaTypeHint(musicEnabled: boolean, liveTvEnabled: boolean): stri
 	return `Try ${types.join(', ')}, or ${last}`;
 }
 
+function buildMediaTypeSuggestions(
+	rawKey: string,
+	musicEnabled: boolean,
+	liveTvEnabled: boolean
+): SearchTokenSuggestion[] {
+	const prefix = rawKey || 'type';
+	const values: string[] = ['movie', 'episode'];
+	if (musicEnabled) values.push('track');
+	values.push('clip');
+	if (liveTvEnabled) values.push('live_tv');
+	return values.map((v) => ({ label: `${prefix}:${v}`, token: `${prefix}:${v} ` }));
+}
+
+function buildClosedSetSuggestions(
+	facetKey: 'decision' | 'mediaType' | 'transcodeCause' | 'user',
+	rawKey: string,
+	options: {
+		musicEnabled: boolean;
+		liveTvEnabled: boolean;
+		users: ReadonlyArray<Pick<UserSummaryDto, 'id' | 'username' | 'displayName'>>;
+	}
+): SearchTokenSuggestion[] {
+	const prefix = rawKey || facetKey;
+	if (facetKey === 'decision') {
+		return ['dp', 'ds', 'hw', 'sw', 'tc', 'audio'].map((alias) => ({
+			label: `${prefix}:${alias}`,
+			token: `${prefix}:${alias} `
+		}));
+	}
+	if (facetKey === 'mediaType') {
+		return buildMediaTypeSuggestions(prefix, options.musicEnabled, options.liveTvEnabled);
+	}
+	if (facetKey === 'transcodeCause') {
+		return ['burn_in', 'hdr', 'resolution', 'video', 'channels', 'audio', 'subtitle_transcode', 'remux'].map(
+			(alias) => ({
+				label: `${prefix}:${alias}`,
+				token: `${prefix}:${alias} `
+			})
+		);
+	}
+	return options.users.slice(0, 4).map((u) => {
+		const candidate = u.username.trim() || u.displayName?.trim() || u.id;
+		const formatted = /\s/.test(candidate) ? `"${candidate}"` : candidate;
+		return { label: `${prefix}:${formatted}`, token: `${prefix}:${formatted} ` };
+	});
+}
+
 const CLOSED_SET_HINTS: Readonly<Record<'decision' | 'transcodeCause' | 'user', string>> = {
-	decision: 'Try direct_play, direct_stream, hw_transcode, sw_transcode, transcode, or audio_transcode',
+	decision:
+		'Try dp (direct_play), ds (direct_stream), hw (hw_transcode), sw (sw_transcode), tc (transcode), or audio (audio_transcode)',
 	transcodeCause:
-		'Try subtitle_burn_in, hdr_tone_mapping, resolution_or_bitrate, video_codec, audio_channels, audio_codec, subtitle_transcode, container_remux, or other',
+		'Try burn_in, hdr, resolution, video, channels, audio, subtitle_transcode, remux, or other',
 	user: 'No matching user found — try a username or display name'
 };
 
@@ -480,11 +537,17 @@ export function extractHistorySearchTokens(
 		const unmatchedValues = values.filter((_, i) => outcomes[i].status === 'none');
 		const hasUnrecognizedClosedValue = closedSet && !hasPending && unmatchedValues.length > 0;
 		if (hasUnrecognizedClosedValue && facetKey in closedSetHints) {
+			const closedKey = facetKey as keyof typeof closedSetHints;
 			unrecognizedTokens.push({
 				token: tokenText,
 				key: rawKey,
 				values: unmatchedValues,
-				hint: closedSetHints[facetKey as keyof typeof closedSetHints]
+				hint: closedSetHints[closedKey],
+				suggestions: buildClosedSetSuggestions(closedKey, rawKey, {
+					musicEnabled,
+					liveTvEnabled,
+					users: options.users
+				})
 			});
 		}
 		if (options.mode === 'live' && hasUnrecognizedClosedValue) {

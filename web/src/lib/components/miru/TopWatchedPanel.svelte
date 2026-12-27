@@ -27,6 +27,8 @@
 		metric: AnalyticsMetricPreference;
 		hasAnyPlays?: boolean;
 		loading?: boolean;
+		/** Animate vertical height changes on this card (disable when a parent desktop grid coordinates row height). */
+		smoothHeight?: boolean;
 		onselect: (item: TopWatchedItem, anchorEl?: HTMLElement | null) => void;
 		class?: string;
 	};
@@ -39,6 +41,7 @@
 		metric,
 		hasAnyPlays = false,
 		loading = false,
+		smoothHeight = true,
 		onselect,
 		class: className = ''
 	}: Props = $props();
@@ -103,7 +106,7 @@
 </script>
 
 <div
-	use:smoothResize
+	use:smoothResize={{ duration: 220, collapseDuration: 165, enabled: smoothHeight }}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
 		className
@@ -165,7 +168,7 @@
 							title={activeKind === 'Channel'
 								? `Filter playback log for ${item.title}`
 								: `View details for ${item.title}`}
-							class="group flex w-full cursor-pointer items-center gap-2.5 rounded-md bg-elevated px-2.5 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="group flex w-full cursor-pointer items-center gap-2.5 rounded-md bg-elevated px-2.5 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-colors motion-reduce:active:scale-100"
 						>
 							<span
 								class={cn(

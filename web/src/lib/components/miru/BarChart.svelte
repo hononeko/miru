@@ -99,13 +99,13 @@
 		points.length > 0 ? Math.min(activeIdx, points.length - 1) : 0
 	);
 	const trackGapClass = $derived(
-		isScrollableDense ? 'gap-1' : isDense ? 'gap-0.5 sm:gap-1' : 'gap-1.5 sm:gap-2'
+		isScrollableDense ? 'gap-1' : isDense ? 'gap-0' : 'gap-1.5 sm:gap-2'
 	);
 	const barWidthClass = $derived(
 		isScrollableDense
 			? 'min-w-[24px]'
 			: isDense
-				? 'min-w-[14px] sm:min-w-0'
+				? 'min-w-[20px] px-0.5 sm:min-w-0'
 				: 'min-w-[20px] sm:min-w-0'
 	);
 	const maxValue = $derived(Math.max(...points.map((p) => p.value), 0));
@@ -396,7 +396,7 @@
 				<div
 					data-testid="bar-chart-hover-readout"
 					aria-hidden="true"
-					class="pointer-events-none absolute top-1 right-1 z-20 max-w-[calc(100%-0.5rem)] truncate rounded-md border border-border-strong bg-surface/95 px-2 py-0.5 font-mono text-xs font-medium text-fg-primary shadow-sm backdrop-blur-[2px]"
+					class="animate-fade-in pointer-events-none absolute top-1 right-1 z-20 max-w-[calc(100%-0.5rem)] truncate rounded-md border border-border-strong bg-surface/95 px-2 py-0.5 font-mono text-xs font-medium text-fg-primary shadow-sm backdrop-blur-[2px]"
 				>
 					{hoveredPoint.tooltip ??
 						`${hoveredPoint.label}${hoveredPoint.subLabel ? ` ${hoveredPoint.subLabel}` : ''}: ${hoveredPoint.value}`}

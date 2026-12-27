@@ -63,6 +63,12 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page');
 
+		// Jump to date calendar opens cleanly without crashing (F2)
+		await page.getByRole('button', { name: 'Open calendar' }).click();
+		await expect(page.getByRole('grid', { name: 'Calendar dates' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('grid', { name: 'Calendar dates' })).toBeHidden();
+
 		// Jump to date: 100 days ago falls after the 26 newest plays (<= 55d old), landing on Page 2
 		const toLocalIsoDate = (date: Date) =>
 			`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -123,6 +129,17 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('button', { name: 'Clear search' }).click();
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
 		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
+
+		// Searchable facet (>8 options: Transcode Cause) selects cleanly on mouse click without double-toggling (F1)
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'Transcode Cause' }).click();
+		const burnInOption = page.getByRole('option', { name: 'Subtitle Burn-in' });
+		await burnInOption.click();
+		await expect(burnInOption).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('button', { name: 'Filter by transcode cause' })).toContainText('Subtitle Burn-in');
+		await page.getByTestId('history-quick-filters').getByRole('button', { name: 'Clear filters' }).click();
+		await expect(page.getByTestId('playback-log-count')).toContainText('30 plays');
 
 		// Filter by User via interactive facet menu (Bob Viewer has 13 plays)
 		await page.getByLabel('Add filter').click();
@@ -220,7 +237,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		// Open Play Detail Drawer by clicking the first row (non-title cell)
 		await desktopRows.first().locator('td').first().click();
 		const sheetDialog = page.getByRole('dialog');
-		await expect(sheetDialog.getByText('Play Details')).toBeVisible();
+		await expect(sheetDialog.getByRole('heading', { name: 'Play Details' })).toBeVisible();
 		await expect(sheetDialog).toContainText('Akira');
 		await expect(sheetDialog).toContainText(/Direct Stream/i);
 		await page.keyboard.press('Escape');
@@ -289,17 +306,19 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		await expect(page.getByRole('heading', { name: 'Recently Played' })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: /Feather/ })).toHaveCount(0);
 
-		// 2. History page: Clients & Codecs excludes audio-only tracks from Video codecs and filters Music cleanly
+		// 2. History page: Clients & Codecs (inside Analytics tab) excludes audio-only tracks from Video codecs and filters Music cleanly
 		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'History' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
 		await expect(page.getByTestId('playback-log-count')).toContainText('34 plays');
 
+		await page.getByRole('tab', { name: 'Analytics' }).click();
 		const videoCodecsGroup = page.getByRole('group', { name: 'Video' });
 		await expect(videoCodecsGroup).toBeVisible();
 		await expect(videoCodecsGroup).not.toContainText('Unknown');
 		const audioCodecsGroup = page.getByRole('group', { name: 'Audio' });
 		await expect(audioCodecsGroup).toContainText('FLAC');
 
+		await page.getByRole('tab', { name: 'Playback Log' }).click();
 		await page.getByLabel('Add filter').click();
 		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Music' }).click();
@@ -315,7 +334,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		// 3. Play Detail Drawer uses Played wording and omits empty Video/Hardware Accel rows
 		await featherRow.locator('td').first().click();
 		const sheetDialog = page.getByRole('dialog');
-		await expect(sheetDialog.getByText('Play Details')).toBeVisible();
+		await expect(sheetDialog.getByRole('heading', { name: 'Play Details' })).toBeVisible();
 		await expect(sheetDialog).toContainText('Played · 100%');
 		await expect(sheetDialog).toContainText('Played / Paused');
 		await expect(sheetDialog).not.toContainText('Watched ·');

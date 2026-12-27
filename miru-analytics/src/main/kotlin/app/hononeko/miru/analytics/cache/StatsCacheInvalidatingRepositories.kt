@@ -821,6 +821,11 @@ class StatsInvalidatingLibraryRepository(
     ): Either<MiruError.PersistenceError, Set<String>> =
         delegate.findExistingRatingKeys(serverId, sectionKey, ratingKeys)
 
+    override suspend fun findUnsnapshottedNonEmptySectionKeys(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        delegate.findUnsnapshottedNonEmptySectionKeys(serverId)
+
     override suspend fun summarizeCachedSectionMedia(
         serverId: String,
         sectionKey: String,

@@ -51,14 +51,17 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldContainExactly
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
@@ -341,6 +344,20 @@ private class InMemoryLibraryRepository : StubLibraryRepository() {
         val totalSize = matching.sumOf { (it.tech.fileSizeBytes ?: 0L).coerceAtLeast(0L) }
         val totalDuration = matching.sumOf { (it.durationMs ?: 0L).coerceAtLeast(0L) }
         return (totalSize to totalDuration).right()
+    }
+
+    override suspend fun findUnsnapshottedNonEmptySectionKeys(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        val snapshotted = snapshots.asSequence().filter { it.serverId == serverId }.mapTo(HashSet()) { it.sectionKey }
+        return sections.values
+            .asSequence()
+            .filter {
+                it.serverId == serverId &&
+                    (it.itemCount > 0 || it.childCount > 0 || it.leafCount > 0) &&
+                    it.sectionKey !in snapshotted
+            }.mapTo(LinkedHashSet()) { it.sectionKey }
+            .right()
     }
 }
 
@@ -828,10 +845,11 @@ class LibraryStatsCollectorTest :
                             grandparentTitle = "Severance",
                             grandparentRatingKey = "200",
                         )
+                    var sectionCount = 0
                     val adapter =
                         FakeMediaServerAdapter(
                             sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
-                            countHandler = { _, _ -> 1.right() },
+                            countHandler = { _, _ -> sectionCount.right() },
                             itemsHandler = { _, _, _, _ ->
                                 LibraryItemsPage(totalSize = 1, offset = 0, items = listOf(episode)).right()
                             },
@@ -845,11 +863,16 @@ class LibraryStatsCollectorTest :
                             clock = { harness.clockMs.get() },
                         )
 
-                    // Nothing cached yet: only counts
+                    // Empty section: fast counts only
                     collector.syncInitial().shouldBeRight().mode shouldBe LibrarySyncMode.FAST
                     adapter.itemsCalls.shouldBeEmpty()
 
-                    // Cached by an older version
+                    // Pre-upgrade server: already snapshotted, but episode cached without grandparentRatingKey
+                    sectionCount = 1
+                    harness.libraryRepository
+                        .insertSnapshot(
+                            LibrarySnapshotRecord("snap-pre", harness.serverId, "2", 1_000L, 1, 1, 1, 1_000L, 6_000_000L),
+                        ).shouldBeRight()
                     harness.libraryRepository
                         .upsertMediaItems(
                             listOf(
@@ -1722,6 +1745,8 @@ class LibraryStatsCollectorTest :
 
                 collector.start()
                 runCurrent()
+                // Reset counter after initial bootstrap attempt so assertions isolate timeline backoff.
+                itemFetches.set(0)
 
                 // First timeline burst triggers 1 failed sync and activates 30s failure backoff.
                 eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "10", sectionId = "6"))
@@ -2004,6 +2029,10 @@ class LibraryStatsCollectorTest :
                         .upsertSection(LibrarySectionRecord(harness.serverId, "2", "TV Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
                         .shouldBeRight()
                     harness.libraryRepository
+                        .insertSnapshot(
+                            LibrarySnapshotRecord("snap-pre-idx", harness.serverId, "2", 1_000L, 1, 1, 1, 1_000L, 6_000_000L),
+                        ).shouldBeRight()
+                    harness.libraryRepository
                         .upsertMediaItems(
                             listOf(
                                 MediaItemCacheRecord(
@@ -2192,6 +2221,350 @@ class LibraryStatsCollectorTest :
                             app.hononeko.miru.persistence.port.WritePriority.BACKGROUND,
                             app.hononeko.miru.persistence.port.WritePriority.BACKGROUND,
                         )
+                }
+            }
+        }
+
+        test("syncInitial persists fast counts immediately, bootstraps unsnapshotted non-empty sections once, and skips restarts") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val exclusionRepo = ExposedLibraryExclusionRepository(harness.dbHandle)
+                    exclusionRepo.replaceForServer(harness.serverId, setOf("4"), 500L).shouldBeRight()
+
+                    val webhookEvents = mutableListOf<WebhookEvent>()
+                    var notifiedCount = 0
+                    var fastCountsVisibleBeforeDeep = false
+                    var notifiedBeforeDeep = false
+
+                    val sections =
+                        mutableListOf(
+                            LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                            LibrarySectionInfo("2", "Music", LibrarySectionType.ARTIST),
+                            LibrarySectionInfo("3", "Empty Photos", LibrarySectionType.PHOTO),
+                            LibrarySectionInfo("4", "Excluded", LibrarySectionType.MOVIE),
+                        )
+                    val trackItem =
+                        LibraryItemInfo(
+                            ratingKey = "track:1",
+                            sectionKey = "2",
+                            mediaType = MediaType.TRACK,
+                            title = "Intro",
+                            grandparentTitle = "Artist",
+                            grandparentRatingKey = "artist:1",
+                            durationMs = 200_000L,
+                            fileSizeBytes = 12_000_000L,
+                            audioCodec = "flac",
+                            addedAtEpochSeconds = 1_700_000_000L,
+                        )
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = sections.right(),
+                            countHandler = { key, itemType ->
+                                when (key to itemType) {
+                                    "1" to null -> 2.right()
+                                    "2" to LibraryItemType.ARTIST -> 1.right()
+                                    "2" to LibraryItemType.ALBUM -> 1.right()
+                                    "2" to LibraryItemType.TRACK -> 1.right()
+                                    "3" to null -> 0.right()
+                                    "5" to null -> 1.right()
+                                    else -> 0.right()
+                                }
+                            },
+                            itemsHandler = { key, start, _, itemType ->
+                                if (!fastCountsVisibleBeforeDeep) {
+                                    val moviesFast = harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight()
+                                    fastCountsVisibleBeforeDeep = moviesFast?.itemCount == 2 && moviesFast.totalSizeBytes == 0L
+                                    notifiedBeforeDeep = notifiedCount == 1
+                                }
+                                when (key) {
+                                    "1" ->
+                                        LibraryItemsPage(
+                                            totalSize = 2,
+                                            offset = start,
+                                            items = listOf(movieItem("m-1", "1", 5_000L), movieItem("m-2", "1", 7_000L)),
+                                        ).right()
+                                    "2" ->
+                                        if (itemType == LibraryItemType.ARTIST) {
+                                            LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
+                                        } else {
+                                            LibraryItemsPage(totalSize = 1, offset = start, items = listOf(trackItem)).right()
+                                        }
+                                    "5" ->
+                                        LibraryItemsPage(
+                                            totalSize = 1,
+                                            offset = start,
+                                            items = listOf(movieItem("m-5", "5", 9_000L)),
+                                        ).right()
+                                    else -> error("Unexpected deep scan for section $key")
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            webhookEmitter = WebhookEmitter { webhookEvents.add(it) },
+                            enablePeriodicLoop = false,
+                            onLibrarySynced = { notifiedCount++ },
+                            excludedSectionsProvider = { sid -> exclusionRepo.findByServer(sid).getOrNull().orEmpty() },
+                            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                        )
+
+                    // First syncInitial: fast counts committed & notified before deep scan; bootstraps "1" & "2" only
+                    val first = collector.syncInitial().shouldBeRight()
+                    first.mode shouldBe LibrarySyncMode.DEEP
+                    first.syncedSections shouldBe 2
+                    first.totalItemsSynced shouldBe 3
+                    fastCountsVisibleBeforeDeep shouldBe true
+                    notifiedBeforeDeep shouldBe true
+                    notifiedCount shouldBe 2
+                    adapter.itemsCalls.map { it.first }.distinct() shouldContainExactlyInAnyOrder listOf("1", "2")
+                    webhookEvents.filterIsInstance<WebhookEvent.LibraryItemAdded>().shouldBeEmpty()
+
+                    val movies = harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull()
+                    movies.totalSizeBytes shouldBe 12_000L
+                    val music = harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull()
+                    music.totalSizeBytes shouldBe 12_000_000L
+                    harness.libraryRepository.findSnapshots(harness.serverId, "3").shouldBeRight().shouldBeEmpty()
+                    harness.libraryRepository.findSection(harness.serverId, "4").shouldBeRight() shouldBe null
+
+                    // Subsequent restart stays fast-only with zero fetchLibraryItems calls
+                    adapter.itemsCalls.clear()
+                    val second = collector.syncInitial().shouldBeRight()
+                    second.mode shouldBe LibrarySyncMode.FAST
+                    second.syncedSections shouldBe 3
+                    adapter.itemsCalls.shouldBeEmpty()
+
+                    // Adding a new non-empty section "5" bootstraps ONLY "5" on next syncInitial
+                    sections += LibrarySectionInfo("5", "Anime", LibrarySectionType.MOVIE)
+                    adapter.sectionsResult = sections.toList().right()
+                    val third = collector.syncInitial().shouldBeRight()
+                    third.mode shouldBe LibrarySyncMode.DEEP
+                    third.syncedSections shouldBe 1
+                    adapter.itemsCalls.map { it.first } shouldContainExactly listOf("5")
+                    harness.libraryRepository.findSection(harness.serverId, "5").shouldBeRight().shouldNotBeNull().totalSizeBytes shouldBe
+                        9_000L
+                }
+            }
+        }
+
+        test("concurrent syncInitial calls deduplicate initial deep bootstrap and recover cleanly after transient failure") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    var failDeep = true
+                    val deepEntered = CompletableDeferred<Unit>()
+                    val releaseDeep = CompletableDeferred<Unit>()
+                    val deepCalls = AtomicInteger(0)
+
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { _, start, _, _ ->
+                                val call = deepCalls.incrementAndGet()
+                                if (failDeep) {
+                                    MiruError.UpstreamUnavailable("plex", "temporary error").left()
+                                } else {
+                                    if (call == 2) {
+                                        deepEntered.complete(Unit)
+                                        releaseDeep.await()
+                                    }
+                                    LibraryItemsPage(totalSize = 1, offset = start, items = listOf(movieItem("m-1", "1", 4_000L))).right()
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    // Transient failure during Phase 2 preserves Phase 1 fast counts and leaves section unsnapshotted
+                    collector.syncInitial().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().itemCount shouldBe 1
+                    harness.libraryRepository.findSnapshots(harness.serverId, "1").shouldBeRight().shouldBeEmpty()
+
+                    // Two concurrent syncInitial() calls recover and run the deep scan only once
+                    failDeep = false
+                    val firstJob = async { collector.syncInitial() }
+                    deepEntered.await()
+                    val secondJob = async { collector.syncInitial() }
+                    runCurrent()
+                    releaseDeep.complete(Unit)
+
+                    val outcomes = listOf(firstJob.await().shouldBeRight(), secondJob.await().shouldBeRight())
+                    outcomes.count { it.mode == LibrarySyncMode.DEEP } shouldBe 1
+                    outcomes.count { it.mode == LibrarySyncMode.FAST } shouldBe 1
+                    deepCalls.get() shouldBe 2
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().totalSizeBytes shouldBe
+                        4_000L
+                }
+            }
+        }
+
+        test("unscoped TimelineEvent(sectionId = null) runs incremental sync across non-excluded sections with deep fallback and backoff") {
+            runTest {
+                val repo = InMemoryLibraryRepository()
+                val serverId = "srv-1"
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                val scope = CoroutineScope(SupervisorJob() + dispatcher)
+                val eventStream = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 32)
+                val webhookEvents = mutableListOf<WebhookEvent>()
+                var deepCompletedCallbacks = 0
+
+                val baseClockSec = 1_700_000_000L
+                val clockMs = AtomicLong(baseClockSec * 1_000L)
+
+                var section1Items =
+                    listOf(movieItem("m-1", "1", sizeBytes = 10_000L, durationMs = 1_000L, addedAtSec = baseClockSec - 10_000L))
+                val section2Items =
+                    listOf(movieItem("m-2", "2", sizeBytes = 20_000L, durationMs = 2_000L, addedAtSec = baseClockSec - 5_000L))
+                var failSection1Recent = false
+
+                val adapter =
+                    FakeMediaServerAdapter(
+                        eventsFlow = eventStream,
+                        sectionsResult =
+                            listOf(
+                                LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                                LibrarySectionInfo("3", "Excluded", LibrarySectionType.MOVIE),
+                            ).right(),
+                        countHandler = { key, _ ->
+                            when (key) {
+                                "1" -> section1Items.size.right()
+                                "2" -> section2Items.size.right()
+                                else -> error("Unexpected count for excluded section $key")
+                            }
+                        },
+                        itemsHandler = { key, start, size, _ ->
+                            val list = if (key == "1") section1Items else section2Items
+                            LibraryItemsPage(totalSize = list.size, offset = start, items = list.drop(start).take(size)).right()
+                        },
+                        recentItemsHandler = { key, start, size, _ ->
+                            if (key == "1" && failSection1Recent) {
+                                MiruError.UpstreamUnavailable("navidrome", "temporary failure").left()
+                            } else {
+                                val list =
+                                    (if (key == "1") section1Items else section2Items).sortedByDescending {
+                                        it.addedAtEpochSeconds ?: 0L
+                                    }
+                                LibraryItemsPage(totalSize = list.size, offset = start, items = list.drop(start).take(size)).right()
+                            }
+                        },
+                    )
+
+                val collector =
+                    LibraryStatsCollector(
+                        adapter = adapter,
+                        serverIdProvider = { serverId.right() },
+                        libraryRepository = repo,
+                        scope = scope,
+                        timelineDebounceWindow = 1.seconds,
+                        timelineMaxWait = 2.seconds,
+                        clock = { clockMs.get() + testScheduler.currentTime },
+                        webhookEmitter = WebhookEmitter { webhookEvents.add(it) },
+                        enablePeriodicLoop = false,
+                        onDeepSyncCompleted = { deepCompletedCallbacks++ },
+                        excludedSectionsProvider = { setOf("3") },
+                    )
+
+                // Initial start bootstraps section "1"
+                collector.start()
+                try {
+                    runCurrent()
+                    adapter.itemsCalls.clear()
+                    adapter.recentItemsCalls.clear()
+                    webhookEvents.clear()
+                    deepCompletedCallbacks = 0
+
+                    // Add a new item in snapshotted section "1" AND introduce a brand-new unsnapshotted section "2"
+                    clockMs.addAndGet(600_000L)
+                    section1Items =
+                        section1Items +
+                        movieItem(
+                            "m-1b",
+                            "1",
+                            sizeBytes = 15_000L,
+                            durationMs = 1_500L,
+                            addedAtSec = (clockMs.get() + testScheduler.currentTime) / 1_000L,
+                        )
+                    adapter.sectionsResult =
+                        listOf(
+                            LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                            LibrarySectionInfo("2", "Anime", LibrarySectionType.MOVIE),
+                            LibrarySectionInfo("3", "Excluded", LibrarySectionType.MOVIE),
+                        ).right()
+
+                    // First unscoped TimelineEvent fails on section "1" -> activates backoff & requeues allSections
+                    failSection1Recent = true
+                    eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "scan", sectionId = null, metadataState = "finished"))
+                    advanceTimeBy(1_500)
+                    runCurrent()
+                    // Section "2" deep fallback already succeeded, while section "1" failed and triggered requeue/backoff
+                    val sec2 = repo.findSection(serverId, "2").shouldBeRight().shouldNotBeNull()
+                    sec2.totalSizeBytes shouldBe 20_000L
+                    deepCompletedCallbacks shouldBe 1
+
+                    // Another unscoped event inside 30s backoff is deferred
+                    val callsBeforeBackoff = adapter.recentItemsCalls.size
+                    advanceTimeBy(5.seconds)
+                    eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "scan-2", sectionId = null, metadataState = "finished"))
+                    advanceTimeBy(1_500)
+                    runCurrent()
+                    adapter.recentItemsCalls.size shouldBe callsBeforeBackoff
+
+                    // After 30s backoff expires, requeued all-sections sync retries and incrementally updates section "1"
+                    failSection1Recent = false
+                    advanceTimeBy(30.seconds)
+                    runCurrent()
+
+                    val sec1 = repo.findSection(serverId, "1").shouldBeRight().shouldNotBeNull()
+                    sec1.itemCount shouldBe 2
+                    sec1.totalSizeBytes shouldBe 25_000L
+                    webhookEvents.filterIsInstance<WebhookEvent.LibraryItemAdded>().map { it.ratingKey } shouldContainExactly
+                        listOf("m-1b")
+                    repo.findSection(serverId, "3").shouldBeRight() shouldBe null
+                } finally {
+                    collector.stop()
+                }
+            }
+        }
+
+        test("syncInitial skips Phase 2 deep bootstrap if server disconnects or changes between Phase 1 and Phase 2") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    var activeServerId: Either<MiruError, String> = harness.serverId.right()
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            countHandler = { _, _ -> 2.right() },
+                            itemsHandler = { _, _, _, _ -> error("Phase 2 deep scan must not run after server disconnect") },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { activeServerId },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                            onLibrarySynced = {
+                                // Simulate runtime disconnect between Phase 1 and Phase 2
+                                activeServerId = MiruError.UpstreamUnavailable("plex", "disconnected").left()
+                            },
+                        )
+
+                    val summary = collector.syncInitial().shouldBeRight()
+                    summary.mode shouldBe LibrarySyncMode.FAST
+                    summary.syncedSections shouldBe 1
+                    adapter.itemsCalls.shouldBeEmpty()
                 }
             }
         }

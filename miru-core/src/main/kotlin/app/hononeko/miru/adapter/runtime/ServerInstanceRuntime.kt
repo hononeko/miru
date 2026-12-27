@@ -22,7 +22,6 @@ import app.hononeko.miru.adapter.ServerRuntimeOptions
 import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.adapter.StaticServerConfig
 import app.hononeko.miru.adapter.toRealtimeConnectionSignal
-
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.domain.error.MiruError
@@ -903,29 +902,28 @@ class ServerInstanceRuntime(
         val customCallback = onReloadLibrarySync
         val collector = if (capabilities.supportsLibraries) _libraryStatsCollector else null
         val userSync = if (capabilities.supportsUserRoster) _userSyncService else null
-        val syncAction: (suspend () -> Unit) =
-            customCallback ?: if (collector != null || userSync != null) {
-                {
-                    collector?.syncInitial()?.onLeft { error ->
-                        runtimeLogger.warn("Post-reload library sync ({}) failed: {}", serverType, error.message)
-                    }
-                    userSync?.syncOnce()?.onLeft { error ->
-                        runtimeLogger.warn("Post-reload user sync ({}) failed: {}", serverType, error.message)
-                    }
-                }
-            } else {
-                return
-            }
-
+        if (customCallback == null && collector == null && userSync == null) return
         synchronized(lifecycleLock) {
             postReloadSyncJob?.cancel()
             postReloadSyncJob =
                 ensureManagerScopeLocked().launch(CoroutineName("$serverType-post-reload-sync")) {
-                    Either.catch { syncAction() }.onLeft { err ->
-                        runtimeLogger.warn("Post-reload {} library sync failed: {}", displayName, err.message)
+                    if (customCallback != null) {
+                        Either.catch { customCallback() }.onLeft { err ->
+                            runtimeLogger.warn("Post-reload {} library sync failed: {}", displayName, err.message)
+                        }
+                    } else {
+                        coroutineScope {
+                            collector?.let { c -> launch { runPostReloadTask("library") { c.syncInitial() } } }
+                            userSync?.let { u -> launch { runPostReloadTask("user") { u.syncOnce() } } }
+                        }
                     }
                 }
         }
+    }
+
+    private suspend fun runPostReloadTask(kind: String, block: suspend () -> Either<MiruError, *>) {
+        val failure = Either.catch { block() }.fold({ it.message ?: it::class.simpleName }, { (it as? Either.Left)?.value?.message })
+        if (failure != null) runtimeLogger.warn("Post-reload {} {} sync failed: {}", displayName, kind, failure)
     }
 
     private fun startEventForwarder(

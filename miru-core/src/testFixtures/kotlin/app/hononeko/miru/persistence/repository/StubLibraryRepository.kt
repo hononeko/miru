@@ -110,6 +110,10 @@ open class StubLibraryRepository : LibraryRepository {
     override suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean> =
         Either.Right(false)
 
+    override suspend fun findUnsnapshottedNonEmptySectionKeys(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
     override suspend fun countItemsNeedingMetadataEnrichment(serverId: String?): Either<MiruError.PersistenceError, Long> =
         Either.Right(0L)
 

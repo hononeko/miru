@@ -53,6 +53,8 @@ export interface MockPlexOptions {
 	serverName?: string;
 	machineId?: string;
 	autoAuthorizeAfterPolls?: number;
+	includeMusicSection?: boolean;
+	includeEmptySection?: boolean;
 }
 
 export interface MockSharedServer {
@@ -117,7 +119,7 @@ export interface MockPlexServer {
 
 interface MockMediaItem {
 	ratingKey: string;
-	type: 'movie' | 'show' | 'season' | 'episode' | 'track';
+	type: 'movie' | 'show' | 'season' | 'episode' | 'artist' | 'album' | 'track';
 	title: string;
 	parentTitle?: string;
 	grandparentTitle?: string;
@@ -148,6 +150,8 @@ function buildCatalog(): {
 	shows: MockMediaItem[];
 	seasons: MockMediaItem[];
 	episodes: MockMediaItem[];
+	artists: MockMediaItem[];
+	albums: MockMediaItem[];
 	tracks: MockMediaItem[];
 	byKey: Map<string, MockMediaItem>;
 } {
@@ -461,12 +465,57 @@ function buildCatalog(): {
 		}
 	];
 
+	const artists: MockMediaItem[] = [
+		{
+			ratingKey: '300',
+			type: 'artist',
+			title: 'Nujabes',
+			year: 2005,
+			originallyAvailableAt: '2005-11-11',
+			contentRating: '',
+			studio: 'Hydeout Productions',
+			summary: 'Japanese record producer and composer.',
+			thumb: '/library/metadata/300/thumb',
+			art: '/library/metadata/300/art',
+			librarySectionID: '3',
+			librarySectionTitle: 'Music',
+			addedAt: nowSec - 7_200,
+			childCount: 1,
+			leafCount: 2,
+			Genre: [{ id: '20', tag: 'Hip-Hop' }]
+		}
+	];
+
+	const albums: MockMediaItem[] = [
+		{
+			ratingKey: '3001',
+			type: 'album',
+			title: 'Modal Soul',
+			parentRatingKey: '300',
+			parentTitle: 'Nujabes',
+			year: 2005,
+			originallyAvailableAt: '2005-11-11',
+			contentRating: '',
+			studio: 'Hydeout Productions',
+			summary: 'Second studio album by Nujabes.',
+			thumb: '/library/metadata/3001/thumb',
+			art: '/library/metadata/3001/art',
+			librarySectionID: '3',
+			librarySectionTitle: 'Music',
+			addedAt: nowSec - 7_200,
+			leafCount: 2,
+			Genre: [{ id: '20', tag: 'Hip-Hop' }]
+		}
+	];
+
 	const tracks: MockMediaItem[] = [
 		{
 			ratingKey: '301',
 			type: 'track',
 			title: 'Feather',
+			parentRatingKey: '3001',
 			parentTitle: 'Modal Soul',
+			grandparentRatingKey: '300',
 			grandparentTitle: 'Nujabes',
 			parentIndex: 1,
 			index: 1,
@@ -510,7 +559,9 @@ function buildCatalog(): {
 			ratingKey: '302',
 			type: 'track',
 			title: 'Luv(sic.) pt3',
+			parentRatingKey: '3001',
 			parentTitle: 'Modal Soul',
+			grandparentRatingKey: '300',
 			grandparentTitle: 'Nujabes',
 			parentIndex: 1,
 			index: 7,
@@ -553,11 +604,11 @@ function buildCatalog(): {
 	];
 
 	const byKey = new Map<string, MockMediaItem>();
-	for (const item of [...movies, ...shows, ...seasons, ...episodes, ...tracks]) {
+	for (const item of [...movies, ...shows, ...seasons, ...episodes, ...artists, ...albums, ...tracks]) {
 		byKey.set(item.ratingKey, item);
 	}
 
-	return { movies, shows, seasons, episodes, tracks, byKey };
+	return { movies, shows, seasons, episodes, artists, albums, tracks, byKey };
 }
 
 function sessionToPlexMetadata(s: MockPlexSession): Record<string, unknown> {
@@ -706,7 +757,13 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 	const catalog = buildCatalog();
 	const mockSections = [
 		{ key: '1', title: 'Movies', type: 'movie', uuid: 'sec-movies-1', count: catalog.movies.length },
-		{ key: '2', title: 'TV Shows', type: 'show', uuid: 'sec-shows-2', count: catalog.shows.length }
+		{ key: '2', title: 'TV Shows', type: 'show', uuid: 'sec-shows-2', count: catalog.shows.length },
+		...(options.includeMusicSection
+			? [{ key: '3', title: 'Music', type: 'artist', uuid: 'sec-music-3', count: catalog.artists.length }]
+			: []),
+		...(options.includeEmptySection
+			? [{ key: '4', title: 'Empty Photos', type: 'photo', uuid: 'sec-empty-4', count: 0 }]
+			: [])
 	];
 
 	let activeSessions: MockPlexSession[] = [];
@@ -1081,6 +1138,16 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 				} else {
 					items = catalog.episodes;
 				}
+			} else if (sectionKey === '3' && options.includeMusicSection) {
+				if (typeCode === '8') {
+					items = catalog.artists;
+				} else if (typeCode === '9') {
+					items = catalog.albums;
+				} else {
+					items = catalog.tracks;
+				}
+			} else if (sectionKey === '4' && options.includeEmptySection) {
+				items = [];
 			} else {
 				sendJson(res, 404, { error: 'Unknown section' });
 				return;

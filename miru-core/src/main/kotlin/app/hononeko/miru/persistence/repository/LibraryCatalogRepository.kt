@@ -10,6 +10,7 @@ import arrow.core.Either
  * Narrow CQRS catalog port for library section metadata, growth snapshots, cached media item writes/pruning,
  * and metadata-enrichment backfill tracking.
  */
+@Suppress("TooManyFunctions")
 interface LibraryCatalogRepository {
     suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit>
 
@@ -82,6 +83,14 @@ interface LibraryCatalogRepository {
 
     /** Whether non-excluded episodes are cached for [serverId], but none carry season or episode numbers yet. */
     suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean>
+
+    /**
+     * Returns non-excluded `section_key` values for [serverId] that have at least one item
+     * (`item_count > 0`, `child_count > 0`, or `leaf_count > 0`) and have never had a `library_snapshots` row yet.
+     */
+    suspend fun findUnsnapshottedNonEmptySectionKeys(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>>
 
     /**
      * Counts cached media items whose enriched metadata has not yet been synced (`metadata_synced_at_ms IS NULL`),

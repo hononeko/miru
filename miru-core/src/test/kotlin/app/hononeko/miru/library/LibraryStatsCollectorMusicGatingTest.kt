@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -69,6 +70,11 @@ class LibraryStatsCollectorMusicGatingTest :
             coEvery { libRepo.findRecentlyAdded(any(), any(), any()) } returns emptyList<MediaItemCacheRecord>().right()
             coEvery { libRepo.findExistingRatingKeys(any(), any(), any()) } returns emptySet<String>().right()
             coEvery { libRepo.replaceUserLibraryAccess(any(), any()) } returns Unit.right()
+            coEvery { libRepo.lacksGrandparentKeys("srv-1") } returns false.right()
+            coEvery { libRepo.lacksEpisodeIndices("srv-1") } returns false.right()
+            coEvery { libRepo.findUnsnapshottedNonEmptySectionKeys("srv-1") } returns setOf("1", "3").right()
+            coEvery { libRepo.findSection("srv-1", "1") } returns null.right()
+            coEvery { libRepo.findSnapshots("srv-1", "1", any(), any(), any()) } returns emptyList<LibrarySnapshotRecord>().right()
 
             val emittedEvents = mutableListOf<WebhookEvent>()
             val collector =
@@ -99,6 +105,14 @@ class LibraryStatsCollectorMusicGatingTest :
             val timeline = collector.syncTimelineIncremental("3").shouldBeRight()
             timeline.syncedSections shouldBe 0
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
+
+            // Unscoped timeline sync and initial bootstrap also skip disabled ARTIST section cleanly
+            val unscopedTimeline = collector.syncTimelineIncremental(null).shouldBeRight()
+            unscopedTimeline.syncedSections shouldBe 1
+            val initialBootstrap = collector.syncInitial().shouldBeRight()
+            initialBootstrap.syncedSections shouldBe 1
+            coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
+            coVerify(exactly = 0) { adapter.fetchLibraryItems("3", any(), any(), any()) }
 
             // Explicit manual sync targeting disabled ARTIST section returns 409 Conflict without emitting sync_failed
             emittedEvents.clear()

@@ -438,6 +438,7 @@ class RealtimeRegressionFixTest :
                     coEvery { findRecentlyAdded("srv-nd-r4", "1", any()) } returns emptyList<MediaItemCacheRecord>().right()
                     coEvery { lacksGrandparentKeys("srv-nd-r4") } returns false.right()
                     coEvery { lacksEpisodeIndices("srv-nd-r4") } returns false.right()
+                    coEvery { findUnsnapshottedNonEmptySectionKeys("srv-nd-r4") } returns emptySet<String>().right()
                     coEvery { upsertSection(any()) } returns Unit.right()
                     coEvery { deleteItemsUpdatedBefore("srv-nd-r4", "1", any()) } returns 0.right()
                     coEvery { insertSnapshot(any()) } returns Unit.right()

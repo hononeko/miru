@@ -80,7 +80,9 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
 import app.hononeko.miru.runtime.AuthRouteDeps
@@ -264,8 +266,10 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
     val historyRepo = ExposedPlaybackHistoryRepository(handle)
     val libraryRepo = ExposedLibraryRepository(handle)
 
-    val plexConfig = PlexConfig(baseUrl = "http://plex.local:32400", token = PLEX_SECRET, websocketEnabled = false)
-    val jfConfig = JellyfinConfig(baseUrl = "http://jellyfin.local:8096", apiKey = JF_SECRET, websocketEnabled = false)
+    val plexConfig =
+        PlexConfig(baseUrl = "http://plex.local:32400", token = PLEX_SECRET, pollIntervalSeconds = 60, websocketEnabled = false)
+    val jfConfig =
+        JellyfinConfig(baseUrl = "http://jellyfin.local:8096", apiKey = JF_SECRET, pollIntervalSeconds = 60, websocketEnabled = false)
     val plexEngine = createPlexMockEngine()
     val jfEngine = createJellyfinMockEngine()
 
@@ -285,6 +289,13 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
         )
     plexRuntime.initialize().shouldBeRight()
     jfRuntime.initialize().shouldBeRight()
+    // Wait for each reconciler's immediate startup poll to settle before seeding active_sessions
+    // so initial crash recovery cannot race with and clear the fixture rows.
+    withTimeout(5_000L) {
+        while (plexRuntime.lastReconcileHealth() == null || jfRuntime.lastReconcileHealth() == null) {
+            delay(5L)
+        }
+    }
 
     val registry =
         MediaServerRegistry(

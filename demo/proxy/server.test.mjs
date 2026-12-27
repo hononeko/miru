@@ -26,7 +26,14 @@ describe('demo read-only edge proxy', () => {
 			idleTimeout: 0,
 			fetch(req) {
 				const url = new URL(req.url);
-				upstreamRequests.push({ method: req.method, path: url.pathname, search: url.search });
+				upstreamRequests.push({
+					method: req.method,
+					path: url.pathname,
+					search: url.search,
+					auth: req.headers.get('authorization'),
+					apiKey: req.headers.get('x-api-key'),
+					cookie: req.headers.get('cookie')
+				});
 
 				if (url.pathname === '/api/v1/streams/events') {
 					const stream = new ReadableStream({
@@ -169,7 +176,10 @@ describe('demo read-only edge proxy', () => {
 			'/api/v1/auth/oidc/login',
 			'//api/v1/auth/oidc/callback',
 			'/%61pi/v1/admin/plex/oauth/poll/123',
-			'/api/v1/admin/jellyfin/quick-connect//abc'
+			'/api/v1/admin/jellyfin/quick-connect//abc',
+			'/metrics',
+			'//metrics',
+			'/tautulli/plex/api/v2'
 		];
 		for (const p of blockedSafePaths) {
 			const res = await fetch(`${base}${p}`);
@@ -178,6 +188,43 @@ describe('demo read-only edge proxy', () => {
 		}
 
 		expect(upstreamRequests.length).toBe(beforeCount);
+	});
+
+	it('rejects oversized 64 KiB upload payloads before any bytes reach upstream', async () => {
+		const beforeCount = upstreamRequests.length;
+		const base = `http://127.0.0.1:${proxy.port}`;
+		const largePayload = new Uint8Array(64 * 1024).fill(0x41);
+
+		for (const [method, p] of [
+			['POST', '/api/v1/admin/imports/tautulli'],
+			['PUT', '/api/v1/admin/imports/tautulli/uploads/u1/chunks/0'],
+			['PUT', '/api/v1/auth/me/avatar']
+		]) {
+			const res = await fetch(`${base}${p}`, {
+				method,
+				headers: { 'Content-Type': 'application/octet-stream' },
+				body: largePayload
+			});
+			expect([403, 413]).toContain(res.status);
+		}
+
+		expect(upstreamRequests.length).toBe(beforeCount);
+	});
+
+	it('strips Cookie, Authorization, and X-Api-Key headers before forwarding GET requests upstream', async () => {
+		const base = `http://127.0.0.1:${proxy.port}`;
+		const res = await fetch(`${base}/api/v1/streams`, {
+			headers: {
+				Cookie: 'miru_session=fake; miru_demo_prefs=abc',
+				Authorization: 'Bearer fake-token',
+				'X-Api-Key': 'fake-key'
+			}
+		});
+		expect(res.status).toBe(200);
+		const last = upstreamRequests[upstreamRequests.length - 1];
+		expect(last.auth).toBeNull();
+		expect(last.apiKey).toBeNull();
+		expect(last.cookie).toBeNull();
 	});
 
 	it('serves per-visitor cookie-backed preferences on PUT/GET without forwarding PUT upstream', async () => {

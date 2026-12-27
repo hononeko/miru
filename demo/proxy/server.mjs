@@ -44,7 +44,9 @@ const ALLOWED_MOTION_PREFERENCES = new Set(['system', 'full', 'reduced']);
 const BLOCKED_SAFE_PREFIXES = [
 	['api', 'v1', 'auth', 'oidc'],
 	['api', 'v1', 'admin', 'plex', 'oauth'],
-	['api', 'v1', 'admin', 'jellyfin', 'quick-connect']
+	['api', 'v1', 'admin', 'jellyfin', 'quick-connect'],
+	['tautulli'],
+	['metrics']
 ];
 const BACKUP_PREFIX = ['api', 'v1', 'admin', 'backups'];
 const PREFS_SEGMENTS = ['api', 'v1', 'auth', 'me', 'preferences'];
@@ -307,8 +309,8 @@ function buildUpstreamHeaders(req, url) {
 	for (const [key, value] of req.headers.entries()) {
 		const lower = key.toLowerCase();
 		if (HOP_BY_HOP_HEADERS.has(lower)) continue;
-		// Strip proxy-only demo preferences cookie so upstream never sees it
-		if (lower === 'cookie') continue;
+		// Strip proxy-only demo preferences cookie and caller credentials so upstream never sees them
+		if (lower === 'cookie' || lower === 'authorization' || lower === 'x-api-key') continue;
 		headers.set(key, value);
 	}
 	const originalHost = req.headers.get('host');

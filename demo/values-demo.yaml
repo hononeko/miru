@@ -66,8 +66,8 @@ mediaServers:
       token: "mock-dispatcharr-apikey"
 
 session:
-  # Prevent simulated mock streams stopping from appending new plays to the seeded demo history.
-  minPlayDurationSeconds: 86400
+  # Prevent simulated mock streams stopping from ever appending new plays to the seeded demo history (Int.MAX_VALUE).
+  minPlayDurationSeconds: 2147483647
 
 updateCheck:
   enabled: false

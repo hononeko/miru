@@ -280,7 +280,7 @@ run_seed() {
 		prepare_runtime_db_copy
 		local static_dir
 		static_dir="$(prepare_patched_static_dir)"
-		start_backend "$RUNTIME_DB" "86400" "$static_dir"
+		start_backend "$RUNTIME_DB" "2147483647" "$static_dir"
 		start_proxy
 	fi
 }
@@ -315,7 +315,7 @@ cmd_start() {
 		prepare_runtime_db_copy
 		local static_dir
 		static_dir="$(prepare_patched_static_dir)"
-		start_backend "$RUNTIME_DB" "86400" "$static_dir"
+		start_backend "$RUNTIME_DB" "2147483647" "$static_dir"
 		start_proxy
 		echo ""
 		echo "Miru public demo preview (read-only edge proxy + unmodified Miru) is running:"

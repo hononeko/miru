@@ -1,5 +1,4 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -51,6 +50,7 @@
 		range: HeatmapRange;
 		metric?: AnalyticsMetricPreference;
 		loading?: boolean;
+		refreshing?: boolean;
 		error?: string | null;
 		onRetry?: () => void;
 		serverId?: string | null;
@@ -65,6 +65,7 @@
 		range,
 		metric = 'plays',
 		loading = false,
+		refreshing = false,
 		error = null,
 		onRetry,
 		serverId = null,
@@ -281,8 +282,11 @@
 </script>
 
 <div
-	use:smoothResize
-	class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+	use:smoothResize={{ duration: 220, collapseDuration: 165 }}
+	class={cn(
+		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 dark:shadow-none',
+		refreshing && days.length > 0 && 'opacity-65'
+	)}
 	data-testid="viewing-heatmap-mobile"
 >
 	<!-- Compact mobile header: title + range on one line -->
@@ -635,11 +639,7 @@
 							class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
-							{#if onInspectHour}
-								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-							{:else}
-								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-							{/if}
+							<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 						</a>
 					{/if}
 				</div>

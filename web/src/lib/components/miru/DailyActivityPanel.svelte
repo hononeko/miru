@@ -1,5 +1,4 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
@@ -7,6 +6,7 @@
 	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
 	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { easeInQuad, modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -263,7 +263,7 @@
 </script>
 
 <div
-	use:smoothResize={{ enabled: isMobile.current || smoothHeight }}
+	use:smoothResize={{ duration: 220, collapseDuration: 165, enabled: isMobile.current || smoothHeight }}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
 		className
@@ -328,7 +328,7 @@
 							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 							byViewer
 								? 'border-accent/60 bg-accent-soft text-accent-hi'
-								: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+								: 'border-input-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 						)}
 					>
 						By viewer
@@ -338,35 +338,35 @@
 		</div>
 
 		<div class="flex min-h-0 flex-1 flex-col">
-			<div use:smoothResize={{ duration: 220 }}>
-				{#if showStackedUsers}
-					<div
-						class="animate-panel-in flex flex-wrap items-center gap-1.5 pb-3"
-						role="group"
-						aria-label="Highlight viewer"
-					>
-						{#each dailyUserLegend as entry (entry.id)}
-							{@const active = highlightedViewer === entry.label}
-							<button
-								type="button"
-								aria-pressed={active}
-								onclick={() => toggleHighlightViewer(entry.label)}
-								class={cn(
-									'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
-									active
-										? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
-										: highlightedViewer !== null
-											? 'border-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
-											: 'border-border bg-surface text-fg-primary hover:border-border-strong'
-								)}
-							>
-								<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
-								<span>{entry.label}</span>
-							</button>
-						{/each}
-					</div>
-				{/if}
-			</div>
+			{#if showStackedUsers}
+				<div
+					in:modalBanner={{ duration: 200, slideY: 4 }}
+					out:modalBanner={{ duration: 150, slideY: 4, easing: easeInQuad }}
+					class="flex flex-wrap items-center gap-1.5 pb-3"
+					role="group"
+					aria-label="Highlight viewer"
+				>
+					{#each dailyUserLegend as entry (entry.id)}
+						{@const active = highlightedViewer === entry.label}
+						<button
+							type="button"
+							aria-pressed={active}
+							onclick={() => toggleHighlightViewer(entry.label)}
+							class={cn(
+								'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+								active
+									? 'border-accent/60 bg-accent-soft font-semibold text-accent-hi'
+									: highlightedViewer !== null
+										? 'border-input-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
+										: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+							)}
+						>
+							<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
+							<span>{entry.label}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
 
 			<BarChart
 				bind:this={barChart}
@@ -530,11 +530,7 @@
 									class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									<span>{onInspectDay ? 'Filter in Playback Log' : 'View plays in log'}</span>
-									{#if onInspectDay}
-										<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-									{:else}
-										<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
-									{/if}
+									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 								</a>
 							</div>
 						{/if}

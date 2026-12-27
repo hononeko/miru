@@ -377,6 +377,65 @@ export function staggeredDisclosure(
 	};
 }
 
+export interface ModeCrossfadeOptions {
+	duration?: number;
+	delay?: number;
+	/** Vertical settle offset in pixels for entering panels (default 3). */
+	y?: number;
+}
+
+/**
+ * Calm entrance for an in-place panel mode switch (e.g. Transcode Root Causes breakdown <-> empty well).
+ * Starts after a short lead so the outgoing pinned mode clears before incoming text settles;
+ * falls back to an immediate opacity-only fade under reduced motion.
+ */
+export function modeCrossfadeIn(
+	_node: Element,
+	options: ModeCrossfadeOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 145;
+	const y = options.y ?? 3;
+	return {
+		delay: reduced ? 0 : (options.delay ?? 60),
+		duration: reduced ? Math.min(requested, 90) : requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${(0.8 + 0.2 * t).toFixed(4)};`
+				: `opacity: ${t}; transform: translateY(${(u * y).toFixed(2)}px);`
+	};
+}
+
+/**
+ * Fast pinned exit for an in-place panel mode switch inside a `relative` container paired with `smoothResize`.
+ * Pulls the exiting subtree out of flow synchronously (`position: absolute; top: 0; left: 0; right: 0`)
+ * before layout and `ResizeObserver` run, dissolving cleanly before `modeCrossfadeIn` enters so
+ * outgoing and incoming text never overlap. Unmounts immediately under reduced motion.
+ */
+export function modeCrossfadeOut(
+	node: Element,
+	options: Pick<ModeCrossfadeOptions, 'duration'> = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	if (reduced) {
+		return { duration: 0 };
+	}
+	const el = node as HTMLElement;
+	el.style.position = 'absolute';
+	el.style.top = '0';
+	el.style.left = '0';
+	el.style.right = '0';
+	el.style.pointerEvents = 'none';
+	const requested = options.duration ?? 55;
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeInQuad,
+		css: (t) => `opacity: ${t};`
+	};
+}
+
 export interface BlurCrossfadeOptions {
 	duration?: number;
 	delay?: number;

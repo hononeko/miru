@@ -219,7 +219,7 @@ describe('PlayDetailContent', () => {
 		});
 		expect(screen.getByText('Hardware Accel')).toBeTruthy();
 		expect(screen.getByText('No')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Subtitle Burn-in' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Filter Playback Log by Subtitle Burn-in' }));
 		expect(onFilterCause).toHaveBeenCalledWith('subtitle_burn_in');
 	});
 
@@ -439,6 +439,8 @@ describe('PlayDetailContent', () => {
 		expect(screen.queryByTestId('completion-progress-bar')).toBeNull();
 		expect(screen.queryByRole('button', { name: /Media info/ })).toBeNull();
 		expect(container.querySelector('a[href*="/users/"]')).toBeNull();
+		// Anonymous servers omit redundant player-as-viewer tags in the hero (F19)
+		expect(screen.queryByText('TiviMate')).toBeNull();
 		authStore.principal = null;
 	});
 });

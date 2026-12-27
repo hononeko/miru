@@ -13,6 +13,7 @@
 		range: HeatmapRange;
 		metric?: AnalyticsMetricPreference;
 		loading?: boolean;
+		refreshing?: boolean;
 		error?: string | null;
 		onRetry?: () => void;
 		/** The server the heatmap is filtered to, so a cell lists the same plays it counts. */
@@ -30,6 +31,7 @@
 		range,
 		metric = 'plays',
 		loading = false,
+		refreshing = false,
 		error = null,
 		onRetry,
 		serverId = null,
@@ -43,7 +45,7 @@
 </script>
 
 {#if isCompact.current}
-	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
+	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {refreshing} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
 {:else}
-	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
+	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {refreshing} {error} {onRetry} {serverId} {showUser} {rangeNote} {onchangeRange} {onInspectHour} />
 {/if}

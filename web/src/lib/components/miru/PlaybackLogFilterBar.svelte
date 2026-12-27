@@ -77,8 +77,17 @@
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import FilterFacetPill from './FilterFacetPill.svelte';
+	import PlaybackLogQuickFilters, {
+		isDecisionsCoveredByQuickFilters,
+		isMediaTypesCoveredByQuickFilters,
+		toggleQuickDecision,
+		toggleQuickMediaType,
+		toggleQuickRange,
+		type QuickDecisionValue,
+		type QuickRangePreset
+	} from './PlaybackLogQuickFilters.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
-	import { modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { easeInQuad, modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { useMediaQuery } from '$lib/viewport';
@@ -158,6 +167,8 @@
 		jumpDate: string;
 		maxJumpDate: string;
 		jumpingToDate: boolean;
+		jumpInvalid?: boolean;
+		jumpDescribedBy?: string;
 		onJumpDateOpen: () => void;
 		onJumpDateChange: (next: string) => void;
 		sortBy: SortField;
@@ -166,6 +177,7 @@
 		canClearFilters: boolean;
 		onClearFilters: () => void;
 		unrecognizedSearchTokens?: ReadonlyArray<UnrecognizedSearchToken>;
+		suppressTokenHintBanner?: boolean;
 	};
 
 	let {
@@ -199,6 +211,8 @@
 		jumpDate,
 		maxJumpDate,
 		jumpingToDate,
+		jumpInvalid = false,
+		jumpDescribedBy,
 		onJumpDateOpen,
 		onJumpDateChange,
 		sortBy,
@@ -206,10 +220,13 @@
 		onSortChange,
 		canClearFilters,
 		onClearFilters,
-		unrecognizedSearchTokens = []
+		unrecognizedSearchTokens = [],
+		suppressTokenHintBanner = false
 	}: Props = $props();
 
 	let menuOpen = $state(false);
+	let addFilterTriggerEl = $state<HTMLButtonElement | null>(null);
+	let searchInputEl = $state<HTMLInputElement | null>(null);
 	let helpOpen = $state(false);
 	let helpTriggerEl = $state<HTMLButtonElement | null>(null);
 	let customRangeOpen = $state(false);
@@ -274,8 +291,15 @@
 		)
 	);
 
+	const hasOnlyDirectPlay = $derived(
+		decisions.length > 0 && decisions.every((d) => d === 'direct_play')
+	);
+
 	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseCode>>>(
-		ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecisions(code, decisions)).map((code) => ({
+		(hasOnlyDirectPlay
+			? ALL_CAUSE_CODES
+			: ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecisions(code, decisions))
+		).map((code) => ({
 			value: code,
 			label: formatTranscodeCauseLabel(code)
 		}))
@@ -303,20 +327,58 @@
 	const playerOptions = $derived(buildDistinctTextOptions(availablePlayers, playerFilters));
 	const platformOptions = $derived(buildDistinctTextOptions(availablePlatforms, platformFilters));
 
+	const mediaTypesCoveredByQuick = $derived(
+		isMediaTypesCoveredByQuickFilters(mediaTypes, {
+			musicEnabled: capabilitiesStore.musicEnabled,
+			liveTvEnabled: capabilitiesStore.liveTvEnabled
+		})
+	);
+	const decisionsCoveredByQuick = $derived(
+		isDecisionsCoveredByQuickFilters(decisions, transcodeCauses.length)
+	);
+
+	// Count only non-quick facets on the "+ Filter" button badge so toggling quick chips
+	// does not create split-brain accounting with the menu trigger.
 	const activeFacetCount = $derived(
 		(showUserFilter && userIds.length > 0 ? 1 : 0) +
-			(mediaTypes.length > 0 ? 1 : 0) +
-			(decisions.length > 0 ? 1 : 0) +
+			(mediaTypes.length > 0 && !mediaTypesCoveredByQuick ? 1 : 0) +
+			(decisions.length > 0 && !decisionsCoveredByQuick ? 1 : 0) +
 			(transcodeCauses.length > 0 ? 1 : 0) +
 			(playerFilters.length > 0 ? 1 : 0) +
 			(platformFilters.length > 0 ? 1 : 0)
 	);
 
+	const showMediaTypeFacet = $derived(
+		pendingFacet === 'mediaType' ||
+			openFacet === 'mediaType' ||
+			(mediaTypes.length > 0 && !mediaTypesCoveredByQuick)
+	);
+	const showDecisionFacet = $derived(
+		pendingFacet === 'decision' ||
+			openFacet === 'decision' ||
+			(decisions.length > 0 && !decisionsCoveredByQuick)
+	);
+
 	const hasCustomWindowChip = $derived(rangePreset === 'custom' && Boolean(customWindowLabel));
 	const hasFacetRow = $derived(
-		hasCustomWindowChip || activeFacetCount > 0 || pendingFacet !== null || openFacet !== null
+		hasCustomWindowChip ||
+			(showUserFilter && (userIds.length > 0 || pendingFacet === 'user' || openFacet === 'user')) ||
+			showMediaTypeFacet ||
+			showDecisionFacet ||
+			transcodeCauses.length > 0 ||
+			pendingFacet === 'transcodeCause' ||
+			openFacet === 'transcodeCause' ||
+			playerFilters.length > 0 ||
+			pendingFacet === 'player' ||
+			openFacet === 'player' ||
+			platformFilters.length > 0 ||
+			pendingFacet === 'platform' ||
+			openFacet === 'platform'
 	);
-	const showActiveFiltersRow = $derived(hasFacetRow || canClearFilters);
+	const showActiveFiltersRow = $derived(hasFacetRow);
+	const displayedRangeValue = $derived<PlaybackLogRangePreset>(
+		customRangeOpen ? 'custom' : rangePreset
+	);
 
 	function isFacetActive(key: FacetKey): boolean {
 		switch (key) {
@@ -335,6 +397,30 @@
 		}
 	}
 
+	function isFacetRendered(key: FacetKey): boolean {
+		switch (key) {
+			case 'mediaType':
+				return showMediaTypeFacet;
+			case 'decision':
+				return showDecisionFacet;
+			default:
+				return isFacetActive(key);
+		}
+	}
+
+	function handleQuickMediaTypeToggle(value: MediaTypeValue) {
+		onMediaTypesChange(toggleQuickMediaType(mediaTypes, value));
+	}
+
+	function handleQuickDecisionToggle(value: QuickDecisionValue) {
+		onDecisionsChange(toggleQuickDecision(decisions, value));
+	}
+
+	function handleQuickRangeToggle(preset: QuickRangePreset) {
+		customRangeOpen = false;
+		onRangeChange(toggleQuickRange(rangePreset, preset));
+	}
+
 	const FACET_BAR_ENTER_MS = 180;
 	const FACET_BAR_EXIT_MS = 150;
 	let pendingOpenFacet: FacetKey | null = null;
@@ -351,7 +437,7 @@
 	function flushPendingFacetOpen() {
 		const next = pendingOpenFacet;
 		clearPendingFacetOpen();
-		if (next && (pendingFacet === next || isFacetActive(next))) {
+		if (next && (pendingFacet === next || isFacetRendered(next))) {
 			openFacet = next;
 		}
 	}
@@ -361,14 +447,11 @@
 	});
 
 	async function activateFacet(key: FacetKey) {
-		if (key === 'transcodeCause' && decisions.length > 0 && decisions.every((d) => d === 'direct_play')) {
-			onDecisionsChange([]);
-		}
 		const barWasHidden = !showActiveFiltersRow;
 		clearPendingFacetOpen();
 		suppressMenuCloseFocus = true;
 		menuOpen = false;
-		if (!isFacetActive(key)) {
+		if (!isFacetRendered(key)) {
 			pendingFacet = key;
 		}
 		await tick();
@@ -382,6 +465,23 @@
 		}
 	}
 
+	function insertSearchExample(token: string) {
+		helpOpen = false;
+		const trimmed = searchInput.trim();
+		const next = trimmed ? `${trimmed} ${token}` : token;
+		onSearchInput(next);
+		void tick().then(() => {
+			searchInputEl?.focus({ preventScroll: true });
+		});
+	}
+
+	function applyTokenSuggestion(badToken: string, replacement: string) {
+		const escaped = badToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const next = searchInput.replace(new RegExp(escaped), replacement.trim());
+		onSearchInput(`${next.trim()} `);
+		onSearchCommit();
+	}
+
 	function handleFacetOpenChange(key: FacetKey, nextOpen: boolean) {
 		if (nextOpen) {
 			openFacet = key;
@@ -390,8 +490,21 @@
 		if (openFacet === key) {
 			openFacet = null;
 		}
-		if (pendingFacet === key && !isFacetActive(key)) {
-			pendingFacet = null;
+		if (pendingFacet === key) {
+			const willCollapse =
+				!isFacetActive(key) ||
+				(key === 'mediaType' && mediaTypesCoveredByQuick) ||
+				(key === 'decision' && decisionsCoveredByQuick);
+			queueMicrotask(() => {
+				if (openFacet === key || pendingFacet !== key) return;
+				pendingFacet = null;
+				if (willCollapse && typeof document !== 'undefined') {
+					const active = document.activeElement;
+					if (!active || active === document.body || !active.isConnected) {
+						addFilterTriggerEl?.focus({ preventScroll: true });
+					}
+				}
+			});
 		}
 	}
 
@@ -439,6 +552,7 @@
 				aria-hidden="true"
 			/>
 			<input
+				bind:this={searchInputEl}
 				type="search"
 				use:searchShortcut
 				value={searchInput}
@@ -466,17 +580,17 @@
 				aria-keyshortcuts="/"
 				class={cn(
 					'h-11 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden',
-					searchInput ? 'pr-20 sm:pr-16' : 'pr-12 sm:pr-16'
+					searchInput ? 'pr-24 sm:pr-16' : 'pr-12 sm:pr-16'
 				)}
 			/>
-			<div class="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+			<div class="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-0.5 sm:right-1">
 				{#if searchInput}
 					<button
 						type="button"
 						onclick={onClearSearch}
 						aria-label="Clear search"
 						title="Clear search"
-						class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+						class="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
 					>
 						<X class="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
@@ -497,9 +611,9 @@
 					testId="history-search-help-popover"
 					onCloseAutoFocus={(e) => {
 						e.preventDefault();
-						helpTriggerEl?.focus();
+						helpTriggerEl?.focus({ preventScroll: true });
 					}}
-					class="z-[60] w-80 rounded-2xl text-xs"
+					class="z-[60] w-96 max-w-[calc(100vw-1.5rem)] rounded-2xl text-xs"
 				>
 					{#snippet trigger({ props })}
 						<button
@@ -510,7 +624,7 @@
 							title="Search shorthand syntax"
 							data-testid="history-search-help-trigger"
 							class={cn(
-								'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
+								'inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7',
 								helpOpen
 									? 'bg-accent-soft text-accent-hi'
 									: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
@@ -527,46 +641,60 @@
 									<span class="font-mono text-xs text-fg-muted">key:value</span>
 								</div>
 								<dl class="flex flex-col gap-1.5">
-									<div class="flex items-baseline justify-between gap-2">
+									<div class="flex items-baseline justify-between gap-3">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">decision: / is:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											dp, ds, hw, sw, tc, audio
 										</dd>
 									</div>
-									<div class="flex items-baseline justify-between gap-2">
+									<div class="flex items-baseline justify-between gap-3">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">type: / media:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
-											movie, episode{#if capabilitiesStore.musicEnabled}, track{/if}{#if capabilitiesStore.liveTvEnabled}, live_tv{/if}
+											movie, episode, clip{#if capabilitiesStore.musicEnabled}, track{/if}{#if capabilitiesStore.liveTvEnabled}, live_tv{/if}
 										</dd>
 									</div>
-									<div class="flex items-baseline justify-between gap-2">
+									<div class="flex items-baseline justify-between gap-3">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">cause:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
-											burn_in, hdr, resolution, video, remux
+											burn_in, hdr, resolution, video, channels, audio, subtitle_transcode, remux, other
 										</dd>
 									</div>
-									<div class="flex items-baseline justify-between gap-2">
+									<div class="flex items-baseline justify-between gap-3">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">player:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											"Apple TV", infuse, roku
 										</dd>
 									</div>
-									<div class="flex items-baseline justify-between gap-2">
+									<div class="flex items-baseline justify-between gap-3">
 										<dt class="shrink-0 font-mono font-semibold text-accent-hi">platform:</dt>
 										<dd class="text-right font-mono text-fg-secondary">
 											tvos, ios, android, chrome
 										</dd>
 									</div>
 									{#if showUserFilter}
-										<div class="flex items-baseline justify-between gap-2">
+										<div class="flex items-baseline justify-between gap-3">
 											<dt class="shrink-0 font-mono font-semibold text-accent-hi">user:</dt>
 											<dd class="text-right text-fg-secondary">username or display name</dd>
 										</div>
 									{/if}
 								</dl>
-								<p class="border-t border-border pt-2 text-fg-muted">
-									Combine values with commas (<span class="font-mono text-fg-secondary">is:hw,sw</span>) and quote spaces (<span class="font-mono text-fg-secondary">player:"Apple TV"</span>). Press Space or Enter to turn tokens into pills.
-								</p>
+								<div class="flex flex-col gap-1.5 border-t border-border pt-2">
+									<span class="text-fg-muted">Try an example (click to insert):</span>
+									<div class="flex flex-wrap gap-1.5">
+										{#each ['is:hw,sw ', 'type:movie ', 'cause:burn_in ', 'player:"Apple TV" '] as example (example)}
+											<button
+												type="button"
+												onclick={() => insertSearchExample(example)}
+												class="inline-flex min-h-7 cursor-pointer items-center rounded-md border border-input-border bg-elevated/60 px-2 py-0.5 font-mono text-xs text-fg-primary transition-colors hover:border-accent hover:bg-accent-soft/70 hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+											>
+												{example.trim()}
+											</button>
+										{/each}
+									</div>
+									<p class="text-fg-muted">
+										Combine values with commas and quote spaces. Press Space or Enter to turn tokens into pills.
+									</p>
+								</div>
 							</div>
 				</Popover>
 			</div>
@@ -575,7 +703,7 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<Select
 				options={rangeOptions}
-				value={rangePreset}
+				value={displayedRangeValue}
 				onchange={(next) => {
 					if (next === 'custom') {
 						openCustomRangeEditor();
@@ -586,7 +714,7 @@
 				}}
 				ariaLabel="Filter by time range"
 				icon={isNarrow.current ? Clock : undefined}
-				displayLabel={isNarrow.current ? COMPACT_RANGE_LABELS[rangePreset] : undefined}
+				displayLabel={isNarrow.current ? COMPACT_RANGE_LABELS[displayedRangeValue] : undefined}
 				size="md"
 				surface="surface"
 				fullWidth={false}
@@ -665,6 +793,7 @@
 				{#snippet trigger({ props })}
 					<button
 						{...props}
+						bind:this={addFilterTriggerEl}
 						type="button"
 						aria-label="Add filter"
 						title="Add filter"
@@ -711,6 +840,8 @@
 					max={maxJumpDate}
 					today={maxJumpDate}
 					busy={jumpingToDate}
+					invalid={jumpInvalid}
+					describedBy={jumpDescribedBy}
 					compact={isNarrow.current}
 					compactLabel="Jump"
 					onopen={onJumpDateOpen}
@@ -751,11 +882,25 @@
 		</div>
 	</div>
 
+	<!-- Composable Quick Filters: 1-click toggles for media types, transcode triage, and recent windows; Clear filters anchored permanently here -->
+	<PlaybackLogQuickFilters
+		{mediaTypes}
+		onToggleMediaType={handleQuickMediaTypeToggle}
+		{decisions}
+		onToggleDecision={handleQuickDecisionToggle}
+		{rangePreset}
+		onToggleRange={handleQuickRangeToggle}
+		musicEnabled={capabilitiesStore.musicEnabled}
+		liveTvEnabled={capabilitiesStore.liveTvEnabled}
+		showClear={canClearFilters}
+		onClearFilters={handleClearAll}
+	/>
+
 	<!-- Custom Date Range Editor -->
 	{#if customRangeOpen}
 		<div
 			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
 			role="region"
 			aria-label="Custom date range"
 			data-testid="history-custom-range-panel"
@@ -804,12 +949,15 @@
 		</div>
 	{/if}
 
-	<!-- Interactive Facet Row: rendered when >= 1 facet, custom time window, or clearable filter is active -->
+	<!-- Interactive Facet Row: rendered when >= 1 non-quick facet or custom time window is active -->
 	{#if showActiveFiltersRow}
 		<div
 			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
 			onintroend={flushPendingFacetOpen}
+			onoutrostart={(e) => {
+				e.currentTarget.setAttribute('inert', '');
+			}}
 			class="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
 			aria-label="Active playback log filters"
 			data-testid="history-active-filters"
@@ -861,13 +1009,13 @@
 				/>
 			{/if}
 
-			{#if mediaTypes.length > 0 || pendingFacet === 'mediaType' || openFacet === 'mediaType'}
+			{#if showMediaTypeFacet}
 				<FilterFacetPill
 					label="Type"
 					values={mediaTypes}
 					options={mediaTypeOptions}
 					onchange={(next) => {
-						if (next.length > 0) pendingFacet = null;
+						if (next.length > 0 && openFacet !== 'mediaType') pendingFacet = null;
 						onMediaTypesChange(next);
 					}}
 					onremove={() => removeFacet('mediaType')}
@@ -880,13 +1028,13 @@
 				/>
 			{/if}
 
-			{#if decisions.length > 0 || pendingFacet === 'decision' || openFacet === 'decision'}
+			{#if showDecisionFacet}
 				<FilterFacetPill
 					label="Decision"
 					values={decisions}
 					options={DECISION_OPTIONS}
 					onchange={(next) => {
-						if (next.length > 0) pendingFacet = null;
+						if (next.length > 0 && openFacet !== 'decision') pendingFacet = null;
 						onDecisionsChange(next);
 					}}
 					onremove={() => removeFacet('decision')}
@@ -957,34 +1105,36 @@
 					testid="history-platform-facet"
 				/>
 			{/if}
-
-			{#if canClearFilters}
-				<Button
-					variant="ghost"
-					size="sm"
-					class="ml-auto min-h-11 shrink-0 px-3 sm:min-h-8 sm:px-2.5"
-					onclick={handleClearAll}
-					title="Clear search and all filters"
-				>
-					<X class="h-3.5 w-3.5" aria-hidden="true" />
-					<span>Clear filters</span>
-				</Button>
-			{/if}
 		</div>
 	{/if}
 
-	{#if unrecognizedSearchTokens.length > 0}
+	{#if unrecognizedSearchTokens.length > 0 && !suppressTokenHintBanner}
 		<div
 			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
 			role="status"
 			data-testid="history-search-token-hint"
-			class="mt-2 flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"
+			class="mt-2 flex flex-col gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"
 		>
 			{#each unrecognizedSearchTokens as item (item.token)}
-				<p>
-					Unrecognized filter <span class="font-mono font-semibold">{item.token}</span> — {item.hint}.
-				</p>
+				<div class="flex flex-col gap-1.5">
+					<p>
+						Unrecognized filter <span class="font-mono font-semibold">{item.token}</span> — {item.hint}.
+					</p>
+					{#if item.suggestions.length > 0}
+						<div class="flex flex-wrap gap-1.5">
+							{#each item.suggestions as suggestion (suggestion.label)}
+								<button
+									type="button"
+									onclick={() => applyTokenSuggestion(item.token, suggestion.token)}
+									class="inline-flex min-h-7 cursor-pointer items-center rounded-md border border-warning/40 bg-surface px-2 py-0.5 font-mono text-xs text-fg-primary transition-colors hover:border-warning hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								>
+									{suggestion.label}
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</div>
 			{/each}
 		</div>
 	{/if}

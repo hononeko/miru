@@ -9,6 +9,7 @@
 <script lang="ts" generics="T extends string">
 	import { tick, type Component } from 'svelte';
 	import { Select as BitsSelect } from 'bits-ui';
+	import OverlayScrollbar from './OverlayScrollbar.svelte';
 	import Popover from './Popover.svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -160,6 +161,8 @@
 		}
 	});
 
+	let viewportEl = $state<HTMLDivElement | null>(null);
+
 	function handleValueChange(next: string) {
 		const mapped = fromInternal(next);
 		value = mapped;
@@ -174,9 +177,9 @@
 			activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
 			await tick();
 			if (shouldAutoFocusInput()) {
-				searchInputEl?.focus();
+				searchInputEl?.focus({ preventScroll: true });
 			} else {
-				popoverContentEl?.focus();
+				popoverContentEl?.focus({ preventScroll: true });
 			}
 		}
 	}
@@ -187,7 +190,7 @@
 		onchange?.(option.value);
 		open = false;
 		searchQuery = '';
-		void tick().then(() => triggerEl?.focus());
+		void tick().then(() => triggerEl?.focus({ preventScroll: true }));
 	}
 
 	function moveActiveIndex(delta: number) {
@@ -234,9 +237,9 @@
 		onOpenAutoFocus={(e) => {
 			e.preventDefault();
 			if (shouldAutoFocusInput()) {
-				searchInputEl?.focus();
+				searchInputEl?.focus({ preventScroll: true });
 			} else {
-				popoverContentEl?.focus();
+				popoverContentEl?.focus({ preventScroll: true });
 			}
 		}}
 		onkeydown={handleSearchKeydown}
@@ -312,7 +315,7 @@
 							aria-label="Clear search"
 							onclick={() => {
 								searchQuery = '';
-								searchInputEl?.focus();
+								searchInputEl?.focus({ preventScroll: true });
 							}}
 							class="absolute top-1/2 right-1.5 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 						>
@@ -321,43 +324,46 @@
 					{/if}
 				</div>
 
-				<div
-					bind:this={listboxEl}
-					id={listboxId}
-					role="listbox"
-					aria-label={ariaLabel ?? placeholder}
-					class="max-h-60 overflow-y-auto"
-				>
-					{#if filteredOptions.length === 0}
-						<p role="status" aria-live="polite" class="px-2.5 py-4 text-center text-xs text-fg-muted">
-							No matching options.
-						</p>
-					{:else}
-						{#each filteredOptions as option, idx (option.value)}
-							{@const selected = option.value === value}
-							<button
-								id={optionId(idx)}
-								type="button"
-								role="option"
-								aria-selected={selected}
-								disabled={option.disabled}
-								onmouseenter={() => (activeIndex = idx)}
-								onclick={() => selectSearchableOption(option)}
-								class={cn(
-									'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-									ITEM_SIZE_CLASSES[size],
-									mono && 'font-mono',
-									idx === activeIndex && 'bg-elevated',
-									selected && 'font-medium text-accent-hi'
-								)}
-							>
-								<span class="truncate">{option.label}</span>
-								{#if selected}
-									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
-								{/if}
-							</button>
-						{/each}
-					{/if}
+				<div class="relative">
+					<div
+						bind:this={listboxEl}
+						id={listboxId}
+						role="listbox"
+						aria-label={ariaLabel ?? placeholder}
+						class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
+					>
+						{#if filteredOptions.length === 0}
+							<p role="status" aria-live="polite" class="px-2.5 py-4 text-center text-xs text-fg-muted">
+								No matching options.
+							</p>
+						{:else}
+							{#each filteredOptions as option, idx (option.value)}
+								{@const selected = option.value === value}
+								<button
+									id={optionId(idx)}
+									type="button"
+									role="option"
+									aria-selected={selected}
+									disabled={option.disabled}
+									onmouseenter={() => (activeIndex = idx)}
+									onclick={() => selectSearchableOption(option)}
+									class={cn(
+										'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+										ITEM_SIZE_CLASSES[size],
+										mono && 'font-mono',
+										idx === activeIndex && 'bg-elevated',
+										selected && 'font-medium text-accent-hi'
+									)}
+								>
+									<span class="truncate">{option.label}</span>
+									{#if selected}
+										<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
+									{/if}
+								</button>
+							{/each}
+						{/if}
+					</div>
+					<OverlayScrollbar target={listboxEl} alwaysVisible />
 				</div>
 	</Popover>
 {:else}
@@ -419,27 +425,33 @@
 				contentClass
 			)}
 		>
-			<BitsSelect.Viewport class="max-h-60 overflow-y-auto">
-				{#each options as option (option.value)}
-					<BitsSelect.Item
-						value={toInternal(option.value)}
-						label={option.label}
-						disabled={option.disabled}
-						class={cn(
-							'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
-							ITEM_SIZE_CLASSES[size],
-							mono && 'font-mono'
-						)}
-					>
-						{#snippet children({ selected })}
-							<span class="truncate">{option.label}</span>
-							{#if selected}
-								<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
-							{/if}
-						{/snippet}
-					</BitsSelect.Item>
-				{/each}
-			</BitsSelect.Viewport>
+			<div class="relative">
+				<BitsSelect.Viewport
+					bind:ref={viewportEl}
+					class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
+				>
+					{#each options as option (option.value)}
+						<BitsSelect.Item
+							value={toInternal(option.value)}
+							label={option.label}
+							disabled={option.disabled}
+							class={cn(
+								'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
+								ITEM_SIZE_CLASSES[size],
+								mono && 'font-mono'
+							)}
+						>
+							{#snippet children({ selected })}
+								<span class="truncate">{option.label}</span>
+								{#if selected}
+									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
+								{/if}
+							{/snippet}
+						</BitsSelect.Item>
+					{/each}
+				</BitsSelect.Viewport>
+				<OverlayScrollbar target={viewportEl} alwaysVisible />
+			</div>
 		</BitsSelect.Content>
 	</BitsSelect.Portal>
 </BitsSelect.Root>

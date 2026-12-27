@@ -181,4 +181,34 @@ describe('DatePicker', () => {
 			expect(document.activeElement?.getAttribute('data-date')).toBe('2026-10-15')
 		);
 	});
+
+	it('fires onopen once without looping when opening the calendar updates max/today props (F2)', async () => {
+		const onopen = vi.fn();
+		const { rerender } = render(DatePicker, {
+			props: {
+				id: 'test-date-open-loop',
+				ariaLabel: 'Jump to date',
+				value: '',
+				max: '2026-10-15',
+				today: '2026-10-15',
+				onopen
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+		expect(onopen).toHaveBeenCalledTimes(1);
+
+		// Simulate parent updating `max`/`today` reactively from `onopen` (like jumpDateClockTick)
+		await rerender({
+			id: 'test-date-open-loop',
+			ariaLabel: 'Jump to date',
+			value: '',
+			max: '2026-10-16',
+			today: '2026-10-16',
+			onopen
+		});
+
+		expect(onopen).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole('grid', { name: 'Calendar dates' })).toBeTruthy();
+	});
 });

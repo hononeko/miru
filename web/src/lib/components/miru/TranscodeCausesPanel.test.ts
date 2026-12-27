@@ -340,4 +340,31 @@ describe('TranscodeCausesPanel', () => {
 		expect(updatedBars).toEqual(initialBars);
 		expect(updatedBars[0].style.transform).toBe('scaleX(0.8)');
 	});
+
+	it('interprets counts and empty state from stats.scope while a scope switch is still in flight', () => {
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats({
+					scope: 'video_transcode',
+					totalPlays: 349,
+					analyzedPlays: 0,
+					videoTranscodePlays: 0,
+					hwTranscodePlays: 0,
+					swTranscodePlays: 0,
+					lightweightConversionPlays: 34,
+					takeaways: [],
+					causes: [],
+					clientCauses: [],
+					affectedFormats: []
+				}),
+				scope: 'all_conversions',
+				refreshing: true,
+				onchangeScope: vi.fn()
+			}
+		});
+
+		expect(screen.queryByText('100% Direct Play')).toBeNull();
+		expect(screen.getByText('Zero video transcodes')).toBeTruthy();
+		expect(screen.getByRole('radio', { name: /All Conversions/ }).getAttribute('aria-checked')).toBe('true');
+	});
 });

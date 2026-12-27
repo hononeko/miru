@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import type { HistoryDetailResponse, TranscodeCauseCode } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -68,8 +69,13 @@
 		})
 	);
 	const pct = $derived(Math.min(100, Math.max(0, detail.completionPercent)));
+	const hasUserIdentity = $derived(
+		serversStore.supportsUserIdentity(detail.serverId, detail.serverType)
+	);
 	const userLabel = $derived(
-		mediaUserLabel(detail.displayName || detail.username || detail.userId, detail.userDeactivated)
+		hasUserIdentity
+			? mediaUserLabel(detail.displayName || detail.username || detail.userId, detail.userDeactivated)
+			: null
 	);
 
 	const videoSummary = $derived(formatVideoStreamSummary(detail.streamTech));
@@ -128,7 +134,7 @@
 					/>
 				{/if}
 				{#if userLabel}
-					{#if authStore.isAdmin && !detail.userDeactivated && serversStore.supportsUserIdentity(detail.serverId, detail.serverType)}
+					{#if authStore.isAdmin && !detail.userDeactivated}
 						<a
 							href={`/users/${encodeURIComponent(detail.userId)}`}
 							class="inline-flex rounded-md transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -136,7 +142,7 @@
 							<Tag tone="neutral">{userLabel}</Tag>
 						</a>
 					{:else}
-						<!-- Non-admin viewers, deactivated users, and anonymous servers do not link to /users/[id]. -->
+						<!-- Non-admin viewers and deactivated users do not link to /users/[id]. -->
 						<Tag tone="neutral">{userLabel}</Tag>
 					{/if}
 				{/if}
@@ -180,25 +186,37 @@
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Decision</dt>
-				<dd><StatusBadge tone={decision.tone}>{decision.label}</StatusBadge></dd>
+				<dt class="shrink-0 text-fg-muted">Decision</dt>
+				<dd>
+					<StatusBadge tone={decision.tone} hollow={decision.kind === 'audio_transcode'}>
+						{decision.label}
+					</StatusBadge>
+				</dd>
 			</div>
 			{#if rootCauses.length > 0}
 				<div class="flex items-start justify-between gap-2" data-testid="play-detail-transcode-causes">
-					<dt class="pt-0.5 text-fg-muted">{rootCauses.length > 1 ? 'Root Causes' : 'Root Cause'}</dt>
+					<dt class="shrink-0 whitespace-nowrap pt-0.5 text-fg-muted">
+						{rootCauses.length > 1 ? 'Root Causes' : 'Root Cause'}
+					</dt>
 					<dd class="flex flex-wrap justify-end gap-1">
 						{#each rootCauses as cause (cause)}
+							{@const causeLabel = formatTranscodeCauseLabel(cause)}
 							{#if onFilterCause}
 								<button
 									type="button"
 									onclick={() => onFilterCause(cause)}
-									title={`Filter Playback Log by ${formatTranscodeCauseLabel(cause)}`}
-									class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-warning/35 bg-warning-soft px-2 py-0.5 font-heading text-xs font-semibold text-warning transition-colors hover:border-warning/70 hover:bg-warning/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+									aria-label={`Filter Playback Log by ${causeLabel}`}
+									title={`Filter Playback Log by ${causeLabel}`}
+									class="group inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-warning/45 bg-warning-soft px-2 py-0.5 font-heading text-xs font-semibold text-warning transition-colors hover:border-warning/80 hover:bg-warning/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 								>
-									<span>{formatTranscodeCauseLabel(cause)}</span>
+									<span>{causeLabel}</span>
+									<ListFilter
+										aria-hidden="true"
+										class="h-3 w-3 shrink-0 opacity-75 transition-opacity group-hover:opacity-100"
+									/>
 								</button>
 							{:else}
-								<Tag tone="warning">{formatTranscodeCauseLabel(cause)}</Tag>
+								<Tag tone="warning">{causeLabel}</Tag>
 							{/if}
 						{/each}
 					</dd>

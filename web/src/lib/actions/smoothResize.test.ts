@@ -401,4 +401,70 @@ describe('smoothResize action', () => {
 		expect(el.style.contain).toBe('');
 		handle?.destroy?.();
 	});
+
+	it('uses collapseDuration when shrinking and duration when expanding', () => {
+		const hooks: { ro: ResizeObserverCallback | null; finish: (() => void) | null } = {
+			ro: null,
+			finish: null
+		};
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			cb(0);
+			return 1;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		let currentHeight = 160;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: 640 }) as DOMRect
+		);
+		const animateMock = vi.fn(() => {
+			const anim = {
+				cancel: vi.fn(),
+				finished: Promise.resolve(),
+				currentTime: 0,
+				set onfinish(fn: (() => void) | null) {
+					hooks.finish = fn;
+				},
+				get onfinish() {
+					return hooks.finish;
+				},
+				oncancel: null as (() => void) | null
+			};
+			return anim as unknown as Animation;
+		});
+		el.animate = animateMock;
+
+		const handle = smoothResize(el, { duration: 230, collapseDuration: 165 });
+		hooks.ro?.([], {} as ResizeObserver);
+
+		// Expand 160 -> 400 uses duration (230ms)
+		currentHeight = 400;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenLastCalledWith(
+			[{ height: '160px' }, { height: '400px' }],
+			expect.objectContaining({ duration: 230, fill: 'both' })
+		);
+		hooks.finish?.();
+
+		// Collapse 400 -> 160 uses collapseDuration (165ms)
+		currentHeight = 160;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenLastCalledWith(
+			[{ height: '400px' }, { height: '160px' }],
+			expect.objectContaining({ duration: 165, fill: 'both' })
+		);
+		handle?.destroy?.();
+	});
 });

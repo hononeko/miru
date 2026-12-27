@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import { api, unwrap } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
@@ -21,8 +23,10 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { streamsStore } from '$stores/streams.svelte';
 	import { formatDurationSec } from '$lib/format/datetime';
 	import { formatCount, formatStatPercent, statBarWidth } from '$lib/format/numbers';
+	import { useMediaQuery } from '$lib/viewport';
 	import { cn } from '$lib/utils';
 	import ClientsCodecsPanel, { type ClientBreakdownDrilldown } from './ClientsCodecsPanel.svelte';
 	import DailyActivityPanel from './DailyActivityPanel.svelte';
@@ -40,6 +44,9 @@
 		onOverviewRangeChange?: (range: StatsRange) => void;
 		heatmapRange?: HeatmapRange;
 		onHeatmapRangeChange?: (range: HeatmapRange) => void;
+		transcodeCausesScope?: TranscodeCausesScope;
+		userPickedTranscodeScope?: boolean;
+		onTranscodeCausesScopeChange?: (scope: TranscodeCausesScope, userPicked: boolean) => void;
 		showTranscodeCauses?: boolean;
 		activeTranscodeFilter?: ActiveTranscodeFilter | null;
 		activeDecisionFilter?: 'hw_transcode' | 'sw_transcode' | null;
@@ -50,6 +57,8 @@
 		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
 		onInspectTranscodeDecision?: (target: TranscodeDecisionDrilldown) => void;
 		onInspectChannel?: (channel: TopMediaStatDto, range: StatsRange) => void;
+		/** Optional slot rendered between Clients & Codecs and Viewing Heatmap (e.g. non-admin collapsed transcode causes). */
+		afterClients?: Snippet;
 	};
 
 	let {
@@ -58,6 +67,9 @@
 		onOverviewRangeChange,
 		heatmapRange: controlledHeatmapRange,
 		onHeatmapRangeChange,
+		transcodeCausesScope: controlledTranscodeScope,
+		userPickedTranscodeScope: controlledUserPickedTranscodeScope,
+		onTranscodeCausesScopeChange,
 		showTranscodeCauses = true,
 		activeTranscodeFilter = null,
 		activeDecisionFilter = null,
@@ -67,7 +79,8 @@
 		onInspectHour,
 		onInspectTranscodeCause,
 		onInspectTranscodeDecision,
-		onInspectChannel
+		onInspectChannel,
+		afterClients
 	}: Props = $props();
 
 	function normalizeRange(r: StatsRange): StatsRange {
@@ -83,7 +96,27 @@
 	const localHeatmapRange = $derived<HeatmapRange>(
 		explicitLocalHeatmapRange ?? (range === '7d' ? '7d' : '30d')
 	);
-	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
+	const isStackedOverview = useMediaQuery('(max-width: 1023px)');
+
+	let localTranscodeScope = $state<TranscodeCausesScope>('video_transcode');
+	let localUserPickedTranscodeScope = $state(false);
+	let overviewLoadedAtMs = $state<number | null>(null);
+
+	const transcodeCausesScope = $derived<TranscodeCausesScope>(
+		controlledTranscodeScope ?? localTranscodeScope
+	);
+	const userPickedTranscodeScope = $derived<boolean>(
+		controlledUserPickedTranscodeScope ?? localUserPickedTranscodeScope
+	);
+
+	function updateTranscodeScope(next: TranscodeCausesScope, userPicked: boolean) {
+		if (onTranscodeCausesScopeChange) {
+			onTranscodeCausesScopeChange(next, userPicked);
+		} else {
+			localUserPickedTranscodeScope = userPicked;
+			localTranscodeScope = next;
+		}
+	}
 
 	const heatmapRange = $derived<HeatmapRange>(controlledHeatmapRange ?? localHeatmapRange);
 
@@ -158,7 +191,10 @@
 						},
 						signal
 					})
-					.then(unwrap)
+					.then(unwrap),
+			onSuccess: () => {
+				overviewLoadedAtMs = Date.now();
+			}
 		};
 	});
 
@@ -249,8 +285,62 @@
 	const loadingTranscodeCauses = $derived(transcodeCausesQuery.loading || awaitingPreferences);
 	const refreshingTranscodeCauses = $derived(transcodeCausesQuery.refreshing);
 	const loadingHeatmap = $derived(heatmapQuery.loading || awaitingPreferences);
+	const refreshingHeatmap = $derived(heatmapQuery.refreshing);
 	const overviewError = $derived(overviewQuery.error);
 	const clientsError = $derived(clientsQuery.error);
+
+	const awaitingAutoSwitchTranscodeScope = $derived(
+		!userPickedTranscodeScope &&
+			Boolean(transcodeCauses) &&
+			transcodeCauses!.scope === 'video_transcode' &&
+			transcodeCauses!.videoTranscodePlays === 0 &&
+			(transcodeCauses!.lightweightConversionPlays ?? 0) > 0
+	);
+
+	const hasNewerLiveActivity = $derived(
+		overviewLoadedAtMs !== null &&
+			streamsStore.lastUpdatedAtMs !== null &&
+			streamsStore.lastUpdatedAtMs > overviewLoadedAtMs + 5_000 &&
+			!overviewQuery.fetching
+	);
+
+	function refreshAllAnalytics() {
+		void overviewQuery.refetch();
+		void clientsQuery.refetch();
+		if (showTranscodeCauses) void transcodeCausesQuery.refetch();
+		void heatmapQuery.refetch();
+	}
+
+	// Reset manual scope override when time range or server scope changes
+	let lastTranscodeResetSig: string | null = null;
+	$effect(() => {
+		const sig = `${range}|${selectedServerId ?? ''}`;
+		if (lastTranscodeResetSig === null) {
+			lastTranscodeResetSig = sig;
+			return;
+		}
+		if (sig === lastTranscodeResetSig) return;
+		lastTranscodeResetSig = sig;
+		if (onTranscodeCausesScopeChange) {
+			onTranscodeCausesScopeChange(transcodeCausesScope, false);
+		} else {
+			localUserPickedTranscodeScope = false;
+		}
+	});
+
+	// Auto-select All Conversions when a healthy server has 0 video transcodes but lightweight conversions exist
+	$effect(() => {
+		const stats = transcodeCausesQuery.data;
+		if (
+			!userPickedTranscodeScope &&
+			transcodeCausesScope === 'video_transcode' &&
+			stats &&
+			stats.videoTranscodePlays === 0 &&
+			(stats.lightweightConversionPlays ?? 0) > 0
+		) {
+			updateTranscodeScope('all_conversions', false);
+		}
+	});
 
 	type DecisionSummaryItem = {
 		key: string;
@@ -274,7 +364,11 @@
 		const segments: Array<{ key: string; colorClass: string; percent: number }> = [
 			{ key: 'direct-play', colorClass: 'bg-direct-play', percent: breakdown.directPlayPercent },
 			{ key: 'direct-stream', colorClass: 'bg-direct-stream', percent: breakdown.directStreamPercent },
-			{ key: 'audio-transcode', colorClass: 'bg-direct-stream', percent: audioTranscodePct }
+			{
+				key: 'audio-transcode',
+				colorClass: 'bg-direct-stream-soft ring-[1.5px] ring-inset ring-direct-stream',
+				percent: audioTranscodePct
+			}
 		];
 		if (hwTranscode > 0) {
 			segments.push({ key: 'hw-transcode', colorClass: 'bg-hw-transcode', percent: hwTranscodePct });
@@ -321,7 +415,7 @@
 		if (audioTranscode > 0) {
 			items.push({
 				key: 'audio-transcode',
-				colorClass: 'bg-direct-stream',
+				colorClass: 'bg-direct-stream-soft ring-[1.5px] ring-inset ring-direct-stream',
 				text: formatLegendItem(audioTranscode, 'Audio Transcode', audioTranscodePct)
 			});
 		}
@@ -353,7 +447,22 @@
 <section id="activity-analytics" aria-label="Activity overview" class="flex scroll-mt-20 flex-col gap-4 md:scroll-mt-4">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h2 class="font-heading text-base font-semibold text-fg-primary">Activity Overview</h2>
-		<RangeTabs value={range} includeAll={false} animate={rangeTabsAnimate} onchange={setOverviewRange} />
+		<div class="flex flex-wrap items-center gap-2">
+			{#if hasNewerLiveActivity}
+				<Button
+					variant="outline"
+					size="sm"
+					data-testid="analytics-refresh-btn"
+					onclick={refreshAllAnalytics}
+					title="New plays arrived since analytics loaded"
+					class="min-h-8"
+				>
+					<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Refresh</span>
+				</Button>
+			{/if}
+			<RangeTabs value={range} includeAll={false} animate={rangeTabsAnimate} onchange={setOverviewRange} />
+		</div>
 	</div>
 
 	{#if overviewError}
@@ -369,10 +478,10 @@
 		</div>
 	{:else}
 		<section
-			use:smoothResize
+			use:smoothResize={{ duration: 220, collapseDuration: 165 }}
 			aria-label="Overview metrics"
 			class={cn(
-				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
+				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
 				refreshingOverview && overview && 'opacity-65'
 			)}
 		>
@@ -474,8 +583,9 @@
 		</section>
 
 		<section
+			use:smoothResize={{ duration: 220, collapseDuration: 165, enabled: !isStackedOverview.current }}
 			class={cn(
-				'grid grid-cols-1 gap-4 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-5 xl:grid-cols-3',
+				'grid grid-cols-1 gap-4 transition-opacity duration-150 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_19rem]',
 				refreshingOverview && overview && 'opacity-65'
 			)}
 		>
@@ -488,7 +598,6 @@
 				timeZone={overview?.timeZone ?? effectiveTimeZone}
 				loading={loadingOverview && !overview}
 				{onInspectDay}
-				class="lg:col-span-3 xl:col-span-2"
 			/>
 
 			<TopWatchedPanel
@@ -499,6 +608,7 @@
 				metric={analyticsMetric}
 				hasAnyPlays={Boolean(overview && overview.totalPlays > 0)}
 				loading={loadingOverview && !overview}
+				smoothHeight={isStackedOverview.current}
 				onselect={(item, anchorEl) => {
 					if (item.kind === 'Channel') {
 						onInspectChannel?.(item, range);
@@ -514,7 +624,6 @@
 						anchorEl
 					});
 				}}
-				class="lg:col-span-2 xl:col-span-1"
 			/>
 		</section>
 	{/if}
@@ -532,25 +641,30 @@
 		/>
 		{#if showTranscodeCauses}
 			<TranscodeCausesPanel
-				stats={transcodeCauses}
-				scope={transcodeCausesScope}
+				stats={awaitingAutoSwitchTranscodeScope ? null : transcodeCauses}
+				scope={awaitingAutoSwitchTranscodeScope ? 'all_conversions' : transcodeCausesScope}
 				metric={analyticsMetric}
-				loading={loadingTranscodeCauses && !transcodeCauses}
+				loading={(loadingTranscodeCauses && !transcodeCauses) || awaitingAutoSwitchTranscodeScope}
 				refreshing={refreshingTranscodeCauses}
 				error={transcodeCausesQuery.error}
 				onRetry={() => void transcodeCausesQuery.refetch()}
 				activeFilter={activeTranscodeFilter}
 				{activeDecisionFilter}
-				onchangeScope={(next) => (transcodeCausesScope = next)}
+				onchangeScope={(next) => {
+					updateTranscodeScope(next, true);
+				}}
 				onInspectCause={onInspectTranscodeCause}
 				onInspectDecision={onInspectTranscodeDecision}
 			/>
+		{:else if afterClients}
+			{@render afterClients()}
 		{/if}
 		<ViewingHeatmap
 			{heatmap}
 			range={heatmapRange}
 			metric={analyticsMetric}
 			loading={loadingHeatmap && !heatmap}
+			refreshing={refreshingHeatmap}
 			error={heatmapQuery.error}
 			onRetry={() => void heatmapQuery.refetch()}
 			serverId={selectedServerId}

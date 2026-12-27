@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { replaceState } from '$app/navigation';
+import { goto, replaceState } from '$app/navigation';
 import { api } from '$api/client';
 import type {
 	ClientStatsResponse,
@@ -685,16 +685,20 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 				([url, init]) => url === '/api/v1/history' && init?.params?.query?.pageSize === 1
 			);
 
-		// Attempting to enter tomorrow does not probe the API and resets the input value
-		await fireEvent.change(dateInput, { target: { value: tomorrowIso } });
+		// Attempting to enter tomorrow does not probe the API, preserves invalid input with aria-invalid, and keeps error on Enter (F8)
+		await fireEvent.input(dateInput, { target: { value: tomorrowIso } });
 		expect(probeCalls()).toHaveLength(0);
-		expect(dateInput.value).toBe('');
+		expect(dateInput.value).toBe(tomorrowIso);
+		expect(dateInput.getAttribute('aria-invalid')).toBe('true');
+		expect(screen.getByTestId('history-jump-status').textContent).toBe('Select today or an earlier date');
+		await fireEvent.keyDown(dateInput, { key: 'Enter' });
 		expect(screen.getByTestId('history-jump-status').textContent).toBe('Select today or an earlier date');
 
-		// Selecting today succeeds and triggers the jump probe
+		// Selecting today succeeds, clears aria-invalid, and triggers the jump probe
 		await fireEvent.change(dateInput, { target: { value: todayIso } });
 		await waitFor(() => expect(probeCalls()).toHaveLength(1));
 		expect(dateInput.value).toBe(todayIso);
+		expect(dateInput.getAttribute('aria-invalid')).toBeNull();
 		expect(screen.getByTestId('history-jump-status').textContent).toContain('Jumped to page 1');
 	});
 
@@ -755,6 +759,7 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 
 describe('History ?media= deep-link modal opening', () => {
 	beforeEach(() => {
+		vi.mocked(goto).mockClear();
 		vi.mocked(replaceState).mockClear();
 		serversStore.reset();
 		authStore.loading = false;
@@ -835,7 +840,12 @@ describe('History ?media= deep-link modal opening', () => {
 			expect(openSpy).toHaveBeenCalledTimes(1);
 		});
 		expect(openSpy).toHaveBeenCalledWith('123', { serverId: 'srv-plex' });
-		expect(replaceState).toHaveBeenCalledWith('/history?q=Dune', {});
+		expect(goto).toHaveBeenCalledWith('/history?q=Dune', {
+			state: {},
+			shallow: true,
+			replace: true
+		});
+		expect(replaceState).not.toHaveBeenCalled();
 	});
 
 	it('omits serverId when only one server is configured and strips media cleanly', async () => {
@@ -861,7 +871,12 @@ describe('History ?media= deep-link modal opening', () => {
 			expect(openSpy).toHaveBeenCalledTimes(1);
 		});
 		expect(openSpy).toHaveBeenCalledWith('456', undefined);
-		expect(replaceState).toHaveBeenCalledWith('/history', {});
+		expect(goto).toHaveBeenCalledWith('/history', {
+			state: {},
+			shallow: true,
+			replace: true
+		});
+		expect(replaceState).not.toHaveBeenCalled();
 	});
 
 	it('does not open the modal for unlinked USER accounts', async () => {
@@ -883,6 +898,7 @@ describe('History ?media= deep-link modal opening', () => {
 		await Promise.resolve();
 
 		expect(openSpy).not.toHaveBeenCalled();
+		expect(goto).not.toHaveBeenCalled();
 		expect(replaceState).not.toHaveBeenCalled();
 	});
 });
@@ -961,7 +977,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		pageState.url = new URL('http://localhost/history');
 	});
 
-	it('renders Activity Overview first, Playback Log second, and filters Playback Log in-page from heatmap hours', async () => {
+	it('renders Playback Log and Analytics as peer tabs and switches to Playback Log on heatmap drill-down', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const dayCells = Array.from({ length: 24 }, (_, hour) => ({
 			date: '2026-11-20',
@@ -1043,11 +1059,14 @@ describe('History Activity Overview & Playback Log layout', () => {
 
 		render(HistoryPage);
 
-		const analyticsHeading = await screen.findByRole('heading', { name: 'Activity Overview' });
-		const logHeading = screen.getByRole('heading', { name: 'Playback Log' });
-		expect(
-			Boolean(analyticsHeading.compareDocumentPosition(logHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
-		).toBe(true);
+		// Defaults to Playback Log tab above the fold (F4)
+		expect(screen.getByRole('tab', { name: 'Playback Log' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByRole('heading', { name: 'Playback Log' })).toBeTruthy();
+
+		// Switch to Analytics tab
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		await screen.findByRole('heading', { name: 'Activity Overview' });
+		expect(screen.queryByRole('heading', { name: 'Playback Log' })).toBeNull();
 
 		await waitFor(() => {
 			expect(screen.getByRole('button', { name: /2026-10-30: 1 play/ })).toBeTruthy();
@@ -1063,21 +1082,19 @@ describe('History Activity Overview & Playback Log layout', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Archer \(2009\)/ }));
 		expect(openSpy).toHaveBeenCalledWith('rk-archer', expect.objectContaining({ preferSeries: true }));
 
-		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log (synced to 30d default overview)
+		// Viewing Heatmap sits below Top Players & Apps inside Analytics (synced to 30d default overview)
 		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
 		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (30d)' });
 		expect(
 			Boolean(playersHeading.compareDocumentPosition(heatmapHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
 		).toBe(true);
-		expect(
-			Boolean(heatmapHeading.compareDocumentPosition(logHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
-		).toBe(true);
 
-		// Clicking a heatmap cell and using Filter in Playback Log filters in-page
+		// Clicking a heatmap cell and using Filter in Playback Log switches to Playback Log tab and filters in-page
 		await fireEvent.click(screen.getByRole('button', { name: /21:00–21:59 UTC: 3 plays/ }));
 		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log' });
 		await fireEvent.click(filterLink);
 
+		expect(screen.getByRole('tab', { name: 'Playback Log' }).getAttribute('aria-selected')).toBe('true');
 		const chip = await screen.findByTestId('history-time-window');
 		expect(chip.textContent).toContain('21:00–21:59 UTC');
 		await waitFor(() => {
@@ -1165,6 +1182,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 
 		const rangeGroup = screen.getByRole('radiogroup', { name: 'Time range' });
@@ -1259,6 +1277,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 
 		await waitFor(() => expect(screen.getByRole('button', { name: 'By viewer' })).toBeTruthy());
@@ -1305,6 +1324,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		const { container } = render(HistoryPage);
 
 		await waitFor(() => expect(screen.getAllByText('No plays in this range').length).toBeGreaterThanOrEqual(2));
@@ -1389,6 +1409,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		const { container } = render(HistoryPage);
 
 		await waitFor(() => expect(screen.getByText('1 play · 1 active user')).toBeTruthy());
@@ -1500,6 +1521,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		const { container } = render(HistoryPage);
 
 		const showBtn = await screen.findByRole('button', { name: /Severance/ });
@@ -1552,6 +1574,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		const { unmount } = render(HistoryPage);
 
 		const fullBar = await screen.findByTestId('decision-breakdown-bar');
@@ -1815,7 +1838,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		await waitFor(() => expect(screen.getAllByText('Feather').length).toBeGreaterThan(0));
 		expect(screen.getAllByText('Nujabes · Modal Soul').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Audio Transcode').length).toBeGreaterThan(0);
-		expect(screen.queryByText('SW Transcode')).toBeNull();
+		expect(within(document.querySelector('table') as HTMLElement).queryByText('SW Transcode')).toBeNull();
 
 		// Filter to Music (mediaType = 'track') via the + Filter menu
 		await fireEvent.click(screen.getByLabelText('Add filter'));
@@ -2021,7 +2044,12 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 	async function addFacetOption(menuLabel: string, optionLabel: string) {
 		await fireEvent.click(screen.getByLabelText('Add filter'));
 		await fireEvent.click(await screen.findByRole('menuitem', { name: menuLabel }));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: optionLabel }));
+		const option = await screen.findByRole('option', { name: optionLabel });
+		if (option.tagName === 'BUTTON') {
+			await fireEvent.click(option);
+		} else {
+			await fireEvent.pointerUp(option);
+		}
 	}
 
 	it('syncs range select, editable facet pills, and clears stale filters on video_transcode drill-down', async () => {
@@ -2034,7 +2062,8 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		await addFacetOption('Stream Decision', 'Direct Play');
 		expect(screen.queryByTestId('history-transcode-cause-facet')).toBeNull();
 
-		// Click takeaway in Transcode Root Causes (video_transcode scope, 30d)
+		// Switch to Analytics tab and click takeaway in Transcode Root Causes (video_transcode scope, 30d)
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
 		const takeawayBtn = within(await screen.findByTestId('transcode-takeaways')).getByRole('button');
 		await fireEvent.click(takeawayBtn);
 
@@ -2053,6 +2082,9 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
+		// Drill-down switched back to Playback Log tab cleanly
+		expect(screen.getByRole('tab', { name: 'Playback Log' }).getAttribute('aria-selected')).toBe('true');
+
 		// Range select shows Last 30d; interactive facet bar shows Decision, Cause, Player, Platform pills
 		expect(screen.getByLabelText('Filter by time range').textContent).toContain('Last 30d');
 		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
@@ -2060,10 +2092,10 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(screen.getByLabelText('Filter by player').textContent).toContain('Plex Web');
 		expect(screen.getByLabelText('Filter by platform').textContent).toContain('Chrome');
 
-		// Toggle additional Cause and Player values in place via their multi-select facet pills
+		// Toggle additional Cause and Player values in place via their multi-select facet pills (F1: click works on searchable facets)
 		await fireEvent.click(screen.getByLabelText('Filter by transcode cause'));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Audio Codec Transcode' }));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Incompatible Video Codec' }));
+		await fireEvent.click(await screen.findByRole('option', { name: 'Audio Codec Transcode' }));
+		await fireEvent.click(await screen.findByRole('option', { name: 'Incompatible Video Codec' }));
 		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
@@ -2208,8 +2240,10 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 		expect(searchBox.value).toBe('Star Wars: Episode IV');
-		expect(screen.getByLabelText('Filter by media type').textContent).toContain('Movies');
-		expect(screen.getByLabelText('Filter by media type').textContent).toContain('+1');
+		const quickBar = screen.getByTestId('history-quick-filters');
+		expect(within(quickBar).getByRole('button', { name: 'Movies' }).getAttribute('aria-pressed')).toBe('true');
+		expect(within(quickBar).getByRole('button', { name: 'Episodes' }).getAttribute('aria-pressed')).toBe('true');
+		expect(screen.queryByTestId('history-media-type-facet')).toBeNull();
 	});
 
 	it('filters live after the typing cooldown on >=2-char partial shorthand without mutating the search input', async () => {
@@ -2233,10 +2267,14 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		);
 		expect(searchBox.value).toBe('decision:tr');
 
-		// Pressing Enter promotes the live filter cleanly into the structured Decision pill
+		// Pressing Enter promotes the live filter cleanly onto the Transcodes quick-filter chip
 		await fireEvent.keyDown(searchBox, { key: 'Enter' });
 		expect(searchBox.value).toBe('');
-		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
+		const quickBar = screen.getByTestId('history-quick-filters');
+		expect(
+			within(quickBar).getByRole('button', { name: 'Transcodes' }).getAttribute('aria-pressed')
+		).toBe('true');
+		expect(screen.queryByTestId('history-decision-facet')).toBeNull();
 
 		// Typing an impossible closed-set value (e.g. user:blablabla) yields 0 plays in Playback Log and inline diagnostic hint
 		await fireEvent.input(searchBox, { target: { value: 'user:blablabla' } });
@@ -2264,11 +2302,152 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('+1');
-		expect(screen.getByLabelText('Filter by media type').textContent).toContain('+1');
+		const quickBar = screen.getByTestId('history-quick-filters');
+		expect(within(quickBar).getByRole('button', { name: 'Movies' }).getAttribute('aria-pressed')).toBe('true');
+		expect(within(quickBar).getByRole('button', { name: 'Episodes' }).getAttribute('aria-pressed')).toBe('true');
+		expect(within(quickBar).getByRole('button', { name: 'Transcodes' }).getAttribute('aria-pressed')).toBe('true');
+		expect(screen.queryByTestId('history-media-type-facet')).toBeNull();
+	});
+
+	it('stacks composable quick filters without duplicating active facet pills, swaps transcode modes, and opens + Filter cleanly', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, music: true, liveTv: true };
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		const quickBar = screen.getByTestId('history-quick-filters');
+		const moviesBtn = within(quickBar).getByRole('button', { name: 'Movies' });
+		const episodesBtn = within(quickBar).getByRole('button', { name: 'Episodes' });
+		const musicBtn = within(quickBar).getByRole('button', { name: 'Music' });
+		const liveTvBtn = within(quickBar).getByRole('button', { name: 'Live TV' });
+		const transcodesBtn = within(quickBar).getByRole('button', { name: 'Transcodes' });
+		const swBtn = within(quickBar).getByRole('button', { name: 'SW Transcode' });
+		const last7dBtn = within(quickBar).getByRole('button', { name: 'Last 7d' });
+		const last30dBtn = within(quickBar).getByRole('button', { name: 'Last 30d' });
+
+		expect(musicBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(liveTvBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(screen.queryByTestId('history-active-filters')).toBeNull();
+
+		// Stack Movies + Episodes + Transcodes + Last 7d while keeping the active-filters bar collapsed
+		await fireEvent.click(moviesBtn);
+		await fireEvent.click(episodesBtn);
+		await fireEvent.click(transcodesBtn);
+		await fireEvent.click(last7dBtn);
+
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					mediaType: ['movie', 'episode'],
+					decision: 'transcode',
+					from: expect.any(String)
+				})
+			)
+		);
+		expect(moviesBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(episodesBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(transcodesBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(last7dBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByLabelText('Filter by time range').textContent).toContain('Last 7d');
+		expect(screen.queryByTestId('history-active-filters')).toBeNull();
+
+		// Switching from Transcodes to SW Transcode swaps cleanly instead of stacking both
+		await fireEvent.click(swBtn);
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					mediaType: ['movie', 'episode'],
+					decision: 'sw_transcode'
+				})
+			)
+		);
+		expect(transcodesBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(swBtn.getAttribute('aria-pressed')).toBe('true');
+
+		// Switching Last 7d -> Last 30d -> off toggles cleanly back to All time
+		await fireEvent.click(last30dBtn);
+		expect(last7dBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(last30dBtn.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(last30dBtn);
+		expect(last30dBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(screen.getByLabelText('Filter by time range').textContent).toContain('All time');
+
+		// Opening + Filter -> Media Type while quick chips are active mounts and opens the facet popover
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: /Media Type/ }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Music' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					mediaType: ['movie', 'episode', 'track']
+				})
+			)
+		);
+		expect(musicBtn.getAttribute('aria-pressed')).toBe('true');
+
+		// Closing the popover collapses the redundant Type pill back onto the quick-filter chips
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByTestId('history-active-filters')).toBeNull());
+
+		// Inline Clear filters resets all active quick chips cleanly
+		await fireEvent.click(within(quickBar).getByRole('button', { name: 'Clear filters' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					mediaType: undefined,
+					decision: undefined,
+					from: undefined
+				})
+			)
+		);
+		expect(moviesBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(swBtn.getAttribute('aria-pressed')).toBe('false');
+		capabilitiesStore.reset();
+	});
+
+	it('keeps the Type facet pill visible when mediaTypes includes clip (e.g. Live Video link)', async () => {
+		const spy = mockHistoryAndStats();
+		pageState.url = new URL(
+			'http://localhost/history?mediaType=movie&mediaType=episode&mediaType=clip'
+		);
+		render(HistoryPage);
+
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					mediaType: ['movie', 'episode', 'clip']
+				})
+			)
+		);
+		const quickBar = screen.getByTestId('history-quick-filters');
+		expect(within(quickBar).getByRole('button', { name: 'Movies' }).getAttribute('aria-pressed')).toBe('true');
+		expect(within(quickBar).getByRole('button', { name: 'Episodes' }).getAttribute('aria-pressed')).toBe('true');
+		expect(screen.getByTestId('history-media-type-facet')).toBeTruthy();
+		expect(screen.getByLabelText('Filter by media type').textContent).toContain('+2');
+	});
+
+	it('uses Miru overlay scrollbar and preventScroll focus when opening searchable Transcode Cause filter', async () => {
+		mockHistoryAndStats();
+		const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+		render(HistoryPage);
+
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: /Transcode Cause/ }));
+
+		const listbox = await screen.findByRole('listbox', { name: 'Filter by transcode cause' });
+		expect(listbox.className).toContain('miru-overlay-scroll');
+		expect(listbox.className).toContain('overscroll-contain');
+
+		const searchInput = screen.getByTestId('history-transcode-cause-facet-search');
+		const inputFocusCalls = focusSpy.mock.calls.filter((_, idx) => focusSpy.mock.instances[idx] === searchInput);
+		expect(inputFocusCalls.length).toBeGreaterThan(0);
+		for (const args of inputFocusCalls) {
+			expect(args[0]).toEqual({ preventScroll: true });
+		}
 	});
 
 	it('omits Decision pill on all_conversions drill-down and avoids duplicate player/platform pills', async () => {
 		const spy = mockHistoryAndStats();
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 
 		// Switch Transcode Root Causes to All Conversions scope
@@ -2599,6 +2778,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 
 		// Healthy overview KPIs & Transcode Root Causes stay visible
@@ -2633,60 +2813,67 @@ describe('History P1 critique fixes (F1–F9)', () => {
 
 		render(HistoryPage);
 		await screen.findByTestId('playback-log-count');
+		vi.mocked(goto).mockClear();
 		vi.mocked(replaceState).mockClear();
 
-		// Search shorthand promotes decision:sw -> syncs decision=sw_transcode to URL
+		const shallowOpts = { state: {}, shallow: true, replace: true };
+
+		// Search shorthand promotes decision:sw -> syncs decision=sw_transcode to URL via shallow goto (F29)
 		const searchBox = screen.getByLabelText('Search playback history');
 		await fireEvent.input(searchBox, { target: { value: 'decision:sw ' } });
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenCalledWith('/history?decision=sw_transcode', {})
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/history?decision=sw_transcode', shallowOpts)
 		);
+		expect(replaceState).not.toHaveBeenCalled();
 
-		// Changing Activity Overview range to 90d keeps Heatmap synced at its 30d cap; explicitly switching Heatmap to 7d writes heatmapRange=7d
+		// Switch to Analytics tab -> syncs tab=analytics, then changing Overview range to 90d & Heatmap to 7d syncs cleanly
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
 		await fireEvent.click(
 			within(screen.getByRole('radiogroup', { name: 'Time range' })).getByRole('radio', { name: '90d' })
 		);
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&overviewRange=90d',
-				{}
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith(
+				'/history?tab=analytics&decision=sw_transcode&overviewRange=90d',
+				shallowOpts
 			)
 		);
 		await fireEvent.click(
 			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '7d' })
 		);
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=7d',
-				{}
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith(
+				'/history?tab=analytics&decision=sw_transcode&overviewRange=90d&heatmapRange=7d',
+				shallowOpts
 			)
 		);
 
-		// Sorting by title & going to page 2 syncs sortBy, sortDir, and page
+		// Switch back to Playback Log tab -> omits default tab param, then sort by title & clear filters
+		await fireEvent.click(screen.getByRole('tab', { name: 'Playback Log' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith(
 				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
-				{}
+				shallowOpts
 			)
 		);
 
 		// Clear filters removes decision cleanly while preserving analytics ranges
 		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith(
 				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
-				{}
+				shallowOpts
 			)
 		);
 
 		// Switching overview back to default (30d) re-syncs heatmap to 30d and strips both params cleanly
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
 		const overviewGroup = screen.getByRole('radiogroup', { name: 'Time range' });
 		await fireEvent.click(within(overviewGroup).getByRole('radio', { name: '30d' }));
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?sortBy=title&sortDir=asc',
-				{}
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith(
+				'/history?tab=analytics&sortBy=title&sortDir=asc',
+				shallowOpts
 			)
 		);
 
@@ -2702,8 +2889,6 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			const calls = (
 				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
 			);
-			expect(calls.some(([u, i]) => u === '/api/v1/stats/overview' && i?.params?.query?.range === '90d')).toBe(true);
-			expect(calls.some(([u, i]) => u === '/api/v1/stats/heatmap' && i?.params?.query?.range === '30d')).toBe(true);
 			const lastHist = calls.filter(([u]) => u === '/api/v1/history').at(-1)?.[1]?.params?.query;
 			expect(lastHist).toMatchObject({
 				decision: 'sw_transcode',
@@ -2712,6 +2897,16 @@ describe('History P1 critique fixes (F1–F9)', () => {
 				page: 2
 			});
 			expect(typeof lastHist?.from).toBe('string');
+		});
+
+		// Switching to Analytics tab reflects hydrated overviewRange=90d & heatmapRange=30d
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		await waitFor(() => {
+			const calls = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			);
+			expect(calls.some(([u, i]) => u === '/api/v1/stats/overview' && i?.params?.query?.range === '90d')).toBe(true);
+			expect(calls.some(([u, i]) => u === '/api/v1/stats/heatmap' && i?.params?.query?.range === '30d')).toBe(true);
 		});
 	});
 
@@ -2829,13 +3024,14 @@ describe('History P1 critique fixes (F1–F9)', () => {
 
 		render(HistoryPage);
 
-		// F8: PageHeader does not display filtered log totalCount; Playback Log header displays it
+		// F8 & F24: PageHeader does not display filtered log totalCount; Playback Log header displays count with scope suffix
 		await waitFor(() =>
-			expect(screen.getByTestId('playback-log-count').textContent?.trim()).toBe('3 plays')
+			expect(screen.getByTestId('playback-log-count').textContent?.trim()).toBe('3 plays · All time')
 		);
 		expect(screen.getByTestId('page-header').textContent).not.toContain('3 plays');
 
-		// F5: Clicking SW 3 in TranscodeCausesPanel filters log to decision=sw_transcode
+		// F5: Clicking SW 3 in TranscodeCausesPanel (inside Analytics tab) switches back to Playback Log with decision=sw_transcode
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
 		const swBtn = await screen.findByTestId('filter-sw-transcode');
 		await fireEvent.click(swBtn);
 		await waitFor(() => {
@@ -2846,32 +3042,40 @@ describe('History P1 critique fixes (F1–F9)', () => {
 				.at(-1)?.[1]?.params?.query;
 			expect(lastHist?.decision).toBe('sw_transcode');
 		});
-		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('SW Transcode');
+		const quickBar = screen.getByTestId('history-quick-filters');
+		expect(
+			within(quickBar).getByRole('button', { name: 'SW Transcode' }).getAttribute('aria-pressed')
+		).toBe('true');
+		expect(screen.queryByTestId('history-decision-facet')).toBeNull();
 
-		// F9: Search syntax help popover opens and returns focus on Escape
+		// F9 & F21: Search syntax help popover opens with all 9 cause aliases + clip + clickable examples, and returns focus on Escape
 		const helpTrigger = screen.getByTestId('history-search-help-trigger');
 		helpTrigger.focus();
 		await fireEvent.click(helpTrigger);
 		const helpPopover = await screen.findByTestId('history-search-help-popover');
 		expect(helpPopover.textContent).toContain('decision: / is:');
 		expect(helpPopover.textContent).toContain('hw, sw');
+		expect(helpPopover.textContent).toContain('clip');
+		expect(helpPopover.textContent).toContain('channels');
 		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() => expect(screen.queryByTestId('history-search-help-popover')).toBeNull());
 		expect(document.activeElement).toBe(helpTrigger);
 
-		// F9: Unrecognized closed-set token shows inline diagnostic hint and descriptive empty state
+		// F14: Unrecognized closed-set token shows ONE deduplicated diagnostic hint inside EmptyState with suggestion chips
 		const searchBox = screen.getByLabelText('Search playback history');
 		await fireEvent.input(searchBox, { target: { value: 'decision:bogus' } });
 		await fireEvent.keyDown(searchBox, { key: 'Enter' });
-		const hint = await screen.findByTestId('history-search-token-hint');
-		expect(hint.textContent).toContain('decision:bogus');
-		expect(hint.textContent).toContain('hw_transcode');
+		const hints = await screen.findAllByTestId('history-search-token-hint');
+		expect(hints).toHaveLength(1);
+		expect(hints[0].textContent).toContain('decision:bogus');
+		expect(hints[0].textContent).toContain('hw_transcode');
 		expect(screen.getByText('Unrecognized search filter')).toBeTruthy();
 	});
 });
 
 describe('History Wave 2 critique fixes (F10–F25)', () => {
 	beforeEach(() => {
+		vi.mocked(goto).mockClear();
 		vi.mocked(replaceState).mockClear();
 		serversStore.reset();
 		authStore.loading = false;
@@ -3031,6 +3235,7 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 		const bar = await screen.findByTestId('decision-breakdown-bar');
 		const segments = Array.from(bar.querySelectorAll<HTMLElement>('[data-decision-segment]'));
@@ -3041,7 +3246,11 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			'hw-transcode',
 			'sw-transcode'
 		]);
-		expect(segments[2].className).toContain('bg-direct-stream');
+		// F9: Audio Transcode uses hollow ring swatch distinct from solid Direct Stream
+		expect(segments[1].className).toContain('bg-direct-stream');
+		expect(segments[1].className).not.toContain('ring-direct-stream');
+		expect(segments[2].className).toContain('bg-direct-stream-soft');
+		expect(segments[2].className).toContain('ring-direct-stream');
 		expect(segments[2].className).not.toContain('bg-accent');
 		expect(segments[3].className).toContain('bg-hw-transcode');
 		expect(segments[4].className).toContain('bg-sw-transcode');
@@ -3102,34 +3311,43 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		}) as never);
 
 		render(HistoryPage);
-		await screen.findByTestId('transcode-causes-list');
 
-		// Start with an active filter (decision:direct_play)
+		// Start with an active filter (decision:direct_play) on Playback Log tab
 		const searchBox = screen.getByLabelText('Search playback history');
 		await fireEvent.input(searchBox, { target: { value: 'decision:dp ' } });
 		await waitFor(() =>
 			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
 		);
 
-		// Drill down into Subtitle Burn-in -> replaces prior filters and renders undo banner
+		// Switch to Analytics tab and drill down into Subtitle Burn-in -> switches back to Playback Log and renders undo banner
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		await screen.findByTestId('transcode-causes-list');
 		const causeRow = screen
 			.getByTestId('transcode-causes-list')
 			.querySelector<HTMLButtonElement>('[data-cause-row="subtitle_burn_in"]')!;
 		await fireEvent.click(causeRow);
 		const banner = await screen.findByTestId('history-drilldown-banner');
 		expect(banner.textContent).toContain('Subtitle Burn-in');
-		expect(causeRow.getAttribute('aria-current')).toBe('true');
 
 		// Undo restores Direct Play and dismisses the banner
 		await fireEvent.click(within(banner).getByRole('button', { name: 'Undo' }));
 		await waitFor(() => expect(screen.queryByTestId('history-drilldown-banner')).toBeNull());
 		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play');
 
-		// Drill down again, then click the active cause row again to toggle it off
-		await fireEvent.click(causeRow);
-		await waitFor(() => expect(causeRow.getAttribute('aria-current')).toBe('true'));
-		await fireEvent.click(causeRow);
-		await waitFor(() => expect(causeRow.getAttribute('aria-current')).toBeNull());
+		// Switch back to Analytics, drill down again, return to Analytics, and click active cause row to toggle it off
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		const causeRow2 = (await screen.findByTestId('transcode-causes-list')).querySelector<HTMLButtonElement>(
+			'[data-cause-row="subtitle_burn_in"]'
+		)!;
+		await fireEvent.click(causeRow2);
+		await screen.findByTestId('history-drilldown-banner');
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		const activeCauseRow = (await screen.findByTestId('transcode-causes-list')).querySelector<HTMLButtonElement>(
+			'[data-cause-row="subtitle_burn_in"]'
+		)!;
+		expect(activeCauseRow.getAttribute('aria-current')).toBe('true');
+		await fireEvent.click(activeCauseRow);
+		await waitFor(() => expect(activeCauseRow.getAttribute('aria-current')).toBeNull());
 		await waitFor(() => {
 			const lastHist = (
 				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
@@ -3142,6 +3360,7 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 
 	it('supports 25/50/100 page size synced to URL, hides page-jump when totalPages <= 7, steps Prev/Next in Play Details, and uses 3 borderless skeleton blocks (F16, F17, F23)', async () => {
 		let resolveDetail: (v: unknown) => void = () => {};
+		let p1FetchCount = 0;
 		const sampleItems = [
 			{
 				id: 'p-1',
@@ -3194,9 +3413,38 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			if (url === '/api/v1/history/{id}') {
 				const id = init?.params?.path?.id;
 				if (id === 'p-1') {
-					return new Promise((resolve) => {
-						resolveDetail = resolve;
-					});
+					p1FetchCount += 1;
+					if (p1FetchCount === 1) {
+						return new Promise((resolve) => {
+							resolveDetail = resolve;
+						});
+					}
+					return {
+						data: {
+							id: 'p-1',
+							serverId: 'srv-1',
+							userId: 'u-1',
+							username: 'admin',
+							displayName: 'Admin',
+							userDeactivated: false,
+							media: { ratingKey: 'rk-1', mediaType: 'movie', title: 'First Movie', durationMs: 3_600_000 },
+							viewOffsetMs: 3_600_000,
+							watchedDurationSec: 3_600,
+							pausedDurationSec: 0,
+							completionPercent: 100,
+							isWatched: true,
+							streamTech: {
+								streamDecision: 'direct_play',
+								videoDecision: 'direct_play',
+								audioDecision: 'direct_play',
+								hwTranscode: false
+							},
+							player: { playerName: 'Infuse Pro' },
+							startedAtMs: 1_700_000_000_000,
+							stoppedAtMs: 1_700_003_600_000
+						},
+						response: new Response(null, { status: 200 })
+					};
 				}
 				return {
 					data: {
@@ -3249,11 +3497,15 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		// totalPages is 4 (<= 7), so page-jump input is hidden
 		expect(screen.queryByLabelText('Go to page')).toBeNull();
 
-		// Switch page size to 50 -> syncs pageSize=50 to URL and refetches
+		// Switch page size to 50 -> syncs pageSize=50 to URL via shallow goto and refetches
 		await fireEvent.click(screen.getByLabelText('Plays per page'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: '50 / page' }));
 		await waitFor(() =>
-			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith('/history?pageSize=50', {})
+			expect(vi.mocked(goto)).toHaveBeenLastCalledWith('/history?pageSize=50', {
+				state: {},
+				shallow: true,
+				replace: true
+			})
 		);
 		expect(
 			(spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>)
@@ -3310,13 +3562,22 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		});
 		await screen.findByRole('heading', { level: 3, name: 'First Movie' });
 
-		// Step Next to Second Movie
+		// F16: Step Next/Prev via button and ArrowRight/ArrowLeft keyboard shortcuts, with page scope shown
+		expect(stepper.textContent).toContain('1/2 · p.1');
 		await fireEvent.click(within(stepper).getByRole('button', { name: 'Next play' }));
 		await screen.findByRole('heading', { level: 3, name: 'Second Movie' });
-		expect(stepper.textContent).toContain('2/2');
+		expect(stepper.textContent).toContain('2/2 · p.1');
+
+		const dialog = screen.getByRole('dialog', { name: 'Play Details' });
+		await fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+		await screen.findByRole('heading', { level: 3, name: 'First Movie' });
+		expect(stepper.textContent).toContain('1/2 · p.1');
+		await fireEvent.keyDown(dialog, { key: 'j' });
+		await screen.findByRole('heading', { level: 3, name: 'Second Movie' });
+		expect(stepper.textContent).toContain('2/2 · p.1');
 	});
 
-	it('tailors History for non-admin USER accounts: hides active user count and collapses Transcode Root Causes below Playback Log (F20)', async () => {
+	it('tailors History for non-admin USER accounts: hides active user count and collapses Transcode Root Causes inside Analytics (F20, F22)', async () => {
 		authStore.principal = {
 			accountId: 'acc-viewer',
 			username: 'maya',
@@ -3382,15 +3643,16 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			};
 		}) as never);
 
+		pageState.url = new URL('http://localhost/history?tab=analytics');
 		render(HistoryPage);
 		const watchSummary = await screen.findByTestId('watch-time-summary');
 		expect(watchSummary.textContent?.trim()).toBe('12 plays');
 		expect(watchSummary.textContent).not.toContain('active user');
 
-		// Transcode Root Causes is collapsed below Playback Log and does not fetch until expanded
+		// F22: Transcode Root Causes is collapsed inside Analytics (between Clients & Codecs and Viewing Heatmap) and does not fetch until expanded
 		const disclosure = screen.getByTestId('viewer-transcode-causes-disclosure');
-		const logSection = document.getElementById('playback-log')!;
-		expect(Boolean(logSection.compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+		const analyticsSection = document.getElementById('activity-analytics')!;
+		expect(analyticsSection.contains(disclosure)).toBe(true);
 		expect(screen.queryByTestId('transcode-causes-panel')).toBeNull();
 		expect(transcodeCausesFetches).toBe(0);
 
@@ -3724,5 +3986,125 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 			expect(hintEl.textContent).not.toContain('live_tv');
 		});
 		capabilitiesStore.reset();
+	});
+
+	it('fixes critique sweep regressions: custom-range Cancel label (F5), Filter badge quick-chip accounting (F6), deferred Transcode Cause reconciliation (F20), anonymous Dispatcharr User cell (F19), and calendar open without crash (F2)', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-disp',
+				name: 'Mock Dispatcharr',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISABLED'
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					items: [
+						{
+							id: 'disp-1',
+							serverId: 'srv-disp',
+							serverName: 'Mock Dispatcharr',
+							serverType: 'dispatcharr',
+							userId: 'u-infuse',
+							username: 'Infuse',
+							displayName: 'Infuse',
+							userDeactivated: false,
+							ratingKey: 'channel:espn',
+							mediaType: 'live_tv',
+							title: 'SportsCenter',
+							grandparentTitle: 'ESPN HD',
+							durationMs: 0,
+							viewOffsetMs: 0,
+							watchedDurationSec: 600,
+							pausedDurationSec: 0,
+							completionPercent: 0,
+							isWatched: true,
+							streamDecision: 'direct_stream',
+							hwTranscode: false,
+							playerName: 'Infuse (192.168.1.88)',
+							startedAtMs: 1_700_000_000_000,
+							stoppedAtMs: 1_700_000_600_000
+						}
+					],
+					page: 1,
+					pageSize: 25,
+					totalCount: 1,
+					totalPages: 1
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('ESPN HD');
+
+		// F19: Dispatcharr desktop User cell shows muted em-dash instead of echoing player name "Infuse"
+		const firstRowCells = screen.getByText('ESPN HD').closest('tr')!.querySelectorAll('td');
+		expect(firstRowCells[1].textContent?.trim()).toBe('—');
+
+		// F2: Opening Jump to date calendar opens cleanly without effect_update_depth_exceeded crash
+		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+		expect(screen.getByRole('grid', { name: 'Calendar dates' })).toBeTruthy();
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+		// F5: Opening Custom range… and pressing Cancel resets the Time Range select label back to "All time"
+		const rangeTrigger = screen.getByLabelText('Filter by time range');
+		await fireEvent.click(rangeTrigger);
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Custom range…' }));
+		expect(screen.getByTestId('history-custom-range-panel')).toBeTruthy();
+		expect(rangeTrigger.textContent).toContain('Custom range');
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByTestId('history-custom-range-panel')).toBeNull());
+		expect(rangeTrigger.textContent).toContain('All time');
+
+		// F6: Toggling quick chips does NOT badge the "+ Filter" trigger, and Clear filters stays anchored in quick filters
+		const quickBar = screen.getByTestId('history-quick-filters');
+		await fireEvent.click(within(quickBar).getByRole('button', { name: 'Movies' }));
+		await fireEvent.click(within(quickBar).getByRole('button', { name: 'Transcodes' }));
+		const addFilterBtn = screen.getByTestId('history-add-filter');
+		expect(addFilterBtn.textContent?.trim()).toBe('Filter');
+		expect(within(quickBar).getByRole('button', { name: 'Clear filters' })).toBeTruthy();
+		await fireEvent.click(within(quickBar).getByRole('button', { name: 'Clear filters' }));
+
+		// F20: Opening + Filter -> Transcode Cause while Direct Play is active does NOT clear Direct Play on Escape;
+		// only selecting a cause reconciles decisions with a status notice + Undo
+		await fireEvent.input(screen.getByLabelText('Search playback history'), {
+			target: { value: 'decision:dp ' }
+		});
+		await waitFor(() =>
+			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
+		);
+		expect(screen.getByTestId('history-add-filter').textContent).toContain('1');
+
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Transcode Cause' }));
+		await screen.findByRole('listbox', { name: 'Filter by transcode cause' });
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play');
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() =>
+			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
+		);
+
+		// Now actually select Subtitle Burn-in -> reconciles Direct Play and shows Undo banner
+		await fireEvent.click(screen.getByTestId('history-add-filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Transcode Cause' }));
+		await fireEvent.click(await screen.findByRole('option', { name: 'Subtitle Burn-in' }));
+		const banner = await screen.findByTestId('history-drilldown-banner');
+		expect(banner.textContent).toContain('Cleared incompatible Direct Play');
+		await fireEvent.click(within(banner).getByRole('button', { name: 'Undo' }));
+		await waitFor(() =>
+			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
+		);
 	});
 });

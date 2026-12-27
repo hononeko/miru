@@ -3,6 +3,7 @@
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -32,7 +33,7 @@
 		HistoryFilterState,
 		HistorySearchContext
 	} from '$lib/history/HistoryFilterState.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { easeInQuad, modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { formatDurationSec, formatIsoDateInTimeZone } from '$lib/format/datetime';
@@ -56,15 +57,16 @@
 		sort?: SortField;
 		alignRight?: boolean;
 		srOnly?: boolean;
+		colClass?: string;
 	}> = [
-		{ label: 'When', sort: 'stopped_at' },
-		{ label: 'User' },
+		{ label: 'When', sort: 'stopped_at', colClass: 'w-[9.25rem]' },
+		{ label: 'User', colClass: 'w-[6.75rem]' },
 		{ label: 'Media', sort: 'title' },
-		{ label: 'Player' },
-		{ label: 'Decision' },
-		{ label: 'Duration', sort: 'watched_duration', alignRight: true },
-		{ label: 'Done', sort: 'completion_percent', alignRight: true },
-		{ label: 'Details', alignRight: true, srOnly: true }
+		{ label: 'Player', colClass: 'w-[11rem]' },
+		{ label: 'Decision', colClass: 'w-[9.5rem]' },
+		{ label: 'Duration', sort: 'watched_duration', alignRight: true, colClass: 'w-[5.5rem]' },
+		{ label: 'Done', sort: 'completion_percent', alignRight: true, colClass: 'w-[4.5rem]' },
+		{ label: 'Details', alignRight: true, srOnly: true, colClass: 'w-[4.25rem]' }
 	];
 
 	const PAGE_SIZE_OPTIONS: ReadonlyArray<SelectOption<string>> = [
@@ -127,8 +129,17 @@
 
 	const isCompactLog = useMediaQuery('(max-width: 1279px)');
 
+	const needsWideWhenCol = $derived(
+		preferencesStore.prefs.dateFormat === 'mdy' || preferencesStore.prefs.timeFormat === '12h'
+	);
+
 	const visibleColumns = $derived(
-		authStore.isAdmin ? COLUMNS : COLUMNS.filter((column) => column.label !== 'User')
+		(authStore.isAdmin ? COLUMNS : COLUMNS.filter((column) => column.label !== 'User')).map(
+			(column) =>
+				column.label === 'When' && needsWideWhenCol
+					? { ...column, colClass: 'w-[11.25rem]' }
+					: column
+		)
 	);
 
 	const activeServerLabel = $derived(
@@ -142,6 +153,29 @@
 	);
 	const primaryUnrecognizedToken = $derived(unrecognizedSearchTokens[0] ?? null);
 	const paginationItems = $derived(buildPaginationItems(filters.pageNum, totalPages));
+
+	const LOG_SCOPE_LABELS: Record<string, string> = {
+		all: 'All time',
+		'7d': 'Last 7d',
+		'30d': 'Last 30d',
+		'90d': 'Last 90d',
+		'365d': 'Last 365d',
+		custom: 'Custom range'
+	};
+	const logScopeLabel = $derived(LOG_SCOPE_LABELS[filters.rangePreset] ?? 'All time');
+	const jumpInvalid = $derived(
+		Boolean(filters.jumpStatus && filters.jumpStatus.startsWith('Select today'))
+	);
+	const suppressTokenHintBanner = $derived(
+		Boolean(primaryUnrecognizedToken && !error && items.length === 0)
+	);
+
+	function applyUnrecognizedSuggestion(badToken: string, replacement: string) {
+		const escaped = badToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const next = filters.searchInput.replace(new RegExp(escaped), replacement.trim());
+		filters.onSearchInput(`${next.trim()} `, searchContext);
+		filters.onSearchCommit(searchContext);
+	}
 
 	// Page-jump draft resets automatically whenever pageNum changes without an `$effect`.
 	let pageJumpDraft = $state<{ page: number; value: string } | null>(null);
@@ -160,6 +194,26 @@
 	// Detail drawer / mobile bottom sheet
 	let selectedId = $state<string | null>(null);
 	let detailOpen = $state(false);
+	let detailStepDirection = $state<'prev' | 'next' | null>(null);
+
+	// Track server/empty-state transitions after initial load so switching servers or toggling
+	// populated <-> empty settles gently without animating initial page mount.
+	const logTransitionKey = $derived(
+		`${filters.selectedServerId ?? 'all'}:${loading && items.length === 0 ? 'loading' : items.length === 0 ? 'empty' : 'rows'}`
+	);
+	let lastLogTransitionKey: string | null = null;
+	let animateLogSettle = $state(false);
+	$effect(() => {
+		const nextKey = logTransitionKey;
+		if (lastLogTransitionKey === null) {
+			lastLogTransitionKey = nextKey;
+			return;
+		}
+		if (nextKey !== lastLogTransitionKey) {
+			lastLogTransitionKey = nextKey;
+			animateLogSettle = true;
+		}
+	});
 
 	const detailQuery = createMiruQuery<HistoryDetailResponse>(() => {
 		const id = selectedId;
@@ -167,7 +221,7 @@
 			key: detailOpen && id ? queryKeys.historyDetail(id) : null,
 			enabled: detailOpen && id !== null,
 			cache: false,
-			keepPreviousData: false,
+			keepPreviousData: detailStepDirection !== null,
 			fallbackError: 'Couldn’t load play details.',
 			fetcher: (signal) =>
 				api
@@ -180,7 +234,8 @@
 	});
 
 	const detail = $derived(detailQuery.data);
-	const detailLoading = $derived(detailQuery.loading);
+	const detailLoading = $derived(detailQuery.loading && (!detail || detailStepDirection === null));
+	const detailRefreshing = $derived(detailQuery.refreshing && Boolean(detail));
 	const detailError = $derived(detailQuery.error);
 
 	const selectedIndex = $derived(
@@ -192,8 +247,16 @@
 	);
 
 	function openDetail(id: string) {
+		detailStepDirection = null;
 		selectedId = id;
 		detailOpen = true;
+	}
+
+	function stepDetail(direction: 'prev' | 'next') {
+		const target = direction === 'prev' ? prevPlay : nextPlay;
+		if (!target) return;
+		detailStepDirection = direction;
+		selectedId = target.id;
 	}
 
 	/** The sheet closes first: its focus trap and dismiss handling do not work around a dialog on top of it. */
@@ -221,13 +284,38 @@
 		detailOpen = false;
 		onFilterDetailCause(cause);
 	}
+
+	function handleSheetKeydown(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		const target = event.target instanceof HTMLElement ? event.target : null;
+		if (
+			target &&
+			(target.tagName === 'INPUT' ||
+				target.tagName === 'TEXTAREA' ||
+				target.tagName === 'SELECT' ||
+				target.isContentEditable)
+		) {
+			return;
+		}
+		if (event.key === 'ArrowLeft' || event.key === 'k') {
+			if (prevPlay) {
+				event.preventDefault();
+				stepDetail('prev');
+			}
+		} else if (event.key === 'ArrowRight' || event.key === 'j') {
+			if (nextPlay) {
+				event.preventDefault();
+				stepDetail('next');
+			}
+		}
+	}
 </script>
 
 <section
 	id="playback-log"
 	bind:this={sectionEl}
 	aria-label="Playback log"
-	class="mt-2 flex scroll-mt-20 flex-col gap-4 border-t border-border pt-6 sm:pt-7 md:scroll-mt-4"
+	class="flex scroll-mt-20 flex-col gap-4 md:scroll-mt-4"
 >
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex flex-wrap items-center gap-2">
@@ -235,7 +323,7 @@
 			{#if filters.selectedServerId && activeServerLabel}
 				<span
 					data-testid="playback-log-server-scope"
-					class="inline-flex h-11 items-center rounded-md border border-accent/35 bg-accent-soft/70 text-xs sm:h-7"
+					class="animate-fade-in inline-flex h-11 items-center rounded-md border border-accent/35 bg-accent-soft/70 text-xs sm:h-7"
 				>
 					<span class="shrink-0 select-none pl-2.5 pr-1.5 font-medium text-fg-secondary">Server</span>
 					<span aria-hidden="true" class="h-4 w-px shrink-0 bg-accent/25 sm:h-3.5"></span>
@@ -258,7 +346,7 @@
 		<div class="flex items-center gap-3">
 			{#if hasLoaded}
 				<span data-testid="playback-log-count" class="font-mono text-xs text-fg-muted tabular-nums">
-					{formatCount(totalCount, 'play', 'plays')}
+					{formatCount(totalCount, 'play', 'plays')} · {logScopeLabel}
 				</span>
 			{/if}
 			{#if onJumpToAnalytics}
@@ -266,7 +354,7 @@
 					href="#activity-analytics"
 					onclick={onJumpToAnalytics}
 					data-testid="jump-to-analytics"
-					class="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					class="inline-flex min-h-11 items-center gap-1 rounded-md border border-input-border bg-surface px-2.5 py-1 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2"
 				>
 					<ArrowUp class="h-3 w-3" aria-hidden="true" />
 					<span>Analytics</span>
@@ -307,6 +395,8 @@
 			jumpDate={filters.jumpDate}
 			{maxJumpDate}
 			jumpingToDate={filters.jumpingToDate}
+			{jumpInvalid}
+			jumpDescribedBy={filters.jumpStatus ? 'history-jump-status' : undefined}
 			{onJumpDateOpen}
 			{onJumpDateChange}
 			sortBy={filters.sortBy}
@@ -315,22 +405,27 @@
 			canClearFilters={filters.canClearFilters}
 			onClearFilters={() => filters.clearFilters()}
 			{unrecognizedSearchTokens}
+			{suppressTokenHintBanner}
 		/>
 
 		{#if filters.drilldownUndo}
 			<div
 				in:modalBanner={{ duration: 180, slideY: 4 }}
-				out:modalBanner={{ duration: 150, slideY: 4 }}
+				out:modalBanner={{ duration: 140, slideY: 4, easing: easeInQuad }}
 				role="status"
 				data-testid="history-drilldown-banner"
 				class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
 			>
 				<span>
-					Filtered by
-					<strong class="font-heading font-semibold text-accent-hi">
-						{filters.drilldownUndo.label}
-					</strong>
-					<span class="text-fg-secondary"> (replaced previous filters)</span>
+					{#if filters.reconciliationNotice}
+						{filters.reconciliationNotice}
+					{:else}
+						Filtered by
+						<strong class="font-heading font-semibold text-accent-hi">
+							{filters.drilldownUndo.label}
+						</strong>
+						<span class="text-fg-secondary"> (replaced previous filters)</span>
+					{/if}
 				</span>
 				<div class="flex items-center gap-1.5">
 					<Button
@@ -344,23 +439,45 @@
 					</Button>
 					<button
 						type="button"
-						onclick={() => filters.dismissDrilldownUndo()}
-						aria-label="Dismiss drill-down notice"
+						onclick={() => {
+							filters.dismissDrilldownUndo();
+							filters.dismissReconciliationNotice();
+						}}
+						aria-label="Dismiss filter notice"
 						class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
 				</div>
 			</div>
+		{:else if filters.reconciliationNotice}
+			<div
+				in:modalBanner={{ duration: 180, slideY: 4 }}
+				out:modalBanner={{ duration: 140, slideY: 4, easing: easeInQuad }}
+				role="status"
+				data-testid="history-reconciliation-notice"
+				class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
+			>
+				<span>{filters.reconciliationNotice}</span>
+				<button
+					type="button"
+					onclick={() => filters.dismissReconciliationNotice()}
+					aria-label="Dismiss filter notice"
+					class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
 		{/if}
 
 		{#if filters.jumpStatus}
 			<p
+				id="history-jump-status"
 				in:modalBanner={{ duration: 160, slideY: 4 }}
-				out:modalBanner={{ duration: 140, slideY: 4 }}
+				out:modalBanner={{ duration: 130, slideY: 4, easing: easeInQuad }}
 				role="status"
 				data-testid="history-jump-status"
-				class="mt-2.5 text-xs text-fg-muted"
+				class={cn('mt-2.5 text-xs', jumpInvalid ? 'text-danger' : 'text-fg-muted')}
 			>
 				{filters.jumpStatus}
 			</p>
@@ -382,11 +499,17 @@
 		<div
 			class={cn(
 				'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
+				!error && items.length === 0 && 'min-h-[26rem]',
 				refreshing && items.length > 0 && 'opacity-65'
 			)}
 		>
 			<div class="relative overflow-x-auto">
-				<table class="w-full border-collapse text-left">
+				<table class="w-full min-w-[60rem] table-fixed border-collapse text-left">
+					<colgroup>
+						{#each visibleColumns as column (column.label)}
+							<col class={column.colClass} />
+						{/each}
+					</colgroup>
 					<thead>
 						<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
 							{#each visibleColumns as column (column.label)}
@@ -431,9 +554,10 @@
 							{/each}
 						</tr>
 					</thead>
+					{#key logTransitionKey}
 					<tbody
 						aria-busy={loading && items.length === 0 ? 'true' : undefined}
-						class="divide-y divide-border text-xs"
+						class={cn('divide-y divide-border text-xs', animateLogSettle && 'animate-content-settle')}
 					>
 						{#if loading && items.length === 0}
 							{#each [0, 1, 2, 3, 4] as idx (idx)}
@@ -479,10 +603,37 @@
 										<EmptyState
 											compact
 											title="Unrecognized search filter"
-											description={`${primaryUnrecognizedToken.token} didn’t match any known value. ${primaryUnrecognizedToken.hint}.`}
 											action={{ label: 'Clear search', onclick: () => filters.clearSearch() }}
 											class="py-12"
-										/>
+										>
+											<div
+												role="status"
+												data-testid="history-search-token-hint"
+												class="flex max-w-lg flex-col items-center gap-2 text-xs text-fg-secondary"
+											>
+												<p class="text-pretty">
+													<span class="font-mono font-semibold text-fg-primary">{primaryUnrecognizedToken.token}</span>
+													{' '}didn’t match any known value. {primaryUnrecognizedToken.hint}.
+												</p>
+												{#if primaryUnrecognizedToken.suggestions.length > 0}
+													<div class="flex flex-wrap justify-center gap-1.5">
+														{#each primaryUnrecognizedToken.suggestions as suggestion (suggestion.label)}
+															<button
+																type="button"
+																onclick={() =>
+																	applyUnrecognizedSuggestion(
+																		primaryUnrecognizedToken.token,
+																		suggestion.token
+																	)}
+																class="inline-flex min-h-7 cursor-pointer items-center rounded-md border border-input-border bg-elevated/60 px-2 py-0.5 font-mono text-xs text-fg-primary transition-colors hover:border-accent hover:bg-accent-soft/70 hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+															>
+																{suggestion.label}
+															</button>
+														{/each}
+													</div>
+												{/if}
+											</div>
+										</EmptyState>
 									{:else if filters.hasActiveFilters}
 										<EmptyState
 											compact
@@ -529,10 +680,16 @@
 									audioDecision: item.audioDecision,
 									mediaType: item.mediaType
 								})}
-								{@const userLabel = mediaUserLabel(
-									item.displayName || item.username || item.userId,
-									item.userDeactivated
+								{@const hasUserIdentity = serversStore.supportsUserIdentity(
+									item.serverId,
+									item.serverType
 								)}
+								{@const userLabel = hasUserIdentity
+									? mediaUserLabel(
+											item.displayName || item.username || item.userId,
+											item.userDeactivated
+										)
+									: null}
 								{@const playerLabel =
 									item.playerName || item.playerProduct || item.playerPlatform || '—'}
 								{@const canOpenMedia = serversStore.supportsMediaDetails(
@@ -548,7 +705,7 @@
 									data-jump-match={isJumpMatch ? 'true' : undefined}
 									onclick={() => openDetail(item.id)}
 									class={cn(
-										'cursor-pointer transition-colors',
+										'cursor-pointer transition-colors focus-within:bg-elevated/55',
 										selected
 											? 'bg-primary-soft/80'
 											: isJumpMatch
@@ -556,18 +713,23 @@
 												: 'hover:bg-elevated/70'
 									)}
 								>
-									<td class="whitespace-nowrap py-3 pl-4 pr-3 font-mono text-xs text-fg-secondary tabular-nums">
+									<td class="truncate whitespace-nowrap py-3 pl-4 pr-3 font-mono text-xs text-fg-secondary tabular-nums">
 										<Timestamp at={item.stoppedAtMs} />
 									</td>
 									{#if authStore.isAdmin}
 										<td
-											title={userLabel}
-											class="max-w-[9rem] truncate whitespace-nowrap px-3 py-3 font-heading text-xs font-semibold text-fg-primary"
+											title={userLabel ?? 'Server does not report viewer identities'}
+											class={cn(
+												'truncate whitespace-nowrap px-3 py-3 text-xs',
+												userLabel
+													? 'font-heading font-semibold text-fg-primary'
+													: 'font-mono text-fg-muted'
+											)}
 										>
-											{userLabel}
+											{userLabel ?? '—'}
 										</td>
 									{/if}
-									<td class="max-w-[20rem] px-3 py-3">
+									<td class="px-3 py-3">
 										{#if canOpenMedia}
 											<button
 												type="button"
@@ -583,11 +745,15 @@
 														anchorEl: e.currentTarget
 													});
 												}}
-												class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+												class="group/media inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-accent-hi hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 											>
 												<span class="block truncate font-heading text-xs font-semibold">
 													{titles.primary}
 												</span>
+												<ArrowUpRight
+													aria-hidden="true"
+													class="h-3 w-3 shrink-0 text-fg-muted opacity-60 transition-opacity group-hover/media:text-accent-hi group-hover/media:opacity-100"
+												/>
 											</button>
 										{:else}
 											<div class="inline-flex min-h-6 max-w-full items-center text-left text-fg-primary">
@@ -602,7 +768,7 @@
 											</p>
 										{/if}
 									</td>
-									<td class="max-w-[9.5rem] px-3 py-3 text-fg-secondary">
+									<td class="px-3 py-3 text-fg-secondary">
 										<div class="flex min-w-0 flex-col items-start gap-0.5">
 											<span class="block max-w-full truncate" title={playerLabel}>
 												{playerLabel}
@@ -619,10 +785,15 @@
 										</div>
 									</td>
 									<td class="whitespace-nowrap px-3 py-3">
-										<div class="flex flex-col items-start gap-0.5">
-											<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
+										<div class="flex min-w-0 flex-col items-start gap-0.5">
+											<StatusBadge tone={dec.tone} hollow={dec.kind === 'audio_transcode'}>
+												{dec.shortLabel}
+											</StatusBadge>
 											{#if filters.transcodeCauses.length > 0 && item.primaryTranscodeCause && !filters.transcodeCauses.includes(item.primaryTranscodeCause)}
-												<span class="text-xs text-fg-muted">
+												<span
+													title={`Primary: ${formatTranscodeCauseLabel(item.primaryTranscodeCause)}`}
+													class="max-w-full truncate text-xs text-fg-muted"
+												>
 													Primary: {formatTranscodeCauseLabel(item.primaryTranscodeCause)}
 												</span>
 											{/if}
@@ -661,15 +832,19 @@
 							{/each}
 						{/if}
 					</tbody>
+					{/key}
 				</table>
 			</div>
 		</div>
 	{:else}
 		<!-- COMPACT CARDS (< xl: phone, tablet & narrow desktop) -->
+		{#key logTransitionKey}
 		<div
 			class={cn(
 				'flex flex-col gap-2.5 transition-opacity duration-150',
-				refreshing && items.length > 0 && 'opacity-65'
+				!error && items.length === 0 && 'min-h-[26rem]',
+				refreshing && items.length > 0 && 'opacity-65',
+				animateLogSettle && 'animate-content-settle'
 			)}
 		>
 			{#if loading && items.length === 0}
@@ -695,9 +870,36 @@
 				{#if primaryUnrecognizedToken}
 					<EmptyState
 						title="Unrecognized search filter"
-						description={`${primaryUnrecognizedToken.token} didn’t match any known value. ${primaryUnrecognizedToken.hint}.`}
 						action={{ label: 'Clear search', onclick: () => filters.clearSearch() }}
-					/>
+					>
+						<div
+							role="status"
+							data-testid="history-search-token-hint"
+							class="flex max-w-lg flex-col items-center gap-2 text-xs text-fg-secondary"
+						>
+							<p class="text-pretty">
+								<span class="font-mono font-semibold text-fg-primary">{primaryUnrecognizedToken.token}</span>
+								{' '}didn’t match any known value. {primaryUnrecognizedToken.hint}.
+							</p>
+							{#if primaryUnrecognizedToken.suggestions.length > 0}
+								<div class="flex flex-wrap justify-center gap-1.5">
+									{#each primaryUnrecognizedToken.suggestions as suggestion (suggestion.label)}
+										<button
+											type="button"
+											onclick={() =>
+												applyUnrecognizedSuggestion(
+													primaryUnrecognizedToken.token,
+													suggestion.token
+												)}
+											class="inline-flex min-h-9 cursor-pointer items-center rounded-md border border-input-border bg-elevated/60 px-2.5 py-0.5 font-mono text-xs text-fg-primary transition-colors hover:border-accent hover:bg-accent-soft/70 hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2"
+										>
+											{suggestion.label}
+										</button>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</EmptyState>
 				{:else if filters.hasActiveFilters}
 					<EmptyState
 						title="No plays match these filters"
@@ -751,6 +953,7 @@
 				{/each}
 			{/if}
 		</div>
+		{/key}
 	{/if}
 
 	<!-- Pagination Footer -->
@@ -857,7 +1060,7 @@
 							aria-label="Go to page"
 							class="h-11 w-20 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary placeholder:text-fg-muted tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-8 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
 						/>
-						<Button type="submit" variant="outline" size="sm" class="h-11 sm:h-8" disabled={loading}>
+						<Button type="submit" variant="outline" size="sm" class="min-h-11 sm:min-h-8" disabled={loading}>
 							Go
 						</Button>
 					</form>
@@ -870,7 +1073,17 @@
 <!-- Responsive Slide-Over Drawer (Desktop) / Bottom Sheet (Mobile) -->
 <Sheet
 	bind:open={detailOpen}
-	onOpenChange={(v) => (detailOpen = v)}
+	onOpenChange={(v) => {
+		detailOpen = v;
+		if (!v) detailStepDirection = null;
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !detailOpen) {
+			selectedId = null;
+			detailStepDirection = null;
+		}
+	}}
+	onkeydown={handleSheetKeydown}
 	title="Play Details"
 	description="Stream quality, player, and session timing"
 >
@@ -878,29 +1091,27 @@
 		{#if selectedIndex >= 0 && items.length > 1}
 			<div class="flex items-center gap-1" data-testid="play-detail-stepper">
 				<span class="mr-0.5 font-mono text-xs text-fg-muted tabular-nums">
-					{selectedIndex + 1}/{items.length}
+					{selectedIndex + 1}/{items.length}{#if totalPages > 1}{' '}· p.{filters.pageNum}{/if}
 				</span>
 				<button
 					type="button"
 					disabled={!prevPlay}
-					onclick={() => {
-						if (prevPlay) selectedId = prevPlay.id;
-					}}
+					onclick={() => stepDetail('prev')}
 					aria-label="Previous play"
-					title="Previous play"
-					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
+					aria-keyshortcuts="ArrowLeft k"
+					title="Previous play (← or k)"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronLeft class="h-4 w-4" aria-hidden="true" />
 				</button>
 				<button
 					type="button"
 					disabled={!nextPlay}
-					onclick={() => {
-						if (nextPlay) selectedId = nextPlay.id;
-					}}
+					onclick={() => stepDetail('next')}
 					aria-label="Next play"
-					title="Next play"
-					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
+					aria-keyshortcuts="ArrowRight j"
+					title="Next play (→ or j)"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
 				>
 					<ChevronRight class="h-4 w-4" aria-hidden="true" />
 				</button>
@@ -952,10 +1163,21 @@
 			<Button variant="outline" size="sm" onclick={() => void detailQuery.refetch()}>Retry</Button>
 		</div>
 	{:else if detail}
-		<PlayDetailContent
-			{detail}
-			onopenMedia={(ratingKey, meta) => void openMediaFromDetail(ratingKey, meta)}
-			onFilterCause={handleDetailCauseFilter}
-		/>
+		{#key detail.id}
+			<div
+				class={cn(
+					'transition-opacity duration-150',
+					detailRefreshing && 'opacity-65',
+					detail.id === selectedId && detailStepDirection === 'next' && 'animate-step-from-right',
+					detail.id === selectedId && detailStepDirection === 'prev' && 'animate-step-from-left'
+				)}
+			>
+				<PlayDetailContent
+					{detail}
+					onopenMedia={(ratingKey, meta) => void openMediaFromDetail(ratingKey, meta)}
+					onFilterCause={handleDetailCauseFilter}
+				/>
+			</div>
+		{/key}
 	{/if}
 </Sheet>

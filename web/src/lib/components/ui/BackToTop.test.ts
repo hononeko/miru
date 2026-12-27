@@ -112,6 +112,18 @@ describe('BackToTop', () => {
 			document.body.removeAttribute('data-scroll-locked');
 			await new Promise((r) => setTimeout(r, 0));
 			expect(btn.getAttribute('data-visible')).toBe('true');
+
+			// Also hides when an open popover overlay mounts on document.body (F3)
+			const popover = document.createElement('div');
+			popover.className = 'miru-popover';
+			popover.setAttribute('data-state', 'open');
+			document.body.appendChild(popover);
+			await new Promise((r) => setTimeout(r, 0));
+			expect(btn.getAttribute('data-visible')).toBe('false');
+
+			popover.remove();
+			await new Promise((r) => setTimeout(r, 0));
+			expect(btn.getAttribute('data-visible')).toBe('true');
 		} finally {
 			rafSpy.mockRestore();
 		}

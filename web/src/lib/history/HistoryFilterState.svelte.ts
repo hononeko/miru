@@ -51,9 +51,11 @@ export const HISTORY_INITIAL_SORT_DIR: Readonly<Record<SortField, SortDirection>
 };
 
 export const HISTORY_SEARCH_DEBOUNCE_MS = 500;
-export const HISTORY_JUMP_HIGHLIGHT_MS = 5000;
 export const HISTORY_DEFAULT_HEATMAP_RANGE: HeatmapRange = '7d';
 export const HISTORY_DEFAULT_PAGE_SIZE = 25;
+
+export type HistoryViewTab = 'log' | 'analytics';
+export const VALID_HISTORY_TABS = new Set<HistoryViewTab>(['log', 'analytics']);
 
 export const VALID_HISTORY_MEDIA_TYPES = new Set<MediaTypeValue>([
 	'movie',
@@ -85,6 +87,7 @@ export const VALID_HISTORY_HEATMAP_RANGES = new Set<HeatmapRange>(['7d', '30d'])
 export const VALID_HISTORY_PAGE_SIZES = new Set<number>([25, 50, 100]);
 
 export const HISTORY_MANAGED_URL_PARAMS = [
+	'tab',
 	'q',
 	'serverId',
 	'userId',
@@ -116,6 +119,8 @@ export interface HistoryFilterSnapshot {
 	transcodeCauses: TranscodeCauseCode[];
 	playerFilters: string[];
 	platformFilters: string[];
+	sortBy?: SortField;
+	sortDir?: SortDirection;
 }
 
 export interface HistoryDrilldownUndo {
@@ -299,6 +304,7 @@ export function formatHistoryTimeWindow(
 }
 
 export class HistoryFilterState {
+	activeTab = $state<HistoryViewTab>('log');
 	pageNum = $state(1);
 	pageSize = $state(HISTORY_DEFAULT_PAGE_SIZE);
 	searchInput = $state('');
@@ -317,6 +323,7 @@ export class HistoryFilterState {
 	sortBy = $state<SortField>('stopped_at');
 	sortDir = $state<SortDirection>('desc');
 	drilldownUndo = $state<HistoryDrilldownUndo | null>(null);
+	reconciliationNotice = $state<string | null>(null);
 
 	jumpDate = $state('');
 	jumpingToDate = $state(false);
@@ -337,7 +344,6 @@ export class HistoryFilterState {
 	private explicitHeatmapRange = $state<HeatmapRange | null>(null);
 
 	private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-	private jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 	private urlHydrated = false;
 	private lastHydratedKey: string | null = null;
 	private lastSyncedHydrationKey: string | null = null;
@@ -424,24 +430,21 @@ export class HistoryFilterState {
 
 	clearJumpHighlight() {
 		this.highlightedJumpDate = null;
-		if (this.jumpHighlightTimer !== null) {
-			clearTimeout(this.jumpHighlightTimer);
-			this.jumpHighlightTimer = null;
-		}
 	}
 
 	triggerJumpHighlight(isoDate: string) {
-		this.clearJumpHighlight();
 		this.highlightedJumpDate = isoDate;
-		this.jumpHighlightTimer = setTimeout(() => {
-			this.highlightedJumpDate = null;
-			this.jumpHighlightTimer = null;
-		}, HISTORY_JUMP_HIGHLIGHT_MS);
 	}
 
 	dispose() {
 		this.clearDebounce();
 		this.clearJumpHighlight();
+	}
+
+	setTab(next: HistoryViewTab) {
+		if (this.activeTab === next) return;
+		this.activeTab = next;
+		this.syncUrl();
 	}
 
 	setOverviewRange(next: StatsRange) {
@@ -480,6 +483,7 @@ export class HistoryFilterState {
 		this.userIds = [...next];
 		this.jumpStatus = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
@@ -489,6 +493,7 @@ export class HistoryFilterState {
 		this.mediaTypes = [...next];
 		this.jumpStatus = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
@@ -501,27 +506,50 @@ export class HistoryFilterState {
 		);
 		this.jumpStatus = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
 	}
 
 	setTranscodeCauses(next: ReadonlyArray<TranscodeCauseCode>) {
-		this.transcodeCauses = [...next];
-		if (next.length > 0) {
-			this.decisions = reconcileDecisionsForCauses(next, this.decisions);
+		const prevDecisions = [...this.decisions];
+		const nextDecisions = next.length > 0 ? reconcileDecisionsForCauses(next, prevDecisions) : prevDecisions;
+		const decisionsChanged =
+			nextDecisions.length !== prevDecisions.length ||
+			nextDecisions.some((dec, idx) => dec !== prevDecisions[idx]);
+
+		if (decisionsChanged) {
+			const hadDirectPlay = prevDecisions.includes('direct_play') && !nextDecisions.includes('direct_play');
+			this.drilldownUndo = {
+				label: 'Transcode Cause',
+				previous: this.captureFilterSnapshot()
+			};
+			this.reconciliationNotice = hadDirectPlay
+				? 'Cleared incompatible Direct Play filter for the selected transcode cause.'
+				: 'Updated stream decision filter to match the selected transcode cause.';
+		} else {
+			this.drilldownUndo = null;
+			this.reconciliationNotice = null;
 		}
+
+		this.transcodeCauses = [...next];
+		this.decisions = nextDecisions;
 		this.jumpStatus = null;
-		this.drilldownUndo = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
+	}
+
+	dismissReconciliationNotice() {
+		this.reconciliationNotice = null;
 	}
 
 	setPlayers(next: ReadonlyArray<string>) {
 		this.playerFilters = normalizeDistinctStrings(next, true);
 		this.jumpStatus = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
@@ -531,6 +559,7 @@ export class HistoryFilterState {
 		this.platformFilters = normalizeDistinctStrings(next, true);
 		this.jumpStatus = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.clearJumpHighlight();
 		this.pageNum = 1;
 		this.syncUrl();
@@ -725,7 +754,9 @@ export class HistoryFilterState {
 			toIso: this.toIso,
 			transcodeCauses: [...this.transcodeCauses],
 			playerFilters: [...this.playerFilters],
-			platformFilters: [...this.platformFilters]
+			platformFilters: [...this.platformFilters],
+			sortBy: this.sortBy,
+			sortDir: this.sortDir
 		};
 	}
 
@@ -745,10 +776,13 @@ export class HistoryFilterState {
 		this.transcodeCauses = [...snapshot.transcodeCauses];
 		this.playerFilters = [...snapshot.playerFilters];
 		this.platformFilters = [...snapshot.platformFilters];
+		if (snapshot.sortBy) this.sortBy = snapshot.sortBy;
+		if (snapshot.sortDir) this.sortDir = snapshot.sortDir;
 		this.jumpDate = '';
 		this.jumpStatus = null;
 		this.jumpError = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 	}
@@ -790,6 +824,7 @@ export class HistoryFilterState {
 		this.jumpStatus = null;
 		this.jumpError = null;
 		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 	}
@@ -867,6 +902,8 @@ export class HistoryFilterState {
 		this.playerFilters = nextPlayer ? [nextPlayer] : [];
 		this.platformFilters = nextPlatform ? [nextPlatform] : [];
 		this.applyDrilldownRange(target.range, target.fromMs);
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -879,6 +916,7 @@ export class HistoryFilterState {
 			this.fromIso = null;
 			this.toIso = null;
 			this.drilldownUndo = null;
+			this.reconciliationNotice = null;
 			this.jumpStatus = null;
 			this.clearJumpHighlight();
 			this.pageNum = 1;
@@ -896,6 +934,8 @@ export class HistoryFilterState {
 		this.playerFilters = [];
 		this.platformFilters = [];
 		this.applyDrilldownRange(target.range, target.fromMs);
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -912,6 +952,8 @@ export class HistoryFilterState {
 		this.playerFilters = [name];
 		this.platformFilters = [];
 		this.applyDrilldownRange(target.range, target.fromMs);
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -928,6 +970,8 @@ export class HistoryFilterState {
 		this.playerFilters = [];
 		this.platformFilters = [name];
 		this.applyDrilldownRange(target.range, target.fromMs);
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -947,6 +991,8 @@ export class HistoryFilterState {
 		this.rangePreset = 'custom';
 		this.fromIso = window.from;
 		this.toIso = window.to;
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -977,6 +1023,8 @@ export class HistoryFilterState {
 			this.fromIso = null;
 			this.toIso = null;
 		}
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
 		this.pageNum = 1;
 		this.syncUrl();
 		this.options.onDrilldownApplied?.();
@@ -987,7 +1035,16 @@ export class HistoryFilterState {
 		targetPage: number;
 		status: string;
 		highlightIsoDate: string | null;
+		undoLabel?: string | null;
 	}) {
+		const hadTimeWindow = Boolean(this.fromIso || this.toIso);
+		const hadCustomSort = this.sortBy !== 'stopped_at';
+		if (result.undoLabel && (hadTimeWindow || hadCustomSort)) {
+			this.drilldownUndo = {
+				label: result.undoLabel,
+				previous: this.captureFilterSnapshot()
+			};
+		}
 		this.rangePreset = 'all';
 		this.fromIso = null;
 		this.toIso = null;
@@ -1000,6 +1057,7 @@ export class HistoryFilterState {
 			this.clearJumpHighlight();
 		}
 		this.jumpStatus = result.status;
+		this.reconciliationNotice = null;
 		this.syncUrl();
 	}
 
@@ -1007,6 +1065,9 @@ export class HistoryFilterState {
 		const nextParams = new URLSearchParams(baseSearch);
 		for (const key of HISTORY_MANAGED_URL_PARAMS) {
 			nextParams.delete(key);
+		}
+		if (this.activeTab === 'analytics') {
+			nextParams.set('tab', 'analytics');
 		}
 		if (this.q) nextParams.set('q', this.q);
 		if (this.selectedServerId) nextParams.set('serverId', this.selectedServerId);
@@ -1248,6 +1309,20 @@ export class HistoryFilterState {
 			this.explicitHeatmapRange = rawHeatmapRange as HeatmapRange;
 		} else if (isSubsequentNavigation) {
 			this.explicitHeatmapRange = null;
+		}
+
+		const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
+		if (VALID_HISTORY_TABS.has(rawTab as HistoryViewTab)) {
+			this.activeTab = rawTab as HistoryViewTab;
+		} else if (jumpToLog) {
+			this.activeTab = 'log';
+		} else if (
+			VALID_HISTORY_OVERVIEW_RANGES.has(rawOverviewRange as StatsRange) ||
+			VALID_HISTORY_HEATMAP_RANGES.has(rawHeatmapRange as HeatmapRange)
+		) {
+			this.activeTab = 'analytics';
+		} else if (isSubsequentNavigation) {
+			this.activeTab = 'log';
 		}
 
 		return { jumpToLog };

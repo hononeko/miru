@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import List from '@lucide/svelte/icons/list';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		HistoryFilterOptionsResponse,
@@ -12,8 +13,8 @@
 		TranscodeCausesStatsResponse,
 		UserSummaryDto
 	} from '$api/types';
-	import { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
 	import HistoryPlayLog from '$components/miru/HistoryPlayLog.svelte';
 	import { VIDEO_ONLY_CAUSES, type SortDirection } from '$components/miru/PlaybackLogFilterBar.svelte';
@@ -24,7 +25,8 @@
 		HistoryFilterState,
 		mergeUniqueStrings,
 		toHistoryQueryParam,
-		VALID_HISTORY_PAGE_SIZES
+		VALID_HISTORY_PAGE_SIZES,
+		type HistoryViewTab
 	} from '$lib/history/HistoryFilterState.svelte';
 	import { extractHistorySearchTokens } from '$lib/historySearchShorthand';
 	import {
@@ -32,10 +34,11 @@
 		formatIsoDateInTimeZone,
 		zonedDateBoundsMs
 	} from '$lib/format/datetime';
-	import { quickScrollToElement } from '$lib/motion';
+	import { easeInQuad, modalBanner, prefersReducedMotion, quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -49,12 +52,22 @@
 		nextCursor?: string | null;
 	}
 
-	const SCROLL_AFTER_FILTER_MAX_WAIT_MS = 350;
+	const VIEW_TABS: ReadonlyArray<SegmentOption<HistoryViewTab>> = [
+		{ value: 'log', label: 'Playback Log', icon: List },
+		{ value: 'analytics', label: 'Analytics', icon: BarChart3 }
+	];
 
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+
+	let animateTabPanel = $state(false);
+	let adminTranscodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
+	let adminUserPickedTranscodeScope = $state(false);
 	let viewerCausesOpen = $state(false);
 	let viewerCausesScope = $state<TranscodeCausesScope>('video_transcode');
+	let viewerCausesUserPickedScope = $state(false);
 	let playbackLogEl: HTMLElement | undefined = $state();
 	let paginationFooterEl: HTMLDivElement | undefined = $state();
+	let pendingJumpMatchScroll = $state(false);
 
 	const awaitingPreferences = $derived(
 		preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed
@@ -68,9 +81,6 @@
 
 	let cancelPlaybackLogScroll: (() => void) | null = null;
 	let jumpAbortController: AbortController | null = null;
-	let pendingScrollToLog = $state(false);
-	let pendingScrollFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-	let removePendingScrollCancelListeners: (() => void) | null = null;
 	let pendingPageSizeScroll = $state<{
 		anchorTop: number;
 		prevDataKey: string | null;
@@ -79,21 +89,17 @@
 	} | null>(null);
 	let removePendingPageSizeScrollCancelListeners: (() => void) | null = null;
 
+	function replaceUrlShallow(targetPath: string) {
+		void Promise.resolve(
+			goto(targetPath, { state: page.state ?? {}, shallow: true, replace: true })
+		).catch(() => {});
+	}
+
 	function abortJumpRequest() {
 		if (jumpAbortController) {
 			jumpAbortController.abort();
 			jumpAbortController = null;
 		}
-	}
-
-	function clearPendingScrollToLog() {
-		pendingScrollToLog = false;
-		if (pendingScrollFallbackTimer !== null) {
-			clearTimeout(pendingScrollFallbackTimer);
-			pendingScrollFallbackTimer = null;
-		}
-		removePendingScrollCancelListeners?.();
-		removePendingScrollCancelListeners = null;
 	}
 
 	function clearPendingPageSizeScroll() {
@@ -115,70 +121,10 @@
 		});
 	}
 
-	function scrollToAnalytics() {
-		clearPendingScrollToLog();
-		clearPendingPageSizeScroll();
-		cancelPlaybackLogScroll?.();
-		const target =
-			typeof document !== 'undefined'
-				? (document.getElementById('activity-analytics') ?? undefined)
-				: undefined;
-		cancelPlaybackLogScroll = quickScrollToElement(target, { duration: 280 });
-	}
-
-	function handleAnalyticsJump(event: MouseEvent) {
-		if (
-			event.button !== 0 ||
-			event.metaKey ||
-			event.ctrlKey ||
-			event.shiftKey ||
-			event.altKey
-		) {
-			return;
-		}
-		event.preventDefault();
-		const nextUrl = new URL(page.url.href);
-		nextUrl.hash = '';
-		const targetPath = `${nextUrl.pathname}${nextUrl.search}`;
-		void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
-		scrollToAnalytics();
-	}
-
 	function scrollToPlaybackLog() {
-		clearPendingScrollToLog();
 		clearPendingPageSizeScroll();
 		cancelPlaybackLogScroll?.();
-		cancelPlaybackLogScroll = quickScrollToElement(playbackLogEl, { duration: 320 });
-	}
-
-	/**
-	 * Waits for the filter-driven playback log query to settle and render its updated row count
-	 * before scrolling, preventing the viewport from overshooting the pre-filter table height
-	 * and snapping back when filtered results shrink the document.
-	 */
-	function scrollToPlaybackLogAfterFilter() {
-		clearPendingScrollToLog();
-		clearPendingPageSizeScroll();
-		pendingScrollToLog = true;
-		if (typeof window !== 'undefined') {
-			const cancelOnUserScroll = () => clearPendingScrollToLog();
-			window.addEventListener('wheel', cancelOnUserScroll, { passive: true, once: true });
-			window.addEventListener('touchstart', cancelOnUserScroll, { passive: true, once: true });
-			removePendingScrollCancelListeners = () => {
-				window.removeEventListener('wheel', cancelOnUserScroll);
-				window.removeEventListener('touchstart', cancelOnUserScroll);
-			};
-		}
-		void tick().then(() => {
-			if (!pendingScrollToLog) return;
-			if (!historyLogQuery.fetching) {
-				scrollToPlaybackLog();
-				return;
-			}
-			pendingScrollFallbackTimer = setTimeout(() => {
-				if (pendingScrollToLog) scrollToPlaybackLog();
-			}, SCROLL_AFTER_FILTER_MAX_WAIT_MS);
-		});
+		cancelPlaybackLogScroll = quickScrollToElement(playbackLogEl, { duration: 280 });
 	}
 
 	const filters = new HistoryFilterState({
@@ -188,51 +134,35 @@
 		getDateTimePrefs: () => preferencesStore.prefs,
 		canSyncUrl: () => !authStore.loading,
 		getUrl: () => page.url,
-		replaceUrl: (targetPath) => {
-			void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
-		},
+		replaceUrl: replaceUrlShallow,
 		onAbortJump: abortJumpRequest,
-		onDrilldownApplied: scrollToPlaybackLogAfterFilter
+		onDrilldownApplied: () => {
+			animateTabPanel = true;
+			if (typeof window !== 'undefined' && window.scrollY > 120) {
+				window.scrollTo({
+					top: 0,
+					behavior: prefersReducedMotion() ? 'instant' : 'smooth'
+				});
+			}
+		}
 	});
 
-	function handlePlaybackLogJump(event: MouseEvent) {
-		if (
-			event.button !== 0 ||
-			event.metaKey ||
-			event.ctrlKey ||
-			event.shiftKey ||
-			event.altKey
-		) {
-			return;
-		}
-		event.preventDefault();
-		const nextUrl = new URL(page.url.href);
-		nextUrl.hash = '#playback-log';
-		const targetPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
-		void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
-		scrollToPlaybackLog();
-	}
-
 	onMount(() => {
-		const scrollIfHashMatches = () => {
-			if (window.location.hash !== '#playback-log') return;
-			void tick().then(() => {
-				if (typeof requestAnimationFrame === 'function') {
-					requestAnimationFrame(() => scrollToPlaybackLog());
-				} else {
-					scrollToPlaybackLog();
-				}
-			});
+		const syncFromHash = () => {
+			if (window.location.hash === '#playback-log') {
+				filters.setTab('log');
+			} else if (window.location.hash === '#activity-analytics') {
+				filters.setTab('analytics');
+			}
 		};
-		scrollIfHashMatches();
-		window.addEventListener('hashchange', scrollIfHashMatches);
-		return () => window.removeEventListener('hashchange', scrollIfHashMatches);
+		syncFromHash();
+		window.addEventListener('hashchange', syncFromHash);
+		return () => window.removeEventListener('hashchange', syncFromHash);
 	});
 
 	onDestroy(() => {
 		abortJumpRequest();
 		filters.dispose();
-		clearPendingScrollToLog();
 		clearPendingPageSizeScroll();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = null;
@@ -241,10 +171,7 @@
 	// One-way incoming navigation observer: hydrates external URL changes into HistoryFilterState.
 	// User-driven filter mutations write back explicitly via `filters.syncUrl()`.
 	$effect(() => {
-		const { jumpToLog } = filters.hydrateFromUrl(page.url.searchParams, authStore.isAdmin);
-		if (jumpToLog && playbackLogEl) {
-			scrollToPlaybackLogAfterFilter();
-		}
+		filters.hydrateFromUrl(page.url.searchParams, authStore.isAdmin);
 	});
 
 	let handledUrlMedia: string | null = null;
@@ -282,7 +209,7 @@
 		nextUrl.searchParams.delete('media');
 		const cleanedPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
 		filters.recordExternalUrlSync(nextUrl.searchParams);
-		void Promise.resolve(replaceState(cleanedPath, page.state ?? {})).catch(() => {});
+		replaceUrlShallow(cleanedPath);
 	});
 
 	$effect(() => {
@@ -490,13 +417,22 @@
 	});
 
 	$effect(() => {
-		if (pendingScrollToLog && !historyLogQuery.fetching) {
-			void tick().then(() => {
-				if (pendingScrollToLog && !historyLogQuery.fetching) {
-					scrollToPlaybackLog();
-				}
-			});
+		if (!pendingJumpMatchScroll || historyLogQuery.fetching || !filters.highlightedJumpDate) {
+			return;
 		}
+		void tick().then(() => {
+			if (!pendingJumpMatchScroll) return;
+			const matchEl = playbackLogEl?.querySelector<HTMLElement>('[data-jump-match="true"]');
+			if (matchEl) {
+				pendingJumpMatchScroll = false;
+				matchEl.scrollIntoView?.({
+					behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+					block: 'center'
+				});
+			} else if (hasLoaded) {
+				pendingJumpMatchScroll = false;
+			}
+		});
 	});
 
 	$effect(() => {
@@ -534,7 +470,11 @@
 		const s = viewerCausesScope;
 		const sid = filters.selectedServerId;
 		const enabled =
-			!authStore.isAdmin && !authStore.isUnlinkedUser && !awaitingPreferences && viewerCausesOpen;
+			filters.activeTab === 'analytics' &&
+			!authStore.isAdmin &&
+			!authStore.isUnlinkedUser &&
+			!awaitingPreferences &&
+			viewerCausesOpen;
 		return {
 			key: enabled ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
 			enabled,
@@ -556,6 +496,33 @@
 					.then(unwrap)
 		};
 	});
+
+	$effect(() => {
+		void filters.overviewRange;
+		void filters.selectedServerId;
+		viewerCausesUserPickedScope = false;
+	});
+
+	$effect(() => {
+		const stats = viewerTranscodeCausesQuery.data;
+		if (
+			!viewerCausesUserPickedScope &&
+			viewerCausesScope === 'video_transcode' &&
+			stats &&
+			stats.videoTranscodePlays === 0 &&
+			(stats.lightweightConversionPlays ?? 0) > 0
+		) {
+			viewerCausesScope = 'all_conversions';
+		}
+	});
+
+	const awaitingViewerAutoSwitch = $derived(
+		!viewerCausesUserPickedScope &&
+			Boolean(viewerTranscodeCausesQuery.data) &&
+			viewerTranscodeCausesQuery.data!.scope === 'video_transcode' &&
+			viewerTranscodeCausesQuery.data!.videoTranscodePlays === 0 &&
+			(viewerTranscodeCausesQuery.data!.lightweightConversionPlays ?? 0) > 0
+	);
 
 	const items = $derived(
 		liveSearchParsed.impossibleMatch ? [] : (historyLogQuery.data?.items ?? [])
@@ -590,7 +557,6 @@
 	function handlePageSizeChange(next: string) {
 		const parsed = Number.parseInt(next, 10);
 		if (!VALID_HISTORY_PAGE_SIZES.has(parsed) || parsed === filters.pageSize) return;
-		clearPendingScrollToLog();
 		clearPendingPageSizeScroll();
 		const anchorTop = paginationFooterEl?.getBoundingClientRect().top ?? null;
 		if (anchorTop !== null && Number.isFinite(anchorTop)) {
@@ -708,13 +674,16 @@
 
 			const displayDate = formatCalendarDate(trimmed, preferencesStore.prefs.dateFormat);
 			if (knownTotalCount === 0) {
+				pendingJumpMatchScroll = false;
 				filters.applyDateJumpResult({
 					targetSortDir,
 					targetPage,
 					status: `No matching plays to jump to${resetNote}`,
-					highlightIsoDate: null
+					highlightIsoDate: null,
+					undoLabel: `Jump to ${displayDate}`
 				});
 			} else if (countBefore >= knownTotalCount) {
+				pendingJumpMatchScroll = false;
 				filters.applyDateJumpResult({
 					targetSortDir,
 					targetPage,
@@ -722,14 +691,17 @@
 						targetSortDir === 'desc'
 							? `No plays on or before ${displayDate} — showing page ${targetPage}${resetNote}`
 							: `No plays on or after ${displayDate} — showing page ${targetPage}${resetNote}`,
-					highlightIsoDate: null
+					highlightIsoDate: null,
+					undoLabel: `Jump to ${displayDate}`
 				});
 			} else {
+				pendingJumpMatchScroll = true;
 				filters.applyDateJumpResult({
 					targetSortDir,
 					targetPage,
 					status: `Jumped to page ${targetPage} for ${displayDate}${resetNote}`,
-					highlightIsoDate: trimmed
+					highlightIsoDate: trimmed,
+					undoLabel: `Jump to ${displayDate}`
 				});
 			}
 		} catch (e) {
@@ -751,12 +723,12 @@
 	<title>Playback History · Miru</title>
 </svelte:head>
 
-<div class="flex flex-col gap-5">
+<div class="flex flex-col gap-5 pb-16 md:pb-14">
 	<PageHeader
 		title="Playback History"
 		subtitle={authStore.isAdmin
-			? 'Activity analytics and playback log across all users'
-			: 'Your playback analytics and watch history'}
+			? 'Playback log and activity analytics across all users'
+			: 'Your watch history and playback analytics'}
 		actionsClass="w-full md:ml-auto md:w-auto md:justify-end"
 	>
 		{#snippet actions()}
@@ -765,16 +737,8 @@
 					selectedServerId={filters.selectedServerId}
 					onchange={(serverId) => filters.setServerId(serverId)}
 					align="end"
-					class="order-2 w-full md:order-1 md:w-auto md:self-center"
+					class="w-full md:w-auto md:self-center"
 				/>
-				<a
-					href="#playback-log"
-					onclick={handlePlaybackLogJump}
-					class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'order-1 min-h-11 sm:min-h-8 md:order-2')}
-				>
-					<span>Playback Log</span>
-					<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
-				</a>
 			{/if}
 		{/snippet}
 	</PageHeader>
@@ -782,109 +746,157 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="playback history" />
 	{:else}
-		<HistoryAnalyticsSection
-			selectedServerId={filters.selectedServerId}
-			overviewRange={filters.overviewRange}
-			onOverviewRangeChange={(next) => filters.setOverviewRange(next)}
-			heatmapRange={filters.heatmapRange}
-			onHeatmapRangeChange={(next) => filters.setHeatmapRange(next)}
-			showTranscodeCauses={authStore.isAdmin}
-			activeTranscodeFilter={filters.activeTranscodeFilter}
-			activeDecisionFilter={filters.activeDecisionFilter}
-			onInspectDay={(window) => filters.applyWindowDrilldown(window, 'selected day')}
-			onInspectPlayer={(target) => filters.applyPlayerDrilldown(target)}
-			onInspectPlatform={(target) => filters.applyPlatformDrilldown(target)}
-			onInspectHour={(window) => filters.applyWindowDrilldown(window, 'selected hour')}
-			onInspectTranscodeCause={(target) => filters.applyTranscodeCauseDrilldown(target)}
-			onInspectTranscodeDecision={(target) => filters.applyTranscodeDecisionDrilldown(target)}
-			onInspectChannel={(channel, range) => filters.applyChannelDrilldown(channel, range)}
-		/>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<SegmentedControl
+				role="tablist"
+				idPrefix="history-view"
+				label="History views"
+				options={VIEW_TABS}
+				value={filters.activeTab}
+				onchange={(next) => {
+					if (next !== filters.activeTab) animateTabPanel = true;
+					filters.setTab(next);
+				}}
+				mobileTouchTarget
+				fullWidth={isMobile.current}
+				testId="history-view-tabs"
+			/>
+		</div>
 
-		<HistoryPlayLog
-			{filters}
-			{searchContext}
-			{users}
-			{availablePlayers}
-			{availablePlatforms}
-			unrecognizedSearchTokens={liveSearchParsed.unrecognizedTokens}
-			{items}
-			{totalCount}
-			{totalPages}
-			{hasLoaded}
-			{loading}
-			{refreshing}
-			{error}
-			{maxJumpDate}
-			onJumpDateOpen={() => {
-				jumpDateClockTick += 1;
-			}}
-			onJumpDateChange={(next) => void jumpToDate(next)}
-			onGoToPage={goToPage}
-			onPageSizeChange={handlePageSizeChange}
-			onRetry={() => {
-				if (filters.jumpError && filters.jumpDate) {
-					void jumpToDate(filters.jumpDate);
-				} else {
-					void historyLogQuery.refetch();
-				}
-			}}
-			onJumpToAnalytics={handleAnalyticsJump}
-			onFilterDetailCause={(cause) =>
-				filters.applyTranscodeCauseDrilldown({
-					transcodeCause: cause,
-					scope: VIDEO_ONLY_CAUSES.has(cause) ? 'video_transcode' : 'all_conversions'
-				})
-			}
-			bind:sectionEl={playbackLogEl}
-			bind:paginationFooterEl
-		/>
-
-		{#if !authStore.isAdmin}
-			<section
-				aria-label="Transcode diagnostics"
-				data-testid="viewer-transcode-causes-disclosure"
-				class="flex flex-col gap-3 border-t border-border pt-5"
+		{#if filters.activeTab === 'log'}
+			<div
+				role="tabpanel"
+				id="history-view-panel-log"
+				aria-labelledby="history-view-tab-log"
+				class={cn(animateTabPanel && 'animate-panel-in')}
 			>
-				<button
-					type="button"
-					aria-expanded={viewerCausesOpen}
-					onclick={() => (viewerCausesOpen = !viewerCausesOpen)}
-					class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-elevated/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				<HistoryPlayLog
+					{filters}
+					{searchContext}
+					{users}
+					{availablePlayers}
+					{availablePlatforms}
+					unrecognizedSearchTokens={liveSearchParsed.unrecognizedTokens}
+					{items}
+					{totalCount}
+					{totalPages}
+					{hasLoaded}
+					{loading}
+					{refreshing}
+					{error}
+					{maxJumpDate}
+					onJumpDateOpen={() => {
+						jumpDateClockTick += 1;
+					}}
+					onJumpDateChange={(next) => void jumpToDate(next)}
+					onGoToPage={goToPage}
+					onPageSizeChange={handlePageSizeChange}
+					onRetry={() => {
+						if (filters.jumpError && filters.jumpDate) {
+							void jumpToDate(filters.jumpDate);
+						} else {
+							void historyLogQuery.refetch();
+						}
+					}}
+					onFilterDetailCause={(cause) =>
+						filters.applyTranscodeCauseDrilldown({
+							transcodeCause: cause,
+							scope: VIDEO_ONLY_CAUSES.has(cause) ? 'video_transcode' : 'all_conversions'
+						})
+					}
+					bind:sectionEl={playbackLogEl}
+					bind:paginationFooterEl
+				/>
+			</div>
+		{:else}
+			<div
+				role="tabpanel"
+				id="history-view-panel-analytics"
+				aria-labelledby="history-view-tab-analytics"
+				class={cn(animateTabPanel && 'animate-panel-in')}
+			>
+				<HistoryAnalyticsSection
+					selectedServerId={filters.selectedServerId}
+					overviewRange={filters.overviewRange}
+					onOverviewRangeChange={(next) => filters.setOverviewRange(next)}
+					heatmapRange={filters.heatmapRange}
+					onHeatmapRangeChange={(next) => filters.setHeatmapRange(next)}
+					transcodeCausesScope={adminTranscodeCausesScope}
+					userPickedTranscodeScope={adminUserPickedTranscodeScope}
+					onTranscodeCausesScopeChange={(next, userPicked) => {
+						adminTranscodeCausesScope = next;
+						adminUserPickedTranscodeScope = userPicked;
+					}}
+					showTranscodeCauses={authStore.isAdmin}
+					activeTranscodeFilter={filters.activeTranscodeFilter}
+					activeDecisionFilter={filters.activeDecisionFilter}
+					onInspectDay={(window) => filters.applyWindowDrilldown(window, 'selected day')}
+					onInspectPlayer={(target) => filters.applyPlayerDrilldown(target)}
+					onInspectPlatform={(target) => filters.applyPlatformDrilldown(target)}
+					onInspectHour={(window) => filters.applyWindowDrilldown(window, 'selected hour')}
+					onInspectTranscodeCause={(target) => filters.applyTranscodeCauseDrilldown(target)}
+					onInspectTranscodeDecision={(target) => filters.applyTranscodeDecisionDrilldown(target)}
+					onInspectChannel={(channel, range) => filters.applyChannelDrilldown(channel, range)}
 				>
-					<div class="min-w-0">
-						<span class="block font-heading text-sm font-semibold text-fg-primary">
-							Transcode Root Causes
-						</span>
-						<span class="block text-xs text-fg-muted">
-							Technical stream conversion breakdown for your plays ({filters.overviewRange})
-						</span>
-					</div>
-					<ChevronDown
-						aria-hidden="true"
-						class={cn(
-							'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-							viewerCausesOpen && 'rotate-180'
-						)}
-					/>
-				</button>
+					{#snippet afterClients()}
+						{#if !authStore.isAdmin}
+							<section
+								aria-label="Transcode diagnostics"
+								data-testid="viewer-transcode-causes-disclosure"
+								class="flex flex-col gap-3"
+							>
+								<button
+									type="button"
+									aria-expanded={viewerCausesOpen}
+									onclick={() => (viewerCausesOpen = !viewerCausesOpen)}
+									class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-input-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-elevated/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								>
+									<div class="min-w-0">
+										<span class="block font-heading text-sm font-semibold text-fg-primary">
+											Transcode Root Causes
+										</span>
+										<span class="block text-xs text-fg-muted">
+											Technical stream conversion breakdown for your plays ({filters.overviewRange})
+										</span>
+									</div>
+									<ChevronDown
+										aria-hidden="true"
+										class={cn(
+											'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											viewerCausesOpen && 'rotate-180'
+										)}
+									/>
+								</button>
 
-				{#if viewerCausesOpen}
-					<TranscodeCausesPanel
-						stats={viewerTranscodeCausesQuery.data ?? null}
-						scope={viewerCausesScope}
-						metric={preferencesStore.prefs.analyticsMetric}
-						loading={viewerTranscodeCausesQuery.loading && !viewerTranscodeCausesQuery.data}
-						refreshing={viewerTranscodeCausesQuery.refreshing}
-						error={viewerTranscodeCausesQuery.error}
-						onRetry={() => void viewerTranscodeCausesQuery.refetch()}
-						activeFilter={filters.activeTranscodeFilter}
-						activeDecisionFilter={filters.activeDecisionFilter}
-						onchangeScope={(next) => (viewerCausesScope = next)}
-						onInspectCause={(target) => filters.applyTranscodeCauseDrilldown(target)}
-						onInspectDecision={(target) => filters.applyTranscodeDecisionDrilldown(target)}
-					/>
-				{/if}
-			</section>
+								{#if viewerCausesOpen}
+									<div
+										in:modalBanner={{ duration: 220, slideY: 4 }}
+										out:modalBanner={{ duration: 160, slideY: 4, easing: easeInQuad }}
+									>
+										<TranscodeCausesPanel
+											stats={awaitingViewerAutoSwitch ? null : (viewerTranscodeCausesQuery.data ?? null)}
+											scope={awaitingViewerAutoSwitch ? 'all_conversions' : viewerCausesScope}
+											metric={preferencesStore.prefs.analyticsMetric}
+											loading={(viewerTranscodeCausesQuery.loading && !viewerTranscodeCausesQuery.data) || awaitingViewerAutoSwitch}
+											refreshing={viewerTranscodeCausesQuery.refreshing}
+											error={viewerTranscodeCausesQuery.error}
+											onRetry={() => void viewerTranscodeCausesQuery.refetch()}
+											activeFilter={filters.activeTranscodeFilter}
+											activeDecisionFilter={filters.activeDecisionFilter}
+											onchangeScope={(next) => {
+												viewerCausesUserPickedScope = true;
+												viewerCausesScope = next;
+											}}
+											onInspectCause={(target) => filters.applyTranscodeCauseDrilldown(target)}
+											onInspectDecision={(target) => filters.applyTranscodeDecisionDrilldown(target)}
+										/>
+									</div>
+								{/if}
+							</section>
+						{/if}
+					{/snippet}
+				</HistoryAnalyticsSection>
+			</div>
 		{/if}
 	{/if}
 </div>

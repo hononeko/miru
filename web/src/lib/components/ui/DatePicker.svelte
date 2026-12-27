@@ -30,6 +30,8 @@
 		ariaLabel?: string;
 		placeholder?: string;
 		busy?: boolean;
+		invalid?: boolean;
+		describedBy?: string;
 		disabled?: boolean;
 		/** Stretch to fill container width (default false for compact inline filter bars). */
 		fullWidth?: boolean;
@@ -91,6 +93,8 @@
 		ariaLabel = 'Select date',
 		placeholder,
 		busy = false,
+		invalid = false,
+		describedBy,
 		disabled = false,
 		fullWidth = false,
 		compact = false,
@@ -120,12 +124,21 @@
 		return parseIsoParts(iso) ? formatCalendarDate(iso, fmt) : iso;
 	}
 
+	let lastValue: string | null = null;
+	let lastDateFormat: DateFormatPreference | null = null;
 	$effect(() => {
-		draftText = formatDisplayValue(value, resolvedDateFormat);
+		const nextVal = value;
+		const nextFmt = resolvedDateFormat;
+		if (nextVal !== lastValue || nextFmt !== lastDateFormat || !invalid) {
+			lastValue = nextVal;
+			lastDateFormat = nextFmt;
+			draftText = formatDisplayValue(nextVal, nextFmt);
+		}
 	});
 
-	$effect(() => {
-		if (open) {
+	function handleOpenChange(nextOpen: boolean) {
+		open = nextOpen;
+		if (nextOpen) {
 			onopen?.();
 			const anchor = parseIsoParts(value) ?? parseIsoParts(max ?? '') ?? todayParts;
 			viewYear = anchor.year;
@@ -133,7 +146,7 @@
 			const anchorIso = formatIso(anchor.year, anchor.month, anchor.day);
 			focusedIso = clampIsoToBounds(anchorIso);
 		}
-	});
+	}
 
 	const minYear = $derived(parseIsoParts(min ?? '')?.year ?? Math.min(2005, todayParts.year - 20));
 	const maxYear = $derived(parseIsoParts(max ?? '')?.year ?? todayParts.year + 10);
@@ -333,12 +346,16 @@
 		}
 	}
 
-	function commitDate(nextIso: string) {
+	function commitDate(nextIso: string, options: { preserveRejectedDraft?: boolean } = {}) {
 		const trimmed = nextIso.trim();
 		if (trimmed === '') {
+			const hadValue = value !== '';
+			const hadInvalid = invalid;
 			value = '';
 			syncInput('');
-			onchange?.('');
+			if (hadValue || hadInvalid) {
+				onchange?.('');
+			}
 			return;
 		}
 		const parsed = parseIsoParts(trimmed);
@@ -348,8 +365,13 @@
 			return;
 		}
 		if (onchange) {
+			const prevValue = value;
 			onchange(trimmed);
-			// Sync display with whatever the parent kept (e.g. parent may reject future dates)
+			const rejected = value === prevValue && trimmed !== prevValue;
+			if (rejected && options.preserveRejectedDraft) {
+				// Keep the user's entered text visible so validation errors stay anchored and Enter does not wipe them
+				return;
+			}
 			syncInput(formatDisplayValue(value));
 		} else {
 			value = trimmed;
@@ -367,7 +389,7 @@
 		}
 		const parsedIso = parseCalendarDateInput(trimmed, resolvedDateFormat, { strict: true });
 		if (parsedIso !== null) {
-			commitDate(parsedIso);
+			commitDate(parsedIso, { preserveRejectedDraft: true });
 		}
 	}
 
@@ -379,7 +401,7 @@
 		}
 		const parsedIso = parseCalendarDateInput(next, resolvedDateFormat);
 		if (parsedIso !== null) {
-			commitDate(parsedIso);
+			commitDate(parsedIso, { preserveRejectedDraft: true });
 		} else {
 			syncInput(formatDisplayValue(value));
 		}
@@ -388,16 +410,18 @@
 	function handleInputKeydown(e: KeyboardEvent) {
 		if (e.key === 'ArrowDown' && !open && !disabled) {
 			e.preventDefault();
-			open = true;
+			handleOpenChange(true);
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
 			const trimmed = draftText.trim();
 			if (trimmed === '') {
-				commitDate('');
+				if (value !== '') {
+					commitDate('');
+				}
 			} else {
 				const parsedIso = parseCalendarDateInput(trimmed, resolvedDateFormat);
 				if (parsedIso !== null) {
-					commitDate(parsedIso);
+					commitDate(parsedIso, { preserveRejectedDraft: true });
 				} else {
 					syncInput(formatDisplayValue(value));
 				}
@@ -409,20 +433,20 @@
 		if (cell.disabled) return;
 		open = false;
 		commitDate(cell.iso);
-		inputEl?.focus();
+		inputEl?.focus({ preventScroll: true });
 	}
 
 	function selectToday() {
 		if (!canPickToday) return;
 		open = false;
 		commitDate(resolvedToday);
-		inputEl?.focus();
+		inputEl?.focus({ preventScroll: true });
 	}
 
 	function clearDate() {
 		open = false;
 		commitDate('');
-		inputEl?.focus();
+		inputEl?.focus({ preventScroll: true });
 	}
 
 	function formatAccessibleDay(iso: string): string {
@@ -440,20 +464,23 @@
 	}
 </script>
 
-<Popover.Root bind:open>
+<Popover.Root {open} onOpenChange={handleOpenChange}>
 	<div
 		class={cn(
 			'relative items-center rounded-lg border bg-surface transition-[border-color,box-shadow,background-color] duration-150',
 			compact
 				? cn(
-						'inline-flex h-11 shrink-0 justify-center sm:h-9',
-						compactLabel ? 'px-2.5' : 'w-11 sm:w-9',
-						value
-							? 'border-accent/50 bg-accent-soft/35 hover:border-accent/70'
-							: 'border-input-border hover:border-border-strong'
+						'inline-flex shrink-0 justify-center',
+						compactLabel ? '' : '',
+						invalid
+							? 'border-danger/70 bg-danger-soft/35'
+							: value
+								? 'border-accent/50 bg-accent-soft/35 hover:border-accent/70'
+								: 'border-input-border hover:border-border-strong'
 					)
 				: cn(
-						'h-11 border-input-border focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring sm:h-9',
+						'h-11 focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring sm:h-9',
+						invalid ? 'border-danger/70' : 'border-input-border',
 						fullWidth ? 'flex w-full' : 'inline-flex'
 					),
 			disabled && 'opacity-50',
@@ -474,6 +501,8 @@
 				placeholder={resolvedPlaceholder}
 				aria-label={ariaLabel}
 				aria-busy={busy || undefined}
+				aria-invalid={invalid || undefined}
+				aria-describedby={describedBy || undefined}
 				value={draftText}
 				onfocus={() => onopen?.()}
 				onpointerdown={() => onopen?.()}
@@ -496,7 +525,8 @@
 				'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:pointer-events-none',
 				compact
 					? cn(
-							'h-full w-full gap-1.5 rounded-[7px] text-sm font-medium focus-visible:outline-offset-2',
+							'min-h-11 gap-1.5 rounded-[7px] text-sm font-medium focus-visible:outline-offset-2 sm:min-h-9',
+							compactLabel ? 'px-2.5' : 'w-11 sm:w-9',
 							value ? 'text-accent-hi' : 'text-fg-primary hover:text-fg-primary'
 						)
 					: 'mr-1 h-9 w-9 rounded-sm text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1 sm:h-7 sm:w-7'
@@ -532,7 +562,7 @@
 					aria-label="Previous month"
 					disabled={!canGoPrevMonth}
 					onclick={() => stepMonth(-1)}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
 				>
 					<ChevronLeft aria-hidden="true" class="h-4 w-4" />
 				</button>
@@ -567,7 +597,7 @@
 					aria-label="Next month"
 					disabled={!canGoNextMonth}
 					onclick={() => stepMonth(1)}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
 				>
 					<ChevronRight aria-hidden="true" class="h-4 w-4" />
 				</button>

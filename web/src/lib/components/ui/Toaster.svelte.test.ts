@@ -36,13 +36,14 @@ describe('Toaster', () => {
 		const toast = await screen.findByTestId('miru-toast');
 		expect(toast.dataset.toastTone).toBe('success');
 		expect(screen.getByText('Backup created')).toBeTruthy();
-		expect(screen.getByText('miru.db.gz (14 MiB)')).toBeTruthy();
+		const detail = screen.getByText('miru.db.gz (14 MiB)');
+		expect(detail.getAttribute('title')).toBe('miru.db.gz (14 MiB)');
 
 		const link = screen.getByRole('link', { name: 'View backups' });
 		expect(link.getAttribute('href')).toBe('/admin#backups');
 		expect(screen.getByTestId('toast-announcer-polite').textContent).toContain('Backup created');
 
-		const dismissBtn = screen.getByRole('button', { name: 'Dismiss notification' });
+		const dismissBtn = screen.getByRole('button', { name: 'Dismiss notification: Backup created' });
 		await fireEvent.click(dismissBtn);
 		expect(toastsStore.items).toHaveLength(0);
 	});
@@ -65,7 +66,7 @@ describe('Toaster', () => {
 		expect(toastsStore.items).toHaveLength(0);
 	});
 
-	it('caps desktop visible stack at 3 and displays an overflow count chip', async () => {
+	it('caps desktop visible stack at 3 and supports clearing overflow bursts', async () => {
 		render(Toaster);
 
 		for (let i = 1; i <= 4; i++) {
@@ -78,7 +79,44 @@ describe('Toaster', () => {
 
 		const toasts = await screen.findAllByTestId('miru-toast');
 		expect(toasts).toHaveLength(3);
-		expect(screen.getByText('+1 earlier')).toBeTruthy();
+		const overflow = screen.getByTestId('miru-toast-overflow');
+		expect(overflow.textContent).toContain('+1');
+		expect(overflow.textContent).toContain('earlier');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+		expect(toastsStore.items).toHaveLength(0);
+	});
+
+	it('ignores touch pointerenter so mobile taps do not permanently freeze timers', async () => {
+		const { getByTestId } = render(Toaster);
+
+		toastsStore.push({
+			tone: 'info',
+			title: 'Library sync complete',
+			durationMs: 5_000
+		});
+
+		await screen.findByTestId('miru-toast');
+		const viewport = getByTestId('miru-toaster');
+		expect(viewport.dataset.paused).toBe('false');
+
+		await fireEvent(
+			viewport,
+			new PointerEvent('pointerenter', { pointerType: 'touch', bubbles: false })
+		);
+		expect(viewport.dataset.paused).toBe('false');
+
+		await fireEvent(
+			viewport,
+			new PointerEvent('pointerenter', { pointerType: 'mouse', bubbles: false })
+		);
+		expect(viewport.dataset.paused).toBe('true');
+
+		await fireEvent(
+			viewport,
+			new PointerEvent('pointerleave', { pointerType: 'mouse', bubbles: false })
+		);
+		expect(viewport.dataset.paused).toBe('false');
 	});
 
 	it('opens and closes HTML popover top-layer when supported', async () => {

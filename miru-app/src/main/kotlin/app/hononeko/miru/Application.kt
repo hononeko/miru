@@ -530,6 +530,7 @@ internal fun buildMainServer(
                 host = appConfig.server.host
                 port = appConfig.server.port
             }
+            maxHeaderSize = appConfig.server.maxHeaderSizeBytes
             shutdownGracePeriod = NETTY_SHUTDOWN_GRACE_PERIOD_MS
             shutdownTimeout = NETTY_SHUTDOWN_TIMEOUT_MS
         },

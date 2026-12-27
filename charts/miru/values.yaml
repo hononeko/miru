@@ -282,6 +282,8 @@ server:
   port: 8080
   corsAllowedOrigins: ""
   trustProxyHeaders: false
+  # -- Maximum total size in bytes of incoming HTTP request headers accepted by Netty (8192..65536).
+  maxHeaderSizeBytes: 32768
 
 # -- Logging configuration (LOG_LEVEL, ROOT_LOG_LEVEL): TRACE, DEBUG, INFO, WARN or ERROR, in either case.
 logging:

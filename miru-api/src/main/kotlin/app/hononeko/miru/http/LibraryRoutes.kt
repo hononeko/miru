@@ -6,7 +6,9 @@ import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.toProblemDetails
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.notification.NotificationChannel
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.notification.UserNotificationKind
@@ -86,36 +88,55 @@ private fun emitLibrarySyncNotification(
     val nowMs = System.currentTimeMillis()
     result.fold(
         ifLeft = { error ->
-            emitter.emit(
-                UserNotification(
-                    targetAccountId = accountId,
-                    kind = UserNotificationKind.LIBRARY_SYNC_FAILED,
-                    severity = UserNotificationSeverity.ERROR,
-                    title = "Library sync failed",
-                    detail = error.toProblemDetails().detail,
-                    dedupeKey = dedupeKey,
-                    inlineScope = "libraries:sync",
-                    actionHref = "/libraries",
-                    actionLabel = "View libraries",
-                    createdAtMs = nowMs,
-                ),
-            )
+            if (error !is MiruError.ValidationError && error !is MiruError.NotFound && error !is MiruError.Conflict) {
+                emitter.emit(
+                    UserNotification(
+                        targetAccountId = accountId,
+                        kind = UserNotificationKind.LIBRARY_SYNC_FAILED,
+                        severity = UserNotificationSeverity.ERROR,
+                        title = "Library sync failed",
+                        detail = error.toProblemDetails().detail,
+                        dedupeKey = dedupeKey,
+                        inlineScope = "libraries:sync",
+                        actionHref = "/libraries",
+                        actionLabel = "View libraries",
+                        createdAtMs = nowMs,
+                    ),
+                )
+            }
         },
         ifRight = { summary ->
             val sectionsLabel = if (summary.syncedSections == 1) "section" else "sections"
             val itemsLabel = if (summary.totalItemsSynced == 1) "item" else "items"
+            val hasFailures = summary.failedSections > 0
+            val syncChannels =
+                if (summary.mode == LibrarySyncMode.DEEP || hasFailures) {
+                    NotificationChannel.IN_APP_AND_PUSH
+                } else {
+                    NotificationChannel.IN_APP_ONLY
+                }
+            val failedSuffix =
+                if (hasFailures) {
+                    val failedLabel = if (summary.failedSections == 1) "section" else "sections"
+                    "; ${summary.failedSections} $failedLabel failed"
+                } else {
+                    ""
+                }
             emitter.emit(
                 UserNotification(
                     targetAccountId = accountId,
                     kind = UserNotificationKind.LIBRARY_SYNC_COMPLETED,
-                    severity = UserNotificationSeverity.SUCCESS,
-                    title = "Libraries synced",
-                    detail = "Synced ${summary.syncedSections} $sectionsLabel (${summary.totalItemsSynced} $itemsLabel)",
+                    severity = if (hasFailures) UserNotificationSeverity.WARNING else UserNotificationSeverity.SUCCESS,
+                    title = if (hasFailures) "Library sync completed with warnings" else "Libraries synced",
+                    detail =
+                        "Synced ${summary.syncedSections} $sectionsLabel " +
+                            "(${summary.totalItemsSynced} $itemsLabel)$failedSuffix",
                     dedupeKey = dedupeKey,
                     inlineScope = "libraries:sync",
                     actionHref = "/libraries",
                     actionLabel = "View libraries",
                     createdAtMs = nowMs,
+                    channels = syncChannels,
                 ),
             )
         },

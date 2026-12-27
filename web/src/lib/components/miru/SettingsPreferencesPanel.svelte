@@ -52,6 +52,12 @@
 	import { themeStore } from '$stores/theme.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
+	type Props = {
+		active?: boolean;
+	};
+
+	let { active = true }: Props = $props();
+
 	const THEME_OPTIONS: { value: ThemePreference; label: string; icon: typeof Monitor }[] = [
 		{ value: 'system', label: 'System', icon: Monitor },
 		{ value: 'dark', label: 'Dark', icon: Moon },
@@ -117,6 +123,7 @@
 	let browserNotifFeedback = $state<string | null>(null);
 
 	$effect(() => {
+		if (!active) return;
 		return toastsStore.registerInlineScope('settings:preferences');
 	});
 

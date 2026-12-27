@@ -22,6 +22,7 @@ import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.miruModule
+import app.hononeko.miru.notification.NotificationChannel
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.UserNotificationKind
@@ -326,6 +327,20 @@ class UserNotificationSseTest :
                     dtoA.title shouldBe "Libraries synced"
                     dtoA.inlineScope shouldBe "libraries:sync"
                     dtoA.actionHref shouldBe "/libraries"
+                    dtoA.channels shouldBe listOf("in_app")
+
+                    // Notifications without IN_APP are omitted from SSE live frames and replay.
+                    harness.notificationBus.emit(
+                        UserNotification(
+                            targetAccountId = adminA.principal.accountId,
+                            kind = UserNotificationKind.BACKUP_CREATED,
+                            severity = UserNotificationSeverity.SUCCESS,
+                            title = "Push only notice",
+                            createdAtMs = System.currentTimeMillis(),
+                            channels = setOf(NotificationChannel.BROWSER_PUSH),
+                        ),
+                    )
+                    withTimeoutOrNull(150.milliseconds) { framesA.receive() } shouldBe null
 
                     // Admin B must NOT receive Admin A's notification.
                     withTimeoutOrNull(250.milliseconds) { framesB.receive() } shouldBe null
@@ -361,8 +376,10 @@ class UserNotificationSseTest :
                     // Reconnecting snapshot must NOT overwrite the client's Last-Event-ID before replay is delivered.
                     withTimeout(5.seconds) { snapshotViaHeader.await() }.id shouldBe null
                     val headerFrame = withTimeout(5.seconds) { replayedViaHeader.await() }
-                    headerFrame.id shouldBe "testboot-2"
-                    MiruJson.decodeFromString<UserNotificationEventDto>(headerFrame.data).title shouldBe "Backup created"
+                    headerFrame.id shouldBe "testboot-3"
+                    val replayedDto = MiruJson.decodeFromString<UserNotificationEventDto>(headerFrame.data)
+                    replayedDto.title shouldBe "Backup created"
+                    replayedDto.channels shouldBe listOf("in_app", "browser_push")
                     replayHeaderJob.cancelAndJoin()
 
                     // Also replay via afterNotificationId query parameter (used after full browser reload).
@@ -379,7 +396,7 @@ class UserNotificationSseTest :
                                 }
                         }
                     val queryFrame = withTimeout(5.seconds) { replayedViaQuery.await() }
-                    queryFrame.id shouldBe "testboot-2"
+                    queryFrame.id shouldBe "testboot-3"
                     replayQueryJob.cancelAndJoin()
                 }
             }
@@ -397,6 +414,8 @@ class UserNotificationSseTest :
                         .shouldBeRight()
                 val startCursor = harness.notificationBus.currentCursor()
                 var failSync = false
+                var conflictSync = false
+                var partialFailedSections = 0
 
                 testApplication {
                     application {
@@ -407,21 +426,24 @@ class UserNotificationSseTest :
                                 MediaRouteDeps(
                                     libraryQueryService = harness.libraryQueryService,
                                     librarySyncTrigger =
-                                        LibrarySyncTrigger { _, _ ->
-                                            if (failSync) {
-                                                Either.Left(MiruError.UpstreamUnavailable("plex", "Server offline"))
-                                            } else {
-                                                Either.Right(
-                                                    LibrarySyncSummary(
-                                                        mode = LibrarySyncMode.DEEP,
-                                                        syncedSections = 3,
-                                                        failedSections = 0,
-                                                        totalItemsSynced = 120,
-                                                        snapshotsCreated = 3,
-                                                        prunedItems = 0,
-                                                        syncedAtMs = 1_000L,
-                                                    ),
-                                                )
+                                        LibrarySyncTrigger { deep, _ ->
+                                            when {
+                                                conflictSync ->
+                                                    Either.Left(MiruError.Conflict("No library-capable servers configured"))
+                                                failSync ->
+                                                    Either.Left(MiruError.UpstreamUnavailable("plex", "Server offline"))
+                                                else ->
+                                                    Either.Right(
+                                                        LibrarySyncSummary(
+                                                            mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
+                                                            syncedSections = 3,
+                                                            failedSections = partialFailedSections,
+                                                            totalItemsSynced = 120,
+                                                            snapshotsCreated = 3,
+                                                            prunedItems = 0,
+                                                            syncedAtMs = 1_000L,
+                                                        ),
+                                                    )
                                             }
                                         },
                                 ),
@@ -446,14 +468,38 @@ class UserNotificationSseTest :
                     apiSyncResp.status shouldBe HttpStatusCode.OK
                     harness.notificationBus.recentForAccount(admin.principal.accountId, startCursor).shouldBeEmpty()
 
-                    // 2. Interactive cookie library sync emits LIBRARY_SYNC_COMPLETED.
-                    val cookieSyncResp =
+                    // 2. Interactive cookie quick library sync (?deep=false) emits IN_APP_ONLY; deep sync promotes BROWSER_PUSH.
+                    val quickSyncResp =
+                        client.post("/api/v1/libraries/sync?deep=false") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    quickSyncResp.status shouldBe HttpStatusCode.OK
+
+                    val deepSyncResp =
+                        client.post("/api/v1/libraries/sync?deep=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    deepSyncResp.status shouldBe HttpStatusCode.OK
+
+                    // Partial-failure FAST sync promotes to WARNING + IN_APP_AND_PUSH.
+                    partialFailedSections = 1
+                    val partialSyncResp =
+                        client.post("/api/v1/libraries/sync?deep=false") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    partialSyncResp.status shouldBe HttpStatusCode.OK
+                    partialFailedSections = 0
+
+                    // Client/conflict errors on library sync must NOT emit LIBRARY_SYNC_FAILED.
+                    conflictSync = true
+                    val conflictSyncResp =
                         client.post("/api/v1/libraries/sync") {
                             cookie(SESSION_COOKIE_NAME, admin.signedToken)
                         }
-                    cookieSyncResp.status shouldBe HttpStatusCode.OK
+                    conflictSyncResp.status shouldBe HttpStatusCode.Conflict
+                    conflictSync = false
 
-                    // 3. Failing library sync emits LIBRARY_SYNC_FAILED.
+                    // 3. Failing library sync emits LIBRARY_SYNC_FAILED (IN_APP_AND_PUSH).
                     failSync = true
                     val failedSyncResp =
                         client.post("/api/v1/libraries/sync") {
@@ -461,14 +507,14 @@ class UserNotificationSseTest :
                         }
                     failedSyncResp.status shouldBe HttpStatusCode.BadGateway
 
-                    // 4. Manual scheduled job run emits SCHEDULED_JOB_COMPLETED.
+                    // 4. Manual scheduled job run emits SCHEDULED_JOB_COMPLETED (IN_APP_ONLY).
                     val jobResp =
                         client.post("/api/v1/admin/jobs/test_manual_task/run") {
                             cookie(SESSION_COOKIE_NAME, admin.signedToken)
                         }
                     jobResp.status shouldBe HttpStatusCode.OK
 
-                    // 5. Manual backup create & verify emit BACKUP_CREATED and BACKUP_VERIFIED.
+                    // 5. Manual backup create (IN_APP_AND_PUSH) & verify (IN_APP_ONLY).
                     val backupResp =
                         client.post("/api/v1/admin/backups") {
                             cookie(SESSION_COOKIE_NAME, admin.signedToken)
@@ -483,9 +529,11 @@ class UserNotificationSseTest :
                     verifyResp.status shouldBe HttpStatusCode.OK
 
                     val emitted = harness.notificationBus.recentForAccount(admin.principal.accountId, startCursor)
-                    emitted shouldHaveSize 5
+                    emitted shouldHaveSize 7
                     emitted.map { it.kind } shouldBe
                         listOf(
+                            UserNotificationKind.LIBRARY_SYNC_COMPLETED,
+                            UserNotificationKind.LIBRARY_SYNC_COMPLETED,
                             UserNotificationKind.LIBRARY_SYNC_COMPLETED,
                             UserNotificationKind.LIBRARY_SYNC_FAILED,
                             UserNotificationKind.SCHEDULED_JOB_COMPLETED,
@@ -494,14 +542,24 @@ class UserNotificationSseTest :
                         )
                     emitted[0].detail shouldBe "Synced 3 sections (120 items)"
                     emitted[0].inlineScope shouldBe "libraries:sync"
-                    emitted[1].severity shouldBe UserNotificationSeverity.ERROR
-                    emitted[2].title shouldBe "Test Manual Task completed"
-                    emitted[2].detail shouldBe "Processed 7 records"
-                    emitted[2].inlineScope shouldBe "admin:tasks"
-                    emitted[3].title shouldBe "Backup created"
-                    emitted[3].inlineScope shouldBe "admin:backups"
-                    emitted[4].title shouldBe "Backup verified"
-                    emitted[4].detail.shouldNotBeNull() shouldContain createdBackup.filename
+                    emitted[0].channels shouldBe NotificationChannel.IN_APP_ONLY
+                    emitted[1].channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+                    emitted[2].severity shouldBe UserNotificationSeverity.WARNING
+                    emitted[2].title shouldBe "Library sync completed with warnings"
+                    emitted[2].detail shouldBe "Synced 3 sections (120 items); 1 section failed"
+                    emitted[2].channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+                    emitted[3].severity shouldBe UserNotificationSeverity.ERROR
+                    emitted[3].channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+                    emitted[4].title shouldBe "Test Manual Task completed"
+                    emitted[4].detail shouldBe "Processed 7 records"
+                    emitted[4].inlineScope shouldBe "admin:tasks"
+                    emitted[4].channels shouldBe NotificationChannel.IN_APP_ONLY
+                    emitted[5].title shouldBe "Backup created"
+                    emitted[5].inlineScope shouldBe "admin:backups"
+                    emitted[5].channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+                    emitted[6].title shouldBe "Backup verified"
+                    emitted[6].detail.shouldNotBeNull() shouldContain createdBackup.filename
+                    emitted[6].channels shouldBe NotificationChannel.IN_APP_ONLY
                 }
             }
         }

@@ -321,7 +321,7 @@
 		hidden={effectiveSection !== 'preferences'}
 		class={animateTabPanel && effectiveSection === 'preferences' ? 'animate-panel-in' : undefined}
 	>
-		<SettingsPreferencesPanel />
+		<SettingsPreferencesPanel active={effectiveSection === 'preferences'} />
 	</div>
 
 	{#if showAccountTab}

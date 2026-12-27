@@ -10174,12 +10174,18 @@ components:
     UserNotificationSeverity:
       type: string
       enum: [info, success, warning, error]
+    UserNotificationChannel:
+      type: string
+      enum: [in_app, browser_push]
+      description: >-
+        Delivery channel resolved for a user notification (`in_app` for floating toasts over SSE;
+        `browser_push` for background browser / Web Push alerts when opted in).
     UserNotificationEventDto:
       type: object
       description: >-
         Data of the `user_notification` event on `/api/v1/streams/events`, scoped strictly to the acting account
         when a background operation completes or fails.
-      required: [id, kind, severity, title, createdAtMs]
+      required: [id, kind, severity, title, createdAtMs, channels]
       properties:
         id:
           type: string
@@ -10207,6 +10213,11 @@ components:
         createdAtMs:
           type: integer
           format: int64
+        channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserNotificationChannel'
+          description: Canonical delivery channels resolved for this notification.
     WebPushSubscriptionKeysDto:
       type: object
       required: [p256dh, auth]

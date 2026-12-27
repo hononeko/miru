@@ -21,6 +21,7 @@ import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.WebPushRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -47,6 +48,7 @@ class AccountManagementService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
+    private val webPushRepository: WebPushRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger(AccountManagementService::class.java)
 
@@ -583,6 +585,7 @@ class AccountManagementService(
             val revokesSessions = resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null
             if (hasCoreChange && revokesSessions) {
                 sessionRepository.deleteByAccountId(id).map {}.bind()
+                webPushRepository?.deleteSubscriptionsForAccount(id)?.map {}?.bind()
             }
 
             val links = accountRepository.findLinkedMediaUserIds(id).bind()

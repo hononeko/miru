@@ -26,7 +26,6 @@ enum class UserNotificationKind(
 ) {
     IMPORT_COMPLETED("import_completed"),
     IMPORT_FAILED("import_failed"),
-    IMPORT_CANCELLED("import_cancelled"),
     RECONCILE_PREVIEW_COMPLETED("reconcile_preview_completed"),
     RECONCILE_PREVIEW_FAILED("reconcile_preview_failed"),
     RECONCILE_APPLY_COMPLETED("reconcile_apply_completed"),
@@ -43,7 +42,9 @@ enum class UserNotificationKind(
 
 /**
  * Ephemeral, strictly per-account informative notification pushed to an interactive user's
- * active browser sessions over `/api/v1/streams/events` when a background action finishes or fails.
+ * active browser sessions over `/api/v1/streams/events` (and, when [channels] includes
+ * [NotificationChannel.BROWSER_PUSH], to subscribed Web Push devices) when a background action
+ * finishes or fails.
  */
 data class UserNotification(
     val id: String = "",
@@ -57,7 +58,14 @@ data class UserNotification(
     val actionHref: String? = null,
     val actionLabel: String? = null,
     val createdAtMs: Long,
-)
+    val channels: Set<NotificationChannel> = NotificationCatalog.defaultChannelsFor(kind),
+) {
+    val deliversInApp: Boolean
+        get() = NotificationChannel.IN_APP in channels
+
+    val deliversToBrowserPush: Boolean
+        get() = NotificationChannel.BROWSER_PUSH in channels
+}
 
 /**
  * Non-blocking sink for per-account in-app notifications. Mirrors [app.hononeko.miru.webhook.WebhookEmitter]:
@@ -132,6 +140,7 @@ internal fun sanitizeNotificationHref(raw: String?): String? {
 internal fun UserNotification.sanitized(assignedId: String): UserNotification? {
     val accountId = targetAccountId.trim().takeIf { it.isNotEmpty() } ?: return null
     val cleanTitle = sanitizeNotificationText(title, MAX_TITLE_LENGTH) ?: return null
+    if (channels.isEmpty()) return null
     val cleanHref = sanitizeNotificationHref(actionHref)
     val cleanLabel = if (cleanHref != null) sanitizeNotificationText(actionLabel, MAX_ACTION_LABEL_LENGTH) else null
     return copy(
@@ -143,5 +152,6 @@ internal fun UserNotification.sanitized(assignedId: String): UserNotification? {
         inlineScope = sanitizeNotificationText(inlineScope, MAX_INLINE_SCOPE_LENGTH),
         actionHref = cleanHref,
         actionLabel = cleanLabel,
+        channels = channels.toSet(),
     )
 }

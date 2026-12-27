@@ -41,6 +41,9 @@ interface WebPushRepository {
     /** Deletes a subscription by primary key regardless of account (used when push relay returns 404/410 Gone). */
     suspend fun deleteSubscriptionById(id: String): Either<MiruError.PersistenceError, Boolean>
 
+    /** Deletes all push subscriptions belonging to [accountId] (e.g. when an account is disabled). */
+    suspend fun deleteSubscriptionsForAccount(accountId: String): Either<MiruError.PersistenceError, Int>
+
     suspend fun recordDeliverySuccess(
         id: String,
         atMs: Long,

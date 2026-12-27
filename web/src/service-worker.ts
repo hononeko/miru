@@ -176,6 +176,13 @@ function isSameOriginClient(client: Client): boolean {
 	}
 }
 
+function requiresShowNotificationOnVisibleTab(): boolean {
+	const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+	if (/iPhone|iPad|iPod/i.test(ua)) return true;
+	const isChromium = /\b(?:Chrome|Chromium|Edg|OPR)\//.test(ua);
+	return !isChromium;
+}
+
 sw.addEventListener('push', (event) => {
 	let payload: {
 		id?: unknown;
@@ -202,19 +209,30 @@ sw.addEventListener('push', (event) => {
 
 	event.waitUntil(
 		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
-			// Skip OS banner when this device already has a visible Miru tab handling in-app feedback.
+			// Skip OS banner on Chromium when a visible Miru tab is handling in-app feedback.
+			// On WebKit/Safari/iOS and Firefox, `userVisibleOnly: true` requires calling
+			// `showNotification()` on every push to avoid permanent subscription revocation;
+			// close it immediately afterward so visible tabs don't accumulate stale banners.
 			const hasVisibleTab = clients.some(
 				(client) => isSameOriginClient(client) && client.visibilityState === 'visible'
 			);
-			if (hasVisibleTab) return;
+			if (hasVisibleTab && !requiresShowNotificationOnVisibleTab()) return;
 
 			await sw.registration.showNotification(title, {
 				body: detail,
 				icon: '/icon-192.png',
 				badge: '/icon-192.png',
 				tag,
+				silent: hasVisibleTab,
 				data: href ? { href } : undefined
 			});
+
+			if (hasVisibleTab && typeof sw.registration.getNotifications === 'function') {
+				const open = await sw.registration.getNotifications({ tag }).catch(() => []);
+				for (const item of open) {
+					item.close();
+				}
+			}
 		})
 	);
 });
@@ -228,7 +246,11 @@ sw.addEventListener('notificationclick', (event) => {
 			for (const client of clients) {
 				if (!isSameOriginClient(client)) continue;
 				if ('focus' in client) {
-					await client.focus();
+					try {
+						await client.focus();
+					} catch {
+						continue;
+					}
 				}
 				if (href) {
 					client.postMessage({ type: 'miru:navigate', href });

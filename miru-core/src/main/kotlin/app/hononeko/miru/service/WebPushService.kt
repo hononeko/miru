@@ -117,7 +117,17 @@ class WebPushService(
         cachedVapidKeys = null
     }
 
-    suspend fun getAccountConfig(principal: MiruPrincipal): Either<MiruError, WebPushAccountConfig> =
+    suspend fun ensureVapidProvisioned(): Either<MiruError, Unit> =
+        either {
+            if (!isAvailable) return@either
+            val unused = getOrProvisionVapidKeys().bind()
+            check(unused.publicKey.isNotEmpty())
+        }
+
+    suspend fun getAccountConfig(
+        principal: MiruPrincipal,
+        allowProvision: Boolean = true,
+    ): Either<MiruError, WebPushAccountConfig> =
         either {
             val accountId = principal.interactiveAccountIdOrNull()
             if (!isAvailable || accountId == null) {
@@ -127,7 +137,17 @@ class WebPushService(
                     subscriptions = emptyList(),
                 )
             }
-            val vapid = getOrProvisionVapidKeys().bind()
+            val vapid =
+                if (allowProvision) {
+                    getOrProvisionVapidKeys().bind()
+                } else {
+                    getExistingVapidKeys().bind()
+                        ?: return@either WebPushAccountConfig(
+                            enabled = false,
+                            vapidPublicKey = null,
+                            subscriptions = emptyList(),
+                        )
+                }
             val subscriptions =
                 repository
                     .listSubscriptionsForAccount(accountId)
@@ -293,6 +313,25 @@ class WebPushService(
                 nextCount,
             )
             pruneGoneSubscription(subscriptionId)
+        }
+    }
+
+    private suspend fun getExistingVapidKeys(): Either<MiruError, CachedVapidKeys?> {
+        cachedVapidKeys?.let { return Either.Right(it) }
+        return either {
+            val existing = repository.getVapidConfig().bind() ?: return@either null
+            val decryptedPrivate =
+                CredentialCrypto
+                    .decrypt(
+                        encrypted = existing.encryptedPrivateKey,
+                        encryptionKey = encryptionKey,
+                        purpose = CredentialPurpose.WEB_PUSH_VAPID_PRIVATE_KEY,
+                        recordId = VAPID_AAD_RECORD_ID,
+                    ).bind()
+            val privateKey = WebPushCrypto.decodeVapidPrivateKey(decryptedPrivate).bind()
+            CachedVapidKeys(publicKey = existing.publicKey, privateKey = privateKey).also {
+                cachedVapidKeys = it
+            }
         }
     }
 

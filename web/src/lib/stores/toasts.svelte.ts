@@ -280,8 +280,12 @@ export class ToastsStore {
 		};
 
 		if (existingIdx >= 0) {
-			const next = [...this.items];
-			next[existingIdx] = toast;
+			// Move the updated toast to the end so coalesced items hidden in overflow become visible.
+			const next = [
+				...this.items.slice(0, existingIdx),
+				...this.items.slice(existingIdx + 1),
+				toast
+			];
 			this.items = next;
 		} else {
 			let next = [...this.items, toast];
@@ -320,6 +324,12 @@ export class ToastsStore {
 		this.markServerIdSeen(dto.id);
 		this.invalidateOnServerNotification?.(dto);
 
+		// Missing `channels` (older backend during rolling deploy) preserves pre-channel defaults.
+		const channels = Array.isArray(dto.channels) ? dto.channels : ['in_app', 'browser_push'];
+		const allowsInApp = channels.includes('in_app');
+		const allowsBrowserPush = channels.includes('browser_push');
+		if (!allowsInApp) return null;
+
 		const href = sanitizeHref(dto.actionHref);
 		const action: ToastAction | null =
 			href && dto.actionLabel?.trim() ? { label: dto.actionLabel.trim(), href } : null;
@@ -332,7 +342,7 @@ export class ToastsStore {
 			dedupeKey: dto.dedupeKey ?? null,
 			inlineScope: dto.inlineScope ?? null,
 			action,
-			notifyInBackground: true,
+			notifyInBackground: allowsBrowserPush,
 			fromServer: true
 		});
 	}

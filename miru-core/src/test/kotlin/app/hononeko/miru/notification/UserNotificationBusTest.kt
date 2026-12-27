@@ -215,4 +215,73 @@ class UserNotificationBusTest :
                 .interactiveAccountIdOrNull()
                 .shouldBeNull()
         }
+
+        test("NotificationCatalog maps every UserNotificationKind to canonical default channels and drops empty-channel notifications") {
+            val descriptors = NotificationCatalog.allDescriptors()
+            descriptors.map { it.kind } shouldContainExactly UserNotificationKind.entries
+
+            // Fast routine successes stay IN_APP only by default.
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.LIBRARY_SYNC_COMPLETED) shouldBe NotificationChannel.IN_APP_ONLY
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.SCHEDULED_JOB_COMPLETED) shouldBe NotificationChannel.IN_APP_ONLY
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_VERIFIED) shouldBe NotificationChannel.IN_APP_ONLY
+
+            // Walk-away jobs and all failures include BROWSER_PUSH by default.
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.IMPORT_COMPLETED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.IMPORT_FAILED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.RECONCILE_PREVIEW_COMPLETED) shouldBe
+                NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.RECONCILE_APPLY_COMPLETED) shouldBe
+                NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.LIBRARY_SYNC_FAILED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.SCHEDULED_JOB_FAILED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_CREATED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_S3_UPLOADED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_FAILED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+
+            // Wire ordering is canonical regardless of input set order.
+            setOf(NotificationChannel.BROWSER_PUSH, NotificationChannel.IN_APP).toWireValues() shouldContainExactly
+                listOf("in_app", "browser_push")
+            NotificationChannel.IN_APP_ONLY.toWireValues() shouldContainExactly listOf("in_app")
+
+            val bus = UserNotificationBus(maxPerAccount = 2, clock = { 1_050L }, bootNonce = "chan0001")
+            val start = bus.currentCursor()
+            bus.emit(
+                UserNotification(
+                    targetAccountId = "acc-1",
+                    kind = UserNotificationKind.BACKUP_VERIFIED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "Dropped empty channels",
+                    createdAtMs = 1_000L,
+                    channels = emptySet(),
+                ),
+            )
+            bus.recentForAccount("acc-1", afterId = start).shouldBeEmpty()
+
+            // Non-IN_APP notifications still publish on live events but never pollute or evict the SSE replay buffer.
+            bus.emit(
+                UserNotification(
+                    targetAccountId = "acc-1",
+                    kind = UserNotificationKind.BACKUP_VERIFIED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "In-app entry",
+                    createdAtMs = 1_000L,
+                    channels = NotificationChannel.IN_APP_ONLY,
+                ),
+            )
+            val pushOnlyEvent = async(start = CoroutineStart.UNDISPATCHED) { bus.events.first() }
+            repeat(3) { idx ->
+                bus.emit(
+                    UserNotification(
+                        targetAccountId = "acc-1",
+                        kind = UserNotificationKind.BACKUP_CREATED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Push only ${idx + 1}",
+                        createdAtMs = 1_010L + idx,
+                        channels = setOf(NotificationChannel.BROWSER_PUSH),
+                    ),
+                )
+            }
+            pushOnlyEvent.await().title shouldBe "Push only 1"
+            bus.recentForAccount("acc-1", afterId = start).map { it.title } shouldContainExactly listOf("In-app entry")
+        }
     })

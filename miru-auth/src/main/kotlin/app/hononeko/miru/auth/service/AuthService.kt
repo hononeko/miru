@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.WebPushRepository
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineScope
 import java.util.UUID
@@ -66,6 +67,7 @@ class AuthService private constructor(
         activityTouchScope: CoroutineScope? = null,
         supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
         invalidationBus: AuthInvalidationBus = AuthInvalidationBus(),
+        webPushRepository: WebPushRepository? = null,
     ) : this(
         components =
             buildComponents(
@@ -95,6 +97,7 @@ class AuthService private constructor(
                 activityTouchScope = activityTouchScope,
                 supportsUserIdentityProvider = supportsUserIdentityProvider,
                 invalidationBus = invalidationBus,
+                webPushRepository = webPushRepository,
             ),
     )
 
@@ -336,6 +339,7 @@ class AuthService private constructor(
             activityTouchScope: CoroutineScope? = null,
             supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
             invalidationBus: AuthInvalidationBus = AuthInvalidationBus(),
+            webPushRepository: WebPushRepository? = null,
             emailLinkerFactory: (
                 credentialAuth: CredentialAuthService,
                 accountProfiles: AccountProfileService,
@@ -363,6 +367,7 @@ class AuthService private constructor(
                     activityTouchScope = activityTouchScope,
                     supportsUserIdentityProvider = supportsUserIdentityProvider,
                     invalidationBus = invalidationBus,
+                    webPushRepository = webPushRepository,
                 )
             return ComposedAuthCore(
                 authService = AuthService(components),
@@ -395,6 +400,7 @@ class AuthService private constructor(
             activityTouchScope: CoroutineScope?,
             supportsUserIdentityProvider: suspend (serverId: String) -> Boolean,
             invalidationBus: AuthInvalidationBus,
+            webPushRepository: WebPushRepository? = null,
         ): AuthServiceComponents<L> {
             val passwordExecutor = PasswordHashExecutor(passwordHasher, maxConcurrentPasswordHashes)
             val sessionIssuer =
@@ -457,6 +463,7 @@ class AuthService private constructor(
                     clock = clock,
                     idGenerator = idGenerator,
                     supportsUserIdentityProvider = supportsUserIdentityProvider,
+                    webPushRepository = webPushRepository,
                 )
             val apiKeys =
                 ApiKeyService(

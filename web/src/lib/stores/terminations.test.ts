@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toastsStore } from './toasts.svelte';
 import {
 	TERMINATION_COMPLETED_MS,
 	TERMINATION_OVERDUE_MS,
@@ -87,12 +88,27 @@ describe('TerminationTracker', () => {
 	});
 
 	it('persists active termination notices on the shared terminationsStore singleton and clears on dispose', () => {
+		toastsStore.reset();
 		terminationsStore.dispose();
 		terminationsStore.start('srv-1:sess-1', 'Alice — Akira', 'Maintenance');
 		expect(terminationsStore.isTerminating('srv-1:sess-1')).toBe(true);
-		expect(terminationsStore.notices).toHaveLength(1);
+
+		// Completed stream termination is toast-only (no background browser alert).
+		terminationsStore.sync(new Set());
+		expect(toastsStore.items).toHaveLength(1);
+		expect(toastsStore.items[0].title).toBe('Stream stopped');
+		expect(toastsStore.items[0].notifyInBackground).toBe(false);
+
+		// Overdue stream termination stays eligible for background browser alerts.
+		toastsStore.reset();
+		terminationsStore.start('srv-1:sess-2', 'Bob — Heat', 'Maintenance');
+		vi.advanceTimersByTime(TERMINATION_OVERDUE_MS);
+		expect(toastsStore.items).toHaveLength(1);
+		expect(toastsStore.items[0].title).toBe('Stream still playing');
+		expect(toastsStore.items[0].notifyInBackground).toBe(true);
 
 		terminationsStore.dispose();
+		toastsStore.reset();
 		expect(terminationsStore.items).toEqual([]);
 		expect(terminationsStore.notices).toEqual([]);
 		expect(terminationsStore.completedNotices).toEqual([]);

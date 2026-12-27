@@ -3049,6 +3049,11 @@ export interface components {
         };
         /** @enum {string} */
         UserNotificationSeverity: "info" | "success" | "warning" | "error";
+        /**
+         * @description Delivery channel resolved for a user notification (`in_app` for floating toasts over SSE; `browser_push` for background browser / Web Push alerts when opted in).
+         * @enum {string}
+         */
+        UserNotificationChannel: "in_app" | "browser_push";
         /** @description Data of the `user_notification` event on `/api/v1/streams/events`, scoped strictly to the acting account when a background operation completes or fails. */
         UserNotificationEventDto: {
             id: string;
@@ -3062,6 +3067,8 @@ export interface components {
             actionLabel?: string | null;
             /** Format: int64 */
             createdAtMs: number;
+            /** @description Canonical delivery channels resolved for this notification. */
+            channels: components["schemas"]["UserNotificationChannel"][];
         };
         WebPushSubscriptionKeysDto: {
             /** @description Base64url-encoded 65-byte uncompressed P-256 ECDH public key from PushSubscription.getKey('p256dh') */

@@ -53,10 +53,12 @@ class UserNotificationBus(
     override fun emit(notification: UserNotification) {
         val preValidated = notification.sanitized(assignedId = "") ?: return
         val nowMs = clock()
-        val normalized =
-            synchronized(lock) {
-                val nextId = "$bootNonce-${sequence.incrementAndGet()}"
-                val stamped = preValidated.copy(id = nextId)
+        synchronized(lock) {
+            val nextId = "$bootNonce-${sequence.incrementAndGet()}"
+            val stamped = preValidated.copy(id = nextId)
+            // Only retain IN_APP notifications in the SSE replay ring buffer so push/external-only
+            // notifications cannot evict unread in-app entries waiting for a reconnecting tab.
+            if (stamped.deliversInApp) {
                 pruneAccountLocked(stamped.targetAccountId, nowMs)
                 val deque = recentByAccount.getOrPut(stamped.targetAccountId) { ArrayDeque() }
                 deque.addLast(stamped)
@@ -64,9 +66,10 @@ class UserNotificationBus(
                     deque.removeFirst()
                 }
                 evictExcessAccountsLocked(nowMs)
-                stamped
             }
-        _events.tryEmit(normalized)
+            // Emit under lock (non-blocking DROP_OLDEST) so live SSE sequence ordering always matches replay order.
+            _events.tryEmit(stamped)
+        }
     }
 
     /**

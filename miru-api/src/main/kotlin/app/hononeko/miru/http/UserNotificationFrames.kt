@@ -4,12 +4,14 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationBus
+import app.hononeko.miru.notification.toWireValues
 import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 
@@ -38,6 +40,7 @@ class UserNotificationFrames(
     // cannot miss an event emitted between onSubscription replayFor() and lazy upstream startup.
     val frames: SharedFlow<UserNotificationFrame> =
         bus.events
+            .filter { it.deliversInApp }
             .map(::encodeFrame)
             .buffer(NOTIFICATION_FRAME_BUFFER_CAPACITY, BufferOverflow.DROP_OLDEST)
             .shareIn(scope, SharingStarted.Eagerly, replay = 0)
@@ -48,7 +51,10 @@ class UserNotificationFrames(
         principal: MiruPrincipal,
         afterId: String?,
     ): List<UserNotificationFrame> =
-        bus.recentForAccount(principal.accountId, afterId).map(::encodeFrame)
+        bus
+            .recentForAccount(principal.accountId, afterId)
+            .filter { it.deliversInApp }
+            .map(::encodeFrame)
 
     private fun encodeFrame(notification: UserNotification): UserNotificationFrame =
         UserNotificationFrame(
@@ -75,4 +81,5 @@ internal fun UserNotification.toEventDto(): UserNotificationEventDto =
         actionHref = actionHref,
         actionLabel = actionLabel,
         createdAtMs = createdAtMs,
+        channels = channels.toWireValues(),
     )

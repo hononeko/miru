@@ -150,6 +150,24 @@ data class HeartbeatEventDto(
     val serverTimeMs: Long,
 )
 
+/**
+ * Ephemeral, strictly per-account informative notification pushed over `/api/v1/streams/events`
+ * when a user-initiated background action finishes or fails.
+ */
+@Serializable
+data class UserNotificationEventDto(
+    val id: String,
+    val kind: String,
+    val severity: String,
+    val title: String,
+    val detail: String? = null,
+    val dedupeKey: String? = null,
+    val inlineScope: String? = null,
+    val actionHref: String? = null,
+    val actionLabel: String? = null,
+    val createdAtMs: Long,
+)
+
 @Serializable
 data class LinkedUserProfileDto(
     val userId: String,

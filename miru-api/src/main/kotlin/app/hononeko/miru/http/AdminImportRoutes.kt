@@ -26,6 +26,7 @@ import app.hononeko.miru.importer.port.TautulliImportOptions
 import app.hononeko.miru.importer.port.TracearrImportJobPort
 import app.hononeko.miru.importer.port.tautulliUploadTooLarge
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
@@ -253,7 +254,7 @@ private fun Route.duplicateReconciliationRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         probeRateLimiter.checkAndRecord("reconcile-preview", principal.accountId).bind()
-                        jobManager.startPreview(request).bind()
+                        jobManager.startPreview(request, actorAccountId = principal.interactiveAccountIdOrNull()).bind()
                     }
                 call.respondEither(result, HttpStatusCode.Accepted)
             }
@@ -337,6 +338,7 @@ private fun Route.duplicateReconciliationRoutes(
                                 request = request,
                                 actorAccountId = principal.accountId,
                                 actorUsername = principal.username,
+                                notifyAccountId = principal.interactiveAccountIdOrNull(),
                             ).bind()
                     }
                 call.respondEither(result, HttpStatusCode.Accepted)
@@ -416,7 +418,7 @@ private fun Route.serverHistoryImportRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         probeRateLimiter.checkAndRecord("server-history-job", principal.accountId).bind()
-                        jobManager.startJob(serverRef, request).bind()
+                        jobManager.startJob(serverRef, request, actorAccountId = principal.interactiveAccountIdOrNull()).bind()
                     }
                 call.respondEither(result, HttpStatusCode.Accepted)
             }
@@ -493,7 +495,7 @@ private fun Route.tracearrImportRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         probeRateLimiter.checkAndRecord("tracearr-job", principal.accountId).bind()
-                        jobManager.startJob(request).bind()
+                        jobManager.startJob(request, actorAccountId = principal.interactiveAccountIdOrNull()).bind()
                     }
                 call.respondEither(result, HttpStatusCode.Accepted)
             }
@@ -537,7 +539,7 @@ private fun Route.tautulliChunkedImportRoutes(
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     probeRateLimiter.checkAndRecord("tautulli-api-job", principal.accountId).bind()
-                    jobManager.startApiJob(request).bind()
+                    jobManager.startApiJob(request, actorAccountId = principal.interactiveAccountIdOrNull()).bind()
                 }
             call.respondEither(result, HttpStatusCode.Accepted)
         }
@@ -608,25 +610,7 @@ private fun Route.tautulliChunkedImportRoutes(
             )
         }
 
-        post("/uploads/{uploadId}/run") {
-            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-            if (uploadId == null) {
-                call.respondError(
-                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                )
-                return@post
-            }
-            val request = call.receive<RunTautulliImportRequest>()
-            val result =
-                jobManager.startJob(
-                    uploadId = uploadId,
-                    dryRun = request.dryRun,
-                    serverId = request.serverId,
-                    upgradeSparsePlays = request.upgradeSparsePlays,
-                    deduplicateExistingPlays = request.deduplicateExistingPlays,
-                )
-            call.respondEither(result, HttpStatusCode.Accepted)
-        }
+        registerTautulliRunUploadRoute(jobManager)
 
         get("/jobs/{jobId}") {
             val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -652,6 +636,33 @@ private fun Route.tautulliChunkedImportRoutes(
                 ifRight = { call.respond(HttpStatusCode.NoContent) },
             )
         }
+    }
+}
+
+private fun Route.registerTautulliRunUploadRoute(jobManager: TautulliImportJobPort) {
+    post("/uploads/{uploadId}/run") {
+        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (uploadId == null) {
+            call.respondError(
+                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+            )
+            return@post
+        }
+        val request = call.receive<RunTautulliImportRequest>()
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                jobManager
+                    .startJob(
+                        uploadId = uploadId,
+                        dryRun = request.dryRun,
+                        serverId = request.serverId,
+                        upgradeSparsePlays = request.upgradeSparsePlays,
+                        deduplicateExistingPlays = request.deduplicateExistingPlays,
+                        actorAccountId = principal.interactiveAccountIdOrNull(),
+                    ).bind()
+            }
+        call.respondEither(result, HttpStatusCode.Accepted)
     }
 }
 

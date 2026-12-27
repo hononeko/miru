@@ -19,6 +19,7 @@
 	import Users from '@lucide/svelte/icons/users';
 	import BackToTop from '$components/ui/BackToTop.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import Toaster from '$components/ui/Toaster.svelte';
 	import { accountLabel } from '$lib/accounts';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { filterStreamsByCapabilities } from '$lib/format/streams';
@@ -625,3 +626,5 @@
 	bind:open={shortcutsOpen}
 	onOpenChange={(next) => (shortcutsOpen = next)}
 />
+
+<Toaster />

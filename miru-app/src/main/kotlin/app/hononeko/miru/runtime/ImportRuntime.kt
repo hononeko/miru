@@ -23,6 +23,7 @@ import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImporterService
 import app.hononeko.miru.importer.tracearr.TracearrPublicApiClient
+import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -115,6 +116,7 @@ internal fun createImportRuntime(
     webhookEmitter: WebhookEmitter,
     onAccountProfileChanged: (String) -> Unit,
     adapterResolver: ServerAdapterResolver? = null,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
 ): ImportRuntime =
     createImportRuntime(
         appConfig = appConfig,
@@ -127,6 +129,7 @@ internal fun createImportRuntime(
         wrappedSnapshotRepository = persistenceRuntime.wrappedSnapshotRepository,
         personalHighlightsSnapshotRepository = persistenceRuntime.personalHighlightsSnapshotRepository,
         webhookEmitter = webhookEmitter,
+        userNotificationEmitter = userNotificationEmitter,
         onAccountProfileChanged = onAccountProfileChanged,
         historyReadRepository = persistenceRuntime.importHistoryQueryRepository,
         adapterResolver = adapterResolver,
@@ -153,6 +156,7 @@ internal fun createImportRuntime(
     libraryRepository: LibraryRepository? = null,
     libraryExclusionRepository: LibraryExclusionRepository? = null,
     activeSessionRepository: ActiveSessionRepository? = null,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
 ): ImportRuntime {
     val onHistoryOptimized: suspend () -> Unit = {
         databaseHandle.optimizeQueryPlanner().fold(
@@ -201,6 +205,7 @@ internal fun createImportRuntime(
             maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = webhookEmitter,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importOperationCoordinator,
         )
     val tracearrImporterService =
@@ -221,6 +226,7 @@ internal fun createImportRuntime(
             tracearrImporterService = tracearrImporterService,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = webhookEmitter,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importOperationCoordinator,
         )
     val serverHistoryImporterService =
@@ -251,6 +257,7 @@ internal fun createImportRuntime(
                 importerService = service,
                 watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
                 webhookEmitter = webhookEmitter,
+                userNotificationEmitter = userNotificationEmitter,
                 importCoordinator = importOperationCoordinator,
             )
         }
@@ -269,6 +276,7 @@ internal fun createImportRuntime(
         duplicateReconciliationService?.let { service ->
             DuplicateReconciliationJobManager(
                 service = service,
+                userNotificationEmitter = userNotificationEmitter,
                 importCoordinator = importOperationCoordinator,
             )
         }

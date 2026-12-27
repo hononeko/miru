@@ -4,6 +4,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.domain.error.toProblemDetails
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -117,8 +119,10 @@ data class BackgroundJobSpec<TProgress, TReport>(
     val onRegistered: ((jobId: String, coroutineJob: Job) -> Unit)? = null,
     val onBeforeCompleted: (suspend (jobId: String, report: TReport) -> Unit)? = null,
     val onCompletedWebhook: ((BackgroundJobCompletion<TReport>) -> WebhookEvent?)? = null,
+    val onCompletedNotification: ((BackgroundJobCompletion<TReport>) -> UserNotification?)? = null,
     val onFailed: ((jobId: String, finishedAtMs: Long, cancelled: Boolean) -> Unit)? = null,
     val onFailedWebhook: ((BackgroundJobFailure) -> WebhookEvent?)? = null,
+    val onFailedNotification: ((BackgroundJobFailure, Boolean) -> UserNotification?)? = null,
     val onRemoved: ((jobId: String) -> Unit)? = null,
     val execute: suspend (BackgroundJobContext<TProgress>) -> Either<MiruError, TReport>,
 )
@@ -146,6 +150,7 @@ class BackgroundJobRegistry<TProgress, TReport>(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val parentScope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     private val importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
     internal val stateLock: Any = Any(),
     private val onJobEvicted: (jobId: String) -> Unit = {},
@@ -168,6 +173,7 @@ class BackgroundJobRegistry<TProgress, TReport>(
         val cancelledMessage: String,
         val onFailed: ((jobId: String, finishedAtMs: Long, cancelled: Boolean) -> Unit)?,
         val onFailedWebhook: ((BackgroundJobFailure) -> WebhookEvent?)?,
+        val onFailedNotification: ((BackgroundJobFailure, Boolean) -> UserNotification?)?,
         val onRemoved: ((jobId: String) -> Unit)?,
     ) {
         @Volatile
@@ -242,6 +248,7 @@ class BackgroundJobRegistry<TProgress, TReport>(
                             cancelledMessage = spec.cancelledMessage,
                             onFailed = spec.onFailed,
                             onFailedWebhook = spec.onFailedWebhook,
+                            onFailedNotification = spec.onFailedNotification,
                             onRemoved = spec.onRemoved,
                         )
                     val createdJob =
@@ -531,15 +538,14 @@ class BackgroundJobRegistry<TProgress, TReport>(
                     if (!claimed) return@withContext
                     spec.onBeforeCompleted?.invoke(entry.jobId, report)
                     val finishedAtMs = clock()
-                    spec.onCompletedWebhook
-                        ?.invoke(
-                            BackgroundJobCompletion(
-                                jobId = entry.jobId,
-                                report = report,
-                                startedAtMs = entry.startedAtMs,
-                                finishedAtMs = finishedAtMs,
-                            ),
-                        )?.let { webhookEmitter.emit(it) }
+                    val completion =
+                        BackgroundJobCompletion(
+                            jobId = entry.jobId,
+                            report = report,
+                            startedAtMs = entry.startedAtMs,
+                            finishedAtMs = finishedAtMs,
+                        )
+                    spec.onCompletedWebhook?.invoke(completion)?.let { webhookEmitter.emit(it) }
                     synchronized(stateLock) {
                         entry.progress = spec.finalizeProgress(entry.progress, report)
                         entry.report = report
@@ -547,6 +553,7 @@ class BackgroundJobRegistry<TProgress, TReport>(
                         entry.lease?.release()
                         entry.status = BackgroundJobStatus.COMPLETED
                     }
+                    spec.onCompletedNotification?.invoke(completion)?.let { userNotificationEmitter.emit(it) }
                     evictExcessFinishedJobs()
                 }
             },
@@ -571,24 +578,25 @@ class BackgroundJobRegistry<TProgress, TReport>(
         if (!claimed) return
 
         val finishedAtMs = clock()
+        val failure =
+            BackgroundJobFailure(
+                jobId = entry.jobId,
+                problem = problem,
+                startedAtMs = entry.startedAtMs,
+                finishedAtMs = finishedAtMs,
+            )
         if (emitWebhook) {
-            entry.onFailedWebhook
-                ?.invoke(
-                    BackgroundJobFailure(
-                        jobId = entry.jobId,
-                        problem = problem,
-                        startedAtMs = entry.startedAtMs,
-                        finishedAtMs = finishedAtMs,
-                    ),
-                )?.let { webhookEmitter.emit(it) }
+            entry.onFailedWebhook?.invoke(failure)?.let { webhookEmitter.emit(it) }
         }
+        val cancelled = terminalStatus == BackgroundJobStatus.CANCELLED
         synchronized(stateLock) {
             entry.error = problem
             entry.finishedAtMs = finishedAtMs
             entry.lease?.release()
-            entry.onFailed?.invoke(entry.jobId, finishedAtMs, terminalStatus == BackgroundJobStatus.CANCELLED)
+            entry.onFailed?.invoke(entry.jobId, finishedAtMs, cancelled)
             entry.status = terminalStatus
         }
+        entry.onFailedNotification?.invoke(failure, cancelled)?.let { userNotificationEmitter.emit(it) }
         evictExcessFinishedJobs()
     }
 

@@ -15,6 +15,7 @@ import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.http.auth.revalidateCallPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
@@ -33,6 +34,7 @@ import io.ktor.server.sse.ServerSSESession
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -61,6 +63,7 @@ fun Route.streamsAndUsersRoutes(
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     mediaServerRegistry: MediaServerRegistry? = null,
     mediaServerStatusService: MediaServerStatusService? = null,
+    userNotificationBus: UserNotificationBus? = null,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
     val serverStatusFrames =
@@ -69,12 +72,14 @@ fun Route.streamsAndUsersRoutes(
         } else {
             null
         }
+    val userNotificationFrames = userNotificationBus?.let { UserNotificationFrames(it, application) }
     application.ensureSseShutdownJob()
     requireAuth {
         registerStreamsRoutes(
             streamsAndUsersService = streamsAndUsersService,
             sessionEventFrames = sessionEventFrames,
             serverStatusFrames = serverStatusFrames,
+            userNotificationFrames = userNotificationFrames,
             keepaliveInterval = keepaliveInterval,
             leadershipState = leadershipState,
         )
@@ -179,12 +184,14 @@ private fun JsonObject.requiredTrackingIgnored(): Either<MiruError.ValidationErr
     }
 }
 
-@Suppress("LongMethod")
+@Suppress("LongMethod", "LongParameterList")
 private suspend fun ServerSSESession.streamEventsSse(
     principal: MiruPrincipal,
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
     serverStatusFrames: ServerStatusFrames? = null,
+    userNotificationFrames: UserNotificationFrames? = null,
+    afterNotificationId: String? = null,
     keepaliveInterval: Duration,
     shutdownJob: Job,
     serverId: String? = null,
@@ -205,7 +212,16 @@ private suspend fun ServerSSESession.streamEventsSse(
             ifRight = { it.toResponse() },
         )
 
-    if (shutdownJob.isCompleted || !trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(snapshot), event = "snapshot"))) {
+    val initialNotificationCursor = userNotificationFrames?.currentCursor()
+    val snapshotEvent =
+        ServerSentEvent(
+            data = MiruJson.encodeToString(snapshot),
+            event = "snapshot",
+            // Only advance the client's SSE id cursor on a fresh connection; on reconnect/reload,
+            // keep the previous cursor until each replayed user_notification frame is delivered.
+            id = if (afterNotificationId == null) initialNotificationCursor else null,
+        )
+    if (shutdownJob.isCompleted || !trySendEvent(snapshotEvent)) {
         return
     }
 
@@ -213,12 +229,14 @@ private suspend fun ServerSSESession.streamEventsSse(
         var eventsJob: Job? = null
         var pingJob: Job? = null
         var serverStatusJob: Job? = null
+        var notificationsJob: Job? = null
         val closed = AtomicBoolean(false)
         val cancelStream = {
             if (closed.compareAndSet(false, true)) {
                 eventsJob?.cancel()
                 pingJob?.cancel()
                 serverStatusJob?.cancel()
+                notificationsJob?.cancel()
             }
         }
         val unregisterAuthListener =
@@ -287,10 +305,23 @@ private suspend fun ServerSSESession.streamEventsSse(
                     }
             }
 
+            if (userNotificationFrames != null) {
+                val replayCursor = afterNotificationId ?: initialNotificationCursor
+                notificationsJob =
+                    launchUserNotificationsJob(
+                        session = this@streamEventsSse,
+                        userNotificationFrames = userNotificationFrames,
+                        principal = principal,
+                        replayCursor = replayCursor,
+                        cancelStream = cancelStream,
+                    )
+            }
+
             if (closed.get()) {
                 eventsJob.cancel()
                 pingJob.cancel()
                 serverStatusJob?.cancel()
+                notificationsJob?.cancel()
             }
 
             val shutdownWatcher =
@@ -310,6 +341,31 @@ private suspend fun ServerSSESession.streamEventsSse(
         }
     }
 }
+
+private fun CoroutineScope.launchUserNotificationsJob(
+    session: ServerSSESession,
+    userNotificationFrames: UserNotificationFrames,
+    principal: MiruPrincipal,
+    replayCursor: String?,
+    cancelStream: () -> Unit,
+): Job =
+    launch {
+        val replayedIds = HashSet<String>()
+        userNotificationFrames.frames
+            .onSubscription {
+                for (replayed in userNotificationFrames.replayFor(principal, replayCursor)) {
+                    replayedIds.add(replayed.id)
+                    if (!session.trySendEvent(replayed.event)) {
+                        cancelStream()
+                        return@onSubscription
+                    }
+                }
+            }.collect { frame ->
+                if (frame.isVisibleTo(principal) && frame.id !in replayedIds && !session.trySendEvent(frame.event)) {
+                    cancelStream()
+                }
+            }
+    }
 
 private fun shouldTerminateSseOnInvalidation(
     event: AuthInvalidationEvent,
@@ -356,6 +412,7 @@ private fun Route.registerStreamsRoutes(
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
     serverStatusFrames: ServerStatusFrames?,
+    userNotificationFrames: UserNotificationFrames?,
     keepaliveInterval: Duration,
     leadershipState: LeadershipState,
 ) {
@@ -407,6 +464,9 @@ private fun Route.registerStreamsRoutes(
                         },
                         ifRight = { it },
                     )
+                val afterNotificationId =
+                    call.request.headers["Last-Event-ID"]?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: call.request.queryParameters["afterNotificationId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val authContext = application.miruAuthContextOrNull()
                 val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
                 val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
@@ -416,6 +476,8 @@ private fun Route.registerStreamsRoutes(
                     streamsAndUsersService = streamsAndUsersService,
                     sessionEventFrames = sessionEventFrames,
                     serverStatusFrames = serverStatusFrames,
+                    userNotificationFrames = userNotificationFrames,
+                    afterNotificationId = afterNotificationId,
                     keepaliveInterval = keepaliveInterval,
                     shutdownJob = sseShutdownJob,
                     serverId = serverId,

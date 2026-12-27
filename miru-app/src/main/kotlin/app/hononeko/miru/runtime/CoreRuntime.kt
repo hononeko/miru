@@ -26,6 +26,7 @@ import app.hononeko.miru.createStreamsAndUsersService
 import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.createTautulliCompatService
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
+import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -102,6 +103,7 @@ internal data class CoreRuntimeOverrides(
     val metricsTelemetry: MiruMetricsTelemetry? = null,
     val jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
     val activeSessionRepository: ActiveSessionRepository? = null,
+    val userNotificationBus: UserNotificationBus? = null,
     val extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
 )
 
@@ -136,6 +138,7 @@ internal class CoreRuntime(
     val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
+    val userNotificationBus: UserNotificationBus = UserNotificationBus(),
 ) : RuntimeBundle {
     override val name: String = "core"
 
@@ -144,6 +147,7 @@ internal class CoreRuntime(
             CacheInvalidatable { mediaInfrastructure.mediaServerRegistry.invalidateSummaries() },
             CacheInvalidatable { mediaInfrastructure.liveActiveSessionRepository.invalidateCache() },
             CacheInvalidatable { mediaInfrastructure.sectionAccessChecker.invalidateCache() },
+            CacheInvalidatable { userNotificationBus.clear() },
         )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
@@ -397,6 +401,7 @@ internal fun createCoreRuntime(
         databaseBackupService = operations.databaseBackupService,
         syncServices = operations.syncServices,
         metricsRuntime = operations.metricsRuntime,
+        userNotificationBus = overrides.userNotificationBus ?: UserNotificationBus(),
     )
 }
 

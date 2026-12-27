@@ -6007,12 +6007,14 @@ paths:
       operationId: streamEvents
       summary: Subscribe to real-time active stream Server-Sent Events (SSE)
       description: >-
-        Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`)
-        followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the
+        Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`, plus an SSE `id:`
+        notification cursor) followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the
         authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`)
         events follow on connect and whenever an accessible media server's status or configuration
-        changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not
-        anything changed, so a client can tell a quiet stream from one that has stopped arriving.
+        changes. Ephemeral per-account `user_notification` (`UserNotificationEventDto`) events follow when an
+        interactive background action initiated by the authenticated account completes or fails. A `heartbeat` event
+        (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet
+        stream from one that has stopped arriving.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -6022,6 +6024,12 @@ paths:
           in: query
           required: false
           description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: afterNotificationId
+          in: query
+          required: false
+          description: Optional last-seen `user_notification` / `snapshot` SSE event ID used to replay missed in-memory notifications after a page reload
           schema:
             type: string
       responses:
@@ -10025,6 +10033,42 @@ components:
           type: integer
           format: int64
           description: The server's clock when the heartbeat was sent, in milliseconds since the epoch.
+    UserNotificationSeverity:
+      type: string
+      enum: [info, success, warning, error]
+    UserNotificationEventDto:
+      type: object
+      description: >-
+        Data of the `user_notification` event on `/api/v1/streams/events`, scoped strictly to the acting account
+        when a background operation completes or fails.
+      required: [id, kind, severity, title, createdAtMs]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        severity:
+          $ref: '#/components/schemas/UserNotificationSeverity'
+        title:
+          type: string
+        detail:
+          type: string
+          nullable: true
+        dedupeKey:
+          type: string
+          nullable: true
+        inlineScope:
+          type: string
+          nullable: true
+        actionHref:
+          type: string
+          nullable: true
+        actionLabel:
+          type: string
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
     SessionStoppedEventDto:
       type: object
       required: [timestampMs, serverId, sessionKey, ratingKey, userId, reason, mergedIntoHistory, stream]

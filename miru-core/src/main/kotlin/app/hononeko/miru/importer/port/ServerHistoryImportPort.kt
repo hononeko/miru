@@ -165,6 +165,7 @@ interface ServerHistoryImportJobPort {
     suspend fun startJob(
         serverRef: String,
         request: StartServerHistoryImportRequest,
+        actorAccountId: String? = null,
     ): Either<MiruError, ServerHistoryImportJobResponse>
 
     suspend fun getJob(

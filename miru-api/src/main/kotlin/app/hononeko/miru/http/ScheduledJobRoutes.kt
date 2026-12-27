@@ -4,7 +4,14 @@ import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
+import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
+import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.scheduler.ScheduledJobService
 import arrow.core.Either
@@ -23,6 +30,7 @@ private const val SCHEDULED_JOBS_LEADER_ONLY_DETAIL =
 fun Route.scheduledJobRoutes(
     scheduledJobService: ScheduledJobService,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
 ) {
     requireAdmin {
         route("/api/v1/admin/jobs") {
@@ -97,12 +105,65 @@ fun Route.scheduledJobRoutes(
                         either {
                             val principal = call.requireMiruPrincipal().bind()
                             principal.requireAdmin().bind()
-                            scheduledJobService.triggerManualRun(jobId = jobId, actor = principal.username).bind().toDto()
+                            val run = scheduledJobService.triggerManualRun(jobId = jobId, actor = principal.username).bind()
+                            emitManualJobNotification(
+                                emitter = userNotificationEmitter,
+                                accountId = principal.interactiveAccountIdOrNull(),
+                                jobName = scheduledJobService.jobDisplayName(jobId),
+                                run = run,
+                            )
+                            run.toDto()
                         }
                     call.respondEither(result)
                 }
             }
         }
+    }
+}
+
+private fun emitManualJobNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String?,
+    jobName: String,
+    run: ScheduledJobRunRecord,
+) {
+    if (accountId == null) return
+    val createdAtMs = run.finishedAtMs ?: System.currentTimeMillis()
+    val dedupeKey = "admin:job:${run.jobId}:${run.id}"
+    when (run.status) {
+        ScheduledJobRunStatus.SUCCEEDED ->
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.SCHEDULED_JOB_COMPLETED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "$jobName completed",
+                    detail = run.summary,
+                    dedupeKey = dedupeKey,
+                    inlineScope = "admin:tasks",
+                    actionHref = "/admin#tasks",
+                    actionLabel = "View tasks",
+                    createdAtMs = createdAtMs,
+                ),
+            )
+
+        ScheduledJobRunStatus.FAILED ->
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.SCHEDULED_JOB_FAILED,
+                    severity = UserNotificationSeverity.ERROR,
+                    title = "$jobName failed",
+                    detail = run.errorDetail ?: "Task failed",
+                    dedupeKey = dedupeKey,
+                    inlineScope = "admin:tasks",
+                    actionHref = "/admin#tasks",
+                    actionLabel = "View tasks",
+                    createdAtMs = createdAtMs,
+                ),
+            )
+
+        ScheduledJobRunStatus.RUNNING, ScheduledJobRunStatus.CANCELLED -> Unit
     }
 }
 

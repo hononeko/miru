@@ -3,6 +3,7 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import { prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
+	import { toastsStore } from '$stores/toasts.svelte';
 
 	/** Minimum total scrollable distance before Back to Top is eligible (keeps short pages uncluttered). */
 	const MIN_SCROLLABLE_PX = 600;
@@ -36,7 +37,7 @@
 			visible = false;
 			return;
 		}
-		if (overlayOpen) {
+		if (overlayOpen || toastsStore.hasVisible) {
 			visible = false;
 			return;
 		}
@@ -78,6 +79,11 @@
 			main?.focus({ preventScroll: true });
 		}
 	}
+
+	$effect(() => {
+		void toastsStore.hasVisible;
+		evaluateVisibility();
+	});
 
 	onMount(() => {
 		if (typeof window === 'undefined' || typeof document === 'undefined') return;

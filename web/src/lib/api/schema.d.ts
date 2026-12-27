@@ -1749,7 +1749,7 @@ export interface paths {
         };
         /**
          * Subscribe to real-time active stream Server-Sent Events (SSE)
-         * @description Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`) followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever an accessible media server's status or configuration changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
+         * @description Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`, plus an SSE `id:` notification cursor) followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever an accessible media server's status or configuration changes. Ephemeral per-account `user_notification` (`UserNotificationEventDto`) events follow when an interactive background action initiated by the authenticated account completes or fails. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -2994,6 +2994,22 @@ export interface components {
              * @description The server's clock when the heartbeat was sent, in milliseconds since the epoch.
              */
             serverTimeMs: number;
+        };
+        /** @enum {string} */
+        UserNotificationSeverity: "info" | "success" | "warning" | "error";
+        /** @description Data of the `user_notification` event on `/api/v1/streams/events`, scoped strictly to the acting account when a background operation completes or fails. */
+        UserNotificationEventDto: {
+            id: string;
+            kind: string;
+            severity: components["schemas"]["UserNotificationSeverity"];
+            title: string;
+            detail?: string | null;
+            dedupeKey?: string | null;
+            inlineScope?: string | null;
+            actionHref?: string | null;
+            actionLabel?: string | null;
+            /** Format: int64 */
+            createdAtMs: number;
         };
         SessionStoppedEventDto: {
             /** Format: int64 */
@@ -13293,6 +13309,8 @@ export interface operations {
             query?: {
                 /** @description Optional media server UUID or persistent slug */
                 serverId?: string;
+                /** @description Optional last-seen `user_notification` / `snapshot` SSE event ID used to replay missed in-memory notifications after a page reload */
+                afterNotificationId?: string;
             };
             header?: never;
             path?: never;

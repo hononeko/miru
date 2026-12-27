@@ -13,6 +13,7 @@ import type {
 import { applyMotionPreference } from '$lib/motion';
 import { DEFAULT_PALETTE, normalizePaletteId } from '$lib/theme/palettes';
 import { themeStore, type ResolvedTheme } from './theme.svelte';
+import { toastsStore } from './toasts.svelte';
 
 export interface ThemeSyncTarget {
 	set: (mode: ThemePreference) => void;
@@ -415,6 +416,15 @@ export class PreferencesStore {
 						applyMotionPreference(rolledBack.motionPreference);
 					}
 					this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+					toastsStore.push({
+						tone: 'error',
+						title: 'Couldn’t save preferences',
+						detail: this.error,
+						dedupeKey: 'settings:preferences:save-error',
+						inlineScope: 'settings:preferences',
+						action: { label: 'Open settings', href: '/settings#preferences' },
+						notifyInBackground: false
+					});
 				}
 				throw e;
 			}
@@ -488,6 +498,15 @@ export class PreferencesStore {
 			} catch (e) {
 				if (seq === this.changeSeq) {
 					this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+					toastsStore.push({
+						tone: 'error',
+						title: 'Couldn’t save preferences',
+						detail: this.error,
+						dedupeKey: 'settings:preferences:save-error',
+						inlineScope: 'settings:preferences',
+						action: { label: 'Open settings', href: '/settings#preferences' },
+						notifyInBackground: false
+					});
 				}
 				throw e;
 			} finally {

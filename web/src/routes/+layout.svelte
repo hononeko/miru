@@ -4,11 +4,14 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import type { UserNotificationEventDto } from '$api/types';
 	import AppShell from '$components/layout/AppShell.svelte';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import PageScrollbar from '$components/ui/PageScrollbar.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
 	import { streamKey } from '$lib/format/streams';
+	import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
+	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -16,6 +19,7 @@
 	import { resetSessionStores } from '$stores/sessionReset';
 	import { streamsStore } from '$stores/streams.svelte';
 	import { terminationsStore } from '$stores/terminations.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
 
 	type Props = {
 		children?: Snippet;
@@ -34,15 +38,78 @@
 		);
 	});
 
+	function invalidateForServerNotification(dto: UserNotificationEventDto): void {
+		switch (dto.kind) {
+			case 'library_sync_completed':
+				void invalidateMiruQueries('libraries:');
+				return;
+			case 'backup_created':
+			case 'backup_verified':
+			case 'backup_s3_uploaded':
+				void invalidateMiruQueries(queryKeys.adminBackups());
+				return;
+			case 'scheduled_job_completed':
+			case 'scheduled_job_failed':
+				void invalidateMiruQueries(queryKeys.adminJobs());
+				if (dto.dedupeKey?.startsWith('admin:job:database_backup:')) {
+					void invalidateMiruQueries(queryKeys.adminBackups());
+				} else if (dto.dedupeKey?.startsWith('admin:job:release_update_check:')) {
+					void invalidateMiruQueries(queryKeys.adminSystemUpdate());
+				}
+				return;
+			case 'import_completed':
+			case 'reconcile_apply_completed':
+				void invalidateMiruQueries(
+					'history:',
+					'stats:',
+					'live:recent:',
+					'libraries:',
+					'users:'
+				);
+				return;
+			default:
+				return;
+		}
+	}
+
 	onMount(() => {
+		toastsStore.setServerNotificationInvalidator(invalidateForServerNotification);
 		const stopServerStatus = streamsStore.onServerStatus((payload) => {
 			if (!authStore.isUnlinkedUser) {
 				serversStore.applyServers(payload.servers);
 			}
 		});
+		const stopUserNotifications = streamsStore.onUserNotification((payload) => {
+			toastsStore.ingestServerNotification(payload);
+		});
+		browserNotificationsStore.setNavigateHandler((href) => {
+			void goto(href);
+		});
+		const onSwMessage = (event: MessageEvent) => {
+			const data = event.data as { type?: unknown; href?: unknown } | null;
+			if (
+				data?.type === 'miru:navigate' &&
+				typeof data.href === 'string' &&
+				data.href.startsWith('/') &&
+				!data.href.startsWith('//') &&
+				!data.href.startsWith('/\\') &&
+				!/[\s\u0000-\u001f\u007f\\]/.test(data.href)
+			) {
+				void goto(data.href);
+			}
+		};
+		if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+			navigator.serviceWorker.addEventListener('message', onSwMessage);
+		}
 		void authStore.init();
 		return () => {
+			toastsStore.setServerNotificationInvalidator(null);
 			stopServerStatus();
+			stopUserNotifications();
+			browserNotificationsStore.setNavigateHandler(null);
+			if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+				navigator.serviceWorker.removeEventListener('message', onSwMessage);
+			}
 			streamsStore.disconnect();
 			serversStore.stopPolling();
 		};
@@ -73,6 +140,7 @@
 		}
 
 		const accountKey = authStore.principal?.accountId ?? 'default';
+		toastsStore.bindAccount(accountKey);
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);
 		}
@@ -110,7 +178,7 @@
 	// Keep session-scoped termination notices synchronized with live streams across every route
 	// so pending stops clear immediately even when navigated away from `/`.
 	$effect(() => {
-		if (terminationsStore.items.length === 0) return;
+		if (terminationsStore.items.length === 0 || streamsStore.lastUpdatedAtMs === null) return;
 		const activeKeys = new Set(streamsStore.streams.map((s) => streamKey(s)));
 		terminationsStore.sync(activeKeys);
 	});

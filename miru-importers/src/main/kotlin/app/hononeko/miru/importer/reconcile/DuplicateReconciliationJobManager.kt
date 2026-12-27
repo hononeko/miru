@@ -9,6 +9,7 @@ import app.hononeko.miru.importer.core.BackgroundJobStatus
 import app.hononeko.miru.importer.core.DEFAULT_COMPLETED_JOB_TTL_MS
 import app.hononeko.miru.importer.core.DEFAULT_MAX_RETAINED_FINISHED_JOBS
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.formatNotificationCount
 import app.hononeko.miru.importer.port.DuplicateReconciliationJobPort
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.port.ReconcileApplyJobResponse
@@ -21,6 +22,10 @@ import app.hononeko.miru.importer.port.ReconcilePreviewResponse
 import app.hononeko.miru.importer.port.ReconcilePreviewStatus
 import app.hononeko.miru.importer.port.StartReconcileApplyRequest
 import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
@@ -49,6 +54,7 @@ class DuplicateReconciliationJobManager(
     clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle,
     DuplicateReconciliationJobPort {
@@ -68,6 +74,7 @@ class DuplicateReconciliationJobManager(
             clock = clock,
             idGenerator = idGenerator,
             parentScope = scope,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importCoordinator,
             stateLock = stateLock,
             onJobEvicted = { previewMeta.remove(it) },
@@ -84,6 +91,7 @@ class DuplicateReconciliationJobManager(
             clock = clock,
             idGenerator = idGenerator,
             parentScope = scope,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importCoordinator,
             stateLock = stateLock,
             onJobEvicted = { applyMeta.remove(it) },
@@ -99,7 +107,10 @@ class DuplicateReconciliationJobManager(
         var applied: Boolean = false
     }
 
-    override suspend fun startPreview(request: StartReconcilePreviewRequest): Either<MiruError, ReconcilePreviewResponse> =
+    override suspend fun startPreview(
+        request: StartReconcilePreviewRequest,
+        actorAccountId: String?,
+    ): Either<MiruError, ReconcilePreviewResponse> =
         either {
             ensure(!previewRegistry.isStopped) { MiruError.Conflict(SHUTTING_DOWN_MESSAGE) }
             applyRegistry.purgeExpired()
@@ -121,6 +132,50 @@ class DuplicateReconciliationJobManager(
                         logLabel = "duplicate reconciliation preview",
                         onBeforeStart = { ensureNoRunningPreviewOrApply() },
                         onRegistered = { id, _ -> previewMeta[id] = meta },
+                        onCompletedNotification = { completion ->
+                            actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                                val summary = completion.report.summary
+                                val detail =
+                                    if (summary.playsToRemoveCount > 0) {
+                                        "Found ${formatNotificationCount(summary.duplicateClusterCount, "duplicate group")} " +
+                                            "(${formatNotificationCount(summary.playsToRemoveCount, "play")})"
+                                    } else {
+                                        "No duplicate plays found"
+                                    }
+                                UserNotification(
+                                    targetAccountId = accountId,
+                                    kind = UserNotificationKind.RECONCILE_PREVIEW_COMPLETED,
+                                    severity = UserNotificationSeverity.INFO,
+                                    title = "Duplicate scan complete",
+                                    detail = detail,
+                                    dedupeKey = "import:reconcile:preview:${completion.jobId}",
+                                    inlineScope = "import:reconcile",
+                                    actionHref = "/admin?section=import&source=reconcile",
+                                    actionLabel = "View results",
+                                    createdAtMs = completion.finishedAtMs,
+                                )
+                            }
+                        },
+                        onFailedNotification = { failure, cancelled ->
+                            if (cancelled) {
+                                null
+                            } else {
+                                actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                                    UserNotification(
+                                        targetAccountId = accountId,
+                                        kind = UserNotificationKind.RECONCILE_PREVIEW_FAILED,
+                                        severity = UserNotificationSeverity.ERROR,
+                                        title = "Duplicate scan failed",
+                                        detail = failure.problem.detail,
+                                        dedupeKey = "import:reconcile:preview:${failure.jobId}",
+                                        inlineScope = "import:reconcile",
+                                        actionHref = "/admin?section=import&source=reconcile",
+                                        actionLabel = "View results",
+                                        createdAtMs = failure.finishedAtMs,
+                                    )
+                                }
+                            }
+                        },
                         execute = { ctx ->
                             service.scanDuplicates(
                                 previewId = ctx.jobId,
@@ -166,6 +221,7 @@ class DuplicateReconciliationJobManager(
         request: StartReconcileApplyRequest,
         actorAccountId: String?,
         actorUsername: String?,
+        notifyAccountId: String?,
     ): Either<MiruError, ReconcileApplyJobResponse> =
         either {
             ensure(!applyRegistry.isStopped) { MiruError.Conflict(SHUTTING_DOWN_MESSAGE) }
@@ -216,6 +272,42 @@ class DuplicateReconciliationJobManager(
                             applyMeta[id] = previewId
                         },
                         onBeforeCompleted = { _, _ -> previewRegistry.evict(previewId) },
+                        onCompletedNotification = { completion ->
+                            notifyAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                                UserNotification(
+                                    targetAccountId = accountId,
+                                    kind = UserNotificationKind.RECONCILE_APPLY_COMPLETED,
+                                    severity = UserNotificationSeverity.SUCCESS,
+                                    title = "Duplicate cleanup complete",
+                                    detail = "Removed ${formatNotificationCount(completion.report.playsRemoved, "duplicate play")}",
+                                    dedupeKey = "import:reconcile:apply:${completion.jobId}",
+                                    inlineScope = "import:reconcile",
+                                    actionHref = "/admin?section=import&source=reconcile",
+                                    actionLabel = "View results",
+                                    createdAtMs = completion.finishedAtMs,
+                                )
+                            }
+                        },
+                        onFailedNotification = { failure, cancelled ->
+                            if (cancelled) {
+                                null
+                            } else {
+                                notifyAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                                    UserNotification(
+                                        targetAccountId = accountId,
+                                        kind = UserNotificationKind.RECONCILE_APPLY_FAILED,
+                                        severity = UserNotificationSeverity.ERROR,
+                                        title = "Duplicate cleanup failed",
+                                        detail = failure.problem.detail,
+                                        dedupeKey = "import:reconcile:apply:${failure.jobId}",
+                                        inlineScope = "import:reconcile",
+                                        actionHref = "/admin?section=import&source=reconcile",
+                                        actionLabel = "View results",
+                                        createdAtMs = failure.finishedAtMs,
+                                    )
+                                }
+                            }
+                        },
                         execute = { ctx ->
                             val snapshot =
                                 checkNotNull(resolvedSnapshot) {

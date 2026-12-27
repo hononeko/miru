@@ -160,7 +160,10 @@ data class TracearrImportJobResponse(
 interface TracearrImportJobPort {
     suspend fun inspect(request: InspectTracearrRequest): Either<MiruError, InspectTracearrResponse>
 
-    fun startJob(request: StartTracearrImportRequest): Either<MiruError, TracearrImportJobResponse>
+    fun startJob(
+        request: StartTracearrImportRequest,
+        actorAccountId: String? = null,
+    ): Either<MiruError, TracearrImportJobResponse>
 
     fun getJob(jobId: String): Either<MiruError, TracearrImportJobResponse>
 

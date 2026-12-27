@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UserNotificationEventDto } from '$api/types';
+import { BrowserNotificationsController } from '$lib/notifications/browserNotifications.svelte';
+import {
+	DEFAULT_ACTION_TOAST_DURATION_MS,
+	DEFAULT_TOAST_DURATION_MS,
+	DEFAULT_WARNING_TOAST_DURATION_MS,
+	MAX_RETAINED_TOASTS,
+	ToastsStore
+} from './toasts.svelte';
+
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+	Object.defineProperty(document, 'visibilityState', {
+		configurable: true,
+		value: state
+	});
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
+describe('ToastsStore', () => {
+	let nowMs: number;
+	let browserNotifs: BrowserNotificationsController;
+	let notifySpy: ReturnType<typeof vi.spyOn>;
+	let invalidated: UserNotificationEventDto[];
+	let store: ToastsStore;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		sessionStorage.clear();
+		localStorage.clear();
+		setDocumentVisibility('visible');
+		nowMs = 10_000;
+		browserNotifs = new BrowserNotificationsController();
+		notifySpy = vi.spyOn(browserNotifs, 'notifyIfBackgrounded').mockResolvedValue(true);
+		invalidated = [];
+		store = new ToastsStore({
+			browserNotifications: browserNotifs,
+			invalidateOnServerNotification: (dto) => invalidated.push(dto),
+			now: () => nowMs
+		});
+		store.bindAccount('acc-1');
+	});
+
+	afterEach(() => {
+		store.reset();
+		setDocumentVisibility('visible');
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it('suppresses floating toasts when the user stays on the owning inline scope, but still fires background OS alerts when hidden', () => {
+		const release = store.registerInlineScope('libraries:sync');
+
+		// Staying on /libraries while visible suppresses the toast completely.
+		const suppressed = store.push({
+			tone: 'success',
+			title: 'Libraries synced',
+			detail: 'Synced 2 sections',
+			inlineScope: 'libraries:sync'
+		});
+		expect(suppressed).toBeNull();
+		expect(store.items).toHaveLength(0);
+		expect(notifySpy).not.toHaveBeenCalled();
+
+		// Staying on /libraries with the tab hidden suppresses the in-app popover but allows the OS alert.
+		setDocumentVisibility('hidden');
+		const hiddenSuppressed = store.push({
+			id: 'sync-2',
+			tone: 'success',
+			title: 'Libraries synced',
+			detail: 'Synced 2 sections',
+			inlineScope: 'libraries:sync',
+			action: { label: 'View libraries', href: '/libraries' }
+		});
+		expect(hiddenSuppressed).toBeNull();
+		expect(store.items).toHaveLength(0);
+		expect(notifySpy).toHaveBeenCalledWith({
+			id: 'sync-2',
+			title: 'Libraries synced',
+			detail: 'Synced 2 sections',
+			actionHref: '/libraries'
+		});
+
+		// Once the user navigates away, the toast shows normally.
+		setDocumentVisibility('visible');
+		release();
+		const shown = store.push({
+			tone: 'success',
+			title: 'Libraries synced',
+			inlineScope: 'libraries:sync'
+		});
+		expect(shown).not.toBeNull();
+		expect(store.items).toHaveLength(1);
+	});
+
+	it('coalesces duplicate dedupeKey updates in place and respects tone default durations', () => {
+		const first = store.push({
+			tone: 'info',
+			title: 'Sync started',
+			dedupeKey: 'sync:all'
+		});
+		expect(first?.durationMs).toBe(DEFAULT_TOAST_DURATION_MS);
+
+		const updated = store.push({
+			tone: 'success',
+			title: 'Libraries synced',
+			dedupeKey: 'sync:all',
+			action: { label: 'View libraries', href: '/libraries' }
+		});
+		expect(store.items).toHaveLength(1);
+		expect(updated?.id).toBe(first?.id);
+		expect(updated?.durationMs).toBe(DEFAULT_ACTION_TOAST_DURATION_MS);
+
+		const warn = store.push({ tone: 'warning', title: 'Stream still playing' });
+		expect(warn?.durationMs).toBe(DEFAULT_WARNING_TOAST_DURATION_MS);
+
+		const err = store.push({ tone: 'error', title: 'Backup failed' });
+		expect(err?.durationMs).toBeNull();
+
+		vi.advanceTimersByTime(DEFAULT_WARNING_TOAST_DURATION_MS + 100);
+		// Only the sticky error toast remains after auto-dismiss timers expire.
+		expect(store.items.map((item) => item.title)).toEqual(['Backup failed']);
+	});
+
+	it('pauses countdown timers on interaction hover/focus and while the tab is hidden', () => {
+		store.push({ tone: 'success', title: 'Task completed' });
+		expect(store.items).toHaveLength(1);
+
+		nowMs += 2_000;
+		vi.advanceTimersByTime(2_000);
+		store.pauseTimers();
+
+		// Does not expire while hovered/focused.
+		nowMs += 10_000;
+		vi.advanceTimersByTime(10_000);
+		expect(store.items).toHaveLength(1);
+
+		store.resumeTimers();
+		// Still ~3,000ms remaining.
+		nowMs += 2_500;
+		vi.advanceTimersByTime(2_500);
+		expect(store.items).toHaveLength(1);
+
+		// Switching tab to hidden pauses remaining time.
+		setDocumentVisibility('hidden');
+		nowMs += 10_000;
+		vi.advanceTimersByTime(10_000);
+		expect(store.items).toHaveLength(1);
+
+		// Returning to visible resumes the final ~500ms.
+		setDocumentVisibility('visible');
+		nowMs += 600;
+		vi.advanceTimersByTime(600);
+		expect(store.items).toHaveLength(0);
+	});
+
+	it('deduplicates server SSE notifications across reloads, invalidates queries, and sanitizes unsafe hrefs', () => {
+		const dto: UserNotificationEventDto = {
+			id: 'boot-1',
+			kind: 'backup_created',
+			severity: 'success',
+			title: 'Backup created',
+			detail: 'miru.db.gz (12 MiB)',
+			dedupeKey: 'admin:backup:create:b1',
+			inlineScope: 'admin:backups',
+			actionHref: '/admin#backups',
+			actionLabel: 'View backups',
+			createdAtMs: 12_000
+		};
+
+		const pushed = store.ingestServerNotification(dto);
+		expect(pushed?.title).toBe('Backup created');
+		expect(pushed?.action).toEqual({ label: 'View backups', href: '/admin#backups' });
+		expect(invalidated).toHaveLength(1);
+		expect(store.latestPoliteAnnouncement).toBe('Backup created. miru.db.gz (12 MiB)');
+
+		// Duplicate delivery of the same ID is ignored.
+		expect(store.ingestServerNotification(dto)).toBeNull();
+		expect(store.items).toHaveLength(1);
+
+		// Simulating a full reload: a fresh store bound to the same account remembers seen IDs.
+		const reloaded = new ToastsStore({
+			browserNotifications: browserNotifs,
+			invalidateOnServerNotification: () => {}
+		});
+		reloaded.bindAccount('acc-1');
+		expect(reloaded.ingestServerNotification(dto)).toBeNull();
+
+		// Unsafe external href is stripped.
+		const unsafeDto: UserNotificationEventDto = {
+			id: 'boot-2',
+			kind: 'backup_failed',
+			severity: 'error',
+			title: 'Backup failed',
+			actionHref: 'https://evil.example',
+			actionLabel: 'Bad link',
+			createdAtMs: 13_000
+		};
+		const unsafeToast = reloaded.ingestServerNotification(unsafeDto);
+		expect(unsafeToast?.action).toBeNull();
+		expect(reloaded.latestAssertiveAnnouncement).toBe('Backup failed');
+		reloaded.reset();
+	});
+
+	it('evicts oldest non-error toast first when bursting past MAX_RETAINED_TOASTS', () => {
+		store.push({ tone: 'error', title: 'Critical failure' });
+		for (let i = 1; i <= MAX_RETAINED_TOASTS + 2; i++) {
+			store.push({ tone: 'info', title: `Info ${i}` });
+		}
+		expect(store.items).toHaveLength(MAX_RETAINED_TOASTS);
+		expect(store.items.some((item) => item.title === 'Critical failure')).toBe(true);
+	});
+
+	it('releases interaction pause when the last hovered toast is dismissed and clears toasts on account switch', () => {
+		const hovered = store.push({ tone: 'success', title: 'Task finished' });
+		store.pauseTimers();
+		store.dismiss(hovered!.id);
+		expect(store.items).toHaveLength(0);
+
+		// Subsequent toasts must auto-dismiss normally even though pointerleave never fired after popover hide.
+		store.push({ tone: 'info', title: 'Next notification' });
+		nowMs += DEFAULT_TOAST_DURATION_MS + 100;
+		vi.advanceTimersByTime(DEFAULT_TOAST_DURATION_MS + 100);
+		expect(store.items).toHaveLength(0);
+
+		// Switching accounts clears any lingering toasts from the previous account.
+		store.push({ tone: 'error', title: 'Account 1 error' });
+		expect(store.items).toHaveLength(1);
+		store.bindAccount('acc-2');
+		expect(store.items).toHaveLength(0);
+	});
+});

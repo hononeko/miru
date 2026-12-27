@@ -38,6 +38,25 @@ private val DIMENSION_REGEX = Regex("""(\d{3,4})\s*[xX×]\s*(\d{3,4})""")
 private val PREVIEW_STREAM_HASH_REGEX = Regex("""^[0-9a-fA-F]{64}(?:\.p\d+)?$""")
 private val PREVIEW_WORKER_SUFFIX_REGEX = Regex("""^.+\.p\d+$""")
 private val SAFE_DISPATCHARR_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+private const val VOD_SESSION_PREFIX = "vod:"
+private const val CATCHUP_SESSION_PREFIX = "catchup:"
+private const val MILLIS_PER_SECOND = 1_000L
+
+/** Parsed target for [DispatcharrMediaServerAdapter.terminateSession]. */
+sealed interface DispatcharrSessionTarget {
+    data class Live(
+        val channelId: String,
+        val clientId: String,
+    ) : DispatcharrSessionTarget
+
+    data class Vod(
+        val clientId: String,
+    ) : DispatcharrSessionTarget
+
+    data class Catchup(
+        val sessionId: String,
+    ) : DispatcharrSessionTarget
+}
 
 /**
  * Pure translation functions mapping Dispatcharr proxy status, channel catalog, and EPG payloads
@@ -112,20 +131,31 @@ object DispatcharrMapper {
         clientId: String,
     ): String = "${channelId.trim()}:${clientId.trim()}"
 
-    fun parseSessionId(sessionId: String): Pair<String, String>? {
+    fun parseSessionId(sessionId: String): Pair<String, String>? =
+        (parseSessionTarget(sessionId) as? DispatcharrSessionTarget.Live)?.let { it.channelId to it.clientId }
+
+    fun parseSessionTarget(sessionId: String): DispatcharrSessionTarget? {
         val trimmed = sessionId.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.code < ASCII_SPACE_CODE || it.code == ASCII_DEL_CODE }) {
+            return null
+        }
+        if (trimmed.startsWith(VOD_SESSION_PREFIX)) {
+            val clientId = trimmed.removePrefix(VOD_SESSION_PREFIX).trim()
+            return if (clientId.isNotEmpty()) DispatcharrSessionTarget.Vod(clientId = clientId) else null
+        }
+        if (trimmed.startsWith(CATCHUP_SESSION_PREFIX)) {
+            val catchupId = trimmed.removePrefix(CATCHUP_SESSION_PREFIX).trim()
+            return if (catchupId.isNotEmpty()) DispatcharrSessionTarget.Catchup(sessionId = catchupId) else null
+        }
         val colonIndex = trimmed.indexOf(':')
         if (colonIndex <= 0 || colonIndex >= trimmed.lastIndex) return null
         val channelId = trimmed.substring(0, colonIndex).trim()
         val clientId = trimmed.substring(colonIndex + 1).trim()
         val isUnsafeChannel = channelId.isEmpty() || ".." in channelId || !SAFE_DISPATCHARR_CHANNEL_ID_REGEX.matches(channelId)
-        if (isUnsafeChannel || isPreviewWorkerId(channelId)) {
+        if (isUnsafeChannel || isPreviewWorkerId(channelId) || clientId.isEmpty()) {
             return null
         }
-        if (clientId.isEmpty() || clientId.any { it.code < ASCII_SPACE_CODE || it.code == ASCII_DEL_CODE }) {
-            return null
-        }
-        return channelId to clientId
+        return DispatcharrSessionTarget.Live(channelId = channelId, clientId = clientId)
     }
 
     fun mapUser(dto: DispatcharrUserDto): MediaUser? {
@@ -171,14 +201,21 @@ object DispatcharrMapper {
             val epgProgram = currentProgramsByUuid[channelId]
             val playbackState =
                 if (normalizedState in BUFFERING_CHANNEL_STATES) PlaybackState.BUFFERING else PlaybackState.PLAYING
-            val media = mapChannelMedia(channelId, channel, channelInfo, epgProgram)
+            val media = mapDispatcharrChannelMedia(channelId, channel, channelInfo, epgProgram)
             val epgOffsetMs = resolveEpgOffsetMs(epgProgram, media.durationMs, nowMs)
 
             for (client in channel.clients) {
                 val clientId = client.clientId.trim()
                 if (clientId.isEmpty()) continue
-                val (user, player) = mapClientIdentity(client, usersByExternalId)
-                val technical = mapTechnicalInfo(channel, client)
+                val (user, player) =
+                    buildDispatcharrClientIdentity(
+                        rawIp = client.ipAddress,
+                        rawUa = client.userAgent,
+                        rawUserId = client.userId?.contentOrNull,
+                        fallbackUsername = null,
+                        usersByExternalId = usersByExternalId,
+                    )
+                val technical = mapDispatcharrTechnicalInfo(channel, client)
                 val encodedSessionId = encodeSessionId(channelId, clientId)
                 snapshots +=
                     ActiveStreamSnapshot(
@@ -196,116 +233,16 @@ object DispatcharrMapper {
         return snapshots
     }
 
-    private fun mapChannelMedia(
-        channelId: String,
-        channel: DispatcharrChannelStatusDto,
-        channelInfo: DispatcharrChannelDto?,
-        epgProgram: DispatcharrCurrentProgramDto?,
-    ): StreamMedia {
-        val channelName =
-            channelInfo?.effectiveName?.trim()?.takeIf { it.isNotEmpty() }
-                ?: channelInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
-                ?: channel.channelName?.trim()?.takeIf { it.isNotEmpty() }
-                ?: channel.streamName?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Channel $channelId"
-        val programTitle = epgProgram?.title?.trim()?.takeIf { it.isNotEmpty() }
-        val title = programTitle ?: channelName
-        val parentTitle =
-            epgProgram?.subTitle?.trim()?.takeIf {
-                it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals(channelName, ignoreCase = true)
-            }
-        val logoId = channel.logoId ?: channelInfo?.effectiveLogoId ?: channelInfo?.logoId
-        val durationMs = resolveEpgDurationMs(epgProgram)
+    fun mapVodSessions(
+        vod: DispatcharrVodStatsResponseDto,
+        usersByExternalId: Map<String, MediaUser> = emptyMap(),
+    ): List<ActiveStreamSnapshot> = mapDispatcharrVodSessions(vod, usersByExternalId)
 
-        return StreamMedia(
-            ratingKey = channelRatingKey(channelId),
-            mediaType = MediaType.LIVE_TV,
-            title = title,
-            parentTitle = parentTitle,
-            grandparentTitle = channelName,
-            durationMs = durationMs,
-            thumbPath = logoArtworkPath(logoId),
-            librarySectionId = null,
-        )
-    }
-
-    private fun mapClientIdentity(
-        client: DispatcharrProxyClientDto,
-        usersByExternalId: Map<String, MediaUser>,
-    ): Pair<StreamUser, StreamPlayer> {
-        val ip = client.ipAddress?.trim()?.takeIf { it.isNotEmpty() }
-        val ua = client.userAgent?.trim()?.takeIf { it.isNotEmpty() }
-        val (product, platform) = parseUserAgent(ua)
-        val displayLabel = if (ip != null) "$product ($ip)" else product
-        val isLocal = isLocalAddress(ip)
-        val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
-
-        val authenticatedUserId = normalizePositiveUserId(client.userId?.contentOrNull)
-        val viewerIdentity =
-            if (authenticatedUserId != null) {
-                val resolvedUsername = usersByExternalId[authenticatedUserId]?.username ?: "User $authenticatedUserId"
-                ViewerIdentity.Authenticated(
-                    externalUserId = authenticatedUserId,
-                    username = resolvedUsername,
-                )
-            } else {
-                // Key anonymous M3U/HDHR viewers on normalized app/product so the users table stays bounded
-                // across DHCP/IPv6/mobile IP rotations; exact client IP is preserved on StreamPlayer + playback_history.
-                ViewerIdentity.fromClientProduct(product)
-            }
-        val user = StreamUser.fromIdentity(viewerIdentity)
-        val player =
-            StreamPlayer(
-                machineIdentifier = sha256Hex("${ip.orEmpty()}|${ua.orEmpty()}").take(CLIENT_HASH_HEX_LEN),
-                product = product,
-                platform = platform,
-                device = ip,
-                title = displayLabel,
-                address = ip,
-                location = location,
-                isLocal = isLocal,
-            )
-        return user to player
-    }
-
-    private fun mapTechnicalInfo(
-        channel: DispatcharrChannelStatusDto,
-        client: DispatcharrProxyClientDto,
-    ): StreamTechnicalInfo {
-        val ffmpegSpeed = parseLenientSpeed(channel.ffmpegSpeed)
-        val isTranscoding = isChannelOrClientTranscoding(channel, client, ffmpegSpeed)
-        val decision = if (isTranscoding) StreamDecision.TRANSCODE else StreamDecision.DIRECT_STREAM
-
-        return StreamTechnicalInfo(
-            decision = decision,
-            videoDecision = decision,
-            audioDecision = decision,
-            videoCodec = channel.videoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            audioCodec = channel.audioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            videoResolution = normalizeResolution(channel.resolution),
-            audioChannels = parseAudioChannels(channel.audioChannels?.contentOrNull),
-            container =
-                client.outputFormat?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-                    ?: channel.streamType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            bitrateKbps = parseLenientDouble(channel.avgBitrateKbps)?.roundToInt()?.takeIf { it > 0 },
-            transcodeSpeed = ffmpegSpeed?.takeIf { it > 0.0 },
-        )
-    }
-
-    private fun isChannelOrClientTranscoding(
-        channel: DispatcharrChannelStatusDto,
-        client: DispatcharrProxyClientDto,
-        ffmpegSpeed: Double?,
-    ): Boolean {
-        if (!client.outputProfileId?.contentOrNull.isNullOrBlank()) return true
-        if (ffmpegSpeed != null && ffmpegSpeed > 0.0) {
-            val profile = channel.streamProfile?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (profile.isNotEmpty() && PASSTHROUGH_PROFILE_KEYWORDS.none { profile.contains(it) }) {
-                return true
-            }
-        }
-        return false
-    }
+    fun mapCatchupSessions(
+        catchup: DispatcharrTimeshiftStatsResponseDto,
+        channelsByUuid: Map<String, DispatcharrChannelDto> = emptyMap(),
+        usersByExternalId: Map<String, MediaUser> = emptyMap(),
+    ): List<ActiveStreamSnapshot> = mapDispatcharrCatchupSessions(catchup, channelsByUuid, usersByExternalId)
 
     internal fun parseUserAgent(rawUa: String?): Pair<String, String?> = parseDispatcharrUserAgent(rawUa)
 
@@ -316,6 +253,78 @@ object DispatcharrMapper {
     internal fun parseIsoEpochMillis(raw: String?): Long? = IsoTimestampParser.parseEpochMillis(raw)
 
     internal fun isLocalAddress(rawIp: String?): Boolean = isDispatcharrLocalAddress(rawIp)
+}
+
+private fun mapDispatcharrChannelMedia(
+    channelId: String,
+    channel: DispatcharrChannelStatusDto,
+    channelInfo: DispatcharrChannelDto?,
+    epgProgram: DispatcharrCurrentProgramDto?,
+): StreamMedia {
+    val channelName =
+        channelInfo?.effectiveName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channelInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channel.channelName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channel.streamName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Channel $channelId"
+    val programTitle = epgProgram?.title?.trim()?.takeIf { it.isNotEmpty() }
+    val title = programTitle ?: channelName
+    val parentTitle =
+        epgProgram?.subTitle?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals(channelName, ignoreCase = true)
+        }
+    val logoId = channel.logoId ?: channelInfo?.effectiveLogoId ?: channelInfo?.logoId
+    val durationMs = resolveEpgDurationMs(epgProgram)
+
+    return StreamMedia(
+        ratingKey = DispatcharrMapper.channelRatingKey(channelId),
+        mediaType = MediaType.LIVE_TV,
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = channelName,
+        durationMs = durationMs,
+        thumbPath = DispatcharrMapper.logoArtworkPath(logoId),
+        librarySectionId = null,
+    )
+}
+
+private fun mapDispatcharrTechnicalInfo(
+    channel: DispatcharrChannelStatusDto,
+    client: DispatcharrProxyClientDto,
+): StreamTechnicalInfo {
+    val ffmpegSpeed = parseLenientSpeed(channel.ffmpegSpeed)
+    val isTranscoding = isDispatcharrChannelOrClientTranscoding(channel, client, ffmpegSpeed)
+    val decision = if (isTranscoding) StreamDecision.TRANSCODE else StreamDecision.DIRECT_STREAM
+
+    return StreamTechnicalInfo(
+        decision = decision,
+        videoDecision = decision,
+        audioDecision = decision,
+        videoCodec = channel.videoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+        audioCodec = channel.audioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+        videoResolution = normalizeDispatcharrResolution(channel.resolution),
+        audioChannels = parseDispatcharrAudioChannels(channel.audioChannels?.contentOrNull),
+        container =
+            client.outputFormat?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+                ?: channel.streamType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+        bitrateKbps = parseLenientDouble(channel.avgBitrateKbps)?.roundToInt()?.takeIf { it > 0 },
+        transcodeSpeed = ffmpegSpeed?.takeIf { it > 0.0 },
+    )
+}
+
+private fun isDispatcharrChannelOrClientTranscoding(
+    channel: DispatcharrChannelStatusDto,
+    client: DispatcharrProxyClientDto,
+    ffmpegSpeed: Double?,
+): Boolean {
+    if (!client.outputProfileId?.contentOrNull.isNullOrBlank()) return true
+    if (ffmpegSpeed != null && ffmpegSpeed > 0.0) {
+        val profile = channel.streamProfile?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (profile.isNotEmpty() && PASSTHROUGH_PROFILE_KEYWORDS.none { profile.contains(it) }) {
+            return true
+        }
+    }
+    return false
 }
 
 private fun parseDispatcharrUserAgent(rawUa: String?): Pair<String, String?> {
@@ -462,6 +471,208 @@ private const val CGNAT_SECOND_MIN = 64
 private const val CGNAT_SECOND_MAX = 127
 private const val ULA_MASK = 0xFE
 private const val ULA_PREFIX = 0xFC
+
+private fun buildDispatcharrClientIdentity(
+    rawIp: String?,
+    rawUa: String?,
+    rawUserId: String?,
+    fallbackUsername: String?,
+    usersByExternalId: Map<String, MediaUser>,
+): Pair<StreamUser, StreamPlayer> {
+    val ip = rawIp?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    val ua = rawUa?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    val (product, platform) = parseDispatcharrUserAgent(ua)
+    val displayLabel = if (ip != null) "$product ($ip)" else product
+    val isLocal = isDispatcharrLocalAddress(ip)
+    val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
+
+    val authenticatedUserId = DispatcharrMapper.normalizePositiveUserId(rawUserId)
+    val viewerIdentity =
+        if (authenticatedUserId != null) {
+            val cleanFallback = fallbackUsername?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+            val resolvedUsername =
+                usersByExternalId[authenticatedUserId]?.username
+                    ?: cleanFallback
+                    ?: "User $authenticatedUserId"
+            ViewerIdentity.Authenticated(
+                externalUserId = authenticatedUserId,
+                username = resolvedUsername,
+            )
+        } else {
+            ViewerIdentity.fromClientProduct(product)
+        }
+    val user = StreamUser.fromIdentity(viewerIdentity)
+    val player =
+        StreamPlayer(
+            machineIdentifier = sha256Hex("${ip.orEmpty()}|${ua.orEmpty()}").take(CLIENT_HASH_HEX_LEN),
+            product = product,
+            platform = platform,
+            device = ip,
+            title = displayLabel,
+            address = ip,
+            location = location,
+            isLocal = isLocal,
+        )
+    return user to player
+}
+
+private fun mapDispatcharrVodSessions(
+    vod: DispatcharrVodStatsResponseDto,
+    usersByExternalId: Map<String, MediaUser>,
+): List<ActiveStreamSnapshot> {
+    if (vod.vodConnections.isEmpty()) return emptyList()
+    val snapshots = ArrayList<ActiveStreamSnapshot>(vod.vodConnections.size)
+    for (conn in vod.vodConnections) {
+        val clientId = conn.clientId.trim()
+        if (clientId.isEmpty()) continue
+        val contentType = conn.contentType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val mediaType =
+            when (contentType) {
+                "movie" -> MediaType.MOVIE
+                "episode" -> MediaType.EPISODE
+                else -> continue
+            }
+        val contentUuid = conn.contentUuid?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) } ?: continue
+        val meta = conn.contentMetadata
+        val durationMs = parseLenientDouble(meta?.durationSecs)?.let { (it * MILLIS_PER_SECOND).toLong() }?.takeIf { it > 0L }
+        val positionMs = parseLenientDouble(conn.positionSeconds)?.let { (it * MILLIS_PER_SECOND).toLong() }?.coerceAtLeast(0L) ?: 0L
+        val viewOffsetMs = if (durationMs != null) positionMs.coerceAtMost(durationMs) else positionMs
+        val guids = buildVodExternalGuids(meta)
+        val media =
+            if (mediaType == MediaType.EPISODE) {
+                val seriesName = meta?.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+                val episodeTitle =
+                    meta?.episodeName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: conn.contentName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "Episode $contentUuid"
+                StreamMedia(
+                    ratingKey = "vod:episode:$contentUuid",
+                    mediaType = MediaType.EPISODE,
+                    title = episodeTitle,
+                    grandparentTitle = seriesName,
+                    parentIndex = parseLenientInt(meta?.seasonNumber),
+                    index = parseLenientInt(meta?.episodeNumber),
+                    year = parseLenientInt(meta?.seriesYear) ?: parseLenientInt(meta?.year),
+                    durationMs = durationMs,
+                    providerGuid = guids.firstOrNull(),
+                    externalGuids = guids,
+                )
+            } else {
+                val movieTitle = conn.contentName?.trim()?.takeIf { it.isNotEmpty() } ?: "Movie $contentUuid"
+                StreamMedia(
+                    ratingKey = "vod:movie:$contentUuid",
+                    mediaType = MediaType.MOVIE,
+                    title = movieTitle,
+                    year = parseLenientInt(meta?.year),
+                    durationMs = durationMs,
+                    providerGuid = guids.firstOrNull(),
+                    externalGuids = guids,
+                )
+            }
+        val (user, player) =
+            buildDispatcharrClientIdentity(
+                rawIp = conn.clientIp,
+                rawUa = conn.userAgent,
+                rawUserId = conn.userId?.contentOrNull,
+                fallbackUsername = null,
+                usersByExternalId = usersByExternalId,
+            )
+        val encodedSessionId = "$VOD_SESSION_PREFIX$clientId"
+        snapshots +=
+            ActiveStreamSnapshot(
+                sessionId = encodedSessionId,
+                sessionKey = encodedSessionId,
+                state = PlaybackState.PLAYING,
+                viewOffsetMs = viewOffsetMs,
+                media = media,
+                user = user,
+                player = player,
+                technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_STREAM),
+            )
+    }
+    return snapshots
+}
+
+private fun buildVodExternalGuids(meta: DispatcharrVodMetadataDto?): List<String> {
+    if (meta == null) return emptyList()
+    val guids = mutableListOf<String>()
+    val tmdb = meta.tmdbId?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+    if (tmdb != null) guids += "tmdb://$tmdb"
+    val imdb = meta.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) && it.length > 2 }
+    if (imdb != null) guids += "imdb://${imdb.lowercase(Locale.ROOT)}"
+    return guids
+}
+
+private fun mapDispatcharrCatchupSessions(
+    catchup: DispatcharrTimeshiftStatsResponseDto,
+    channelsByUuid: Map<String, DispatcharrChannelDto>,
+    usersByExternalId: Map<String, MediaUser>,
+): List<ActiveStreamSnapshot> {
+    if (catchup.timeshiftSessions.isEmpty()) return emptyList()
+    val snapshots = ArrayList<ActiveStreamSnapshot>()
+    for (session in catchup.timeshiftSessions) {
+        val rawSessionId = session.sessionId.trim()
+        if (rawSessionId.isEmpty() || session.connections.isEmpty()) continue
+        val channelUuid = session.channelUuid?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackChannelId = session.channelId?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val channelKey = channelUuid ?: fallbackChannelId ?: continue
+        val channelInfo = channelUuid?.let(channelsByUuid::get)
+        val channelName =
+            channelInfo?.effectiveName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: channelInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: session.channelName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Channel $channelKey"
+        val logoId = session.logoId ?: channelInfo?.effectiveLogoId ?: channelInfo?.logoId
+        val playbackState = if (session.paused) PlaybackState.PAUSED else PlaybackState.PLAYING
+        val media =
+            StreamMedia(
+                ratingKey = DispatcharrMapper.channelRatingKey(channelKey),
+                mediaType = MediaType.LIVE_TV,
+                title = "$channelName (Catch-up)",
+                grandparentTitle = channelName,
+                thumbPath = DispatcharrMapper.logoArtworkPath(logoId),
+            )
+        val terminateId = "$CATCHUP_SESSION_PREFIX$rawSessionId"
+        for (conn in session.connections) {
+            val clientId = conn.clientId.trim().ifEmpty { rawSessionId }
+            val (user, player) =
+                buildDispatcharrClientIdentity(
+                    rawIp = conn.ipAddress,
+                    rawUa = conn.userAgent,
+                    rawUserId = conn.userId?.contentOrNull,
+                    fallbackUsername = conn.username,
+                    usersByExternalId = usersByExternalId,
+                )
+            val technical =
+                StreamTechnicalInfo(
+                    decision = StreamDecision.DIRECT_STREAM,
+                    videoDecision = StreamDecision.DIRECT_STREAM,
+                    audioDecision = StreamDecision.DIRECT_STREAM,
+                    videoCodec = session.videoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+                    audioCodec = session.audioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+                    videoResolution = normalizeDispatcharrResolution(session.resolution),
+                    audioChannels = parseDispatcharrAudioChannels(session.audioChannels?.contentOrNull),
+                    container = session.streamType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+                    bitrateKbps = parseLenientDouble(conn.avgBitrateKbps)?.roundToInt()?.takeIf { it > 0 },
+                )
+            snapshots +=
+                ActiveStreamSnapshot(
+                    sessionId = terminateId,
+                    sessionKey = "$terminateId:$clientId",
+                    state = playbackState,
+                    viewOffsetMs = 0L,
+                    media = media,
+                    user = user,
+                    player = player,
+                    technical = technical,
+                )
+        }
+    }
+    return snapshots
+}
+
+private fun parseLenientInt(primitive: JsonPrimitive?): Int? =
+    primitive?.contentOrNull?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
 private fun parseLenientDouble(primitive: JsonPrimitive?): Double? =
     primitive?.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }

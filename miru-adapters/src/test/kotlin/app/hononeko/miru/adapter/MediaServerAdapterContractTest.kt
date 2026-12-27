@@ -1766,7 +1766,8 @@ private val DISPATCHARR_CONTRACT_KEY = TestCredentials.apiKey(seed = "dispatchar
 
 private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harness {
     override val expectedServerType = MediaServerProviderCatalog.DISPATCHARR
-    override val expectedCapabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
+    override val expectedCapabilities: MediaServerCapabilities =
+        DispatcharrMediaServerProvider.CAPABILITIES.copy(supportsRealtime = false)
     override val secretToken = DISPATCHARR_CONTRACT_KEY
     override val moviesSectionKey = ""
     override val showsSectionKey = ""
@@ -1777,6 +1778,7 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
     override val terminateSessionId = "ch-1:c-1"
     override val supportsPlatformIdentity: Boolean = false
     override val supportsSingleRequestHealthCheck: Boolean = false
+    override val supportsVodTranscodeTelemetry: Boolean = false
 
     override fun assertAuthHeader(request: HttpRequestData) {
         if (request.url.encodedPath != "/api/core/version/") {
@@ -1792,6 +1794,22 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
             MockEngine { req ->
                 recorded += req
                 when (req.url.encodedPath) {
+                    "/proxy/stats/" ->
+                        respondJson(
+                            """{"live":{"count":1,"channels":[{"channel_id":"ch-1","stream_name":"Channel 4",""" +
+                                """"video_codec":"h264","audio_codec":"aac","resolution":"1920x1080",""" +
+                                """"clients":[{"client_id":"c-1","ip_address":"192.168.1.50","user_agent":"TiviMate/4.7"}]}]},""" +
+                                """"vod":{"vod_connections":[""" +
+                                """{"content_type":"movie","content_uuid":"mov-1","content_name":"Dune",""" +
+                                """"client_id":"vod-m1","client_ip":"192.168.1.51","user_agent":"Infuse/7.7",""" +
+                                """"position_seconds":120,"content_metadata":{"duration_secs":9300,"year":2021}},""" +
+                                """{"content_type":"episode","content_uuid":"ep-1","content_name":"Severance - Pilot",""" +
+                                """"client_id":"vod-e1","client_ip":"203.0.113.10","user_agent":"VLC/3.0",""" +
+                                """"position_seconds":60,"content_metadata":{"series_name":"Severance",""" +
+                                """"episode_name":"Pilot","season_number":1,"episode_number":1,"duration_secs":3000}}""" +
+                                """]},"catchup":{"timeshift_sessions":[]}}""",
+                        )
+
                     "/proxy/ts/status" ->
                         respondJson(
                             """{"count":1,"channels":[{"channel_id":"ch-1","stream_name":"Channel 4",""" +
@@ -1833,7 +1851,9 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
     }
 
     override fun createEmptySessionsAdapter(): MediaServerAdapter =
-        buildSimpleAdapter { respondJson("""{"count":0,"channels":[]}""") }
+        buildSimpleAdapter {
+            respondJson("""{"live":{"count":0,"channels":[]},"vod":{"vod_connections":[]},"catchup":{"timeshift_sessions":[]}}""")
+        }
 
     override fun createMissingParentDetailsAdapter(): MediaServerAdapter = createHealthyAdapter().first
 

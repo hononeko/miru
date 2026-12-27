@@ -76,6 +76,8 @@ class AdapterFacetsAndStableIdentityTest :
                                                 """{"version":"0.15.0","instance_id":"disp-inst-uuid-42"}""",
                                                 headers = jsonRespHeaders(),
                                             )
+                                        "/proxy/stats/" ->
+                                            respond("", HttpStatusCode.NotFound)
                                         "/proxy/ts/status" ->
                                             respond(
                                                 """{"count":1,"channels":[{"channel_id":"ch-1","stream_name":"BBC One",""" +

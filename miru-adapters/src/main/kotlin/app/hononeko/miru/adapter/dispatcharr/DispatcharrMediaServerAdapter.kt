@@ -4,9 +4,11 @@ import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.SessionControlCapability
@@ -19,6 +21,8 @@ import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.right
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -67,6 +71,7 @@ class DispatcharrMediaServerAdapter(
     private val authSession: DispatcharrAuthSession,
     private val clock: () -> Long = System::currentTimeMillis,
     private val stableMachineId: String? = null,
+    private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
 ) : MediaServerAdapter,
     UserRosterCapability,
     SessionControlCapability {
@@ -79,10 +84,12 @@ class DispatcharrMediaServerAdapter(
             ),
         clock: () -> Long = System::currentTimeMillis,
         stableMachineId: String? = null,
+        eventSource: Flow<MediaServerEvent> = emptyFlow(),
     ) : this(
         authSession = DispatcharrAuthSession(baseUrl = baseUrl, credentials = credentials, httpClient = httpClient),
         clock = clock,
         stableMachineId = stableMachineId,
+        eventSource = eventSource,
     )
 
     private data class CachedChannels(
@@ -147,6 +154,12 @@ class DispatcharrMediaServerAdapter(
 
     @Volatile
     private var lastUserMissRefreshAtMs: Long? = null
+
+    @Volatile
+    private var combinedStatsUnsupported: Boolean = false
+
+    private val jwtRealtimeSource = RealtimeEventSource { eventSource }
+
     private val observedStatusLogoIds =
         BoundedTtlCache<String, Int>(
             maxEntries = MAX_OBSERVED_STATUS_LOGO_IDS,
@@ -161,6 +174,9 @@ class DispatcharrMediaServerAdapter(
 
     override val serverType: String = PROVIDER_NAME
     override val declaredCapabilities: MediaServerCapabilities = DispatcharrMediaServerProvider.CAPABILITIES
+
+    override val realtimeEvents: RealtimeEventSource?
+        get() = if (authSession.isJwtAuth) jwtRealtimeSource else null
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -199,48 +215,99 @@ class DispatcharrMediaServerAdapter(
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
         either {
-            val statusJson = authSession.getJson("/proxy/ts/status", resourceHint = "proxy status").bind()
-            val status = decodeProxyStatus(statusJson).bind()
-            val nonPreviewChannels =
-                status.channels.filterNot { DispatcharrMapper.isPreviewWorkerId(it.channelId) }
-            if (nonPreviewChannels.isEmpty()) {
-                return@either emptyList()
-            }
-            recordObservedStatusLogos(nonPreviewChannels)
+            val combined = fetchCombinedOrLegacyStatus().bind()
+            val liveStatus = combined.live ?: DispatcharrProxyStatusResponseDto()
+            val vodStats = combined.vod ?: DispatcharrVodStatsResponseDto()
+            val catchupStats = combined.catchup ?: DispatcharrTimeshiftStatsResponseDto()
 
-            val activeChannels =
+            val nonPreviewChannels =
+                liveStatus.channels.filterNot { DispatcharrMapper.isPreviewWorkerId(it.channelId) }
+            recordObservedStatusLogos(nonPreviewChannels)
+            recordObservedCatchupLogos(catchupStats.timeshiftSessions)
+
+            val activeLiveChannels =
                 nonPreviewChannels.filter { ch ->
                     ch.clients.isNotEmpty() && ch.channelId.trim().isNotEmpty()
                 }
-            val activeChannelUuids =
-                activeChannels
-                    .map { it.channelId.trim() }
-                    .distinct()
-            if (activeChannelUuids.isEmpty()) {
+            val activeLiveChannelUuids = activeLiveChannels.map { it.channelId.trim() }.distinct()
+            val hasCatchup = catchupStats.timeshiftSessions.any { it.connections.isNotEmpty() }
+            val hasVod = vodStats.vodConnections.isNotEmpty()
+            if (activeLiveChannelUuids.isEmpty() && !hasCatchup && !hasVod) {
                 return@either emptyList()
             }
 
-            val referencedUserIds =
-                activeChannels
-                    .flatMap { it.clients }
-                    .mapNotNullTo(LinkedHashSet()) { DispatcharrMapper.normalizePositiveUserId(it.userId?.contentOrNull) }
-
-            val channelsByUuid = loadChannelsCached()
-            val programsByUuid = loadCurrentProgramsCached(activeChannelUuids)
+            val referencedUserIds = collectReferencedUserIds(activeLiveChannels, vodStats, catchupStats)
+            val channelsByUuid =
+                if (activeLiveChannelUuids.isNotEmpty() || hasCatchup) loadChannelsCached() else emptyMap()
+            val programsByUuid =
+                if (activeLiveChannelUuids.isNotEmpty()) loadCurrentProgramsCached(activeLiveChannelUuids) else emptyMap()
             val usersByExternalId =
-                if (referencedUserIds.isEmpty()) {
-                    emptyMap()
-                } else {
-                    loadUsersForAttribution(referencedUserIds)
-                }
-            DispatcharrMapper.mapActiveSessions(
-                status = status.copy(channels = nonPreviewChannels),
-                channelsByUuid = channelsByUuid,
-                currentProgramsByUuid = programsByUuid,
-                usersByExternalId = usersByExternalId,
-                nowMs = clock(),
-            )
+                if (referencedUserIds.isEmpty()) emptyMap() else loadUsersForAttribution(referencedUserIds)
+
+            val nowMs = clock()
+            val liveSnapshots =
+                DispatcharrMapper.mapActiveSessions(
+                    status = liveStatus.copy(channels = nonPreviewChannels),
+                    channelsByUuid = channelsByUuid,
+                    currentProgramsByUuid = programsByUuid,
+                    usersByExternalId = usersByExternalId,
+                    nowMs = nowMs,
+                )
+            val vodSnapshots = DispatcharrMapper.mapVodSessions(vodStats, usersByExternalId)
+            val catchupSnapshots = DispatcharrMapper.mapCatchupSessions(catchupStats, channelsByUuid, usersByExternalId)
+            liveSnapshots + vodSnapshots + catchupSnapshots
         }
+
+    private suspend fun fetchCombinedOrLegacyStatus(): Either<MiruError, DispatcharrCombinedStatsResponseDto> =
+        either {
+            if (!combinedStatsUnsupported) {
+                when (val combinedRes = authSession.getJson("/proxy/stats/", resourceHint = "combined proxy stats")) {
+                    is Either.Right -> return@either decodeCombinedStats(combinedRes.value).bind()
+                    is Either.Left -> {
+                        if (combinedRes.value is MiruError.NotFound) {
+                            combinedStatsUnsupported = true
+                        } else {
+                            raise(combinedRes.value)
+                        }
+                    }
+                }
+            }
+            val statusJson = authSession.getJson("/proxy/ts/status", resourceHint = "proxy status").bind()
+            val live = decodeProxyStatus(statusJson).bind()
+            DispatcharrCombinedStatsResponseDto(live = live)
+        }
+
+    private fun collectReferencedUserIds(
+        activeLiveChannels: List<DispatcharrChannelStatusDto>,
+        vodStats: DispatcharrVodStatsResponseDto,
+        catchupStats: DispatcharrTimeshiftStatsResponseDto,
+    ): Set<String> {
+        val ids = LinkedHashSet<String>()
+        for (channel in activeLiveChannels) {
+            for (client in channel.clients) {
+                DispatcharrMapper.normalizePositiveUserId(client.userId?.contentOrNull)?.let(ids::add)
+            }
+        }
+        for (conn in vodStats.vodConnections) {
+            DispatcharrMapper.normalizePositiveUserId(conn.userId?.contentOrNull)?.let(ids::add)
+        }
+        for (session in catchupStats.timeshiftSessions) {
+            for (conn in session.connections) {
+                DispatcharrMapper.normalizePositiveUserId(conn.userId?.contentOrNull)?.let(ids::add)
+            }
+        }
+        return ids
+    }
+
+    private fun recordObservedCatchupLogos(sessions: List<DispatcharrTimeshiftSessionDto>) {
+        for (session in sessions) {
+            val cid = session.channelUuid?.trim().orEmpty()
+            val lid = session.logoId
+            if (cid.isNotEmpty() && lid != null && lid > 0) {
+                observedStatusLogoIds.put(cid, lid)
+            }
+        }
+    }
 
     override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
         loadUsersStrict().map { it.users }
@@ -277,20 +344,48 @@ class DispatcharrMediaServerAdapter(
                     fieldErrors = mapOf("reason" to "must be at most $MAX_TERMINATION_REASON_LENGTH characters without control characters"),
                 ).left()
         }
-        val (channelId, clientId) =
-            DispatcharrMapper.parseSessionId(trimmedSessionId)
+        val target =
+            DispatcharrMapper.parseSessionTarget(trimmedSessionId)
                 ?: return MiruError
                     .ValidationError(
                         message = "Invalid Dispatcharr session identifier",
-                        fieldErrors = mapOf("sessionId" to "must be formatted as <channelId>:<clientId>"),
+                        fieldErrors =
+                            mapOf(
+                                "sessionId" to
+                                    "must be formatted as <channelId>:<clientId>, vod:<clientId>, or catchup:<sessionId>",
+                            ),
                     ).left()
-        val payload = DispatcharrJson.encodeToString(DispatcharrStopClientRequestDto(clientId = clientId))
-        return authSession
-            .postJson(
-                path = "/proxy/ts/stop_client/$channelId",
-                jsonBody = payload,
-                resourceHint = "stop client",
-            ).map {}
+        return when (target) {
+            is DispatcharrSessionTarget.Live -> {
+                val payload = DispatcharrJson.encodeToString(DispatcharrStopClientRequestDto(clientId = target.clientId))
+                authSession
+                    .postJson(
+                        path = "/proxy/ts/stop_client/${target.channelId}",
+                        jsonBody = payload,
+                        resourceHint = "stop client",
+                    ).map {}
+            }
+
+            is DispatcharrSessionTarget.Vod -> {
+                val payload = DispatcharrJson.encodeToString(DispatcharrStopClientRequestDto(clientId = target.clientId))
+                authSession
+                    .postJson(
+                        path = "/proxy/vod/stop_client/",
+                        jsonBody = payload,
+                        resourceHint = "stop vod client",
+                    ).map {}
+            }
+
+            is DispatcharrSessionTarget.Catchup -> {
+                val payload = DispatcharrJson.encodeToString(DispatcharrStopSessionRequestDto(sessionId = target.sessionId))
+                authSession
+                    .postJson(
+                        path = "/proxy/catchup/stop_client/",
+                        jsonBody = payload,
+                        resourceHint = "stop catchup session",
+                    ).map {}
+            }
+        }
     }
 
     override fun mediaArtworkPath(
@@ -609,6 +704,16 @@ class DispatcharrMediaServerAdapter(
                 MiruError.UpstreamUnavailable(
                     provider = PROVIDER_NAME,
                     message = "Failed to decode Dispatcharr proxy status response.",
+                )
+            }
+
+    private fun decodeCombinedStats(raw: String): Either<MiruError, DispatcharrCombinedStatsResponseDto> =
+        Either
+            .catch { DispatcharrJson.decodeFromString<DispatcharrCombinedStatsResponseDto>(raw) }
+            .mapLeft {
+                MiruError.UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Failed to decode Dispatcharr combined proxy stats response.",
                 )
             }
 

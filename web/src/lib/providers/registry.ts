@@ -219,7 +219,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			}
 		},
 		dispatcharr: {
-			description: 'Dispatcharr IPTV proxy and live TV server.',
+			description: 'Dispatcharr IPTV proxy, live TV, and VOD server.',
 			manualDescription: 'Connect directly using your Dispatcharr server URL and credentials',
 			tokenLabel: 'Dispatcharr API Key / Token',
 			tokenPlaceholder: 'Paste Dispatcharr API key or token',
@@ -236,11 +236,11 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			authTips: {
 				TOKEN: {
 					recommended: true,
-					text: 'Uses a Dispatcharr admin Personal API Key (X-API-Key) without storing a password. Authenticated XC/API viewers sync into People for tracking controls; unauthenticated M3U clients remain anonymous.'
+					text: 'Uses a Dispatcharr admin Personal API Key (X-API-Key) with periodic polling (no password stored). Authenticated XC/API viewers sync into People; unauthenticated M3U clients remain anonymous.'
 				},
 				USERNAME_PASSWORD: {
 					recommended: false,
-					text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh). Authenticated XC/API viewers sync into People for tracking controls; unauthenticated M3U clients remain anonymous.'
+					text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh) and enables real-time WebSocket updates (/ws/). Authenticated XC/API viewers sync into People; unauthenticated M3U clients remain anonymous.'
 				}
 			}
 		}

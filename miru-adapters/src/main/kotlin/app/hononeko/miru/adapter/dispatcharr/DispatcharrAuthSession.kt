@@ -62,6 +62,7 @@ class DispatcharrAuthSession(
     httpClient: HttpClient,
 ) {
     val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+    val isJwtAuth: Boolean = credentials is ServerCredentials.UsernamePassword
     private val allowedOrigins: Set<ServerOrigin> = dispatcharrAllowedOrigins(normalizedBaseUrl)
 
     private val client =
@@ -167,6 +168,27 @@ class DispatcharrAuthSession(
         ) {
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         }
+    }
+
+    /** Obtains (or lazily authenticates) the current JWT lease for WebSocket / REST callers. */
+    suspend fun currentJwtLease(): Either<MiruError, JwtLease<Unit>> =
+        if (!isJwtAuth) {
+            MiruError.Conflict("Dispatcharr JWT authentication requires username/password credentials.").left()
+        } else {
+            jwtSession.currentLease()
+        }
+
+    /** Refreshes or re-authenticates after a rejected JWT lease (e.g., expired `/ws/` token). */
+    suspend fun refreshJwtAfterUnauthorized(failedLease: JwtLease<Unit>): Either<MiruError, JwtLease<Unit>> =
+        if (!isJwtAuth) {
+            MiruError.Conflict("Dispatcharr JWT authentication requires username/password credentials.").left()
+        } else {
+            jwtSession.refreshAfterUnauthorized(failedLease)
+        }
+
+    /** Clears the cached JWT if it still matches [accessToken]. */
+    suspend fun invalidateJwtToken(accessToken: String? = null) {
+        jwtSession.invalidate(accessToken)
     }
 
     fun sanitize(text: String): String {

@@ -38,6 +38,7 @@ object MediaServerAdapterContractSpec {
         val expectedCapabilities: MediaServerCapabilities get() = MediaServerCapabilities.FULL
         val supportsPlatformIdentity: Boolean get() = true
         val supportsSingleRequestHealthCheck: Boolean get() = true
+        val supportsVodTranscodeTelemetry: Boolean get() = true
         val supportsMusicHierarchy: Boolean get() = true
         val supportsExactTotalCount: Boolean get() = true
         val supportsStandaloneSeasons: Boolean get() = true
@@ -123,27 +124,31 @@ object MediaServerAdapterContractSpec {
                 directPlay.media.durationMs shouldBe 9_300_000L
                 directPlay.player.location shouldBe StreamLocation.LAN
                 directPlay.player.isLocal shouldBe true
-                directPlay.technical.decision shouldBe StreamDecision.DIRECT_PLAY
-                directPlay.technical.videoResolution shouldBe "4k"
-                directPlay.technical.isHwTranscode shouldBe false
+                if (harness.supportsVodTranscodeTelemetry) {
+                    directPlay.technical.decision shouldBe StreamDecision.DIRECT_PLAY
+                    directPlay.technical.videoResolution shouldBe "4k"
+                    directPlay.technical.isHwTranscode shouldBe false
+                }
             }
 
             if (MediaType.EPISODE in supportedTypes) {
                 val transcode = sessions.first { it.media.mediaType == MediaType.EPISODE }
-                transcode.state shouldBe PlaybackState.PAUSED
                 transcode.media.grandparentTitle shouldBe "Severance"
-                transcode.media.parentTitle shouldBe "Season 1"
                 transcode.media.parentIndex shouldBe 1
                 transcode.media.index shouldBe 1
                 transcode.player.location shouldBe StreamLocation.WAN
                 transcode.player.isLocal shouldBe false
-                transcode.technical.decision shouldBe StreamDecision.TRANSCODE
-                transcode.technical.videoDecision shouldBe StreamDecision.TRANSCODE
-                transcode.technical.audioDecision shouldBe StreamDecision.TRANSCODE
-                transcode.technical.isHwTranscode shouldBe true
-                transcode.technical.transcodeVideoCodec shouldBe "h264"
-                transcode.technical.transcodeAudioCodec shouldBe "aac"
-                transcode.technical.subtitleDecision shouldBe "burn"
+                if (harness.supportsVodTranscodeTelemetry) {
+                    transcode.state shouldBe PlaybackState.PAUSED
+                    transcode.media.parentTitle shouldBe "Season 1"
+                    transcode.technical.decision shouldBe StreamDecision.TRANSCODE
+                    transcode.technical.videoDecision shouldBe StreamDecision.TRANSCODE
+                    transcode.technical.audioDecision shouldBe StreamDecision.TRANSCODE
+                    transcode.technical.isHwTranscode shouldBe true
+                    transcode.technical.transcodeVideoCodec shouldBe "h264"
+                    transcode.technical.transcodeAudioCodec shouldBe "aac"
+                    transcode.technical.subtitleDecision shouldBe "burn"
+                }
             }
 
             if (MediaType.CLIP in supportedTypes) {

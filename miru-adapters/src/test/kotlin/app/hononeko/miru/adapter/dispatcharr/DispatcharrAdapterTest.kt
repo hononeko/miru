@@ -155,7 +155,7 @@ class DispatcharrAdapterTest :
                 req.url.toString() shouldNotContain apiKey
             }
 
-            // Second poll within cache TTL reuses channel + EPG caches without extra HTTP calls
+            // Second poll within cache TTL reuses channel + EPG caches and sticky /proxy/ts/status fallback
             val countBeforeSecondPoll = recorded.size
             adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 2
             recorded.size shouldBe countBeforeSecondPoll + 1
@@ -341,27 +341,44 @@ class DispatcharrAdapterTest :
             provider.supportedAuthMethods shouldBe linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
             provider.capabilities.supportsUserRoster shouldBe true
             provider.capabilities.supportsTermination shouldBe true
+            provider.capabilities.supportsRealtime shouldBe true
             provider.capabilities.supportsUserIdentity shouldBe true
             provider.capabilities.supportsMediaDetails shouldBe false
             provider.capabilities.supportsPlaybackProgress shouldBe false
             provider.capabilities.supportsLibraries shouldBe false
-            provider.capabilities.supportedMediaTypes shouldBe setOf(MediaType.LIVE_TV)
+            provider.capabilities.supportedMediaTypes shouldBe setOf(MediaType.LIVE_TV, MediaType.MOVIE, MediaType.EPISODE)
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val opened =
+            val openedToken =
                 provider.openConnection(
                     config =
                         ServerInstanceConnectionConfig(
                             baseUrl = DISPATCHARR_URL,
                             credentials = ServerCredentials.Token(TestCredentials.apiKey(seed = "disp-open")),
                             pollIntervalSeconds = 20,
-                            websocketEnabled = false,
+                            websocketEnabled = true,
                         ),
                     pipelineScope = scope,
                 )
-            opened.notificationSource.shouldBeNull()
-            opened.adapter.serverType shouldBe "dispatcharr"
-            opened.onClose()
+            openedToken.notificationSource.shouldBeNull()
+            openedToken.adapter.capabilities.supportsRealtime shouldBe false
+            openedToken.adapter.serverType shouldBe "dispatcharr"
+            openedToken.onClose()
+
+            val openedJwt =
+                provider.openConnection(
+                    config =
+                        ServerInstanceConnectionConfig(
+                            baseUrl = DISPATCHARR_URL,
+                            credentials = ServerCredentials.UsernamePassword("admin", TestCredentials.password(seed = "disp-open-jwt")),
+                            pollIntervalSeconds = 20,
+                            websocketEnabled = true,
+                        ),
+                    pipelineScope = scope,
+                )
+            openedJwt.notificationSource.shouldNotBeNull().shouldBeInstanceOf<DispatcharrNotificationListener>()
+            openedJwt.adapter.capabilities.supportsRealtime shouldBe true
+            openedJwt.onClose()
 
             val revocation =
                 provider.revokeCredentials(
@@ -940,5 +957,113 @@ class DispatcharrAdapterTest :
             capturedPaths shouldBe listOf("/proxy/ts/stop_client/$channelUuid")
 
             adapter.terminateSession("missing-ch:client_123", "Stop").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+        }
+
+        test("polls combined /proxy/stats/ for live, VOD movies/episodes with GUIDs, and catch-up sessions, and stops each type") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-combined-key")
+            val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
+            val capturedPaths = mutableListOf<String>()
+
+            val engine =
+                MockEngine { req ->
+                    capturedPaths += req.url.encodedPath
+                    when (req.url.encodedPath) {
+                        "/proxy/stats/" ->
+                            respond(
+                                """{"live":{"count":1,"channels":[""" +
+                                    """{"channel_id":"$channelUuid","stream_name":"ESPN HD","video_codec":"h264",""" +
+                                    """"clients":[{"client_id":"live-1","ip_address":"10.0.0.5",""" +
+                                    """"user_agent":"TiviMate/5.0","user_id":"7"}]}]},""" +
+                                    """"vod":{"vod_connections":[""" +
+                                    """{"content_type":"movie","content_uuid":"mov-uuid-1","content_name":"Inception",""" +
+                                    """"client_id":"vod-m1","client_ip":"192.168.1.20","user_agent":"Infuse/7.7",""" +
+                                    """"user_id":"7","position_seconds":600,""" +
+                                    """"content_metadata":{"year":2010,"duration_secs":8880,"tmdb_id":27205,"imdb_id":"tt1375666"}},""" +
+                                    """{"content_type":"episode","content_uuid":"ep-uuid-1","content_name":"Andor - Kassa",""" +
+                                    """"client_id":"vod-e1","client_ip":"203.0.113.44","user_agent":"VLC/3.0","user_id":"0",""" +
+                                    """"position_seconds":120,"content_metadata":{"series_name":"Andor","episode_name":"Kassa",""" +
+                                    """"season_number":1,"episode_number":1,"series_year":2022,"duration_secs":2500,"tmdb_id":83867}}""" +
+                                    """]},"catchup":{"timeshift_sessions":[""" +
+                                    """{"session_id":"ts-42","channel_id":42,"channel_uuid":"$channelUuid",""" +
+                                    """"channel_name":"ESPN HD","logo_id":19,"paused":true,"resolution":"1920x1080",""" +
+                                    """"video_codec":"h264","audio_codec":"aac","audio_channels":"2.0","stream_type":"mpegts",""" +
+                                    """"connections":[{"client_id":"ts-c1","session_id":"ts-42","ip_address":"10.0.0.8",""" +
+                                    """"user_agent":"Kodi/21","user_id":"9","username":"catchup_viewer","avg_bitrate_kbps":5200.4}]}""" +
+                                    """]}}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/accounts/users/" ->
+                            respond("""[{"id":7,"username":"alice","user_level":0}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/channels/channels/" ->
+                            respond("""[{"uuid":"$channelUuid","name":"ESPN HD","logo_id":19}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/epg/current-programs/" ->
+                            respond("""[{"channel_uuid":"$channelUuid","title":"SportsCenter"}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/proxy/vod/stop_client/" ->
+                            respond("""{"message":"VOD client stop signal sent","client_id":"vod-m1"}""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/proxy/catchup/stop_client/" ->
+                            respond(
+                                """{"message":"Timeshift session stop signal sent","session_id":"ts-42"}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 4
+
+            val live = sessions.first { it.sessionId == "$channelUuid:live-1" }
+            live.media.mediaType shouldBe MediaType.LIVE_TV
+            live.media.title shouldBe "SportsCenter"
+            live.user.username shouldBe "alice"
+
+            val movie = sessions.first { it.sessionId == "vod:vod-m1" }
+            movie.media.mediaType shouldBe MediaType.MOVIE
+            movie.media.title shouldBe "Inception"
+            movie.media.year shouldBe 2010
+            movie.media.durationMs shouldBe 8_880_000L
+            movie.viewOffsetMs shouldBe 600_000L
+            movie.media.providerGuid shouldBe "tmdb://27205"
+            movie.media.externalGuids shouldBe listOf("tmdb://27205", "imdb://tt1375666")
+            movie.user.externalId shouldBe "7"
+            movie.user.username shouldBe "alice"
+
+            val episode = sessions.first { it.sessionId == "vod:vod-e1" }
+            episode.media.mediaType shouldBe MediaType.EPISODE
+            episode.media.grandparentTitle shouldBe "Andor"
+            episode.media.title shouldBe "Kassa"
+            episode.media.parentIndex shouldBe 1
+            episode.media.index shouldBe 1
+            episode.media.year shouldBe 2022
+            episode.user.isAnonymous shouldBe true
+
+            val catchup = sessions.first { it.sessionId == "catchup:ts-42" }
+            catchup.state shouldBe PlaybackState.PAUSED
+            catchup.media.mediaType shouldBe MediaType.LIVE_TV
+            catchup.media.title shouldBe "ESPN HD (Catch-up)"
+            catchup.media.thumbPath shouldBe "/api/channels/logos/19/cache"
+            catchup.user.externalId shouldBe "9"
+            catchup.user.username shouldBe "catchup_viewer"
+            catchup.technical.bitrateKbps shouldBe 5200
+
+            adapter.terminateSession("vod:vod-m1", "Admin stop").shouldBeRight()
+            adapter.terminateSession("catchup:ts-42", "Admin stop").shouldBeRight()
+            capturedPaths.contains("/proxy/vod/stop_client/") shouldBe true
+            capturedPaths.contains("/proxy/catchup/stop_client/") shouldBe true
         }
     })

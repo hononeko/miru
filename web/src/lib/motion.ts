@@ -912,7 +912,7 @@ export function toastOut(
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
 				: isTop
-					? `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 6).toFixed(2)}px);`
-					: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateX(${(u * 12).toFixed(2)}px);`
+					? `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 6).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
+					: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateX(${(u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
 	};
 }

@@ -149,8 +149,8 @@ export class ToastsStore {
 	private seenServerIdSet = new Set<string>();
 	private inlineScopes = new Map<string, number>();
 	private timers = new Map<string, TimerEntry>();
-	private pausedByInteraction = false;
-	private pausedByHiddenTab = false;
+	private pausedByInteraction = $state(false);
+	private pausedByHiddenTab = $state(false);
 	private visibilityListener: (() => void) | null = null;
 
 	constructor(options: ToastsStoreOptions = {}) {
@@ -165,6 +165,10 @@ export class ToastsStore {
 
 	get hasVisible(): boolean {
 		return this.items.length > 0;
+	}
+
+	get isPaused(): boolean {
+		return this.timersPaused;
 	}
 
 	bindAccount(accountId: string | null): void {

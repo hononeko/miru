@@ -1,3 +1,5 @@
+import { toastsStore } from './toasts.svelte';
+
 /** How long a stream may stay active after its termination was accepted before it counts as still playing. */
 export const TERMINATION_OVERDUE_MS = 60_000;
 /** How long a brief confirmation stays visible after a terminated stream finishes stopping. */
@@ -16,6 +18,11 @@ export interface CompletedTermination {
 	label: string;
 }
 
+export interface TerminationTrackerOptions {
+	onCompleted?: (key: string, label: string) => void;
+	onOverdue?: (key: string, label: string) => void;
+}
+
 /**
  * Follows streams from the accepted termination until they stop. Plex only tells the viewer's app to stop when the app
  * next reports its progress, so an accepted termination is not yet a stopped stream.
@@ -25,6 +32,13 @@ export class TerminationTracker {
 	completedNotices = $state<CompletedTermination[]>([]);
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private completedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly onCompleted?: (key: string, label: string) => void;
+	private readonly onOverdue?: (key: string, label: string) => void;
+
+	constructor(options: TerminationTrackerOptions = {}) {
+		this.onCompleted = options.onCompleted;
+		this.onOverdue = options.onOverdue;
+	}
 
 	get notices(): PendingTermination[] {
 		return this.items.filter((item) => !item.dismissed);
@@ -45,7 +59,10 @@ export class TerminationTracker {
 		this.items = [...this.items, { key, label, reason, overdue: false, dismissed: false }];
 		this.timers.set(
 			key,
-			setTimeout(() => this.update(key, { overdue: true, dismissed: false }), TERMINATION_OVERDUE_MS)
+			setTimeout(() => {
+				this.update(key, { overdue: true, dismissed: false });
+				this.onOverdue?.(key, label);
+			}, TERMINATION_OVERDUE_MS)
 		);
 	}
 
@@ -85,6 +102,7 @@ export class TerminationTracker {
 			key,
 			setTimeout(() => this.dismissCompleted(key), TERMINATION_COMPLETED_MS)
 		);
+		this.onCompleted?.(key, label);
 	}
 
 	private update(key: string, changes: Partial<PendingTermination>): void {
@@ -101,4 +119,25 @@ export class TerminationTracker {
 }
 
 /** Persistent session-scoped termination tracker cleared via `resetSessionStores()`. */
-export const terminationsStore = new TerminationTracker();
+export const terminationsStore = new TerminationTracker({
+	onCompleted: (key, label) => {
+		toastsStore.push({
+			tone: 'success',
+			title: 'Stream stopped',
+			detail: label,
+			dedupeKey: `termination:${key}`,
+			inlineScope: 'live:terminations',
+			action: { label: 'View Live', href: '/' }
+		});
+	},
+	onOverdue: (key, label) => {
+		toastsStore.push({
+			tone: 'warning',
+			title: 'Stream still playing',
+			detail: `${label} did not stop within 60s.`,
+			dedupeKey: `termination:${key}`,
+			inlineScope: 'live:terminations',
+			action: { label: 'View Live', href: '/' }
+		});
+	}
+});

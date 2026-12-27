@@ -9,6 +9,8 @@ import app.hononeko.miru.importer.core.BackgroundJobSnapshot
 import app.hononeko.miru.importer.core.BackgroundJobSpec
 import app.hononeko.miru.importer.core.BackgroundJobStatus
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.buildImportFailureNotification
+import app.hononeko.miru.importer.core.buildPlayImportDetail
 import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.port.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.port.FinalizeTautulliUploadResponse
@@ -24,6 +26,10 @@ import app.hononeko.miru.importer.port.TautulliImportPhase
 import app.hononeko.miru.importer.port.TautulliImportProgress
 import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.importer.port.TautulliUploadChunkResponse
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -55,6 +61,7 @@ class TautulliImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle,
     TautulliImportJobPort {
@@ -73,6 +80,7 @@ class TautulliImportJobManager(
             idGenerator = idGenerator,
             parentScope = scope,
             webhookEmitter = webhookEmitter,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importCoordinator,
             stateLock = stateLock,
             onJobEvicted = { jobMeta.remove(it) },
@@ -141,6 +149,7 @@ class TautulliImportJobManager(
         serverId: String?,
         upgradeSparsePlays: Boolean,
         deduplicateExistingPlays: Boolean,
+        actorAccountId: String?,
     ): Either<MiruError, TautulliImportJobResponse> =
         either {
             ensure(!registry.isStopped) { MiruError.Conflict(SHUTTING_DOWN_MESSAGE) }
@@ -150,6 +159,7 @@ class TautulliImportJobManager(
                         uploadId = uploadId,
                         dryRun = dryRun,
                         serverId = serverId,
+                        actorAccountId = actorAccountId,
                         initialPhase = TautulliImportPhase.OPENING,
                         operationLabel = "Tautulli import",
                         ownerPrefix = "tautulli",
@@ -166,7 +176,10 @@ class TautulliImportJobManager(
         }
 
     /** Starts an asynchronous background import job directly against a live Tautulli HTTP API v2 instance. */
-    override suspend fun startApiJob(request: StartTautulliApiImportRequest): Either<MiruError, TautulliImportJobResponse> =
+    override suspend fun startApiJob(
+        request: StartTautulliApiImportRequest,
+        actorAccountId: String?,
+    ): Either<MiruError, TautulliImportJobResponse> =
         either {
             ensure(!registry.isStopped) { MiruError.Conflict(SHUTTING_DOWN_MESSAGE) }
             val normalizedBaseUrl = TautulliApiClient.validateBaseUrlSyntax(request.baseUrl).bind()
@@ -177,6 +190,7 @@ class TautulliImportJobManager(
                 uploadId = null,
                 dryRun = request.dryRun,
                 serverId = request.serverId,
+                actorAccountId = actorAccountId,
                 initialPhase = TautulliImportPhase.CONNECTING,
                 operationLabel = "Tautulli API import",
                 ownerPrefix = "tautulli-api",
@@ -249,6 +263,7 @@ class TautulliImportJobManager(
         uploadId: String?,
         dryRun: Boolean,
         serverId: String?,
+        actorAccountId: String?,
         initialPhase: TautulliImportPhase,
         operationLabel: String,
         ownerPrefix: String,
@@ -308,6 +323,27 @@ class TautulliImportJobManager(
                             timestampMs = completion.finishedAtMs,
                         )
                     },
+                    onCompletedNotification = { completion ->
+                        actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                            UserNotification(
+                                targetAccountId = accountId,
+                                kind = UserNotificationKind.IMPORT_COMPLETED,
+                                severity = UserNotificationSeverity.SUCCESS,
+                                title = if (completion.report.dryRun) "Tautulli dry-run complete" else "Tautulli import complete",
+                                detail =
+                                    buildPlayImportDetail(
+                                        imported = completion.report.historyImported,
+                                        upgraded = completion.report.historyUpgraded,
+                                        dryRun = completion.report.dryRun,
+                                    ),
+                                dedupeKey = "import:tautulli:${completion.jobId}",
+                                inlineScope = "import:tautulli",
+                                actionHref = "/admin?section=import&source=tautulli",
+                                actionLabel = "View import",
+                                createdAtMs = completion.finishedAtMs,
+                            )
+                        }
+                    },
                     onFailed =
                         uploadId?.let { stagedId ->
                             { id, finishedAtMs, _ -> uploadStager.releaseActiveJob(stagedId, id, finishedAtMs) }
@@ -320,6 +356,16 @@ class TautulliImportJobManager(
                             reason = failure.problem.detail,
                             durationMs = failure.durationMs,
                             timestampMs = failure.finishedAtMs,
+                        )
+                    },
+                    onFailedNotification = { failure, cancelled ->
+                        buildImportFailureNotification(
+                            actorAccountId = actorAccountId,
+                            sourceLabel = "Tautulli import",
+                            sourceParam = "tautulli",
+                            jobId = failure.jobId,
+                            failure = failure,
+                            cancelled = cancelled,
                         )
                     },
                     onRemoved =

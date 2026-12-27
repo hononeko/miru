@@ -1,0 +1,234 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrowserNotificationsController } from './browserNotifications.svelte';
+
+class MockNotification {
+	static permission: NotificationPermission = 'default';
+	static requestPermission = vi.fn(async (): Promise<NotificationPermission> => MockNotification.permission);
+	static instances: MockNotification[] = [];
+
+	readonly title: string;
+	readonly options: NotificationOptions | undefined;
+	onclick: (() => void) | null = null;
+	onclose: (() => void) | null = null;
+	closed = false;
+
+	constructor(title: string, options?: NotificationOptions) {
+		this.title = title;
+		this.options = options;
+		MockNotification.instances.push(this);
+	}
+
+	close(): void {
+		this.closed = true;
+		this.onclose?.();
+	}
+}
+
+class FakeBroadcastChannel {
+	static peers = new Set<FakeBroadcastChannel>();
+	onmessage: ((ev: MessageEvent) => void) | null = null;
+
+	constructor(_name: string) {
+		FakeBroadcastChannel.peers.add(this);
+	}
+
+	postMessage(data: unknown): void {
+		for (const peer of FakeBroadcastChannel.peers) {
+			if (peer !== this) {
+				peer.onmessage?.({ data } as MessageEvent);
+			}
+		}
+	}
+
+	close(): void {
+		FakeBroadcastChannel.peers.delete(this);
+	}
+}
+
+function setVisibility(state: DocumentVisibilityState): void {
+	Object.defineProperty(document, 'visibilityState', {
+		configurable: true,
+		value: state
+	});
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
+describe('BrowserNotificationsController', () => {
+	const originalNotification = globalThis.Notification;
+
+	beforeEach(() => {
+		localStorage.clear();
+		MockNotification.permission = 'default';
+		MockNotification.instances = [];
+		MockNotification.requestPermission = vi.fn(async () => MockNotification.permission);
+		Object.defineProperty(globalThis, 'Notification', {
+			configurable: true,
+			writable: true,
+			value: MockNotification
+		});
+		setVisibility('visible');
+	});
+
+	afterEach(() => {
+		Object.defineProperty(globalThis, 'Notification', {
+			configurable: true,
+			writable: true,
+			value: originalNotification
+		});
+		setVisibility('visible');
+		vi.restoreAllMocks();
+	});
+
+	it('requests permission on opt-in, persists per account, and isolates between accounts', async () => {
+		MockNotification.requestPermission.mockImplementationOnce(async () => {
+			MockNotification.permission = 'granted';
+			return 'granted';
+		});
+
+		const controller = new BrowserNotificationsController();
+		controller.bindAccount('acc-1');
+		expect(controller.enabled).toBe(false);
+
+		const enabled = await controller.setEnabled(true);
+		expect(enabled).toEqual({ enabled: true, permission: 'granted' });
+		expect(controller.active).toBe(true);
+
+		// Switching to another account loads its independent off preference.
+		controller.bindAccount('acc-2');
+		expect(controller.enabled).toBe(false);
+
+		// Switching back restores acc-1's persisted opt-in.
+		controller.bindAccount('acc-1');
+		expect(controller.enabled).toBe(true);
+		controller.reset();
+	});
+
+	it('fires OS notifications only while hidden and closes them when returning to the tab', async () => {
+		MockNotification.permission = 'granted';
+		const navigated: string[] = [];
+		const controller = new BrowserNotificationsController();
+		controller.setNavigateHandler((href) => navigated.push(href));
+		controller.bindAccount('acc-1');
+		await controller.setEnabled(true);
+
+		// Visible tab does not fire an OS banner.
+		expect(
+			await controller.notifyIfBackgrounded({
+				id: 'n-1',
+				title: 'Import complete',
+				detail: '100 plays imported',
+				actionHref: '/admin?section=import&source=tautulli'
+			})
+		).toBe(false);
+		expect(MockNotification.instances).toHaveLength(0);
+
+		// Hidden tab dispatches OS banner with icon and tag.
+		setVisibility('hidden');
+		expect(
+			await controller.notifyIfBackgrounded({
+				id: 'n-2',
+				title: 'Import complete',
+				detail: '100 plays imported',
+				actionHref: '/admin?section=import&source=tautulli'
+			})
+		).toBe(true);
+		expect(MockNotification.instances).toHaveLength(1);
+		expect(MockNotification.instances[0].title).toBe('Import complete');
+		expect(MockNotification.instances[0].options?.tag).toBe('n-2');
+		expect(MockNotification.instances[0].options?.icon).toBe('/icon-192.png');
+
+		// Clicking focuses and navigates via SPA callback.
+		MockNotification.instances[0].onclick?.();
+		expect(navigated).toEqual(['/admin?section=import&source=tautulli']);
+		expect(MockNotification.instances[0].closed).toBe(true);
+
+		// Returning to visible closes any lingering OS notifications.
+		expect(
+			await controller.notifyIfBackgrounded({
+				id: 'n-3',
+				title: 'Backup created'
+			})
+		).toBe(true);
+		expect(MockNotification.instances[1].closed).toBe(false);
+		setVisibility('visible');
+		expect(MockNotification.instances[1].closed).toBe(true);
+		controller.reset();
+	});
+
+	it('supports explicit test notifications when granted and stays disabled when denied', async () => {
+		MockNotification.permission = 'denied';
+		const controller = new BrowserNotificationsController();
+		controller.bindAccount('acc-1');
+		const deniedResult = await controller.setEnabled(true);
+		expect(deniedResult).toEqual({ enabled: false, permission: 'denied' });
+		expect(await controller.sendTest()).toBe(false);
+
+		MockNotification.permission = 'granted';
+		controller.refreshPermission();
+		expect(await controller.sendTest()).toBe(true);
+		expect(MockNotification.instances).toHaveLength(1);
+		expect(MockNotification.instances[0].options?.tag).toBe('miru-test-notification');
+		controller.reset();
+	});
+
+	it('deduplicates simultaneous OS alerts across hidden tabs via BroadcastChannel tie-breaker', async () => {
+		const originalBC = globalThis.BroadcastChannel;
+		FakeBroadcastChannel.peers.clear();
+		Object.defineProperty(globalThis, 'BroadcastChannel', {
+			configurable: true,
+			writable: true,
+			value: FakeBroadcastChannel
+		});
+
+		try {
+			MockNotification.permission = 'granted';
+			setVisibility('hidden');
+			const tabA = new BrowserNotificationsController();
+			const tabB = new BrowserNotificationsController();
+			tabA.bindAccount('acc-1');
+			tabB.bindAccount('acc-1');
+			await tabA.setEnabled(true);
+			await tabB.setEnabled(true);
+
+			const [sentA, sentB] = await Promise.all([
+				tabA.notifyIfBackgrounded({ id: 'shared-1', title: 'Import complete' }),
+				tabB.notifyIfBackgrounded({ id: 'shared-1', title: 'Import complete' })
+			]);
+			expect([sentA, sentB].filter(Boolean)).toHaveLength(1);
+			expect(MockNotification.instances).toHaveLength(1);
+			tabA.reset();
+			tabB.reset();
+		} finally {
+			FakeBroadcastChannel.peers.clear();
+			Object.defineProperty(globalThis, 'BroadcastChannel', {
+				configurable: true,
+				writable: true,
+				value: originalBC
+			});
+		}
+	});
+
+	it('syncs opt-in state across tabs via window storage events so disabled tabs stop firing OS alerts', async () => {
+		MockNotification.permission = 'granted';
+		const controller = new BrowserNotificationsController();
+		controller.bindAccount('acc-1');
+		await controller.setEnabled(true);
+		expect(controller.active).toBe(true);
+
+		// Sibling tab disables notifications in localStorage.
+		localStorage.removeItem('miru-browser-notifications:acc-1');
+		window.dispatchEvent(
+			new StorageEvent('storage', {
+				key: 'miru-browser-notifications:acc-1',
+				newValue: null
+			})
+		);
+		expect(controller.enabled).toBe(false);
+		expect(controller.active).toBe(false);
+
+		setVisibility('hidden');
+		expect(await controller.notifyIfBackgrounded({ id: 'after-disable', title: 'Should not fire' })).toBe(false);
+		expect(MockNotification.instances).toHaveLength(0);
+		controller.reset();
+	});
+});

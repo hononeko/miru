@@ -6,12 +6,21 @@ import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.backup.BackupDeleteScope
 import app.hononeko.miru.backup.BackupDownloadHandle
 import app.hononeko.miru.backup.BackupPolicyUpdate
+import app.hononeko.miru.backup.BackupRecord
 import app.hononeko.miru.backup.BackupS3ConfigUpdate
 import app.hononeko.miru.backup.BackupS3TestRequest
 import app.hononeko.miru.backup.BackupTrigger
+import app.hononeko.miru.backup.BackupVerificationResult
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.formatBinarySize
+import app.hononeko.miru.domain.error.toProblemDetails
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
@@ -55,6 +64,7 @@ fun Route.backupRoutes(
     scheduledJobService: ScheduledJobService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
 ) {
     requireAdmin {
         route("/api/v1/admin/backups") {
@@ -103,13 +113,19 @@ fun Route.backupRoutes(
                     val request = call.receiveOptionalCreateBackupRequest()
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            backupService
-                                .createBackup(
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            val createdResult =
+                                backupService.createBackup(
                                     trigger = BackupTrigger.MANUAL,
                                     note = request.note,
-                                ).bind()
-                                .toDto()
+                                )
+                            emitBackupCreatedNotification(
+                                emitter = userNotificationEmitter,
+                                accountId = principal.interactiveAccountIdOrNull(),
+                                result = createdResult,
+                            )
+                            createdResult.bind().toDto()
                         }
                     call.respondEither(result, successStatus = HttpStatusCode.Created)
                 }
@@ -174,8 +190,16 @@ fun Route.backupRoutes(
                     val id = call.parameters["id"].orEmpty()
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            backupService.verifyBackup(id).bind().toDto()
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            val verifyResult = backupService.verifyBackup(id)
+                            emitBackupVerifyNotification(
+                                emitter = userNotificationEmitter,
+                                accountId = principal.interactiveAccountIdOrNull(),
+                                backupId = id,
+                                result = verifyResult,
+                            )
+                            verifyResult.bind().toDto()
                         }
                     call.respondEither(result)
                 }
@@ -184,8 +208,16 @@ fun Route.backupRoutes(
                     val id = call.parameters["id"].orEmpty()
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            backupService.uploadBackupToS3(id).bind().toDto()
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            val uploadResult = backupService.uploadBackupToS3(id)
+                            emitBackupS3UploadNotification(
+                                emitter = userNotificationEmitter,
+                                accountId = principal.interactiveAccountIdOrNull(),
+                                backupId = id,
+                                result = uploadResult,
+                            )
+                            uploadResult.bind().toDto()
                         }
                     call.respondEither(result)
                 }
@@ -214,6 +246,155 @@ fun Route.backupRoutes(
             }
         }
     }
+}
+
+private fun emitBackupCreatedNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String?,
+    result: Either<MiruError, BackupRecord>,
+) {
+    if (accountId == null) return
+    val nowMs = System.currentTimeMillis()
+    result.fold(
+        ifLeft = { error ->
+            if (error !is MiruError.ValidationError && error !is MiruError.Conflict) {
+                emitBackupFailureNotification(emitter, accountId, "Backup creation failed", error, "admin:backup:create", nowMs)
+            }
+        },
+        ifRight = { record ->
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.BACKUP_CREATED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "Backup created",
+                    detail = "${record.filename} (${formatBinarySize(record.compressedSizeBytes)})",
+                    dedupeKey = "admin:backup:create:${record.id}",
+                    inlineScope = "admin:backups",
+                    actionHref = "/admin#backups",
+                    actionLabel = "View backups",
+                    createdAtMs = nowMs,
+                ),
+            )
+        },
+    )
+}
+
+private fun emitBackupVerifyNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String?,
+    backupId: String,
+    result: Either<MiruError, BackupVerificationResult>,
+) {
+    if (accountId == null) return
+    val nowMs = System.currentTimeMillis()
+    val dedupeKey = "admin:backup:verify:$backupId"
+    result.fold(
+        ifLeft = { error ->
+            if (error !is MiruError.NotFound && error !is MiruError.ValidationError) {
+                emitBackupFailureNotification(emitter, accountId, "Backup verification failed", error, dedupeKey, nowMs)
+            }
+        },
+        ifRight = { verification ->
+            if (verification.valid) {
+                emitter.emit(
+                    UserNotification(
+                        targetAccountId = accountId,
+                        kind = UserNotificationKind.BACKUP_VERIFIED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Backup verified",
+                        detail = "${verification.filename} passed integrity check",
+                        dedupeKey = dedupeKey,
+                        inlineScope = "admin:backups",
+                        actionHref = "/admin#backups",
+                        actionLabel = "View backups",
+                        createdAtMs = nowMs,
+                    ),
+                )
+            } else {
+                val reason =
+                    if (verification.checksumMatched == false) {
+                        "SHA-256 checksum mismatch"
+                    } else {
+                        verification.quickCheckMessage
+                    }
+                emitter.emit(
+                    UserNotification(
+                        targetAccountId = accountId,
+                        kind = UserNotificationKind.BACKUP_FAILED,
+                        severity = UserNotificationSeverity.ERROR,
+                        title = "Backup verification failed",
+                        detail = "${verification.filename}: $reason",
+                        dedupeKey = dedupeKey,
+                        inlineScope = "admin:backups",
+                        actionHref = "/admin#backups",
+                        actionLabel = "View backups",
+                        createdAtMs = nowMs,
+                    ),
+                )
+            }
+        },
+    )
+}
+
+private fun emitBackupS3UploadNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String?,
+    backupId: String,
+    result: Either<MiruError, BackupRecord>,
+) {
+    if (accountId == null) return
+    val nowMs = System.currentTimeMillis()
+    val dedupeKey = "admin:backup:s3:$backupId"
+    result.fold(
+        ifLeft = { error ->
+            if (error !is MiruError.NotFound && error !is MiruError.ValidationError) {
+                emitBackupFailureNotification(emitter, accountId, "Backup S3 upload failed", error, dedupeKey, nowMs)
+            }
+        },
+        ifRight = { uploaded ->
+            val encSuffix = if (uploaded.encrypted) " (encrypted)" else ""
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.BACKUP_S3_UPLOADED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "Backup uploaded to S3",
+                    detail = "${uploaded.filename}$encSuffix",
+                    dedupeKey = dedupeKey,
+                    inlineScope = "admin:backups",
+                    actionHref = "/admin#backups",
+                    actionLabel = "View backups",
+                    createdAtMs = nowMs,
+                ),
+            )
+        },
+    )
+}
+
+@Suppress("LongParameterList")
+private fun emitBackupFailureNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String,
+    title: String,
+    error: MiruError,
+    dedupeKey: String,
+    createdAtMs: Long,
+) {
+    emitter.emit(
+        UserNotification(
+            targetAccountId = accountId,
+            kind = UserNotificationKind.BACKUP_FAILED,
+            severity = UserNotificationSeverity.ERROR,
+            title = title,
+            detail = error.toProblemDetails().detail,
+            dedupeKey = dedupeKey,
+            inlineScope = "admin:backups",
+            actionHref = "/admin#backups",
+            actionLabel = "View backups",
+            createdAtMs = createdAtMs,
+        ),
+    )
 }
 
 private suspend fun ApplicationCall.streamBackupDownload(handle: BackupDownloadHandle) {

@@ -176,6 +176,7 @@ data class ReconcileApplyJobResponse(
 interface DuplicateReconciliationJobPort {
     suspend fun startPreview(
         request: StartReconcilePreviewRequest,
+        actorAccountId: String? = null,
     ): Either<MiruError, ReconcilePreviewResponse>
 
     fun getPreview(previewId: String): Either<MiruError, ReconcilePreviewResponse>
@@ -192,6 +193,7 @@ interface DuplicateReconciliationJobPort {
         request: StartReconcileApplyRequest,
         actorAccountId: String? = null,
         actorUsername: String? = null,
+        notifyAccountId: String? = null,
     ): Either<MiruError, ReconcileApplyJobResponse>
 
     fun getApplyJob(jobId: String): Either<MiruError, ReconcileApplyJobResponse>

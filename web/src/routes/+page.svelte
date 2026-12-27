@@ -45,6 +45,7 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { computeStreamBandwidthTotals, streamsStore } from '$stores/streams.svelte';
 	import { terminationsStore as terminations } from '$stores/terminations.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
 	import { formatRelativeTime } from '$lib/format/datetime';
 	import { formatBandwidthKbps, formatCount } from '$lib/format/numbers';
 	import {
@@ -107,6 +108,10 @@
 	const serverFilterBarLoader = createLazyComponent(loadServerFilterBar);
 	const musicStreamCardLoader = createLazyComponent(loadMusicStreamCard);
 	const playDetailContentLoader = createLazyComponent(loadPlayDetailContent);
+
+	$effect(() => {
+		return toastsStore.registerInlineScope('live:terminations');
+	});
 
 	$effect(() => {
 		if (terminateSheetOpen) {

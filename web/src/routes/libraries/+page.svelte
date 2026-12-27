@@ -55,6 +55,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
 
 	type LibraryViewMode = 'unified' | 'by-server';
 	type LibrariesTab = 'overview' | 'request-funnel' | 'zombie-requests';
@@ -97,6 +98,10 @@
 	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
 	const requestFunnelPanel = createLazyComponent(loadRequestFunnelPanel);
 	const zombieRequestsPanel = createLazyComponent(loadZombieRequestsPanel);
+
+	$effect(() => {
+		return toastsStore.registerInlineScope('libraries:sync');
+	});
 
 	$effect(() => {
 		if (capabilitiesStore.seerrIntegrationEnabled && effectiveTab === 'request-funnel') {

@@ -73,6 +73,12 @@
 			aria-describedby={ariaDescribedby}
 			{onOpenAutoFocus}
 			{onCloseAutoFocus}
+			onInteractOutside={(e) => {
+				const target = e.target as Element | null;
+				if (target?.closest('[data-testid="miru-toaster"]')) {
+					e.preventDefault();
+				}
+			}}
 			class={contentClass}
 		>
 			{@render children?.()}

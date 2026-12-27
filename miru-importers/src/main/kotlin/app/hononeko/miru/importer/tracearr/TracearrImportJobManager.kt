@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.BackgroundJobCompletion
 import app.hononeko.miru.importer.core.BackgroundJobLeaseSpec
 import app.hononeko.miru.importer.core.BackgroundJobRegistry
 import app.hononeko.miru.importer.core.BackgroundJobSnapshot
@@ -9,6 +10,8 @@ import app.hononeko.miru.importer.core.BackgroundJobStatus
 import app.hononeko.miru.importer.core.DEFAULT_COMPLETED_JOB_TTL_MS
 import app.hononeko.miru.importer.core.DEFAULT_MAX_RETAINED_FINISHED_JOBS
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.buildImportFailureNotification
+import app.hononeko.miru.importer.core.buildPlayImportDetail
 import app.hononeko.miru.importer.port.DEFAULT_TRACEARR_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.port.InspectTracearrRequest
@@ -20,6 +23,10 @@ import app.hononeko.miru.importer.port.TracearrImportJobStatus
 import app.hononeko.miru.importer.port.TracearrImportPhase
 import app.hononeko.miru.importer.port.TracearrImportProgress
 import app.hononeko.miru.importer.port.TracearrImportReport
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -50,6 +57,7 @@ class TracearrImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle,
     TracearrImportJobPort {
@@ -69,6 +77,7 @@ class TracearrImportJobManager(
             idGenerator = idGenerator,
             parentScope = scope,
             webhookEmitter = webhookEmitter,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importCoordinator,
             onJobEvicted = { jobMeta.remove(it) },
             logger = LoggerFactory.getLogger(TracearrImportJobManager::class.java),
@@ -82,7 +91,10 @@ class TracearrImportJobManager(
     override suspend fun inspect(request: InspectTracearrRequest): Either<MiruError, InspectTracearrResponse> =
         tracearrImporterService.inspect(baseUrl = request.baseUrl, apiToken = request.apiToken)
 
-    override fun startJob(request: StartTracearrImportRequest): Either<MiruError, TracearrImportJobResponse> =
+    override fun startJob(
+        request: StartTracearrImportRequest,
+        actorAccountId: String?,
+    ): Either<MiruError, TracearrImportJobResponse> =
         either {
             ensure(!registry.isStopped) { MiruError.Conflict("Tracearr import manager is shutting down") }
             ensure(request.serverMappings.isNotEmpty()) {
@@ -151,6 +163,9 @@ class TracearrImportJobManager(
                                 source = TRACEARR_IMPORT_SOURCE,
                             )
                         },
+                        onCompletedNotification = { completion ->
+                            buildTracearrCompletedNotification(actorAccountId, completion)
+                        },
                         onFailedWebhook = { failure ->
                             WebhookEvent.ImportFailed(
                                 serverId = singleTargetServerId,
@@ -160,6 +175,16 @@ class TracearrImportJobManager(
                                 durationMs = failure.durationMs,
                                 timestampMs = failure.finishedAtMs,
                                 source = TRACEARR_IMPORT_SOURCE,
+                            )
+                        },
+                        onFailedNotification = { failure, cancelled ->
+                            buildImportFailureNotification(
+                                actorAccountId = actorAccountId,
+                                sourceLabel = "Tracearr import",
+                                sourceParam = "tracearr",
+                                jobId = failure.jobId,
+                                failure = failure,
+                                cancelled = cancelled,
                             )
                         },
                         execute = { ctx ->
@@ -217,6 +242,30 @@ class TracearrImportJobManager(
             startedAtMs = startedAtMs,
             finishedAtMs = finishedAtMs,
         )
+}
+
+private fun buildTracearrCompletedNotification(
+    actorAccountId: String?,
+    completion: BackgroundJobCompletion<TracearrImportReport>,
+): UserNotification? {
+    val accountId = actorAccountId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return UserNotification(
+        targetAccountId = accountId,
+        kind = UserNotificationKind.IMPORT_COMPLETED,
+        severity = UserNotificationSeverity.SUCCESS,
+        title = if (completion.report.dryRun) "Tracearr dry-run complete" else "Tracearr import complete",
+        detail =
+            buildPlayImportDetail(
+                imported = completion.report.historyImported,
+                upgraded = completion.report.historyUpgraded,
+                dryRun = completion.report.dryRun,
+            ),
+        dedupeKey = "import:tracearr:${completion.jobId}",
+        inlineScope = "import:tracearr",
+        actionHref = "/admin?section=import&source=tracearr",
+        actionLabel = "View import",
+        createdAtMs = completion.finishedAtMs,
+    )
 }
 
 private fun BackgroundJobStatus.toTracearrStatus(): TracearrImportJobStatus =

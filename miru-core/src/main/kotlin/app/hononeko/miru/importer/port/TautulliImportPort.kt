@@ -192,9 +192,13 @@ interface TautulliImportJobPort {
         serverId: String? = null,
         upgradeSparsePlays: Boolean = true,
         deduplicateExistingPlays: Boolean = true,
+        actorAccountId: String? = null,
     ): Either<MiruError, TautulliImportJobResponse>
 
-    suspend fun startApiJob(request: StartTautulliApiImportRequest): Either<MiruError, TautulliImportJobResponse>
+    suspend fun startApiJob(
+        request: StartTautulliApiImportRequest,
+        actorAccountId: String? = null,
+    ): Either<MiruError, TautulliImportJobResponse>
 
     fun getJob(jobId: String): Either<MiruError, TautulliImportJobResponse>
 

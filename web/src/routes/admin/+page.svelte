@@ -22,6 +22,7 @@
 	import AdminGuardrailsPanel from '$components/miru/admin/AdminGuardrailsPanel.svelte';
 	import AdminImportRouterPanel, {
 		buildAdminImportUrl,
+		parseAdminImportSource,
 		readAdminImportServerFromUrl,
 		readAdminImportSourceFromUrl,
 		type AdminImportSource
@@ -48,6 +49,7 @@
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
 
 	interface AdminConsoleSnapshot {
 		apiKeys: ApiKeyResponse[];
@@ -285,6 +287,42 @@
 
 	$effect(() => {
 		if (backupsMounted) void backupsPanel.load();
+	});
+
+	let lastObservedAdminLocation = `${page.url.search}${page.url.hash}`;
+	$effect(() => {
+		const locationKey = `${page.url.search}${page.url.hash}`;
+		if (locationKey === lastObservedAdminLocation) return;
+		lastObservedAdminLocation = locationKey;
+		const params = page.url.searchParams;
+		const nextSection =
+			parseAdminSection(params.get('section')) ??
+			parseAdminSection(page.url.hash.replace(/^#/, ''));
+		if (nextSection && nextSection !== activeSection) {
+			animateTabPanel = true;
+			activeSection = nextSection;
+		}
+		const nextSource = parseAdminImportSource(params.get('source'));
+		if (nextSource) {
+			importSourceExplicit = true;
+			importSource = nextSource;
+		}
+		const nextServer = params.get('server')?.trim() || null;
+		if (nextServer !== null) {
+			importServerRef = nextServer;
+		}
+	});
+
+	$effect(() => {
+		if (activeSection === 'tasks') {
+			return toastsStore.registerInlineScope('admin:tasks');
+		}
+		if (activeSection === 'backups') {
+			return toastsStore.registerInlineScope('admin:backups');
+		}
+		if (activeSection === 'import') {
+			return toastsStore.registerInlineScope(`import:${importSource}`);
+		}
 	});
 
 	function selectSection(section: AdminSectionId) {

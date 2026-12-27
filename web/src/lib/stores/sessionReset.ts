@@ -8,6 +8,7 @@ import { preferencesStore } from './preferences.svelte';
 import { serversStore } from './servers.svelte';
 import { streamsStore } from './streams.svelte';
 import { terminationsStore } from './terminations.svelte';
+import { toastsStore } from './toasts.svelte';
 
 export interface ResetSessionStoresOptions {
 	/**
@@ -29,8 +30,9 @@ export function resetSessionStores(options: ResetSessionStoresOptions = {}): voi
 	preferencesStore.clearLoadedAccount();
 	clearDismissedHighlightsWindowKey();
 	serversStore.reset();
-	streamsStore.disconnect();
+	streamsStore.disconnect({ clearCursor: true });
 	terminationsStore.dispose();
+	toastsStore.reset();
 	settingsDirty.clear();
 	if (options.includeAuth) {
 		authStore.reset();

@@ -123,6 +123,8 @@ class ScheduledJobService(
         current?.cancelAndJoin()
     }
 
+    fun jobDisplayName(jobId: String): String = definitionsById[jobId]?.name ?: jobId
+
     suspend fun listJobs(): Either<MiruError, List<ScheduledJobView>> =
         either {
             val storedById = repository.findAllJobs().bind().associateBy { it.jobId }

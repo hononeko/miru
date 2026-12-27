@@ -208,6 +208,21 @@
 		}
 	});
 
+	let lastObservedSettingsLocation = `${page.url.search}${page.url.hash}`;
+	$effect(() => {
+		const locationKey = `${page.url.search}${page.url.hash}`;
+		if (locationKey === lastObservedSettingsLocation) return;
+		lastObservedSettingsLocation = locationKey;
+		const params = page.url.searchParams;
+		const next =
+			parseSection(params.get('tab') ?? params.get('section')) ??
+			parseSection(page.url.hash.replace(/^#/, ''));
+		if (next && next !== activeSection) {
+			animateTabPanel = true;
+			activeSection = next;
+		}
+	});
+
 	function selectSection(section: SettingsSectionId) {
 		if (section === 'account' && !showAccountTab) return;
 		if (section === 'security' && !showSecurityTab) return;

@@ -154,3 +154,34 @@ sw.addEventListener('fetch', (event) => {
 		);
 	}
 });
+
+sw.addEventListener('notificationclick', (event) => {
+	event.notification.close();
+	const rawHref = (event.notification.data as { href?: unknown } | undefined)?.href;
+	const href =
+		typeof rawHref === 'string' &&
+		rawHref.startsWith('/') &&
+		!rawHref.startsWith('//') &&
+		!rawHref.startsWith('/\\') &&
+		!/[\s\u0000-\u001f\u007f\\]/.test(rawHref)
+			? rawHref
+			: null;
+
+	event.waitUntil(
+		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
+			for (const client of clients) {
+				if (new URL(client.url).origin !== sw.location.origin) continue;
+				if ('focus' in client) {
+					await client.focus();
+				}
+				if (href) {
+					client.postMessage({ type: 'miru:navigate', href });
+				}
+				return;
+			}
+			if (sw.clients.openWindow) {
+				await sw.clients.openWindow(href ?? '/');
+			}
+		})
+	);
+});

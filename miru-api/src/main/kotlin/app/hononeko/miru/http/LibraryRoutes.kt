@@ -4,7 +4,14 @@ import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireAuth
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.toProblemDetails
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import arrow.core.Either
@@ -22,6 +29,7 @@ fun Route.libraryRoutes(
     libraryQueryService: LibraryQueryService,
     librarySyncTrigger: LibrarySyncTrigger?,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
 ) {
     route("/api/v1/libraries") {
         requireAuth {
@@ -41,13 +49,23 @@ fun Route.libraryRoutes(
                         val query = call.request.queryParameters
                         val result =
                             either {
+                                val principal = call.requireMiruPrincipal().bind()
                                 val deep = parseOptionalBooleanParam(query, "deep", defaultValue = true).bind()
                                 val sectionKey = parseOptionalSectionKeyParam(query, "sectionKey").bind()
                                 val serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                                librarySyncTrigger
-                                    .triggerSync(deep = deep, sectionKey = sectionKey, serverId = serverId)
-                                    .bind()
-                                    .toResponse()
+                                val syncResult =
+                                    librarySyncTrigger.triggerSync(
+                                        deep = deep,
+                                        sectionKey = sectionKey,
+                                        serverId = serverId,
+                                    )
+                                emitLibrarySyncNotification(
+                                    emitter = userNotificationEmitter,
+                                    accountId = principal.interactiveAccountIdOrNull(),
+                                    serverId = serverId,
+                                    result = syncResult,
+                                )
+                                syncResult.bind().toResponse()
                             }
                         call.respondEither(result)
                     }
@@ -55,6 +73,53 @@ fun Route.libraryRoutes(
             }
         }
     }
+}
+
+private fun emitLibrarySyncNotification(
+    emitter: UserNotificationEmitter,
+    accountId: String?,
+    serverId: String?,
+    result: Either<MiruError, LibrarySyncSummary>,
+) {
+    if (accountId == null) return
+    val dedupeKey = "libraries:sync:${serverId ?: "all"}"
+    val nowMs = System.currentTimeMillis()
+    result.fold(
+        ifLeft = { error ->
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.LIBRARY_SYNC_FAILED,
+                    severity = UserNotificationSeverity.ERROR,
+                    title = "Library sync failed",
+                    detail = error.toProblemDetails().detail,
+                    dedupeKey = dedupeKey,
+                    inlineScope = "libraries:sync",
+                    actionHref = "/libraries",
+                    actionLabel = "View libraries",
+                    createdAtMs = nowMs,
+                ),
+            )
+        },
+        ifRight = { summary ->
+            val sectionsLabel = if (summary.syncedSections == 1) "section" else "sections"
+            val itemsLabel = if (summary.totalItemsSynced == 1) "item" else "items"
+            emitter.emit(
+                UserNotification(
+                    targetAccountId = accountId,
+                    kind = UserNotificationKind.LIBRARY_SYNC_COMPLETED,
+                    severity = UserNotificationSeverity.SUCCESS,
+                    title = "Libraries synced",
+                    detail = "Synced ${summary.syncedSections} $sectionsLabel (${summary.totalItemsSynced} $itemsLabel)",
+                    dedupeKey = dedupeKey,
+                    inlineScope = "libraries:sync",
+                    actionHref = "/libraries",
+                    actionLabel = "View libraries",
+                    createdAtMs = nowMs,
+                ),
+            )
+        },
+    )
 }
 
 private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQueryService) {

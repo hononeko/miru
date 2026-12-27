@@ -9,6 +9,8 @@ import app.hononeko.miru.importer.core.BackgroundJobStatus
 import app.hononeko.miru.importer.core.DEFAULT_COMPLETED_JOB_TTL_MS
 import app.hononeko.miru.importer.core.DEFAULT_MAX_RETAINED_FINISHED_JOBS
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.buildImportFailureNotification
+import app.hononeko.miru.importer.core.buildPlayImportDetail
 import app.hononeko.miru.importer.port.DEFAULT_SERVER_HISTORY_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.port.ServerHistoryImportJobPort
@@ -20,6 +22,10 @@ import app.hononeko.miru.importer.port.ServerHistoryImportReport
 import app.hononeko.miru.importer.port.ServerHistoryPreflightResponse
 import app.hononeko.miru.importer.port.SparseNativePlayCountResponse
 import app.hononeko.miru.importer.port.StartServerHistoryImportRequest
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.UserNotificationKind
+import app.hononeko.miru.notification.UserNotificationSeverity
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -49,6 +55,7 @@ class MediaServerHistoryImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     scope: CoroutineScope? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) : ImportJobLifecycle,
     ServerHistoryImportJobPort {
@@ -68,6 +75,7 @@ class MediaServerHistoryImportJobManager(
             idGenerator = idGenerator,
             parentScope = scope,
             webhookEmitter = webhookEmitter,
+            userNotificationEmitter = userNotificationEmitter,
             importCoordinator = importCoordinator,
             onJobEvicted = { jobMeta.remove(it) },
             logger = LoggerFactory.getLogger(MediaServerHistoryImportJobManager::class.java),
@@ -97,6 +105,7 @@ class MediaServerHistoryImportJobManager(
     override suspend fun startJob(
         serverRef: String,
         request: StartServerHistoryImportRequest,
+        actorAccountId: String?,
     ): Either<MiruError, ServerHistoryImportJobResponse> =
         either {
             ensure(!registry.isStopped) { MiruError.Conflict("Media server history import manager is shutting down") }
@@ -151,6 +160,32 @@ class MediaServerHistoryImportJobManager(
                                 source = meta.webhookSource,
                             )
                         },
+                        onCompletedNotification = { completion ->
+                            actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+                                val title =
+                                    if (completion.report.dryRun) {
+                                        "${meta.serverName} history dry-run complete"
+                                    } else {
+                                        "${meta.serverName} history import complete"
+                                    }
+                                UserNotification(
+                                    targetAccountId = accountId,
+                                    kind = UserNotificationKind.IMPORT_COMPLETED,
+                                    severity = UserNotificationSeverity.SUCCESS,
+                                    title = title,
+                                    detail =
+                                        buildPlayImportDetail(
+                                            imported = completion.report.playsImported,
+                                            dryRun = completion.report.dryRun,
+                                        ),
+                                    dedupeKey = "import:server:${completion.jobId}",
+                                    inlineScope = "import:server",
+                                    actionHref = "/admin?section=import&source=server",
+                                    actionLabel = "View import",
+                                    createdAtMs = completion.finishedAtMs,
+                                )
+                            }
+                        },
                         onFailedWebhook = { failure ->
                             WebhookEvent.ImportFailed(
                                 serverId = meta.serverId,
@@ -160,6 +195,16 @@ class MediaServerHistoryImportJobManager(
                                 durationMs = failure.durationMs,
                                 timestampMs = failure.finishedAtMs,
                                 source = meta.webhookSource,
+                            )
+                        },
+                        onFailedNotification = { failure, cancelled ->
+                            buildImportFailureNotification(
+                                actorAccountId = actorAccountId,
+                                sourceLabel = "${meta.serverName} history import",
+                                sourceParam = "server",
+                                jobId = failure.jobId,
+                                failure = failure,
+                                cancelled = cancelled,
                             )
                         },
                         execute = { ctx ->

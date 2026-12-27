@@ -61,6 +61,7 @@ import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.leadership.MutableLeadershipState
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
+import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -444,6 +445,7 @@ internal fun createServerRuntime(
                     webhookEmitter = coreRuntime.webhookBundle.rail,
                     onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
                     adapterResolver = mediaInfra.mediaServerRegistry,
+                    userNotificationEmitter = coreRuntime.userNotificationBus,
                 )
             cleanup.registerBundle(importRuntime)
 
@@ -605,6 +607,7 @@ internal fun Application.installProductionMiruModule(
                 streamsAndUsersService = coreRuntime.streamsAndUsersService,
                 streamControlService = coreRuntime.streamControlService,
                 sessionEvents = mediaServerRegistry.sessionEvents,
+                userNotificationBus = coreRuntime.userNotificationBus,
                 analyticsServices = analyticsRuntime.services,
                 tautulliCompatService = coreRuntime.tautulliCompatService,
             ),
@@ -874,6 +877,7 @@ private fun Routing.registerAuthenticatedRoutes(
     registerOperationsAndIntegrationRoutes(
         config = config,
         auth = auth,
+        streaming = streaming,
         operations = operations,
         importRuntime = importRuntime,
         integrations = integrations,
@@ -912,6 +916,7 @@ private fun Routing.registerMediaAndStreamingRoutes(
             leadershipState = leadershipState,
             mediaServerRegistry = media.mediaServerRegistry,
             mediaServerStatusService = media.mediaServerStatusService,
+            userNotificationBus = streaming.userNotificationBus,
         )
     }
     streaming.streamControlService?.let {
@@ -923,6 +928,7 @@ private fun Routing.registerMediaAndStreamingRoutes(
             libraryQueryService = it,
             librarySyncTrigger = media.librarySyncTrigger,
             leadershipState = leadershipState,
+            userNotificationEmitter = streaming.userNotificationBus ?: UserNotificationEmitter.Noop,
         )
     }
     media.libraryBundleService?.let {
@@ -937,14 +943,17 @@ private fun Routing.registerMediaAndStreamingRoutes(
     }
 }
 
+@Suppress("LongParameterList")
 private fun Routing.registerOperationsAndIntegrationRoutes(
     config: AppConfig,
     auth: AuthRouteDeps,
+    streaming: StreamingRouteDeps,
     operations: OperationsRouteDeps,
     importRuntime: AdminImportRuntime,
     integrations: IntegrationRouteDeps,
     leadershipState: LeadershipState,
 ) {
+    val notificationEmitter = streaming.userNotificationBus ?: UserNotificationEmitter.Noop
     operations.webhookService?.let { webhookRoutes(webhookService = it, leadershipState = leadershipState) }
     if (importRuntime.hasAnyRoutes) {
         adminImportRoutes(
@@ -964,7 +973,11 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     systemCapabilitiesRoutes(enabledFeatures = config.enabledFeatures())
     operations.releaseCheckService?.let { systemUpdateRoutes(releaseCheckService = it) }
     operations.scheduledJobService?.let {
-        scheduledJobRoutes(scheduledJobService = it, leadershipState = leadershipState)
+        scheduledJobRoutes(
+            scheduledJobService = it,
+            leadershipState = leadershipState,
+            userNotificationEmitter = notificationEmitter,
+        )
     }
     operations.databaseBackupService?.let {
         backupRoutes(
@@ -972,6 +985,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             scheduledJobService = operations.scheduledJobService,
             leadershipState = leadershipState,
             probeRateLimiter = auth.adminProbeRateLimiter,
+            userNotificationEmitter = notificationEmitter,
         )
     }
     if (integrations.integrationRuntime != null) {

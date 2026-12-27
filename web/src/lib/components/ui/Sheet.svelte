@@ -364,6 +364,11 @@
 				}
 			}}
 			onInteractOutside={(e) => {
+				const target = e.target as Element | null;
+				if (target?.closest('[data-testid="miru-toaster"]')) {
+					e.preventDefault();
+					return;
+				}
 				if (ignoreOutsideAndEscape) {
 					e.preventDefault();
 					return;

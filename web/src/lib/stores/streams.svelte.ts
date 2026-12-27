@@ -6,7 +6,8 @@ import type {
 	MediaServersResponse,
 	SessionStartedEventDto,
 	SessionStoppedEventDto,
-	SessionUpdatedEventDto
+	SessionUpdatedEventDto,
+	UserNotificationEventDto
 } from '$api/types';
 import { filterStreamsByCapabilities, streamKey } from '$lib/format/streams';
 import { capabilitiesStore } from './capabilities.svelte';
@@ -38,6 +39,29 @@ export function computeStreamBandwidthTotals(
 
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
+const LAST_NOTIFICATION_CURSOR_STORAGE_KEY = 'miru-sse-last-notification-id';
+
+function readStoredNotificationCursor(): string | null {
+	if (typeof window === 'undefined') return null;
+	try {
+		return window.sessionStorage?.getItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY)?.trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+function writeStoredNotificationCursor(cursor: string | null): void {
+	if (typeof window === 'undefined') return;
+	try {
+		if (cursor) {
+			window.sessionStorage?.setItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY, cursor);
+		} else {
+			window.sessionStorage?.removeItem(LAST_NOTIFICATION_CURSOR_STORAGE_KEY);
+		}
+	} catch {
+		// Ignore private-mode / quota failures
+	}
+}
 
 /** The server sends a `heartbeat` event this often (DEFAULT_SSE_KEEPALIVE_INTERVAL in Application.kt) */
 export const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -67,6 +91,8 @@ export class StreamsStore {
 	private attempt = 0;
 	private active = false;
 	private serverStatusListeners = new Set<(payload: MediaServersResponse) => void>();
+	private userNotificationListeners = new Set<(payload: UserNotificationEventDto) => void>();
+	private lastNotificationCursor: string | null = readStoredNotificationCursor();
 	private readonly onStreamsChange?: (streams: ReadonlyArray<ActiveStreamDto>) => void;
 
 	constructor(options?: StreamsStoreOptions) {
@@ -78,6 +104,14 @@ export class StreamsStore {
 		this.serverStatusListeners.add(listener);
 		return () => {
 			this.serverStatusListeners.delete(listener);
+		};
+	}
+
+	/** Subscribes to per-account `user_notification` events pushed over the SSE stream; returns an unsubscribe function. */
+	onUserNotification(listener: (payload: UserNotificationEventDto) => void): () => void {
+		this.userNotificationListeners.add(listener);
+		return () => {
+			this.userNotificationListeners.delete(listener);
 		};
 	}
 
@@ -179,7 +213,7 @@ export class StreamsStore {
 		}
 	}
 
-	disconnect(): void {
+	disconnect(options?: { clearCursor?: boolean }): void {
 		this.active = false;
 		if (this.reconnectTimer !== null) {
 			clearTimeout(this.reconnectTimer);
@@ -193,6 +227,10 @@ export class StreamsStore {
 		if (this.es) {
 			this.es.close();
 			this.es = null;
+		}
+		if (options?.clearCursor) {
+			this.lastNotificationCursor = null;
+			writeStoredNotificationCursor(null);
 		}
 		this.streams = [];
 		this.lastEventAtMs = null;
@@ -283,6 +321,13 @@ export class StreamsStore {
 		this.scheduleStallTimer();
 	}
 
+	private recordNotificationCursor(cursor: string | null | undefined): void {
+		const trimmed = cursor?.trim();
+		if (!trimmed) return;
+		this.lastNotificationCursor = trimmed;
+		writeStoredNotificationCursor(trimmed);
+	}
+
 	private openEventSource(): void {
 		if (!this.active || !browser) return;
 		if (this.es) {
@@ -291,7 +336,10 @@ export class StreamsStore {
 		}
 		this.status = this.attempt === 0 ? 'connecting' : 'reconnecting';
 
-		const es = new EventSource('/api/v1/streams/events', { withCredentials: true });
+		const sseUrl = this.lastNotificationCursor
+			? `/api/v1/streams/events?afterNotificationId=${encodeURIComponent(this.lastNotificationCursor)}`
+			: '/api/v1/streams/events';
+		const es = new EventSource(sseUrl, { withCredentials: true });
 		this.es = es;
 		this.openedAtMs = Date.now();
 		this.scheduleStallTimer();
@@ -300,8 +348,10 @@ export class StreamsStore {
 		es.addEventListener('snapshot', (ev) => {
 			if (this.es !== es) return;
 			try {
-				const parsed = JSON.parse((ev as MessageEvent).data) as ActiveStreamsResponse;
+				const msg = ev as MessageEvent;
+				const parsed = JSON.parse(msg.data) as ActiveStreamsResponse;
 				this.applySnapshot(parsed);
+				this.recordNotificationCursor(msg.lastEventId);
 				this.markEvent();
 				this.status = 'connected';
 				this.attempt = 0;
@@ -354,6 +404,23 @@ export class StreamsStore {
 				const parsed = JSON.parse((ev as MessageEvent).data) as MediaServersResponse;
 				if (parsed && Array.isArray(parsed.servers)) {
 					for (const listener of this.serverStatusListeners) {
+						listener(parsed);
+					}
+					if (this.status === 'connected') this.markEvent();
+				}
+			} catch {
+				// Ignore malformed frame
+			}
+		});
+
+		es.addEventListener('user_notification', (ev) => {
+			if (this.es !== es) return;
+			try {
+				const msg = ev as MessageEvent;
+				const parsed = JSON.parse(msg.data) as UserNotificationEventDto;
+				if (parsed && typeof parsed.id === 'string' && typeof parsed.title === 'string') {
+					this.recordNotificationCursor(msg.lastEventId || parsed.id);
+					for (const listener of this.userNotificationListeners) {
 						listener(parsed);
 					}
 					if (this.status === 'connected') this.markEvent();

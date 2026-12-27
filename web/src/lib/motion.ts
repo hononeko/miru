@@ -866,3 +866,53 @@ export function runThemeTransition(
 			}
 		});
 }
+
+export interface ToastTransitionOptions {
+	/** Entrance edge (`'bottom'` on desktop, `'top'` on mobile). */
+	edge?: 'top' | 'bottom';
+	duration?: number;
+}
+
+/** Crisp entrance for floating in-app toast notifications; opacity-only under reduced motion. */
+export function toastIn(
+	node: Element,
+	options: ToastTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 220;
+	const y = options.edge === 'top' ? -8 : 8;
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
+	return {
+		delay: 0,
+		duration: reduced ? Math.min(requested, 90) : requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t};`
+				: `opacity: ${t}; transform: ${prefix}translateY(${(u * y).toFixed(2)}px) scale(${(0.98 + 0.02 * t).toFixed(4)});`
+	};
+}
+
+/** Faster exit for dismissed or expired toast notifications; opacity-only under reduced motion. */
+export function toastOut(
+	node: Element,
+	options: ToastTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 150;
+	const isTop = options.edge === 'top';
+	const base = reduced ? '' : existingTransform(node);
+	const prefix = base ? `${base} ` : '';
+	return {
+		delay: 0,
+		duration: reduced ? Math.min(requested, 80) : requested,
+		easing: easeInQuad,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t}; pointer-events: none;`
+				: isTop
+					? `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 6).toFixed(2)}px);`
+					: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateX(${(u * 12).toFixed(2)}px);`
+	};
+}

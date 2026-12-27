@@ -38,6 +38,8 @@ export type ActiveStreamDto = Schemas['ActiveStreamDto'];
 export type SessionStartedEventDto = Schemas['SessionStartedEventDto'];
 export type SessionUpdatedEventDto = Schemas['SessionUpdatedEventDto'];
 export type SessionStoppedEventDto = Schemas['SessionStoppedEventDto'];
+export type UserNotificationSeverity = Schemas['UserNotificationSeverity'];
+export type UserNotificationEventDto = Schemas['UserNotificationEventDto'];
 export type TerminateStreamRequest = Schemas['TerminateStreamRequest'];
 export type TerminateStreamResponse = Schemas['TerminateStreamResponse'];
 

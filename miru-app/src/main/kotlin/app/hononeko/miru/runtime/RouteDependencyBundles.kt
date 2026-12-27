@@ -22,6 +22,7 @@ import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.metrics.MiruMetricsService
+import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.resolveAppVersion
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
@@ -92,6 +93,7 @@ data class StreamingRouteDeps(
     val streamsAndUsersService: StreamsAndUsersService? = null,
     val streamControlService: StreamControlService? = null,
     val sessionEvents: SharedFlow<SessionEvent>? = null,
+    val userNotificationBus: UserNotificationBus? = null,
     val analyticsServices: AnalyticsServices? = null,
     val tautulliCompatService: TautulliCompatService? = null,
 )

@@ -32,12 +32,20 @@
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmPopover from '$components/ui/ConfirmPopover.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
-	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
+	import {
+		logEventIn,
+		logEventInOptions,
+		logEventOut,
+		logEventOutOptions,
+		miruFlip,
+		modalBanner
+	} from '$lib/motion';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -79,6 +87,8 @@
 	let deliveryTargetFilter = $state<string>('ALL');
 	let loadedDeliveryTargetFilter = $state<string>('ALL');
 	let deliveryOffset = $state(0);
+	let loadedDeliveryOffset = $state(0);
+	let animateDeliveriesSettle = $state(false);
 	let expandedErrorIds = $state<Record<string, boolean>>({});
 	const deliveryArrivals = createLogArrivalsTracker();
 
@@ -147,8 +157,16 @@
 					animate,
 					explicitArrivedIds
 				});
+				if (
+					loadedDeliveryStatusFilter !== statusFilter ||
+					loadedDeliveryTargetFilter !== targetFilter ||
+					loadedDeliveryOffset !== offset
+				) {
+					animateDeliveriesSettle = true;
+				}
 				loadedDeliveryStatusFilter = statusFilter;
 				loadedDeliveryTargetFilter = targetFilter;
+				loadedDeliveryOffset = offset;
 			}
 		};
 	});
@@ -199,6 +217,10 @@
 	const hasLoadedTargets = $derived(targetsQuery.hasLoaded);
 	const deliveries = $derived(deliveriesQuery.data?.items ?? []);
 	const deliveryTotalCount = $derived(deliveriesQuery.data?.totalCount ?? 0);
+	const deliveriesBodyMode = $derived<'empty' | 'rows'>(deliveries.length === 0 ? 'empty' : 'rows');
+	const deliveriesPageKey = $derived(
+		`${loadedDeliveryStatusFilter}:${loadedDeliveryTargetFilter}:${loadedDeliveryOffset}`
+	);
 	const loadingDeliveries = $derived(deliveriesQuery.fetching);
 	const refreshingDeliveries = $derived(deliveriesQuery.refreshing);
 	const panelError = $derived(mutationError ?? targetsQuery.error ?? deliveriesQuery.error);
@@ -801,35 +823,41 @@
 			</div>
 		</div>
 
-		{#if deliveries.length === 0}
-			<div class="p-4">
-				{#if loadedDeliveryStatusFilter !== 'ALL' || loadedDeliveryTargetFilter !== 'ALL'}
-					<EmptyState
-						compact
-						title="No deliveries match these filters"
-						action={{
-							label: 'Clear filters',
-							onclick: () => {
-								deliveryStatusFilter = 'ALL';
-								deliveryTargetFilter = 'ALL';
-								void loadDeliveries('ALL', 'ALL', 0);
-							}
-						}}
-						class="py-4"
-					/>
-				{:else}
-					<EmptyState
-						compact
-						title="No deliveries yet"
-						description="Webhook delivery attempts and test sends will appear here."
-						class="py-4"
-					/>
-				{/if}
-			</div>
-		{:else}
-			<div
-				class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}
-			>
+		<ModeCrossfade mode={deliveriesBodyMode}>
+			{#if deliveriesBodyMode === 'empty'}
+						<div class="p-4">
+							{#if loadedDeliveryStatusFilter !== 'ALL' || loadedDeliveryTargetFilter !== 'ALL'}
+								<EmptyState
+									compact
+									title="No deliveries match these filters"
+									action={{
+										label: 'Clear filters',
+										onclick: () => {
+											deliveryStatusFilter = 'ALL';
+											deliveryTargetFilter = 'ALL';
+											void loadDeliveries('ALL', 'ALL', 0);
+										}
+									}}
+									class="py-4"
+								/>
+							{:else}
+								<EmptyState
+									compact
+									title="No deliveries yet"
+									description="Webhook delivery attempts and test sends will appear here."
+									class="py-4"
+								/>
+							{/if}
+						</div>
+					{:else}
+						{#key deliveriesPageKey}
+							<div
+								class={cn(
+									'divide-y divide-border transition-opacity duration-150',
+									animateDeliveriesSettle && 'animate-content-settle',
+									refreshingDeliveries && 'opacity-65'
+								)}
+							>
 				{#each deliveries as item (item.id)}
 					{@const errorExpanded = Boolean(expandedErrorIds[item.id])}
 					{@const arrived = deliveryArrivals.arrivedIds.has(item.id)}
@@ -838,15 +866,9 @@
 					<div
 						data-arrived={arrived ? 'true' : undefined}
 						data-updated={updated ? 'true' : undefined}
-						in:logEventIn={{
-							duration: arrived ? 220 : 0,
-							delay: arrived && arrivalIdx >= 0 ? Math.min(arrivalIdx * 30, 120) : 0
-						}}
-						out:logEventOut={{ duration: deliveryArrivals.hasArrivals ? 140 : 0 }}
-						animate:flip={{
-							duration: () => (deliveryArrivals.hasArrivals ? motionDuration(220) : 0),
-							easing: easeOutQuart
-						}}
+						in:logEventIn={logEventInOptions(arrived, arrivalIdx)}
+						out:logEventOut={logEventOutOptions(deliveryArrivals.hasArrivals)}
+						animate:flip={miruFlip(220, deliveryArrivals.hasArrivals)}
 						class={cn(
 							'flex flex-col gap-1.5 px-4 py-3 text-xs',
 							arrived && 'miru-log-arrived',
@@ -919,7 +941,8 @@
 						{/if}
 					</div>
 				{/each}
-			</div>
+							</div>
+						{/key}
 
 			{#if deliveryTotalCount > DELIVERY_PAGE_SIZE}
 				<div class="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-fg-muted">
@@ -956,7 +979,8 @@
 					</div>
 				</div>
 			{/if}
-		{/if}
+			{/if}
+		</ModeCrossfade>
 	</section>
 </div>
 

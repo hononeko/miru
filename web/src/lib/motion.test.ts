@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	applyMotionPreference,
+	blurCrossfade,
 	easeInQuad,
+	easeOutCubic,
 	easeOutQuart,
 	logEventIn,
+	logEventInOptions,
 	logEventOut,
+	logEventOutOptions,
+	miruFlip,
 	modalBanner,
+	modeCrossfadeIn,
+	modeCrossfadeOut,
 	motionDuration,
 	prefersReducedMotion,
 	quickScrollToElement,
@@ -268,6 +275,86 @@ describe('motion helpers', () => {
 		const customEase = (t: number) => t * t;
 		const withCustomEase = modalBanner(el, { duration: 160, slideY: 0, easing: customEase });
 		expect(withCustomEase.easing).toBe(customEase);
+
+		// Direction-aware exit collapses at 75% duration with easeOutCubic + anti-guillotine opacity lead,
+		// and direction: 'both' caches resting height across mid-flight interruptions
+		const exitOnly = modalBanner(el, { duration: 200, slideY: 4 }, { direction: 'out' });
+		expect(typeof exitOnly).toBe('object');
+		if (typeof exitOnly !== 'function') {
+			expect(exitOnly.duration).toBe(150);
+			expect(exitOnly.easing).toBe(easeOutCubic);
+			expect(exitOnly.css?.(0.15, 0.85)).toContain('opacity: 0.0000;');
+			expect(exitOnly.css?.(0.59, 0.41)).toContain('opacity: 0.5000;');
+		}
+
+		const deferred = modalBanner(el, { duration: 220, slideY: 4 }, { direction: 'both' });
+		expect(typeof deferred).toBe('function');
+		if (typeof deferred === 'function') {
+			const enterCfg = deferred({ direction: 'in' });
+			expect(enterCfg.duration).toBe(220);
+			expect(enterCfg.easing).toBe(easeOutQuart);
+
+			// Simulate mid-flight interruption where getBoundingClientRect reports partial height (120px)
+			vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ height: 120 } as DOMRect);
+			el.getAnimations = vi.fn(() => [{} as Animation]);
+			const exitCfg = deferred({ direction: 'out' });
+			expect(exitCfg.duration).toBe(165);
+			expect(exitCfg.easing).toBe(easeOutCubic);
+			// Reuses cached resting 200px height so reversal starts seamlessly from current height
+			expect(exitCfg.css?.(1, 0)).toContain('height: 200.00px;');
+		}
+
+		// Reduced motion keeps calm fade-in on enter and unmounts immediately on exit (zero blank void)
+		applyMotionPreference('reduced');
+		const reducedEnter = modalBanner(el, { duration: 210, slideY: 0 }, { direction: 'in' });
+		expect(typeof reducedEnter === 'object' && reducedEnter.duration).toBe(90);
+		const reducedExit = modalBanner(el, { duration: 210, slideY: 0 }, { direction: 'out' });
+		expect(typeof reducedExit === 'object' && reducedExit.duration).toBe(0);
+	});
+
+	it('provides unified miruFlip, logEvent*Options, modeCrossfade, and direction-aware blurCrossfade defaults', () => {
+		const el = document.createElement('span');
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+
+		const flip = miruFlip(240);
+		expect(flip.easing).toBe(easeOutQuart);
+		expect(typeof flip.duration === 'function' ? flip.duration(100) : flip.duration).toBe(240);
+
+		const disabledFlip = miruFlip(220, false);
+		expect(
+			typeof disabledFlip.duration === 'function' ? disabledFlip.duration(100) : disabledFlip.duration
+		).toBe(0);
+
+		expect(logEventInOptions(false, 0)).toEqual({ duration: 0 });
+		expect(logEventInOptions(true, 2)).toEqual({ duration: 220, delay: 60 });
+		expect(logEventInOptions(true, 10)).toEqual({ duration: 220, delay: 120 });
+		expect(logEventOutOptions(false)).toEqual({ duration: 0 });
+		expect(logEventOutOptions(true)).toEqual({ duration: 140 });
+
+		const modeOut = modeCrossfadeOut(el);
+		expect(modeOut.duration).toBe(45);
+		expect(modeOut.easing).toBe(easeOutQuart);
+		const modeIn = modeCrossfadeIn(el);
+		expect(modeIn.duration).toBe(150);
+		expect(modeIn.delay).toBe(75);
+		expect(modeIn.easing).toBe(easeOutCubic);
+
+		const badgeIn = blurCrossfade(el, {}, { direction: 'in' });
+		expect(badgeIn.duration).toBe(215);
+		expect(badgeIn.delay).toBe(45);
+		expect(badgeIn.easing).toBe(easeOutCubic);
+		expect(badgeIn.css?.(0, 1)).not.toContain('position: absolute');
+
+		const badgeOut = blurCrossfade(el, {}, { direction: 'out' });
+		expect(badgeOut.duration).toBe(120);
+		expect(badgeOut.delay).toBe(0);
+		expect(badgeOut.easing).toBe(easeOutCubic);
+		expect(badgeOut.css?.(0, 1)).toContain('position: absolute; pointer-events: none;');
+
+		applyMotionPreference('reduced');
+		expect(typeof flip.duration === 'function' ? flip.duration(100) : flip.duration).toBe(0);
+		expect(blurCrossfade(el, {}, { direction: 'out' }).duration).toBe(0);
+		expect(blurCrossfade(el, {}, { direction: 'in' }).duration).toBe(90);
 	});
 
 	it('preserves Svelte animate:flip fix() transforms in streamCardOut, sweepOut, and logEventOut so exiting grid cards fade in place', () => {

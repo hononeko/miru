@@ -10,12 +10,12 @@
 		TranscodeCausesStatsResponse
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { modeCrossfadeIn, modeCrossfadeOut } from '$lib/motion';
 	import { useMediaQuery } from '$lib/viewport';
 	import { formatDurationSec } from '$lib/format/datetime';
 	import { formatCount, formatStatPercent, statBarScale } from '$lib/format/numbers';
@@ -326,14 +326,8 @@
 		/>
 	</div>
 
-	<div class="relative">
-		{#key bodyMode}
-			<div
-				class="flex flex-col gap-4"
-				in:modeCrossfadeIn={{ duration: 145, delay: 60, y: 3 }}
-				out:modeCrossfadeOut={{ duration: 55 }}
-			>
-				{#if bodyMode === 'error'}
+	<ModeCrossfade mode={bodyMode} innerClass="flex flex-col gap-4">
+		{#if bodyMode === 'error'}
 					<div
 						role="alert"
 						class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger"
@@ -641,8 +635,6 @@
 							{/if}
 						</div>
 					</div>
-				{/if}
-			</div>
-		{/key}
-	</div>
+		{/if}
+	</ModeCrossfade>
 </section>

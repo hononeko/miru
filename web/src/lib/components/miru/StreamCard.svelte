@@ -10,7 +10,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { clock } from '$stores/clock.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { blurCrossfade, easeInOutCubic, easeOutCubic } from '$lib/motion';
+	import { blurCrossfade } from '$lib/motion';
 	import { useStreamCardState } from '$lib/useStreamCardState.svelte';
 	import { formatClockMs, formatElapsedWatching } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
@@ -336,7 +336,7 @@
 					{/if}
 					<span
 						data-testid="stream-state-slot"
-						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @[18.5rem]:justify-end"
+						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @[18.5rem]:justify-end"
 						style:width={stateBadgeWidth !== null ? `${stateBadgeWidth}px` : undefined}
 					>
 						{#key playbackBadgeKey}
@@ -345,8 +345,8 @@
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
 								class="left-0 inline-flex origin-left @[18.5rem]:left-auto @[18.5rem]:right-0 @[18.5rem]:origin-right"
-								in:blurCrossfade={{ duration: 320, delay: 45, easing: easeOutCubic, blurPx: 5, scale: 0.95 }}
-								out:blurCrossfade={{ duration: 240, easing: easeInOutCubic, blurPx: 5, scale: 0.94, pin: true }}
+								in:blurCrossfade
+								out:blurCrossfade
 							>
 								{#if stale}
 									<StatusBadge tone="neutral">

@@ -31,7 +31,7 @@
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
+	import { miruFlip, streamCardIn, streamCardOut } from '$lib/motion';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import {
 		createMiruQuery,
@@ -1393,7 +1393,7 @@
 											<div
 												in:streamCardIn
 												out:streamCardOut
-												animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
+												animate:flip={miruFlip(240)}
 											>
 												<StreamCard
 													{stream}
@@ -1455,7 +1455,7 @@
 										<div
 											in:streamCardIn
 											out:streamCardOut
-											animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
+											animate:flip={miruFlip(240)}
 										>
 											<MusicStreamCard
 												{stream}
@@ -1526,7 +1526,7 @@
 									<div
 										in:streamCardIn
 										out:streamCardOut
-										animate:flip={{ duration: () => motionDuration(240), easing: easeOutQuart }}
+										animate:flip={miruFlip(240)}
 									>
 										<StreamCard
 											{stream}

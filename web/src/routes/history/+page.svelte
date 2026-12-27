@@ -34,7 +34,7 @@
 		formatIsoDateInTimeZone,
 		zonedDateBoundsMs
 	} from '$lib/format/datetime';
-	import { easeInQuad, modalBanner, prefersReducedMotion, quickScrollToElement } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion, quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
@@ -869,10 +869,7 @@
 								</button>
 
 								{#if viewerCausesOpen}
-									<div
-										in:modalBanner={{ duration: 220, slideY: 4 }}
-										out:modalBanner={{ duration: 160, slideY: 4, easing: easeInQuad }}
-									>
+									<div transition:modalBanner={{ duration: 220, slideY: 4 }}>
 										<TranscodeCausesPanel
 											stats={awaitingViewerAutoSwitch ? null : (viewerTranscodeCausesQuery.data ?? null)}
 											scope={awaitingViewerAutoSwitch ? 'all_conversions' : viewerCausesScope}

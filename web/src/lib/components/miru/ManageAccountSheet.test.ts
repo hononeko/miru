@@ -935,8 +935,8 @@ describe('ManageAccountSheet', () => {
 		});
 
 		const initialPanel = screen.getByRole('tabpanel');
-		expect(initialPanel.className).not.toContain('animate-slide-from-right');
-		expect(initialPanel.className).not.toContain('animate-slide-from-left');
+		expect(initialPanel.className).not.toContain('animate-step-from-right');
+		expect(initialPanel.className).not.toContain('animate-step-from-left');
 
 		const scrollContainer = initialPanel.parentElement as HTMLElement;
 		scrollContainer.scrollTop = 120;
@@ -945,20 +945,20 @@ describe('ManageAccountSheet', () => {
 		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
 		const linksPanel = screen.getByRole('tabpanel');
 		expect(linksPanel.id).toBe('manage-account-panel-links');
-		expect(linksPanel.className).toContain('animate-slide-from-right');
+		expect(linksPanel.className).toContain('animate-step-from-right');
 		expect(scrollContainer.scrollTop).toBe(0);
 
 		scrollContainer.scrollTop = 85;
 		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Account & Danger' }));
 		const actionsPanel = screen.getByRole('tabpanel');
 		expect(actionsPanel.id).toBe('manage-account-panel-actions');
-		expect(actionsPanel.className).toContain('animate-slide-from-right');
+		expect(actionsPanel.className).toContain('animate-step-from-right');
 		expect(scrollContainer.scrollTop).toBe(0);
 
 		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Profile' }));
 		const profilePanel = screen.getByRole('tabpanel');
 		expect(profilePanel.id).toBe('manage-account-panel-profile');
-		expect(profilePanel.className).toContain('animate-slide-from-left');
+		expect(profilePanel.className).toContain('animate-step-from-left');
 	});
 
 	it('keeps the header avatar non-interactive and focuses Display Name instead of Remove custom avatar on open (F2)', async () => {

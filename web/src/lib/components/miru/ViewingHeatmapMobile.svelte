@@ -404,9 +404,9 @@
 				class={cn(
 					'flex flex-col gap-1.5',
 					pageDirection === 'left'
-						? 'animate-slide-from-left'
+						? 'animate-step-from-left'
 						: pageDirection === 'right'
-							? 'animate-slide-from-right'
+							? 'animate-step-from-right'
 							: ''
 				)}
 			>

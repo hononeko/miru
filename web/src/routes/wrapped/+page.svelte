@@ -21,6 +21,7 @@
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -1051,57 +1052,59 @@
 								</span>
 							{/if}
 						</div>
-						{#if visibleTopMovies.length === 0}
-							<EmptyState compact title="No movies watched this year" />
-						{:else}
-							<div class="flex flex-col gap-2">
-								{#each visibleTopMovies as movie, idx (`${movie.serverId ?? ''}:${movie.ratingKey}:${idx}`)}
-									{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles, serverNameResolver)}
-									{@const movieMeta = formatTopMovieMeta(movie, topMoviesMode)}
-									{@const movieServer = resolveServerLabel(movie.serverId)}
-									<button
-										type="button"
-										onclick={(e) => openMedia(movie, false, e.currentTarget)}
-										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-									>
-										<span class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
-											<ProxiedImage
-												src={movie.thumbUrl}
-												serverId={movie.serverId}
-												alt=""
-												fallbackLabel={movie.title}
-												variant="poster"
-												aspect="poster"
-												width={28}
-												height={42}
-												sizes="28px"
-												class="h-[42px] w-7 shrink-0 rounded-sm"
-											/>
-											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
-													{movieLabel}
-												</span>
-												<span class="block font-mono text-xs text-fg-muted tabular-nums">
-													{movieMeta}
-												</span>
-												{#if movieServer && movie.serverId}
-													<span class="mt-1 block">
-														<ServerBadge serverId={movie.serverId} class="py-0.5" />
+						<ModeCrossfade mode={visibleTopMovies.length === 0 ? 'empty' : 'rows'}>
+							{#if visibleTopMovies.length === 0}
+										<EmptyState compact title="No movies watched this year" />
+									{:else}
+										<div class="flex flex-col gap-2">
+											{#each visibleTopMovies as movie, idx (`${movie.serverId ?? ''}:${movie.ratingKey}:${idx}`)}
+												{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles, serverNameResolver)}
+												{@const movieMeta = formatTopMovieMeta(movie, topMoviesMode)}
+												{@const movieServer = resolveServerLabel(movie.serverId)}
+												<button
+													type="button"
+													onclick={(e) => openMedia(movie, false, e.currentTarget)}
+													class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+												>
+													<span class="flex min-w-0 items-center gap-2.5">
+														<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+															{String(idx + 1).padStart(2, '0')}
+														</span>
+														<ProxiedImage
+															src={movie.thumbUrl}
+															serverId={movie.serverId}
+															alt=""
+															fallbackLabel={movie.title}
+															variant="poster"
+															aspect="poster"
+															width={28}
+															height={42}
+															sizes="28px"
+															class="h-[42px] w-7 shrink-0 rounded-sm"
+														/>
+														<span class="block min-w-0">
+															<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
+																{movieLabel}
+															</span>
+															<span class="block font-mono text-xs text-fg-muted tabular-nums">
+																{movieMeta}
+															</span>
+															{#if movieServer && movie.serverId}
+																<span class="mt-1 block">
+																	<ServerBadge serverId={movie.serverId} class="py-0.5" />
+																</span>
+															{/if}
+														</span>
 													</span>
-												{/if}
-											</span>
-										</span>
-										<ChevronRight
-											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-											aria-hidden="true"
-										/>
-									</button>
-								{/each}
-							</div>
-						{/if}
+													<ChevronRight
+														class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+														aria-hidden="true"
+													/>
+												</button>
+											{/each}
+										</div>
+									{/if}
+						</ModeCrossfade>
 					</div>
 
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
@@ -1113,118 +1116,122 @@
 								<span class="text-xs text-fg-muted">By viewers &amp; plays</span>
 							{/if}
 						</div>
-						{#if visibleTopShows.length === 0}
-							<EmptyState compact title="No shows watched this year" />
-						{:else}
-							<div class="flex flex-col gap-2">
-								{#each visibleTopShows as show, idx (`${show.serverId ?? ''}:${show.ratingKey || show.title}:${idx}`)}
-									{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles, serverNameResolver)}
-									{@const showMeta = formatTopShowMeta(show)}
-									{@const showServer = resolveServerLabel(show.serverId)}
-									<button
-										type="button"
-										onclick={(e) => openMedia(show, true, e.currentTarget)}
-										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-									>
-										<span class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
-											<ProxiedImage
-												src={show.thumbUrl}
-												serverId={show.serverId}
-												alt=""
-												fallbackLabel={show.title}
-												variant="poster"
-												aspect="poster"
-												width={28}
-												height={42}
-												sizes="28px"
-												class="h-[42px] w-7 shrink-0 rounded-sm"
-											/>
-											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
-													{showLabel}
-												</span>
-												<span class="block font-mono text-xs text-fg-muted tabular-nums">
-													{showMeta}
-												</span>
-												{#if showServer && show.serverId}
-													<span class="mt-1 block">
-														<ServerBadge serverId={show.serverId} class="py-0.5" />
+						<ModeCrossfade mode={visibleTopShows.length === 0 ? 'empty' : 'rows'}>
+							{#if visibleTopShows.length === 0}
+										<EmptyState compact title="No shows watched this year" />
+									{:else}
+										<div class="flex flex-col gap-2">
+											{#each visibleTopShows as show, idx (`${show.serverId ?? ''}:${show.ratingKey || show.title}:${idx}`)}
+												{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles, serverNameResolver)}
+												{@const showMeta = formatTopShowMeta(show)}
+												{@const showServer = resolveServerLabel(show.serverId)}
+												<button
+													type="button"
+													onclick={(e) => openMedia(show, true, e.currentTarget)}
+													class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+												>
+													<span class="flex min-w-0 items-center gap-2.5">
+														<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+															{String(idx + 1).padStart(2, '0')}
+														</span>
+														<ProxiedImage
+															src={show.thumbUrl}
+															serverId={show.serverId}
+															alt=""
+															fallbackLabel={show.title}
+															variant="poster"
+															aspect="poster"
+															width={28}
+															height={42}
+															sizes="28px"
+															class="h-[42px] w-7 shrink-0 rounded-sm"
+														/>
+														<span class="block min-w-0">
+															<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
+																{showLabel}
+															</span>
+															<span class="block font-mono text-xs text-fg-muted tabular-nums">
+																{showMeta}
+															</span>
+															{#if showServer && show.serverId}
+																<span class="mt-1 block">
+																	<ServerBadge serverId={show.serverId} class="py-0.5" />
+																</span>
+															{/if}
+														</span>
 													</span>
-												{/if}
-											</span>
-										</span>
-										<ChevronRight
-											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-											aria-hidden="true"
-										/>
-									</button>
-								{/each}
-							</div>
-						{/if}
+													<ChevronRight
+														class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+														aria-hidden="true"
+													/>
+												</button>
+											{/each}
+										</div>
+									{/if}
+						</ModeCrossfade>
 					</div>
 
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Most Rewatched
 						</h2>
-						{#if wrapped.mostRewatched.length === 0}
-							<EmptyState compact title="Nothing watched twice this year" />
-						{:else}
-							<div class="flex flex-col gap-2">
-								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
-									{@const rewatchTitle = item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-									{@const rewatchMeta = formatRewatchedMeta(item, { omitBadgeCount: true })}
-									{@const rewatchCount = rewatchBadgeCount(item)}
-									{@const rewatchServer = resolveServerLabel(item.serverId)}
-									<button
-										type="button"
-										onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}
-										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-									>
-										<span class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
-											<ProxiedImage
-												src={item.thumbUrl}
-												serverId={item.serverId}
-												alt=""
-												fallbackLabel={item.title}
-												variant="poster"
-												aspect="poster"
-												width={28}
-												height={42}
-												sizes="28px"
-												class="h-[42px] w-7 shrink-0 rounded-sm"
-											/>
-											<span class="block min-w-0">
-												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
-													{rewatchTitle}
-												</span>
-												<span class="block font-mono text-xs text-fg-muted tabular-nums">
-													{rewatchMeta}
-												</span>
-												{#if rewatchServer && item.serverId}
-													<span class="mt-1 block">
-														<ServerBadge serverId={item.serverId} class="py-0.5" />
+						<ModeCrossfade mode={wrapped.mostRewatched.length === 0 ? 'empty' : 'rows'}>
+							{#if wrapped.mostRewatched.length === 0}
+										<EmptyState compact title="Nothing watched twice this year" />
+									{:else}
+										<div class="flex flex-col gap-2">
+											{#each wrapped.mostRewatched.slice(0, 5) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
+												{@const rewatchTitle = item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+												{@const rewatchMeta = formatRewatchedMeta(item, { omitBadgeCount: true })}
+												{@const rewatchCount = rewatchBadgeCount(item)}
+												{@const rewatchServer = resolveServerLabel(item.serverId)}
+												<button
+													type="button"
+													onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}
+													class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+												>
+													<span class="flex min-w-0 items-center gap-2.5">
+														<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+															{String(idx + 1).padStart(2, '0')}
+														</span>
+														<ProxiedImage
+															src={item.thumbUrl}
+															serverId={item.serverId}
+															alt=""
+															fallbackLabel={item.title}
+															variant="poster"
+															aspect="poster"
+															width={28}
+															height={42}
+															sizes="28px"
+															class="h-[42px] w-7 shrink-0 rounded-sm"
+														/>
+														<span class="block min-w-0">
+															<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-accent-hi">
+																{rewatchTitle}
+															</span>
+															<span class="block font-mono text-xs text-fg-muted tabular-nums">
+																{rewatchMeta}
+															</span>
+															{#if rewatchServer && item.serverId}
+																<span class="mt-1 block">
+																	<ServerBadge serverId={item.serverId} class="py-0.5" />
+																</span>
+															{/if}
+														</span>
 													</span>
-												{/if}
-											</span>
-										</span>
-										<span class="flex shrink-0 items-center gap-1.5">
-											<Tag tone="neutral" mono>{rewatchCount}x</Tag>
-											<ChevronRight
-												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-												aria-hidden="true"
-											/>
-										</span>
-									</button>
-								{/each}
-							</div>
-						{/if}
+													<span class="flex shrink-0 items-center gap-1.5">
+														<Tag tone="neutral" mono>{rewatchCount}x</Tag>
+														<ChevronRight
+															class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+															aria-hidden="true"
+														/>
+													</span>
+												</button>
+											{/each}
+										</div>
+									{/if}
+						</ModeCrossfade>
 					</div>
 				</section>
 			{/if}

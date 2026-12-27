@@ -426,9 +426,9 @@
 						class={cn(
 							'relative z-[1] grid h-36 grid-cols-7 gap-1.5 py-1',
 							pageDirection === 'left'
-								? 'animate-slide-from-left'
+								? 'animate-step-from-left'
 								: pageDirection === 'right'
-									? 'animate-slide-from-right'
+									? 'animate-step-from-right'
 									: ''
 						)}
 					>

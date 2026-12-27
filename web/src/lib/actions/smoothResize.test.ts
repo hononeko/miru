@@ -71,12 +71,13 @@ describe('smoothResize action', () => {
 		expect(animateMock).not.toHaveBeenCalled();
 
 		// Downsize from 400 -> 160 locks keyframe 0 immediately via fill: 'both' + currentTime = 0
+		// and uses the default 75% asymmetric collapse duration (150ms for duration: 200)
 		currentHeight = 160;
 		hooks.ro?.([], {} as ResizeObserver);
 		expect(animateMock).toHaveBeenCalledTimes(1);
 		expect(animateMock).toHaveBeenCalledWith(
 			[{ height: '400px' }, { height: '160px' }],
-			expect.objectContaining({ duration: 200, fill: 'both' })
+			expect.objectContaining({ duration: 150, fill: 'both' })
 		);
 		expect(setCurrentTime).toBe(0);
 		expect(el.style.overflow).toBe('hidden');
@@ -464,6 +465,72 @@ describe('smoothResize action', () => {
 		expect(animateMock).toHaveBeenLastCalledWith(
 			[{ height: '400px' }, { height: '160px' }],
 			expect.objectContaining({ duration: 165, fill: 'both' })
+		);
+		handle?.destroy?.();
+	});
+
+	it('defaults collapse duration to 75% of expand duration when collapseDuration is omitted', () => {
+		const hooks: { ro: ResizeObserverCallback | null; finish: (() => void) | null } = {
+			ro: null,
+			finish: null
+		};
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			cb(0);
+			return 1;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		let currentHeight = 160;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: 640 }) as DOMRect
+		);
+		const animateMock = vi.fn(() => {
+			const anim = {
+				cancel: vi.fn(),
+				finished: Promise.resolve(),
+				currentTime: 0,
+				set onfinish(fn: (() => void) | null) {
+					hooks.finish = fn;
+				},
+				get onfinish() {
+					return hooks.finish;
+				},
+				oncancel: null as (() => void) | null
+			};
+			return anim as unknown as Animation;
+		});
+		el.animate = animateMock;
+
+		const handle = smoothResize(el);
+		hooks.ro?.([], {} as ResizeObserver);
+
+		// Expand 160 -> 360 uses default duration (240ms)
+		currentHeight = 360;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenLastCalledWith(
+			[{ height: '160px' }, { height: '360px' }],
+			expect.objectContaining({ duration: 240, fill: 'both' })
+		);
+		hooks.finish?.();
+
+		// Collapse 360 -> 160 defaults to 75% of 240ms (180ms)
+		currentHeight = 160;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenLastCalledWith(
+			[{ height: '360px' }, { height: '160px' }],
+			expect.objectContaining({ duration: 180, fill: 'both' })
 		);
 		handle?.destroy?.();
 	});

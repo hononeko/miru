@@ -7,7 +7,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { easeOutQuart, motionDuration, sweepIn, sweepOut } from '$lib/motion';
+	import { miruFlip, sweepIn, sweepOut } from '$lib/motion';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';
 	import PlayRow from './PlayRow.svelte';
@@ -128,7 +128,7 @@
 					data-arrived={arrived ? 'true' : undefined}
 					in:sweepIn={{ duration: arrived ? 260 : 0, delay: arrived ? Math.min(idx * 35, 105) : 0 }}
 					out:sweepOut={{ duration: hasArrivals ? 150 : 0 }}
-					animate:flip={{ duration: () => (hasArrivals ? motionDuration(260) : 0), easing: easeOutQuart }}
+					animate:flip={miruFlip(260, hasArrivals)}
 				>
 					<PlayRow
 						play={item}

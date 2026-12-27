@@ -38,6 +38,7 @@
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
 	import WrappedSection from '$components/miru/WrappedSection.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -1254,81 +1255,85 @@
 									Most Rewatched ({displayedRange})
 								</h2>
 							</div>
-							{#if stats.mostRewatched.length === 0}
-								<EmptyState compact title="Nothing watched twice in this range" />
-							{:else}
-								<div class="flex flex-col gap-2">
-									{#each stats.mostRewatched.slice(0, 4) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
-										<button
-											type="button"
-											onclick={(e) => {
-												const sid = item.serverId?.trim() || userServerId || null;
-												void mediaDetailsModal.open(item.ratingKey, {
-													...(sid ? { serverId: sid } : {}),
-													mediaAvailable: item.mediaAvailable,
-													title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
-													serverName: sid ? serversStore.byId(sid)?.name : null,
-													anchorEl: e.currentTarget
-												});
-											}}
-											class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-										>
-											<div class="flex min-w-0 items-center gap-2.5">
-												<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-													{String(idx + 1).padStart(2, '0')}
-												</span>
-												<div class="min-w-0">
-													<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-accent-hi">
-														{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-													</p>
-													<p class="font-mono text-xs text-fg-muted tabular-nums">
-														{formatRewatchedMeta(item)}
-													</p>
-												</div>
+							<ModeCrossfade mode={stats.mostRewatched.length === 0 ? 'empty' : 'rows'}>
+								{#if stats.mostRewatched.length === 0}
+											<EmptyState compact title="Nothing watched twice in this range" />
+										{:else}
+											<div class="flex flex-col gap-2">
+												{#each stats.mostRewatched.slice(0, 4) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
+													<button
+														type="button"
+														onclick={(e) => {
+															const sid = item.serverId?.trim() || userServerId || null;
+															void mediaDetailsModal.open(item.ratingKey, {
+																...(sid ? { serverId: sid } : {}),
+																mediaAvailable: item.mediaAvailable,
+																title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+																serverName: sid ? serversStore.byId(sid)?.name : null,
+																anchorEl: e.currentTarget
+															});
+														}}
+														class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+													>
+														<div class="flex min-w-0 items-center gap-2.5">
+															<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+																{String(idx + 1).padStart(2, '0')}
+															</span>
+															<div class="min-w-0">
+																<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-accent-hi">
+																	{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+																</p>
+																<p class="font-mono text-xs text-fg-muted tabular-nums">
+																	{formatRewatchedMeta(item)}
+																</p>
+															</div>
+														</div>
+														<div class="flex shrink-0 items-center gap-1.5">
+															<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
+															<ChevronRight
+																class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+																aria-hidden="true"
+															/>
+														</div>
+													</button>
+												{/each}
 											</div>
-											<div class="flex shrink-0 items-center gap-1.5">
-												<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
-												<ChevronRight
-													class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-													aria-hidden="true"
-												/>
-											</div>
-										</button>
-									{/each}
-								</div>
-							{/if}
+										{/if}
+							</ModeCrossfade>
 						</div>
 					</div>
 
 					<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<div class="flex flex-col gap-3">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">Players &amp; OS</h2>
-							{#if topPlayerPlatforms.length === 0}
-								<EmptyState compact title="No plays in this range" />
-							{:else}
-								{#each topPlayerPlatforms.slice(0, 4) as entry, idx (idx)}
-									{@const label = formatPlayerPlatformRow(entry)}
-									<div class="flex flex-col gap-1">
-										<div class="flex items-center justify-between gap-2 text-xs">
-											<span
-												class="min-w-0 truncate"
-												title={label.secondary ? `${label.primary} · ${label.secondary}` : label.primary}
-											>
-												<span class="font-medium text-fg-primary">{label.primary}</span>{#if label.secondary}<span class="text-fg-muted"> · {label.secondary}</span>{/if}
-											</span>
-											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-												{analyticsMetric === 'duration' ? formatDurationSec(entry.watchDurationSec) : entry.playCount} · {formatStatPercent(entry.percent)}
-											</span>
-										</div>
-										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-											<div
-												class={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
-												style:transform={statBarScale(entry.percent)}
-											></div>
-										</div>
-									</div>
-								{/each}
-							{/if}
+							<ModeCrossfade mode={topPlayerPlatforms.length === 0 ? 'empty' : 'rows'} innerClass="flex flex-col gap-3">
+								{#if topPlayerPlatforms.length === 0}
+											<EmptyState compact title="No plays in this range" />
+										{:else}
+											{#each topPlayerPlatforms.slice(0, 4) as entry, idx (idx)}
+												{@const label = formatPlayerPlatformRow(entry)}
+												<div class="flex flex-col gap-1">
+													<div class="flex items-center justify-between gap-2 text-xs">
+														<span
+															class="min-w-0 truncate"
+															title={label.secondary ? `${label.primary} · ${label.secondary}` : label.primary}
+														>
+															<span class="font-medium text-fg-primary">{label.primary}</span>{#if label.secondary}<span class="text-fg-muted"> · {label.secondary}</span>{/if}
+														</span>
+														<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+															{analyticsMetric === 'duration' ? formatDurationSec(entry.watchDurationSec) : entry.playCount} · {formatStatPercent(entry.percent)}
+														</span>
+													</div>
+													<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+														<div
+															class={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
+															style:transform={statBarScale(entry.percent)}
+														></div>
+													</div>
+												</div>
+											{/each}
+										{/if}
+							</ModeCrossfade>
 						</div>
 
 						{#if stats.libraryBreakdown.length > 0}

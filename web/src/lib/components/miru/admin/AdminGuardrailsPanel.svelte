@@ -17,6 +17,7 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -26,7 +27,14 @@
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatStreamDecision } from '$lib/format/streams';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
-	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
+	import {
+		logEventIn,
+		logEventInOptions,
+		logEventOut,
+		logEventOutOptions,
+		miruFlip,
+		modalBanner
+	} from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatGuardrailsExemptNotice } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
@@ -73,6 +81,8 @@
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	let auditOffset = $state(0);
+	let loadedAuditOffset = $state(0);
+	let animateAuditSettle = $state(false);
 	let nextAuditAnimate = false;
 
 	// Inline Guardrail Editor
@@ -121,7 +131,11 @@
 					getId: (entry) => entry.id,
 					animate
 				});
+				if (loadedAuditSourceFilter !== data.sourceFilter || loadedAuditOffset !== offset) {
+					animateAuditSettle = true;
+				}
 				loadedAuditSourceFilter = data.sourceFilter;
+				loadedAuditOffset = offset;
 			}
 		};
 	});
@@ -138,6 +152,8 @@
 
 	const auditEntries = $derived(auditQuery.data?.items ?? []);
 	const auditTotalCount = $derived(auditQuery.data?.totalCount ?? 0);
+	const auditBodyMode = $derived<'empty' | 'rows'>(auditEntries.length === 0 ? 'empty' : 'rows');
+	const auditPageKey = $derived(`${loadedAuditSourceFilter}:${loadedAuditOffset}`);
 	const auditLoading = $derived(auditQuery.fetching);
 	const auditRefreshing = $derived(auditQuery.refreshing);
 	const combinedGuardrailError = $derived(auditQuery.error ?? guardrailsError);
@@ -667,45 +683,42 @@
 		</div>
 	</div>
 
-	{#if auditEntries.length === 0}
-		<div class="p-4">
-			{#if loadedAuditSourceFilter !== 'ALL'}
-				<EmptyState
-					compact
-					title="No audit events match this filter"
-					action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL', 0) }}
-					class="py-4"
-				/>
-			{:else}
-				<EmptyState
-					compact
-					title="No terminations or guardrail events yet"
-					description="Manual terminations from Live Activity and triggered guardrail rules will appear here."
-					class="py-4"
-				/>
-			{/if}
-		</div>
-	{:else}
-		<div
-			class={cn(
-				'divide-y divide-border transition-opacity duration-150',
-				auditRefreshing && 'opacity-65'
-			)}
-		>
+	<ModeCrossfade mode={auditBodyMode}>
+		{#if auditBodyMode === 'empty'}
+					<div class="p-4">
+						{#if loadedAuditSourceFilter !== 'ALL'}
+							<EmptyState
+								compact
+								title="No audit events match this filter"
+								action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL', 0) }}
+								class="py-4"
+							/>
+						{:else}
+							<EmptyState
+								compact
+								title="No terminations or guardrail events yet"
+								description="Manual terminations from Live Activity and triggered guardrail rules will appear here."
+								class="py-4"
+							/>
+						{/if}
+					</div>
+				{:else}
+					{#key auditPageKey}
+						<div
+							class={cn(
+								'divide-y divide-border transition-opacity duration-150',
+								animateAuditSettle && 'animate-content-settle',
+								auditRefreshing && 'opacity-65'
+							)}
+						>
 			{#each auditEntries as entry (entry.id)}
 				{@const arrived = auditArrivals.arrivedIds.has(entry.id)}
 				{@const arrivalIdx = auditArrivals.arrivalIndex(entry.id)}
 				<div
 					data-arrived={arrived ? 'true' : undefined}
-					in:logEventIn={{
-						duration: arrived ? 220 : 0,
-						delay: arrived && arrivalIdx >= 0 ? Math.min(arrivalIdx * 30, 120) : 0
-					}}
-					out:logEventOut={{ duration: auditArrivals.hasArrivals ? 140 : 0 }}
-					animate:flip={{
-						duration: () => (auditArrivals.hasArrivals ? motionDuration(220) : 0),
-						easing: easeOutQuart
-					}}
+					in:logEventIn={logEventInOptions(arrived, arrivalIdx)}
+					out:logEventOut={logEventOutOptions(auditArrivals.hasArrivals)}
+					animate:flip={miruFlip(220, auditArrivals.hasArrivals)}
 					class={cn('flex flex-col gap-1.5 px-4 py-3 text-xs', arrived && 'miru-log-arrived')}
 				>
 					<div class="flex flex-wrap items-center justify-between gap-2">
@@ -743,7 +756,8 @@
 					{/if}
 				</div>
 			{/each}
-		</div>
+						</div>
+					{/key}
 
 		{#if auditTotalCount > AUDIT_PAGE_SIZE}
 			<div class="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-fg-muted">
@@ -770,5 +784,6 @@
 				</div>
 			</div>
 		{/if}
-	{/if}
+		{/if}
+	</ModeCrossfade>
 </section>

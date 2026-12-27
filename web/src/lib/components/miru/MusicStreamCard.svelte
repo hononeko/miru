@@ -10,7 +10,7 @@
 	import StreamTerminationBanner from './StreamTerminationBanner.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { blurCrossfade, easeInOutCubic, easeOutCubic } from '$lib/motion';
+	import { blurCrossfade } from '$lib/motion';
 	import { useStreamCardState } from '$lib/useStreamCardState.svelte';
 	import { formatClockMs } from '$lib/format/datetime';
 	import { formatBandwidthKbps } from '$lib/format/numbers';
@@ -203,8 +203,8 @@
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
 								class="left-0 inline-flex origin-left @[18.5rem]:left-auto @[18.5rem]:right-0 @[18.5rem]:origin-right"
-								in:blurCrossfade={{ duration: 260, delay: 30, easing: easeOutCubic, blurPx: 4, scale: 0.96 }}
-								out:blurCrossfade={{ duration: 200, easing: easeInOutCubic, blurPx: 4, scale: 0.95, pin: true }}
+								in:blurCrossfade
+								out:blurCrossfade
 							>
 								{#if stale}
 									<StatusBadge tone="neutral">

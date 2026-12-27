@@ -31,7 +31,7 @@
 	} from '$lib/admin/apiKeys';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatTimestamp } from '$lib/format/datetime';
-	import { easeOutQuart, modalBanner, motionDuration, prefersReducedMotion } from '$lib/motion';
+	import { easeOutQuart, miruFlip, modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -730,10 +730,7 @@
 						{@const revoked = status === 'REVOKED'}
 						{@const expired = status === 'EXPIRED'}
 						<div
-							animate:flip={{
-								duration: (d) => motionDuration(Math.min(380, Math.max(240, Math.sqrt(d) * 16))),
-								easing: easeOutQuart
-							}}
+							animate:flip={miruFlip((d) => Math.min(380, Math.max(240, Math.sqrt(d) * 16)))}
 							out:modalBanner={{ duration: 220, slideY: 0 }}
 							class="flex flex-col gap-3 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
 						>

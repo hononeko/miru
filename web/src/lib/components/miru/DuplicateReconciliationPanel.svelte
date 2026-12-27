@@ -81,6 +81,7 @@
 	let pairsPage = $state.raw<ReconcilePairsPageResponse | null>(null);
 	let pairsOffset = $state(0);
 	let pairsLoading = $state(false);
+	let animatePairsSettle = $state(false);
 	let knownClusterMeta = $state.raw<Map<string, { loserCount: number; durationSec: number }>>(
 		new Map()
 	);
@@ -258,6 +259,7 @@
 		preview = null;
 		pairsPage = null;
 		pairsOffset = 0;
+		animatePairsSettle = false;
 		knownClusterMeta = new Map();
 		excludedClusterIds = new Set();
 		errorMessage = detail;
@@ -276,6 +278,7 @@
 				controller.signal
 			);
 			if (!controller.signal.aborted) {
+				animatePairsSettle = pairsPage !== null && page.offset !== pairsOffset;
 				pairsPage = page;
 				pairsOffset = page.offset;
 				const nextMeta = new Map(knownClusterMeta);
@@ -340,6 +343,7 @@
 		previewOptionsSignature = null;
 		pairsPage = null;
 		pairsOffset = 0;
+		animatePairsSettle = false;
 		knownClusterMeta = new Map();
 		excludedClusterIds = new Set();
 		ambiguousOpen = false;
@@ -1097,8 +1101,13 @@
 							</div>
 						{/snippet}
 
-						<div class="flex flex-col divide-y divide-border rounded-lg bg-canvas/45">
-							{#each pairsPage.items as pair (pair.clusterId)}
+						{#key pairsPage.offset}
+							<div
+								class={animatePairsSettle
+									? 'animate-content-settle flex flex-col divide-y divide-border rounded-lg bg-canvas/45'
+									: 'flex flex-col divide-y divide-border rounded-lg bg-canvas/45'}
+							>
+								{#each pairsPage.items as pair (pair.clusterId)}
 								{@const included = !excludedClusterIds.has(pair.clusterId)}
 								<div class={included ? 'flex flex-col gap-2.5 p-3' : 'flex flex-col gap-2.5 bg-elevated/25 p-3 opacity-60'}>
 									<div class="flex items-start justify-between gap-3">
@@ -1134,7 +1143,8 @@
 									</div>
 								</div>
 							{/each}
-						</div>
+							</div>
+						{/key}
 					{:else if pairsPage && pairsPage.items.length === 0 && pairsOffset > 0}
 						<p class="py-4 text-center text-xs text-fg-muted">
 							No remaining duplicate pairs on this page.

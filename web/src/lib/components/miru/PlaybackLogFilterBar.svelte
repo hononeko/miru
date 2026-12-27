@@ -87,7 +87,7 @@
 		type QuickRangePreset
 	} from './PlaybackLogQuickFilters.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
-	import { easeInQuad, modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { useMediaQuery } from '$lib/viewport';
@@ -422,7 +422,6 @@
 	}
 
 	const FACET_BAR_ENTER_MS = 180;
-	const FACET_BAR_EXIT_MS = 150;
 	let pendingOpenFacet: FacetKey | null = null;
 	let pendingOpenTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -899,8 +898,7 @@
 	<!-- Custom Date Range Editor -->
 	{#if customRangeOpen}
 		<div
-			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
+			transition:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
 			role="region"
 			aria-label="Custom date range"
 			data-testid="history-custom-range-panel"
@@ -952,8 +950,7 @@
 	<!-- Interactive Facet Row: rendered when >= 1 non-quick facet or custom time window is active -->
 	{#if showActiveFiltersRow}
 		<div
-			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
+			transition:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
 			onintroend={flushPendingFacetOpen}
 			onoutrostart={(e) => {
 				e.currentTarget.setAttribute('inert', '');
@@ -1110,8 +1107,7 @@
 
 	{#if unrecognizedSearchTokens.length > 0 && !suppressTokenHintBanner}
 		<div
-			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
-			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4, easing: easeInQuad }}
+			transition:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
 			role="status"
 			data-testid="history-search-token-hint"
 			class="mt-2 flex flex-col gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"

@@ -1,5 +1,6 @@
 # Miru (見る)
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Try_Miru-e07a2c)](https://demo.miru.hononeko.app "Try the interactive read-only Miru Demo")
 [![ghcr.io](https://img.shields.io/github/v/release/hononeko/miru?logo=docker&label=ghcr.io)](https://github.com/hononeko/miru/pkgs/container/miru)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/miru)](https://artifacthub.io/packages/search?repo=miru)
 [![Tests](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json)](https://hononeko.github.io/miru/ "Open full Quality & Test Report")
@@ -10,9 +11,11 @@ Fast, security-hardened media server telemetry, live stream monitor, playback hi
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and **SQLite / PostgreSQL** persistence — bundling a **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into an **83.9 MiB** Distroless container.
 
-[Website](https://hononeko.app/miru/) · [Setup Guide](https://hononeko.app/miru/guide/) · [Migrate from Tautulli](https://hononeko.app/miru/migrate/) · [API Reference](https://hononeko.app/miru/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md) · [Quality Report](https://hononeko.github.io/miru/)
+[**Live Demo**](https://demo.miru.hononeko.app) · [Website](https://hononeko.app/miru/) · [Setup Guide](https://hononeko.app/miru/guide/) · [Migrate from Tautulli](https://hononeko.app/miru/migrate/) · [API Reference](https://hononeko.app/miru/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md) · [Quality Report](https://hononeko.github.io/miru/)
 
 ## Screenshots
+
+Try it live in the read-only [**Miru Demo**](https://demo.miru.hononeko.app) *(5 simulated servers — Plex, Jellyfin, Silo, Navidrome & Dispatcharr; wakes in ~6 s when idle)*.
 
 ![Miru desktop dashboard showing live Jellyfin, Plex, and Silo streams, bandwidth, stream delivery breakdown, active session cards, and recently watched plays](docs/screenshots/dashboard_web.webp)
 

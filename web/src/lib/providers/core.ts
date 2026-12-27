@@ -86,7 +86,9 @@ export const FULL_CAPABILITIES: Readonly<MediaServerCapabilitiesDto> = /* @__PUR
 	supportsPlaybackProgress: true,
 	supportsUserIdentity: true,
 	supportedMediaTypes: [...FULL_MEDIA_TYPES],
-	historyExportMode: 'NONE'
+	historyExportMode: 'NONE',
+	supportsMediaRequests: false,
+	supportsReportedIssues: false
 });
 
 /**
@@ -148,7 +150,9 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				...FULL_CAPABILITIES,
 				supportsMediaChildren: false,
 				supportedMediaTypes: [...VOD_AND_LIVE_MEDIA_TYPES],
-				historyExportMode: 'PER_PLAY_LOG'
+				historyExportMode: 'PER_PLAY_LOG',
+				supportsMediaRequests: true,
+				supportsReportedIssues: true
 			}
 		},
 		navidrome: {
@@ -175,7 +179,9 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: true,
 				supportedMediaTypes: [...MUSIC_MEDIA_TYPES],
-				historyExportMode: 'NONE'
+				historyExportMode: 'NONE',
+				supportsMediaRequests: false,
+				supportsReportedIssues: false
 			}
 		},
 		opensubsonic: {
@@ -202,7 +208,9 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: true,
 				supportedMediaTypes: [...MUSIC_MEDIA_TYPES],
-				historyExportMode: 'NONE'
+				historyExportMode: 'NONE',
+				supportsMediaRequests: false,
+				supportsReportedIssues: false
 			}
 		},
 		dispatcharr: {
@@ -229,7 +237,9 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: true,
 				supportedMediaTypes: [...LIVE_TV_AND_VOD_MEDIA_TYPES],
-				historyExportMode: 'NONE'
+				historyExportMode: 'NONE',
+				supportsMediaRequests: false,
+				supportsReportedIssues: false
 			}
 		}
 	});

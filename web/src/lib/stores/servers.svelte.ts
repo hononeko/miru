@@ -24,6 +24,8 @@ function sameCapabilities(
 		a.supportsPlaybackProgress !== b.supportsPlaybackProgress ||
 		a.supportsUserIdentity !== b.supportsUserIdentity ||
 		a.historyExportMode !== b.historyExportMode ||
+		a.supportsMediaRequests !== b.supportsMediaRequests ||
+		a.supportsReportedIssues !== b.supportsReportedIssues ||
 		a.supportedMediaTypes.length !== b.supportedMediaTypes.length
 	) {
 		return false;

@@ -289,6 +289,8 @@ describe('ServersStore', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['movie', 'episode'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}
@@ -308,6 +310,8 @@ describe('ServersStore', () => {
 					supportsMediaDetails: false,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: false,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}
@@ -315,5 +319,56 @@ describe('ServersStore', () => {
 		]);
 
 		expect(store.userIdentityServers.map((s) => s.id)).toEqual(['srv-plex', 'srv-jf']);
+	});
+
+	it('updates servers when supportsMediaRequests or supportsReportedIssues capabilities change', () => {
+		const baseCaps = {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: true,
+			supportsMediaChildren: false,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
+			supportedMediaTypes: ['movie', 'episode'] as const,
+			historyExportMode: 'PER_PLAY_LOG' as const
+		};
+
+		store.applyServers([server({ id: 'srv-silo', serverType: 'silo', capabilities: { ...baseCaps, supportedMediaTypes: [...baseCaps.supportedMediaTypes] } })]);
+		expect(store.byId('srv-silo')?.capabilities?.supportsMediaRequests).toBe(false);
+		expect(store.byId('srv-silo')?.capabilities?.supportsReportedIssues).toBe(false);
+
+		store.applyServers([
+			server({
+				id: 'srv-silo',
+				serverType: 'silo',
+				capabilities: {
+					...baseCaps,
+					supportsMediaRequests: true,
+					supportedMediaTypes: [...baseCaps.supportedMediaTypes]
+				}
+			})
+		]);
+		expect(store.byId('srv-silo')?.capabilities?.supportsMediaRequests).toBe(true);
+		expect(store.byId('srv-silo')?.capabilities?.supportsReportedIssues).toBe(false);
+
+		store.applyServers([
+			server({
+				id: 'srv-silo',
+				serverType: 'silo',
+				capabilities: {
+					...baseCaps,
+					supportsMediaRequests: true,
+					supportsReportedIssues: true,
+					supportedMediaTypes: [...baseCaps.supportedMediaTypes]
+				}
+			})
+		]);
+		expect(store.byId('srv-silo')?.capabilities?.supportsReportedIssues).toBe(true);
 	});
 });

@@ -111,7 +111,9 @@ function parseCapabilities(block: string): MediaServerCapabilitiesDto {
 		'supportsMediaChildren',
 		'supportsMediaDetails',
 		'supportsPlaybackProgress',
-		'supportsUserIdentity'
+		'supportsUserIdentity',
+		'supportsMediaRequests',
+		'supportsReportedIssues'
 	] as const;
 
 	for (const field of boolFields) {

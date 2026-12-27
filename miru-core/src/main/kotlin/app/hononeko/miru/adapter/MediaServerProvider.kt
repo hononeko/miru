@@ -236,6 +236,10 @@ enum class HistoryExportMode {
  * Declares which optional features and media types a [MediaServerProvider] supports so runtime
  * orchestration, sync workers, guardrails, access checks, and the frontend UI can adapt cleanly
  * without provider-specific switches or noisy errors for unsupported operations.
+ *
+ * Note: [supportsMediaRequests] and [supportsReportedIssues] default to `false` (including on
+ * [FULL]) because only servers exposing native request/issue APIs (such as Silo) implement the
+ * [MediaRequestsCapability] / [MediaIssuesCapability] facets.
  */
 data class MediaServerCapabilities(
     val supportsLibraries: Boolean = true,
@@ -251,6 +255,8 @@ data class MediaServerCapabilities(
     val serverSideImageScaling: Boolean = true,
     val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
+    val supportsMediaRequests: Boolean = false,
+    val supportsReportedIssues: Boolean = false,
 ) {
     /**
      * Derives facet-backed capability booleans directly from the optional capability facets
@@ -265,6 +271,8 @@ data class MediaServerCapabilities(
         val hasImageScaling = adapter.imageScaling != null
         val hasRealtime = adapter.realtimeEvents != null
         val hasHistoryExport = adapter.historyExport != null
+        val hasMediaRequests = adapter.mediaRequests != null
+        val hasReportedIssues = adapter.mediaIssues != null
         return copy(
             supportsLibraries = hasLibraries,
             supportsLibraryAccess = supportsLibraryAccess && hasLibraries,
@@ -275,6 +283,8 @@ data class MediaServerCapabilities(
             supportsMediaDetails = hasMediaDetails,
             serverSideImageScaling = hasImageScaling,
             historyExportMode = if (hasHistoryExport) historyExportMode else HistoryExportMode.NONE,
+            supportsMediaRequests = hasMediaRequests,
+            supportsReportedIssues = hasReportedIssues,
         )
     }
 
@@ -409,6 +419,8 @@ object MediaServerProviderCatalog {
                     serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
+                    supportsMediaRequests = true,
+                    supportsReportedIssues = true,
                 ),
             relativeAvatarPathPrefixes = listOf("/avatars/", "/api/v2/item-posters/", "/api/v2/profile-avatars/"),
             relativeAvatarPathPatterns = listOf(SILO_SIGNED_PROFILE_AVATAR_PATH_REGEX),
@@ -617,6 +629,8 @@ object MediaServerProviderCatalog {
             serverSideImageScaling = false,
             historyExportMode = HistoryExportMode.NONE,
             supportedMediaTypes = mediaTypes,
+            supportsMediaRequests = false,
+            supportsReportedIssues = false,
         )
     }
 }

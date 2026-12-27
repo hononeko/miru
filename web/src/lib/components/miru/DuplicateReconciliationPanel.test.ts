@@ -37,6 +37,8 @@ function makeServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerS
 			supportsMediaDetails: true,
 			supportsPlaybackProgress: true,
 			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			historyExportMode: 'PER_PLAY_LOG',
 			supportedMediaTypes: ['movie', 'episode']
 		},

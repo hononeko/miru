@@ -25,6 +25,7 @@ import app.hononeko.miru.createPlexOAuthService
 import app.hononeko.miru.createStreamsAndUsersService
 import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.createTautulliCompatService
+import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.WebPushDispatcher
@@ -39,6 +40,7 @@ import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
 import app.hononeko.miru.service.DatabaseBackupService
@@ -147,6 +149,8 @@ internal class CoreRuntime(
     val webPushService: WebPushService? = null,
     val webPushDispatcher: WebPushDispatcher? = null,
     private val webPushScope: CoroutineScope? = null,
+    val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
+    val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
 ) : RuntimeBundle {
     override val name: String = "core"
 
@@ -391,6 +395,18 @@ internal fun createCoreRuntime(
         )
 
     val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, overrides)
+    val canonicalRequestSourceRegistry =
+        CompositeCanonicalRequestSourceRegistry(
+            mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            integrationRuntime = integrationRuntime,
+        )
+    val canonicalIssueSourceRegistry =
+        CompositeCanonicalIssueSourceRegistry(
+            mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            integrationRuntime = integrationRuntime,
+        )
     return CoreRuntime(
         mediaInfrastructure = mediaInfrastructure,
         mediaServerStatusService = onboarding.mediaServerStatusService,
@@ -420,6 +436,8 @@ internal fun createCoreRuntime(
         webPushService = webPush.service,
         webPushDispatcher = webPush.dispatcher,
         webPushScope = webPush.scope,
+        canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
+        canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
     )
 }
 

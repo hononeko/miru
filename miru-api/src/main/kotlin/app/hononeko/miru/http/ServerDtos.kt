@@ -35,6 +35,8 @@ data class MediaServerCapabilitiesDto(
     val supportsUserIdentity: Boolean = true,
     val supportedMediaTypes: List<String> = emptyList(),
     val historyExportMode: String = HistoryExportMode.NONE.name,
+    val supportsMediaRequests: Boolean = false,
+    val supportsReportedIssues: Boolean = false,
 )
 
 @Serializable
@@ -272,6 +274,8 @@ fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
         supportsUserIdentity = supportsUserIdentity,
         supportedMediaTypes = supportedMediaTypes.sortedBy { it.ordinal }.map { it.name.lowercase() },
         historyExportMode = historyExportMode.name,
+        supportsMediaRequests = supportsMediaRequests,
+        supportsReportedIssues = supportsReportedIssues,
     )
 
 fun MediaServerProviderDescriptor.toDto(): MediaServerProviderDescriptorDto =

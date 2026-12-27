@@ -1,0 +1,69 @@
+package app.hononeko.miru.requests
+
+import app.hononeko.miru.canonical.CanonicalPage
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalSourceRef
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
+
+/**
+ * Bidirectional Anti-Corruption Layer port for a media request provider (such as Silo or Seerr).
+ *
+ * Implementations normalize upstream read responses into canonical models and translate typed
+ * [CanonicalRequestDecision] commands into native upstream writes.
+ */
+interface CanonicalRequestProvider {
+    val source: CanonicalSourceRef
+    val capabilities: CanonicalRequestCapabilities
+
+    suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus>
+
+    suspend fun fetchRequestsPage(
+        cursor: String? = null,
+        pageSize: Int = DEFAULT_PAGE_SIZE,
+    ): Either<MiruError, CanonicalPage<CanonicalMediaRequest>>
+
+    suspend fun fetchRequestEvents(externalRequestId: String): Either<MiruError, List<CanonicalRequestEvent>> =
+        emptyList<CanonicalRequestEvent>().right()
+
+    /**
+     * Builds a validated browser-reachable deep-link URL using [CanonicalSourceRef.validatedExternalBaseUrl],
+     * or returns `null` when no validated external URL is configured (never falls back to internal `baseUrl`).
+     */
+    fun buildDeepLinkUrl(
+        externalRequestId: String? = null,
+        mediaType: CanonicalRequestMediaType? = null,
+        tmdbId: Long? = null,
+    ): String?
+
+    suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> =
+        MiruError
+            .UpstreamUnavailable(
+                provider = source.providerType,
+                message = "Provider '${source.providerType}' does not support request decision '${decision.kind.wireValue}'",
+                reason = UpstreamFailureReason.UNSUPPORTED_CAPABILITY,
+            ).left()
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 50
+    }
+}
+
+/**
+ * Composite, non-decrypting, fault-isolated discovery port over all configured media request
+ * sources (both media-server facets and enabled external integrations).
+ */
+interface CanonicalRequestSourceRegistry {
+    suspend fun listSources(): Either<MiruError, List<CanonicalRequestProvider>>
+
+    suspend fun findSource(
+        providerType: String,
+        instanceId: String,
+    ): Either<MiruError, CanonicalRequestProvider?>
+
+    suspend fun availability(): Either<MiruError, CanonicalSourceAvailability>
+}

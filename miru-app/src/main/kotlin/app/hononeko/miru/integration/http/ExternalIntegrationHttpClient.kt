@@ -9,12 +9,16 @@ import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.HttpStatement
@@ -126,6 +130,7 @@ class ExternalIntegrationHttpClient internal constructor(
                             provider = provider,
                             message = "Blocked outbound request to untrusted origin for $provider",
                             cause = e,
+                            reason = UpstreamFailureReason.CLIENT_ERROR,
                         ).left()
                 } catch (e: Exception) {
                     val sanitized = sanitizeErrorMessage(e.message ?: e::class.simpleName, secretsToRedact)
@@ -134,6 +139,7 @@ class ExternalIntegrationHttpClient internal constructor(
                             provider = provider,
                             message = "Failed to reach $provider: $sanitized",
                             cause = e,
+                            reason = if (isTimeoutThrowable(e)) UpstreamFailureReason.TIMEOUT else UpstreamFailureReason.NETWORK_ERROR,
                         ).left()
                 }
 
@@ -143,6 +149,8 @@ class ExternalIntegrationHttpClient internal constructor(
                     .UpstreamUnavailable(
                         provider = provider,
                         message = "Unexpected redirect (HTTP $status) from $provider; redirects are disabled",
+                        reason = UpstreamFailureReason.INVALID_RESPONSE,
+                        httpStatusCode = status,
                     ).left()
             }
 
@@ -152,6 +160,8 @@ class ExternalIntegrationHttpClient internal constructor(
                         .UpstreamUnavailable(
                             provider = provider,
                             message = "$provider rate limit (HTTP 429) persisted after ${config.maxRateLimitRetries} retries",
+                            reason = UpstreamFailureReason.RATE_LIMITED,
+                            httpStatusCode = HttpStatusCode.TooManyRequests.value,
                         ).left()
                 }
                 val retryAfterMs =
@@ -208,6 +218,8 @@ class ExternalIntegrationHttpClient internal constructor(
                                         .UpstreamUnavailable(
                                             provider = provider,
                                             message = "Unexpected redirect (HTTP $status) from $provider; redirects are disabled",
+                                            reason = UpstreamFailureReason.INVALID_RESPONSE,
+                                            httpStatusCode = status,
                                         ).left(),
                                 )
 
@@ -226,6 +238,7 @@ class ExternalIntegrationHttpClient internal constructor(
                             provider = provider,
                             message = "Blocked outbound request to untrusted origin for $provider",
                             cause = e,
+                            reason = UpstreamFailureReason.CLIENT_ERROR,
                         ).left()
                 } catch (e: Exception) {
                     val sanitized = sanitizeErrorMessage(e.message ?: e::class.simpleName, secretsToRedact)
@@ -234,6 +247,7 @@ class ExternalIntegrationHttpClient internal constructor(
                             provider = provider,
                             message = "Failed to reach $provider: $sanitized",
                             cause = e,
+                            reason = if (isTimeoutThrowable(e)) UpstreamFailureReason.TIMEOUT else UpstreamFailureReason.NETWORK_ERROR,
                         ).left()
                 }
 
@@ -245,6 +259,8 @@ class ExternalIntegrationHttpClient internal constructor(
                             .UpstreamUnavailable(
                                 provider = provider,
                                 message = "$provider rate limit (HTTP 429) persisted after ${config.maxRateLimitRetries} retries",
+                                reason = UpstreamFailureReason.RATE_LIMITED,
+                                httpStatusCode = HttpStatusCode.TooManyRequests.value,
                             ).left()
                     }
                     val retryAfterMs =
@@ -383,6 +399,25 @@ class ExternalIntegrationHttpClient internal constructor(
                 }
             }
             return sanitized
+        }
+
+        private fun isTimeoutThrowable(error: Throwable): Boolean {
+            var current: Throwable? = error
+            while (current != null) {
+                val isTimeout =
+                    when (current) {
+                        is HttpRequestTimeoutException,
+                        is ConnectTimeoutException,
+                        is SocketTimeoutException,
+                        is java.net.SocketTimeoutException,
+                        is java.net.http.HttpTimeoutException,
+                        -> true
+                        else -> false
+                    }
+                if (isTimeout) return true
+                current = current.cause
+            }
+            return false
         }
     }
 }

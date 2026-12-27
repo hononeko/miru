@@ -894,6 +894,8 @@ describe('Libraries page', () => {
 					supportsMediaDetails: false,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: false,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}

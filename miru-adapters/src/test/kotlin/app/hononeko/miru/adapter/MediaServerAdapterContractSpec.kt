@@ -193,6 +193,8 @@ object MediaServerAdapterContractSpec {
             (adapter.historyExport != null) shouldBe (caps.historyExportMode != HistoryExportMode.NONE)
             (adapter.imageScaling != null) shouldBe caps.serverSideImageScaling
             (adapter.realtimeEvents != null) shouldBe caps.supportsRealtime
+            (adapter.mediaRequests != null) shouldBe caps.supportsMediaRequests
+            (adapter.mediaIssues != null) shouldBe caps.supportsReportedIssues
         }
     }
 

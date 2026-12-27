@@ -951,6 +951,8 @@ describe('AddServerModal', () => {
 			supportsMediaDetails: true,
 			supportsPlaybackProgress: true,
 			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['movie' as const],
 			historyExportMode: 'NONE' as const
 		};
@@ -1072,6 +1074,8 @@ describe('AddServerModal', () => {
 			supportsMediaDetails: true,
 			supportsPlaybackProgress: false,
 			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
 			supportedMediaTypes: ['artist' as const, 'album' as const, 'track' as const],
 			historyExportMode: 'NONE' as const
 		};

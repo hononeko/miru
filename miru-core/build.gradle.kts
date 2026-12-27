@@ -10,6 +10,9 @@ dependencies {
     implementation(libs.arrow.fx.coroutines)
     implementation(libs.slf4j.api)
 
+    testFixturesApi(libs.kotest.runner.junit5)
     testFixturesImplementation(libs.kotlinx.coroutines.core)
     testFixturesImplementation(libs.arrow.core)
+    testFixturesImplementation(libs.kotest.assertions.core)
+    testFixturesImplementation(libs.kotest.assertions.arrow)
 }

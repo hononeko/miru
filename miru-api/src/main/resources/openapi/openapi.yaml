@@ -14674,6 +14674,8 @@ components:
         - supportsUserIdentity
         - supportedMediaTypes
         - historyExportMode
+        - supportsMediaRequests
+        - supportsReportedIssues
       properties:
         supportsLibraries:
           type: boolean
@@ -14724,6 +14726,14 @@ components:
           enum: [NONE, PER_PLAY_LOG, LAST_PLAYED_ONLY]
           default: NONE
           description: Native watch-history export fidelity supported by this media server provider.
+        supportsMediaRequests:
+          type: boolean
+          default: false
+          description: True when the media server exposes a native media requests queue and triage API.
+        supportsReportedIssues:
+          type: boolean
+          default: false
+          description: True when the media server exposes user-reported media issues and diagnostics.
 
     MediaServerSummaryDto:
       type: object

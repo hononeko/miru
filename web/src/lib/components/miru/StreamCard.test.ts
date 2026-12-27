@@ -423,6 +423,8 @@ describe('StreamCard layout with a long server name', () => {
 					supportsMediaDetails: false,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: false,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['live_tv'],
 					historyExportMode: 'NONE'
 				}

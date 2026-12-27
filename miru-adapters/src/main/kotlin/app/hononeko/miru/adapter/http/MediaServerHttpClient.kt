@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.http
 
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
@@ -188,6 +189,8 @@ internal fun mapMediaServerHttpError(
             MiruError.UpstreamAuthError(
                 provider = provider,
                 message = "$displayName rejected authentication during $operation (HTTP ${status.value})",
+                reason = UpstreamAuthReason.INVALID_CREDENTIALS,
+                httpStatusCode = status.value,
             )
 
         status == HttpStatusCode.Forbidden ->
@@ -196,6 +199,8 @@ internal fun mapMediaServerHttpError(
                     MiruError.UpstreamAuthError(
                         provider = provider,
                         message = "$displayName rejected authentication during $operation (HTTP ${status.value})",
+                        reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
+                        httpStatusCode = status.value,
                     )
 
                 ForbiddenErrorPolicy.FORBIDDEN ->

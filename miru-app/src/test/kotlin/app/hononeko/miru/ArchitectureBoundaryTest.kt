@@ -804,7 +804,10 @@ class ArchitectureBoundaryTest :
                     filesInPackageOrSubpackages("$ROOT_PKG.scheduler") +
                     filesInPackageOrSubpackages("$ROOT_PKG.leadership") +
                     filesInPackageOrSubpackages("$ROOT_PKG.health") +
-                    filesInPackageOrSubpackages("$ROOT_PKG.integration")
+                    filesInPackageOrSubpackages("$ROOT_PKG.integration") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.canonical") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.requests") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.issues")
             val forbidden = listOf("$ROOT_PKG.runtime")
             assertNoForbiddenImports("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
             assertNoForbiddenFqns("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
@@ -1014,6 +1017,37 @@ class ArchitectureBoundaryTest :
                 files,
                 forbiddenSubpackages,
             )
+        }
+
+        test("canonical.., requests.., and issues.. SPI packages stay pure inside :miru-core with zero framework or vendor imports") {
+            val spiFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.canonical") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.requests") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.issues")
+            withClue("canonical.., requests.., and issues.. must live strictly in :miru-core") {
+                spiFiles.shouldNotBeEmpty()
+                spiFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-core")
+            }
+            val forbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "org.flywaydb",
+                    "$ROOT_PKG.adapter",
+                    "$ROOT_PKG.persistence",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.integration",
+                    "$ROOT_PKG.session",
+                    "$ROOT_PKG.library",
+                    "$ROOT_PKG.importer",
+                    "$ROOT_PKG.webhook",
+                ) + providerAdapterPackages + integrationSubpackages
+            assertNoForbiddenImports("canonical.., requests.., issues.. (pure SPI)", spiFiles, forbidden)
+            assertNoForbiddenFqns("canonical.., requests.., issues.. (pure SPI)", spiFiles, forbidden)
         }
 
         test("importer.server.. stays provider-agnostic and isolated from concrete media adapters and sibling importers") {

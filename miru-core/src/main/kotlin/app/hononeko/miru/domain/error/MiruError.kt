@@ -19,6 +19,17 @@ enum class UpstreamFailureReason {
 }
 
 /**
+ * Bounded classification for [MiruError.UpstreamAuthError] so callers can distinguish invalid or
+ * revoked credentials (`401`) from valid but scope-restricted API keys (`403`, e.g. Silo
+ * `admin:monitor:read`) without matching prose error messages.
+ */
+enum class UpstreamAuthReason {
+    UNSPECIFIED,
+    INVALID_CREDENTIALS,
+    INSUFFICIENT_SCOPE,
+}
+
+/**
  * Typed domain error hierarchy for Arrow-kt [arrow.core.Either] / [arrow.core.raise.Raise] error handling.
  *
  * Adapters, repositories, and services return `Either<MiruError, T>` instead of throwing domain
@@ -72,6 +83,8 @@ sealed interface MiruError {
         val provider: String,
         override val message: String,
         val detail: String? = null,
+        val reason: UpstreamAuthReason = UpstreamAuthReason.UNSPECIFIED,
+        val httpStatusCode: Int? = null,
     ) : MiruError
 
     data class UpstreamUnavailable(

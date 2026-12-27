@@ -101,6 +101,8 @@ describe('MusicStreamCard', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: false,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['artist', 'album', 'track'],
 					historyExportMode: 'NONE'
 				}
@@ -181,6 +183,8 @@ describe('MusicStreamCard', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['movie', 'episode', 'track'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}
@@ -305,6 +309,8 @@ describe('MusicStreamCard', () => {
 					supportsMediaDetails: true,
 					supportsPlaybackProgress: true,
 					supportsUserIdentity: true,
+					supportsMediaRequests: false,
+					supportsReportedIssues: false,
 					supportedMediaTypes: ['movie', 'episode', 'track'],
 					historyExportMode: 'PER_PLAY_LOG'
 				}

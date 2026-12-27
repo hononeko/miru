@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+
+# Thin derived Miru Demo image built directly FROM the official Miru production image.
+#
+# Keeps the exact unmodified production miru-all.jar, JRE, native image library, Distroless
+# nonroot base, and entrypoint — layering only the patched static index.html (+ .gz/.br) and
+# external demo-overlay.{js,css} onto /opt/miru/static (builds in ~2 seconds).
+ARG MIRU_IMAGE=ghcr.io/hononeko/miru:edge
+
+# hadolint ignore=DL3006
+FROM ${MIRU_IMAGE} AS base
+
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS patch-web
+WORKDIR /work
+COPY --from=base /opt/miru/static/index.html /in/index.html
+COPY demo/overlay/ /overlay/
+RUN bun /overlay/patch-index.mjs /in/index.html /overlay /out
+
+FROM base
+LABEL org.opencontainers.image.title="miru-demo" \
+      org.opencontainers.image.description="Unmodified Miru runtime with a build-time demo banner overlay on /opt/miru/static" \
+      org.opencontainers.image.source="https://github.com/hononeko/miru" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+COPY --from=patch-web --chown=0:0 /out/ /opt/miru/static/

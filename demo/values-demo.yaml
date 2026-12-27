@@ -1,0 +1,102 @@
+# Helm values overlay for deploying Miru behind `miru-demo-proxy` alongside `demo/k8s-mocks.yaml`.
+#
+# Uses the completely unmodified production Miru chart & backend binary, paired with the thin
+# `ghcr.io/hononeko/miru-demo` image (`demo/Dockerfile.demo`) that overlays only the demo banner
+# onto `/opt/miru/static`. Keep Ingress/HTTPRoute disabled here and expose ONLY the read-only
+# `miru-demo-proxy` Service from `demo/k8s-mocks.yaml`.
+#
+# Usage:
+#   kubectl apply -n miru-demo -f demo/k8s-mocks.yaml
+#   helm upgrade --install miru-demo charts/miru -n miru-demo --create-namespace -f demo/values-demo.yaml
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/hononeko/miru-demo
+  tag: "edge"
+
+server:
+  trustProxyHeaders: true
+
+auth:
+  mode: none
+
+security:
+  # Synthetic demo-only key used to encrypt seeded demo webhook settings & avatars.
+  encryptionKey: "miru-demo-cluster-encryption-key-0123456789abcdef"
+
+mediaServers:
+  pollIntervalSeconds: 5
+  features:
+    music:
+      enabled: true
+    liveTv:
+      enabled: true
+  servers:
+    - key: PLEX
+      type: plex
+      name: "Home Plex"
+      slug: "home-plex"
+      url: "http://miru-demo-mocks:32400"
+      token: "mock-plex-token"
+    - key: JELLYFIN
+      type: jellyfin
+      name: "Studio Jellyfin"
+      slug: "studio-jellyfin"
+      url: "http://miru-demo-mocks:8096"
+      token: "mock-jellyfin-apikey"
+    - key: SILO
+      type: silo
+      name: "Cinema Silo"
+      slug: "cinema-silo"
+      url: "http://miru-demo-mocks:8090"
+      token: "mock-silo-apikey"
+    - key: NAVIDROME
+      type: navidrome
+      name: "Hi-Res Navidrome"
+      slug: "hires-navidrome"
+      url: "http://miru-demo-mocks:4533"
+      username: "elena"
+      password: "mock-dev-password"
+    - key: DISPATCHARR
+      type: dispatcharr
+      name: "Live TV Dispatcharr"
+      slug: "livetv-dispatcharr"
+      url: "http://miru-demo-mocks:9191"
+      token: "mock-dispatcharr-apikey"
+
+session:
+  # Prevent simulated mock streams stopping from ever appending new plays to the seeded demo history (Int.MAX_VALUE).
+  minPlayDurationSeconds: 2147483647
+
+updateCheck:
+  enabled: false
+
+telemetry:
+  enabled: false
+  doNotTrack: true
+
+backup:
+  autoEnabled: false
+
+artworkCache:
+  diskMaxMb: 0
+
+# Keep Miru strictly internal; expose `miru-demo-proxy:8080` publicly via Ingress / HTTPRoute / Tunnel.
+ingress:
+  enabled: false
+
+httpRoute:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+persistence:
+  enabled: true
+  size: 1Gi

@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+# Zero-dependency Bun runtime hosting Miru's 5 mock media servers (Plex, Jellyfin, Silo,
+# Navidrome, Dispatcharr) plus the idempotent demo database seeder.
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
+
+LABEL org.opencontainers.image.title="miru-demo-mocks" \
+      org.opencontainers.image.description="Simulated Plex, Jellyfin, Silo, Navidrome, and Dispatcharr media servers for Miru live demos" \
+      org.opencontainers.image.source="https://github.com/hononeko/miru" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+WORKDIR /app
+
+COPY --chown=0:0 demo/mocks/ /app/mocks/
+COPY --chown=0:0 demo/seed/ /app/seed/
+COPY --chown=0:0 demo/proxy/ /app/proxy/
+
+ENV MOCK_BIND_HOST="0.0.0.0" \
+    MOCK_PLEX_PORT="32400" \
+    MOCK_JELLYFIN_PORT="8096" \
+    MOCK_SILO_PORT="8090" \
+    MOCK_NAVIDROME_PORT="4533" \
+    MOCK_DISPATCHARR_PORT="9191" \
+    MOCK_HEALTH_PORT="19000" \
+    MOCK_AUTO_SIMULATE="true"
+
+# Run as nonroot UID/GID 10001 to match Miru's hardened Distroless container and Kubernetes restricted PSS
+USER 10001:10001
+
+EXPOSE 32400 8096 8090 4533 9191 19000
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+    CMD bun -e 'const r = await fetch("http://127.0.0.1:" + (process.env.MOCK_HEALTH_PORT || "19000") + "/healthz"); process.exit(r.ok ? 0 : 1);'
+
+ENTRYPOINT ["bun", "/app/mocks/start.mjs"]

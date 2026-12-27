@@ -1,0 +1,115 @@
+/* Miru Demo Banner overlay — uses Miru's own palette CSS custom properties (palettes.css) */
+
+.miru-demo-banner {
+	position: relative;
+	z-index: 20;
+	border-bottom: 1px solid var(--border, #d6dcd6);
+	background-color: var(--card, #ffffff);
+	color: var(--muted-fg, #4d6359);
+	padding: 0.5rem 1rem;
+	font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+@media (min-width: 768px) {
+	.miru-demo-banner {
+		padding-left: 1.5rem;
+		padding-right: 1.5rem;
+	}
+}
+
+@media (min-width: 1024px) {
+	.miru-demo-banner {
+		padding-left: 2rem;
+		padding-right: 2rem;
+	}
+}
+
+.miru-demo-banner__inner {
+	margin: 0 auto;
+	display: flex;
+	width: 100%;
+	max-width: 1440px;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.375rem 1rem;
+}
+
+.miru-demo-banner__left {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.625rem;
+}
+
+.miru-demo-banner__tag {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	border-radius: 9999px;
+	border: 1px solid color-mix(in srgb, var(--primary, #e07a2c) 28%, transparent);
+	background-color: var(--primary-soft, #fdf0e3);
+	color: var(--primary-text, #a84b18);
+	padding: 0.125rem 0.5rem;
+	font-family: 'Montserrat', 'Inter', ui-sans-serif, system-ui, sans-serif;
+	font-size: 0.6875rem;
+	font-weight: 600;
+	line-height: 1.25;
+	letter-spacing: 0.02em;
+}
+
+.miru-demo-banner__text {
+	margin: 0;
+	min-width: 0;
+	font-size: 0.75rem;
+	line-height: 1.35;
+	color: var(--muted-fg, #4d6359);
+	text-wrap: pretty;
+}
+
+.miru-demo-banner__text-full {
+	display: none;
+}
+
+@media (min-width: 640px) {
+	.miru-demo-banner__text-short {
+		display: none;
+	}
+	.miru-demo-banner__text-full {
+		display: inline;
+	}
+}
+
+.miru-demo-banner__link {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 0.25rem;
+	font-family: 'Montserrat', 'Inter', ui-sans-serif, system-ui, sans-serif;
+	font-size: 0.75rem;
+	font-weight: 600;
+	color: var(--accent-hi, #12301f);
+	text-decoration: none;
+	border-radius: 0.25rem;
+}
+
+.miru-demo-banner__link:hover {
+	text-decoration: underline;
+}
+
+.miru-demo-banner__link:focus-visible {
+	outline: 2px solid var(--focus-ring, var(--accent, #1f4d3a));
+	outline-offset: 2px;
+}
+
+.miru-demo-banner__icon {
+	width: 0.75rem;
+	height: 0.75rem;
+	flex-shrink: 0;
+}
+
+label[data-miru-demo-upload-disabled='true'] {
+	opacity: 0.5;
+	cursor: not-allowed !important;
+	pointer-events: none;
+}

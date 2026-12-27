@@ -57,3 +57,8 @@ telemetry-worker/node_modules/
 telemetry-worker/.wrangler/
 telemetry-worker/dist/
 telemetry-worker/.dev.vars
+
+# Local demo runtime state
+demo/.pids/
+demo/.logs/
+demo/.data/

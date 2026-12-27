@@ -232,6 +232,26 @@ tests:
           path: metadata.name
           pattern: ^.{1,63}$
 
+  - it: renders StatefulSet with Recreate updateStrategy and default OrderedReady podManagementPolicy
+    set:
+      workload:
+        kind: StatefulSet
+        statefulSet:
+          updateStrategy:
+            type: Recreate
+    asserts:
+      - template: templates/statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/statefulset.yaml
+        equal:
+          path: spec.podManagementPolicy
+          value: OrderedReady
+      - template: templates/statefulset.yaml
+        equal:
+          path: spec.updateStrategy.type
+          value: Recreate
+
   - it: ignores Deployment strategy.type=RollingUpdate when workload.kind is StatefulSet
     set:
       strategy:

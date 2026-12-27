@@ -17,7 +17,9 @@ workload:
     # -- Pod management policy for the StatefulSet: OrderedReady (default) or Parallel.
     podManagementPolicy: OrderedReady
     updateStrategy:
-      # -- StatefulSet update strategy: RollingUpdate (default; terminates pod-0 before recreating it) or OnDelete.
+      # -- StatefulSet update strategy: RollingUpdate (default; terminates pod-0 before recreating it), OnDelete,
+      # or Recreate (requires Kubernetes >= 1.38, or 1.37 with the StatefulSetRecreateStrategy feature gate;
+      # older versions reject Recreate, so the default stays RollingUpdate).
       type: RollingUpdate
     # -- Controls Kubernetes retention of PVCs created from StatefulSet volumeClaimTemplates.
     persistentVolumeClaimRetentionPolicy:

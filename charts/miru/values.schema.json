@@ -58,7 +58,7 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "enum": ["RollingUpdate", "OnDelete"]
+                  "enum": ["RollingUpdate", "OnDelete", "Recreate"]
                 },
                 "rollingUpdate": {
                   "type": "object"

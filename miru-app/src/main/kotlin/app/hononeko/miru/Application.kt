@@ -55,6 +55,7 @@ import app.hononeko.miru.http.streamsAndUsersRoutes
 import app.hononeko.miru.http.systemCapabilitiesRoutes
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
+import app.hononeko.miru.http.webPushRoutes
 import app.hononeko.miru.http.webhookRoutes
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.leadership.LeaderLock
@@ -608,6 +609,7 @@ internal fun Application.installProductionMiruModule(
                 streamControlService = coreRuntime.streamControlService,
                 sessionEvents = mediaServerRegistry.sessionEvents,
                 userNotificationBus = coreRuntime.userNotificationBus,
+                webPushService = coreRuntime.webPushService,
                 analyticsServices = analyticsRuntime.services,
                 tautulliCompatService = coreRuntime.tautulliCompatService,
             ),
@@ -867,6 +869,9 @@ private fun Routing.registerAuthenticatedRoutes(
         leadershipState = leadershipState,
         appVersion = appVersion,
     )
+    streaming.webPushService?.let {
+        webPushRoutes(webPushService = it, leadershipState = leadershipState)
+    }
     registerMediaAndStreamingRoutes(
         config = config,
         appVersion = appVersion,

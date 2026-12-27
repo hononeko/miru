@@ -78,7 +78,8 @@ describe('ToastsStore', () => {
 			id: 'sync-2',
 			title: 'Libraries synced',
 			detail: 'Synced 2 sections',
-			actionHref: '/libraries'
+			actionHref: '/libraries',
+			fromServer: false
 		});
 
 		// Once the user navigates away, the toast shows normally.

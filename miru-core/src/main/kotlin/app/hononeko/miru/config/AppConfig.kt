@@ -64,6 +64,16 @@ data class TelemetryConfig(
     val enabled: Boolean = true,
 )
 
+data class WebPushConfig(
+    val enabled: Boolean = true,
+    val subject: String = DEFAULT_SUBJECT,
+) {
+    companion object {
+        const val DEFAULT_SUBJECT = "mailto:notifications@miru.hononeko.app"
+        const val MAX_SUBJECT_LENGTH = 256
+    }
+}
+
 data class DatabaseAndSessionConfig(
     val database: DatabaseConfig,
     val session: SessionConfig,
@@ -88,6 +98,7 @@ data class AppConfig(
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
     val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
     val telemetry: TelemetryConfig = TelemetryConfig(),
+    val webPush: WebPushConfig = WebPushConfig(),
 ) {
     fun enabledFeatures(): Set<MiruFeature> =
         buildSet {

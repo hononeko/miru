@@ -24,6 +24,8 @@ export interface ToastInput {
 	durationMs?: number | null;
 	/** Whether this notification may mirror to opt-in browser OS notifications when the tab is hidden. */
 	notifyInBackground?: boolean;
+	/** True when this toast came from an SSE `user_notification` frame (already Web-Pushed if subscribed). */
+	fromServer?: boolean;
 }
 
 export interface ToastItem {
@@ -222,6 +224,7 @@ export class ToastsStore {
 		const dedupeKey = input.dedupeKey?.trim() || null;
 		const inlineScope = input.inlineScope?.trim() || null;
 		const notifyInBackground = input.notifyInBackground ?? true;
+		const fromServer = input.fromServer ?? false;
 		const safeHref = sanitizeHref(input.action?.href);
 		const action: ToastAction | null =
 			input.action && input.action.label.trim() && (safeHref || input.action.onclick)
@@ -243,7 +246,8 @@ export class ToastsStore {
 					id,
 					title,
 					detail,
-					actionHref: action?.href ?? null
+					actionHref: action?.href ?? null,
+					fromServer
 				});
 			}
 			return null;
@@ -297,7 +301,8 @@ export class ToastsStore {
 				id: toast.id,
 				title: toast.title,
 				detail: toast.detail,
-				actionHref: toast.action?.href ?? null
+				actionHref: toast.action?.href ?? null,
+				fromServer
 			});
 		}
 
@@ -323,7 +328,8 @@ export class ToastsStore {
 			dedupeKey: dto.dedupeKey ?? null,
 			inlineScope: dto.inlineScope ?? null,
 			action,
-			notifyInBackground: true
+			notifyInBackground: true,
+			fromServer: true
 		});
 	}
 

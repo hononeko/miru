@@ -39,6 +39,7 @@ import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.service.ZombieRequestService
 import app.hononeko.miru.session.SessionEvent
@@ -94,6 +95,7 @@ data class StreamingRouteDeps(
     val streamControlService: StreamControlService? = null,
     val sessionEvents: SharedFlow<SessionEvent>? = null,
     val userNotificationBus: UserNotificationBus? = null,
+    val webPushService: WebPushService? = null,
     val analyticsServices: AnalyticsServices? = null,
     val tautulliCompatService: TautulliCompatService? = null,
 )

@@ -1,5 +1,6 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse, ProblemDetails } from '$api/types';
+import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
 import { clearRouteCache, type RouteCacheScope } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
@@ -179,6 +180,7 @@ export class AuthStore {
 		this.loggingOut = true;
 		let endSessionUrl: string | null = null;
 		try {
+			await browserNotificationsStore.unsubscribeOnSignOut().catch(() => {});
 			if (useOidcLogout) {
 				const res: { data?: { endSessionUrl?: string | null }; error?: unknown; response: Response } =
 					await api.POST('/api/v1/auth/oidc/logout');

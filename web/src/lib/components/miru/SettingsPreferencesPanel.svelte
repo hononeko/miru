@@ -997,6 +997,8 @@
 								<Tag tone="warning">Blocked</Tag>
 							{:else if !browserNotificationsStore.supported}
 								<Tag tone="neutral">Unsupported</Tag>
+							{:else if browserNotificationsStore.active && browserNotificationsStore.pushSubscribed}
+								<Tag tone="success">Web Push</Tag>
 							{/if}
 						</span>
 						<span
@@ -1007,6 +1009,8 @@
 								Not supported in this browser.
 							{:else if browserNotificationsStore.permission === 'denied'}
 								Blocked in browser site settings — allow notifications for this site to enable.
+							{:else if browserNotificationsStore.serverPushEnabled && browserNotificationsStore.pushSupported}
+								Show OS alerts on this device when background tasks finish — even when the installed PWA is closed.
 							{:else}
 								Show OS alerts on this device when background tasks finish while Miru is in a hidden tab.
 							{/if}
@@ -1025,10 +1029,20 @@
 					/>
 				</div>
 
+				{#if browserNotificationsStore.isIosNonStandalone}
+					<p class="text-xs text-fg-muted text-pretty">
+						On iOS, add Miru to your Home Screen first to receive background push notifications.
+					</p>
+				{/if}
+
 				{#if browserNotificationsStore.active}
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span class="text-xs text-fg-muted text-pretty">
-							Device-only setting. In-app toasts appear automatically when you leave an active task.
+							{#if browserNotificationsStore.pushSubscribed}
+								Active on this device via Web Push. In-app toasts appear automatically when you leave an active task.
+							{:else}
+								Device-only setting. In-app toasts appear automatically when you leave an active task.
+							{/if}
 						</span>
 						<button
 							type="button"

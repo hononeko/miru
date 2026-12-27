@@ -1,0 +1,386 @@
+package app.hononeko.miru.notification
+
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.WebPushConfig
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.WebPushSubscriptionRecord
+import app.hononeko.miru.persistence.model.WebPushVapidConfigRecord
+import app.hononeko.miru.persistence.repository.WebPushRepository
+import app.hononeko.miru.service.WebPushService
+import app.hononeko.miru.auth.TestCredentials
+import arrow.core.Either
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
+import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.InetAddress
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+private class InMemoryWebPushRepository : WebPushRepository {
+    private var vapidConfig: WebPushVapidConfigRecord? = null
+    private val subscriptions = LinkedHashMap<String, WebPushSubscriptionRecord>()
+
+    override suspend fun getVapidConfig(): Either<MiruError.PersistenceError, WebPushVapidConfigRecord?> =
+        Either.Right(vapidConfig)
+
+    override suspend fun insertVapidConfigIfAbsent(
+        record: WebPushVapidConfigRecord,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        if (vapidConfig == null) {
+            vapidConfig = record
+            Either.Right(true)
+        } else {
+            Either.Right(false)
+        }
+
+    override suspend fun findSubscriptionByEndpointHash(
+        accountId: String,
+        endpointHash: String,
+    ): Either<MiruError.PersistenceError, WebPushSubscriptionRecord?> =
+        Either.Right(subscriptions.values.firstOrNull { it.accountId == accountId && it.endpointHash == endpointHash })
+
+    override suspend fun listSubscriptionsForAccount(
+        accountId: String,
+    ): Either<MiruError.PersistenceError, List<WebPushSubscriptionRecord>> =
+        Either.Right(subscriptions.values.filter { it.accountId == accountId }.sortedByDescending { it.updatedAtMs })
+
+    override suspend fun upsertSubscription(
+        record: WebPushSubscriptionRecord,
+    ): Either<MiruError.PersistenceError, WebPushSubscriptionRecord> {
+        val existing = subscriptions.values.firstOrNull { it.accountId == record.accountId && it.endpointHash == record.endpointHash }
+        val saved =
+            if (existing != null) {
+                existing.copy(
+                    endpoint = record.endpoint,
+                    encryptedKeys = record.encryptedKeys,
+                    userAgent = record.userAgent,
+                    updatedAtMs = record.updatedAtMs,
+                    failureCount = 0,
+                )
+            } else {
+                record
+            }
+        subscriptions[saved.id] = saved
+        return Either.Right(saved)
+    }
+
+    override suspend fun deleteSubscription(
+        accountId: String,
+        id: String,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val current = subscriptions[id] ?: return Either.Right(false)
+        if (current.accountId != accountId) return Either.Right(false)
+        subscriptions.remove(id)
+        return Either.Right(true)
+    }
+
+    override suspend fun deleteSubscriptionByEndpointHash(
+        accountId: String,
+        endpointHash: String,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val match = subscriptions.values.firstOrNull { it.accountId == accountId && it.endpointHash == endpointHash }
+            ?: return Either.Right(false)
+        subscriptions.remove(match.id)
+        return Either.Right(true)
+    }
+
+    override suspend fun deleteSubscriptionById(id: String): Either<MiruError.PersistenceError, Boolean> =
+        Either.Right(subscriptions.remove(id) != null)
+
+    override suspend fun recordDeliverySuccess(
+        id: String,
+        atMs: Long,
+    ): Either<MiruError.PersistenceError, Unit> {
+        subscriptions[id]?.let {
+            subscriptions[id] = it.copy(lastSuccessAtMs = atMs, failureCount = 0)
+        }
+        return Either.Right(Unit)
+    }
+
+    override suspend fun recordDeliveryFailure(
+        id: String,
+        atMs: Long,
+    ): Either<MiruError.PersistenceError, Int?> {
+        val existing = subscriptions[id] ?: return Either.Right(null)
+        val nextCount = existing.failureCount + 1
+        subscriptions[id] = existing.copy(failureCount = nextCount, updatedAtMs = atMs)
+        return Either.Right(nextCount)
+    }
+
+    override suspend fun trimAccountSubscriptions(
+        accountId: String,
+        maxKeep: Int,
+    ): Either<MiruError.PersistenceError, Int> {
+        val ordered = subscriptions.values.filter { it.accountId == accountId }.sortedByDescending { it.updatedAtMs }
+        val toRemove = ordered.drop(maxKeep.coerceAtLeast(0))
+        toRemove.forEach { subscriptions.remove(it.id) }
+        return Either.Right(toRemove.size)
+    }
+}
+
+class WebPushCryptoAndDispatcherTest :
+    FunSpec({
+        val base64Url = Base64.getUrlEncoder().withoutPadding()
+        val base64UrlDecoder = Base64.getUrlDecoder()
+
+        test("WebPushCrypto generates P-256 VAPID keys, signs verifiable ES256 JWTs, and round-trips RFC 8291 aes128gcm") {
+            val vapid = WebPushCrypto.generateVapidKeyPair()
+            vapid.toString() shouldNotContain vapid.privateKeyPkcs8Base64Url
+            val pubKey = WebPushCrypto.decodeSubscriberPublicKey(vapid.publicKeyBase64Url).shouldBeRight()
+            val privKey = WebPushCrypto.decodeVapidPrivateKey(vapid.privateKeyPkcs8Base64Url).shouldBeRight()
+
+            val authHeader =
+                WebPushCrypto
+                    .buildVapidAuthorizationHeader(
+                        endpointUrl = "https://fcm.googleapis.com:443/fcm/send/abc-123?token=xyz",
+                        subject = "mailto:admin@example.com",
+                        publicKeyBase64Url = vapid.publicKeyBase64Url,
+                        privateKey = privKey,
+                        nowMs = 1_700_000_000_000L,
+                    ).shouldBeRight()
+
+            authHeader shouldStartWith "vapid t="
+            authHeader shouldContain ", k=${vapid.publicKeyBase64Url}"
+            val jwt = authHeader.substringAfter("vapid t=").substringBefore(", k=")
+            val parts = jwt.split('.')
+            parts shouldHaveSize 3
+
+            val claims = MiruJson.decodeFromString<JsonObject>(String(base64UrlDecoder.decode(parts[1]), Charsets.UTF_8))
+            claims["aud"]?.jsonPrimitive?.content shouldBe "https://fcm.googleapis.com"
+            claims["sub"]?.jsonPrimitive?.content shouldBe "mailto:admin@example.com"
+
+            val verifier = Signature.getInstance("SHA256withECDSAinP1363Format")
+            verifier.initVerify(pubKey)
+            verifier.update("${parts[0]}.${parts[1]}".toByteArray(Charsets.US_ASCII))
+            verifier.verify(base64UrlDecoder.decode(parts[2])) shouldBe true
+
+            // RFC 8291 aes128gcm encrypt/decrypt round-trip
+            val subscriberPair = WebPushCrypto.generateEcKeyPair()
+            val subscriberAuth = ByteArray(16) { (it + 1).toByte() }
+            val plaintext = """{"id":"boot-1","title":"Import complete","detail":"120 plays imported"}""".toByteArray(Charsets.UTF_8)
+
+            val encrypted =
+                WebPushCrypto
+                    .encryptPayload(
+                        plaintext = plaintext,
+                        subscriberPublicKey = subscriberPair.public as ECPublicKey,
+                        subscriberAuthSecret = subscriberAuth,
+                    ).shouldBeRight()
+            val decrypted = WebPushCrypto.decryptPayloadForTest(encrypted, subscriberPair, subscriberAuth).shouldBeRight()
+            String(decrypted, Charsets.UTF_8) shouldBe String(plaintext, Charsets.UTF_8)
+        }
+
+        test("WebPushCrypto rejects malformed keys, off-curve points, wrong auth length, and oversized payloads") {
+            WebPushCrypto.decodeSubscriberPublicKey("not-valid-key").shouldBeLeft()
+            val offCurve = ByteArray(65).apply {
+                this[0] = 0x04
+                this[1] = 1
+                this[33] = 1
+            }
+            WebPushCrypto.decodeSubscriberPublicKey(base64Url.encodeToString(offCurve)).shouldBeLeft()
+            WebPushCrypto.decodeSubscriberAuthSecret(base64Url.encodeToString(ByteArray(8))).shouldBeLeft()
+
+            val subscriberPair = WebPushCrypto.generateEcKeyPair()
+            val tooLarge = ByteArray(WebPushCrypto.MAX_PLAINTEXT_BYTES + 1)
+            WebPushCrypto
+                .encryptPayload(tooLarge, subscriberPair.public as ECPublicKey, ByteArray(16) { 2 })
+                .shouldBeLeft()
+        }
+
+        test("WebPushUrlSafety enforces HTTPS-only public endpoints and blocks SSRF targets") {
+            val valid = "https://updates.push.services.mozilla.com/wpush/v2/token-abc?k=1"
+            WebPushUrlSafety.validateEndpointSyntax(valid).shouldBeRight() shouldBe valid
+
+            WebPushUrlSafety.validateEndpointSyntax("http://updates.push.services.mozilla.com/wpush/v2/abc").shouldBeLeft()
+            WebPushUrlSafety.validateEndpointSyntax("https://127.0.0.1/push").shouldBeLeft()
+            WebPushUrlSafety.validateEndpointSyntax("https://localhost/push").shouldBeLeft()
+            WebPushUrlSafety.validateEndpointSyntax("https://10.0.0.5/push").shouldBeLeft()
+            WebPushUrlSafety.validateEndpointSyntax("https://169.254.169.254/latest/meta-data").shouldBeLeft()
+
+            WebPushUrlSafety
+                .resolveAndValidateEndpoint(valid) { arrayOf(InetAddress.getByName("192.168.1.10")) }
+                .shouldBeLeft()
+            WebPushUrlSafety
+                .resolveAndValidateEndpoint(valid) { arrayOf(InetAddress.getByName("93.184.216.34")) }
+                .shouldBeRight() shouldHaveSize 1
+        }
+
+        test("WebPushService and WebPushDispatcher deliver encrypted payloads, prune 410 Gone, and skip unsubscribed accounts") {
+            val repo = InMemoryWebPushRepository()
+            val encryptionKey = TestCredentials.encryptionKey()
+            val nowMs = 1_700_000_000_000L
+            val service =
+                WebPushService(
+                    repository = repo,
+                    config = WebPushConfig(enabled = true, subject = "mailto:ops@example.com"),
+                    encryptionKey = encryptionKey,
+                    clock = { nowMs },
+                )
+
+            val user = MiruPrincipal(accountId = "acc-1", username = "alice", role = MiruRole.USER, authSource = AuthSource.SESSION_COOKIE)
+            val apiCaller = MiruPrincipal(accountId = "acc-1", username = "alice", role = MiruRole.ADMIN, authSource = AuthSource.API_KEY)
+
+            val config = service.getAccountConfig(user).shouldBeRight()
+            config.enabled shouldBe true
+            config.vapidPublicKey shouldNotBe null
+            config.subscriptions.shouldBeEmpty()
+
+            // API key sessions cannot register interactive browser push subscriptions
+            val subscriberPair = WebPushCrypto.generateEcKeyPair()
+            val p256dh = base64Url.encodeToString(WebPushCrypto.encodeUncompressedPublicKey(subscriberPair.public as ECPublicKey))
+            val authSecret = ByteArray(16) { (it + 7).toByte() }
+            val authB64 = base64Url.encodeToString(authSecret)
+
+            service
+                .subscribe(apiCaller, "https://push.example/device-1", p256dh, authB64)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+
+            val sub1 =
+                service
+                    .subscribe(user, "https://push.example/device-1", p256dh, authB64, "Mozilla/5.0")
+                    .shouldBeRight()
+            val sub2 =
+                service
+                    .subscribe(user, "https://push.example/device-gone", p256dh, authB64, "Safari/17")
+                    .shouldBeRight()
+
+            val requests = CopyOnWriteArrayList<WebPushHttpRequest>()
+            val deliveredCount = AtomicInteger(0)
+            val allDelivered = CompletableDeferred<Unit>()
+            val bus = UserNotificationBus(clock = { nowMs })
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val dispatcher =
+                WebPushDispatcher(
+                    notificationBus = bus,
+                    webPushService = service,
+                    poster = { req, _ ->
+                        requests += req
+                        val status = if (req.endpointUrl.endsWith("device-gone")) 410 else 201
+                        if (deliveredCount.incrementAndGet() >= 2) {
+                            allDelivered.complete(Unit)
+                        }
+                        WebPushHttpResponse(status)
+                    },
+                    scope = scope,
+                    dnsResolver = { arrayOf(InetAddress.getByName("93.184.216.34")) },
+                    clock = { nowMs },
+                )
+
+            try {
+                dispatcher.start()
+                // Unsubscribed account triggers zero outbound push calls
+                bus.emit(
+                    UserNotification(
+                        targetAccountId = "acc-unsubscribed",
+                        kind = UserNotificationKind.BACKUP_CREATED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Backup created",
+                        createdAtMs = nowMs,
+                    ),
+                )
+                bus.emit(
+                    UserNotification(
+                        targetAccountId = "acc-1",
+                        kind = UserNotificationKind.IMPORT_COMPLETED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Tautulli import complete",
+                        detail = "42 plays imported",
+                        actionHref = "/admin?section=import&source=tautulli",
+                        actionLabel = "View import",
+                        createdAtMs = nowMs,
+                    ),
+                )
+
+                withTimeout(5_000L) { allDelivered.await() }
+                requests shouldHaveSize 2
+
+                val firstBody =
+                    WebPushCrypto
+                        .decryptPayloadForTest(requests.first().encryptedBody, subscriberPair, authSecret)
+                        .shouldBeRight()
+                val payloadJson = MiruJson.decodeFromString<JsonObject>(String(firstBody, Charsets.UTF_8))
+                payloadJson["title"]?.jsonPrimitive?.content shouldBe "Tautulli import complete"
+                payloadJson["detail"]?.jsonPrimitive?.content shouldBe "42 plays imported"
+                payloadJson["actionHref"]?.jsonPrimitive?.content shouldBe "/admin?section=import&source=tautulli"
+
+                // Wait briefly for post-response DB updates to settle by stopping dispatcher cleanly
+                dispatcher.stop()
+                val remaining = service.getAccountConfig(user).shouldBeRight().subscriptions
+                remaining.map { it.id } shouldBe listOf(sub1.id)
+                remaining.single().lastSuccessAtMs shouldBe nowMs
+                sub2.id shouldNotBe sub1.id
+            } finally {
+                dispatcher.stop()
+                scope.cancel()
+            }
+        }
+
+        test("WebPushService disables cleanly when off or missing key and AppConfigLoader validates subject") {
+            val disabledService =
+                WebPushService(
+                    repository = InMemoryWebPushRepository(),
+                    config = WebPushConfig(enabled = false),
+                    encryptionKey = TestCredentials.encryptionKey(),
+                )
+            val principal = MiruPrincipal(accountId = "acc-1", username = "alice", role = MiruRole.USER)
+            disabledService.getAccountConfig(principal).shouldBeRight().enabled shouldBe false
+            disabledService
+                .subscribe(principal, "https://push.example/x", "abc", "def")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            val noKeyService =
+                WebPushService(
+                    repository = InMemoryWebPushRepository(),
+                    config = WebPushConfig(enabled = true),
+                    encryptionKey = null,
+                )
+            noKeyService.isAvailable shouldBe false
+
+            val loaded =
+                AppConfigLoader
+                    .load(
+                        env =
+                            mapOf(
+                                "AUTH_MODE" to "NONE",
+                                "WEB_PUSH_ENABLED" to "false",
+                                "WEB_PUSH_SUBJECT" to "https://miru.example.com",
+                            ),
+                    ).shouldBeRight()
+            loaded.webPush.enabled shouldBe false
+            loaded.webPush.subject shouldBe "https://miru.example.com"
+
+            AppConfigLoader
+                .load(
+                    env =
+                        mapOf(
+                            "AUTH_MODE" to "NONE",
+                            "WEB_PUSH_SUBJECT" to "http://insecure.example.com",
+                        ),
+                ).shouldBeLeft()
+        }
+    })

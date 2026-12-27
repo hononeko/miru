@@ -1,3 +1,6 @@
+import { api } from '$api/client';
+import type { SubscribeWebPushRequest, WebPushConfigResponse } from '$api/types';
+
 export type BrowserNotificationPermissionState = NotificationPermission | 'unsupported';
 
 export interface BackgroundAlertPayload {
@@ -5,13 +8,40 @@ export interface BackgroundAlertPayload {
 	title: string;
 	detail?: string | null;
 	actionHref?: string | null;
+	/** True when originated from SSE `user_notification` (already pushed via Web Push when subscribed). */
+	fromServer?: boolean;
 }
+
+export interface WebPushApiTransport {
+	getConfig: () => Promise<WebPushConfigResponse | null>;
+	subscribe: (body: SubscribeWebPushRequest) => Promise<boolean>;
+	unsubscribe: (endpoint: string) => Promise<boolean>;
+}
+
+const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
+	async getConfig() {
+		const res = await api.GET('/api/v1/auth/me/push-subscriptions');
+		return res.data ?? null;
+	},
+	async subscribe(body) {
+		const res = await api.POST('/api/v1/auth/me/push-subscriptions', { body });
+		return Boolean(res.data && res.response.ok);
+	},
+	async unsubscribe(endpoint) {
+		const res = await api.POST('/api/v1/auth/me/push-subscriptions/unsubscribe', {
+			body: { endpoint }
+		});
+		return res.response.ok;
+	}
+};
 
 const STORAGE_KEY_PREFIX = 'miru-browser-notifications:';
 const CHANNEL_NAME = 'miru-notifications';
 const PEER_VISIBILITY_STALE_MS = 120_000;
 const CLAIM_EXPIRY_MS = 30_000;
 const DISPATCH_SETTLE_DELAY_MS = 35;
+const SW_READY_TIMEOUT_MS = 2_500;
+const SIGN_OUT_UNSUBSCRIBE_TIMEOUT_MS = 1_500;
 
 type ChannelMessage =
 	| { type: 'visibility'; tabId: string; visible: boolean; atMs: number }
@@ -34,6 +64,49 @@ function readPermissionState(): BrowserNotificationPermissionState {
 		return 'unsupported';
 	}
 	return Notification.permission;
+}
+
+function isPushManagerSupported(): boolean {
+	return (
+		typeof window !== 'undefined' &&
+		typeof navigator !== 'undefined' &&
+		'serviceWorker' in navigator &&
+		'PushManager' in window
+	);
+}
+
+function detectIosNonStandalone(): boolean {
+	if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+	const ua = navigator.userAgent ?? '';
+	const isIos =
+		/iPad|iPhone|iPod/i.test(ua) ||
+		(navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1);
+	if (!isIos) return false;
+	const standaloneMatch =
+		typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches;
+	const navStandalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+	return !standaloneMatch && !navStandalone;
+}
+
+export function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+	const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
+	const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+	const raw = atob(base64);
+	const buffer = new ArrayBuffer(raw.length);
+	const out = new Uint8Array(buffer);
+	for (let i = 0; i < raw.length; i++) {
+		out[i] = raw.charCodeAt(i);
+	}
+	return out;
+}
+
+export function bytesToBase64Url(bytes: ArrayBuffer | Uint8Array): string {
+	const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+	let binary = '';
+	for (let i = 0; i < arr.length; i++) {
+		binary += String.fromCharCode(arr[i]);
+	}
+	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function storageKeyFor(accountId: string): string {
@@ -83,22 +156,51 @@ function isSafeRelativeHref(href: string | null | undefined): href is string {
 	);
 }
 
+function extractSubscriptionKeys(sub: PushSubscription): { p256dh: string; auth: string } | null {
+	const p256dhRaw = sub.getKey?.('p256dh');
+	const authRaw = sub.getKey?.('auth');
+	if (!p256dhRaw || !authRaw) return null;
+	return {
+		p256dh: bytesToBase64Url(p256dhRaw),
+		auth: bytesToBase64Url(authRaw)
+	};
+}
+
+function sameApplicationServerKey(sub: PushSubscription, expectedVapidKey: string): boolean {
+	const existingKey = sub.options?.applicationServerKey;
+	if (!existingKey) return true;
+	return bytesToBase64Url(existingKey) === expectedVapidKey;
+}
+
+export interface BrowserNotificationsControllerOptions {
+	webPushApi?: WebPushApiTransport;
+	swReadyTimeoutMs?: number;
+}
+
 /**
- * Device-local controller for optional browser OS notifications when all Miru tabs are hidden.
- * Coordinates across same-origin tabs via `BroadcastChannel` so OS banners never double-fire or
- * interrupt a user actively viewing Miru in another tab, and prefers `ServiceWorkerRegistration.showNotification`
- * for Android Chrome PWA compatibility with fallback to `new Notification(...)`.
+ * Device-local controller for optional browser OS notifications & Web Push (VAPID) subscriptions.
+ * Coordinates across same-origin tabs via `BroadcastChannel` so open-tab OS banners never
+ * double-fire, and manages `PushManager` subscriptions so installed mobile PWAs receive alerts
+ * even when closed or OS-suspended.
  */
 export class BrowserNotificationsController {
 	accountId = $state<string | null>(null);
 	enabled = $state(false);
 	permission = $state<BrowserNotificationPermissionState>(readPermissionState());
 	requesting = $state(false);
+	pushSupported = $state(isPushManagerSupported());
+	serverPushEnabled = $state(false);
+	pushSubscribed = $state(false);
+	isIosNonStandalone = $state(detectIosNonStandalone());
 
 	readonly supported = $derived(this.permission !== 'unsupported');
 	readonly active = $derived(this.enabled && this.permission === 'granted');
 
+	private readonly webPushApi: WebPushApiTransport;
+	private readonly swReadyTimeoutMs: number;
 	private readonly tabId = generateTabId();
+	private vapidPublicKey: string | null = null;
+	private syncSeq = 0;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -111,18 +213,34 @@ export class BrowserNotificationsController {
 	private unloadListener: (() => void) | null = null;
 	private storageListener: ((event: StorageEvent) => void) | null = null;
 
+	constructor(options: BrowserNotificationsControllerOptions = {}) {
+		this.webPushApi = options.webPushApi ?? DEFAULT_WEB_PUSH_TRANSPORT;
+		this.swReadyTimeoutMs = options.swReadyTimeoutMs ?? SW_READY_TIMEOUT_MS;
+	}
+
 	setNavigateHandler(handler: ((href: string) => void) | null): void {
 		this.navigateHandler = handler;
 	}
 
 	bindAccount(accountId: string | null): void {
 		const normalized = accountId?.trim() || null;
+		const changed = this.accountId !== normalized;
 		this.accountId = normalized;
+		this.pushSupported = isPushManagerSupported();
+		this.isIosNonStandalone = detectIosNonStandalone();
 		this.refreshPermission();
 		const stored = readOptInForAccount(normalized);
 		this.enabled = stored && this.permission === 'granted';
+		if (changed) {
+			this.serverPushEnabled = false;
+			this.vapidPublicKey = null;
+			this.pushSubscribed = false;
+		}
 		if (normalized) {
 			this.attachLifecycle();
+			if (changed) {
+				void this.syncServerPushConfig(normalized);
+			}
 		}
 	}
 
@@ -131,20 +249,22 @@ export class BrowserNotificationsController {
 		this.permission = next;
 		if (next !== 'granted' && this.enabled) {
 			this.enabled = false;
+			this.pushSubscribed = false;
 			writeOptInForAccount(this.accountId, false);
 		}
 		return next;
 	}
 
 	/**
-	 * Enables or disables background OS notifications on this device. Must be called inside a
-	 * direct user gesture when browser permission is still `'default'`.
+	 * Enables or disables background OS notifications (and Web Push when supported by both the
+	 * browser and server). Must be called inside a direct user gesture when permission is `'default'`.
 	 */
 	async setEnabled(next: boolean): Promise<{ enabled: boolean; permission: BrowserNotificationPermissionState }> {
 		const currentPermission = this.refreshPermission();
 		if (!next) {
 			this.enabled = false;
 			writeOptInForAccount(this.accountId, false);
+			await this.unsubscribeWebPush();
 			return { enabled: false, permission: currentPermission };
 		}
 		if (currentPermission === 'unsupported' || currentPermission === 'denied') {
@@ -156,6 +276,7 @@ export class BrowserNotificationsController {
 			this.enabled = true;
 			writeOptInForAccount(this.accountId, true);
 			this.attachLifecycle();
+			await this.ensureWebPushSubscription();
 			return { enabled: true, permission: 'granted' };
 		}
 		if (this.requesting) {
@@ -170,6 +291,7 @@ export class BrowserNotificationsController {
 			writeOptInForAccount(this.accountId, ok);
 			if (ok) {
 				this.attachLifecycle();
+				await this.ensureWebPushSubscription();
 			}
 			return { enabled: ok, permission: granted };
 		} catch {
@@ -183,16 +305,29 @@ export class BrowserNotificationsController {
 	}
 
 	/**
+	 * Best-effort unsubscribes this device's Web Push subscription before the session cookie is
+	 * invalidated on explicit logout so signed-out accounts stop receiving pushes on shared devices.
+	 */
+	async unsubscribeOnSignOut(): Promise<void> {
+		if (!this.accountId || !this.pushSupported) return;
+		await Promise.race([
+			this.unsubscribeWebPush(),
+			new Promise<void>((resolve) => setTimeout(resolve, SIGN_OUT_UNSUBSCRIBE_TIMEOUT_MS))
+		]);
+	}
+
+	/**
 	 * Dispatches a browser OS notification when the user opted in, the current tab is hidden,
-	 * and no sibling Miru tab is currently visible.
+	 * and no sibling Miru tab is currently visible. Skips duplicate local alerts for server-pushed
+	 * notifications when this device has an active Web Push subscription (handled by the SW).
 	 */
 	async notifyIfBackgrounded(payload: BackgroundAlertPayload): Promise<boolean> {
 		if (!this.active || typeof document === 'undefined') return false;
+		if (payload.fromServer && this.pushSubscribed) return false;
 		if (this.isDocumentVisible()) return false;
 		if (this.hasVisiblePeerTab()) return false;
 		if (!this.claimNotification(payload.id)) return false;
 
-		// Give peer tabs a brief tick to report visibility or a lower-ID simultaneous claim before firing.
 		if (this.channel) {
 			this.postMessage({ type: 'ping-visible', tabId: this.tabId });
 			await new Promise((resolve) => setTimeout(resolve, DISPATCH_SETTLE_DELAY_MS));
@@ -215,7 +350,9 @@ export class BrowserNotificationsController {
 		return this.dispatchOsNotification({
 			id: 'miru-test-notification',
 			title: 'Miru background notifications active',
-			detail: 'Completed background tasks will appear here when Miru is in a hidden tab.',
+			detail: this.pushSubscribed
+				? 'Completed background tasks will appear here even when Miru is closed.'
+				: 'Completed background tasks will appear here when Miru is in a hidden tab.',
 			actionHref: '/settings#preferences'
 		});
 	}
@@ -249,14 +386,128 @@ export class BrowserNotificationsController {
 	}
 
 	reset(): void {
+		this.syncSeq++;
 		this.clearOpenNotifications();
 		this.detachLifecycle();
 		this.accountId = null;
 		this.enabled = false;
 		this.requesting = false;
+		this.serverPushEnabled = false;
+		this.vapidPublicKey = null;
+		this.pushSubscribed = false;
 		this.permission = readPermissionState();
 		this.peerVisibleTabs.clear();
 		this.claimedNotificationWinners.clear();
+	}
+
+	private async syncServerPushConfig(expectedAccountId: string): Promise<void> {
+		const seq = ++this.syncSeq;
+		try {
+			const config = await this.webPushApi.getConfig();
+			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+			this.serverPushEnabled = Boolean(config?.enabled && config?.vapidPublicKey);
+			this.vapidPublicKey = this.serverPushEnabled ? (config?.vapidPublicKey ?? null) : null;
+
+			if (!this.pushSupported) {
+				this.pushSubscribed = false;
+				return;
+			}
+			const reg = await this.getActiveServiceWorkerRegistration();
+			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+			const existing = await reg?.pushManager?.getSubscription().catch(() => null);
+			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+
+			if (this.active && this.serverPushEnabled && this.vapidPublicKey) {
+				await this.ensureWebPushSubscription();
+			} else if (existing && this.active && !this.serverPushEnabled) {
+				this.pushSubscribed = false;
+			} else {
+				this.pushSubscribed = Boolean(existing && this.active && this.serverPushEnabled);
+			}
+		} catch {
+			if (seq === this.syncSeq) {
+				this.serverPushEnabled = false;
+				this.vapidPublicKey = null;
+				this.pushSubscribed = false;
+			}
+		}
+	}
+
+	private async ensureWebPushSubscription(): Promise<boolean> {
+		if (!this.accountId || !this.active || !this.pushSupported) {
+			this.pushSubscribed = false;
+			return false;
+		}
+		if (!this.serverPushEnabled || !this.vapidPublicKey) {
+			await this.syncServerPushConfig(this.accountId);
+			if (!this.serverPushEnabled || !this.vapidPublicKey) {
+				this.pushSubscribed = false;
+				return false;
+			}
+		}
+		const reg = await this.getActiveServiceWorkerRegistration();
+		if (!reg?.pushManager) {
+			this.pushSubscribed = false;
+			return false;
+		}
+		try {
+			let subscription = await reg.pushManager.getSubscription();
+			if (subscription && !sameApplicationServerKey(subscription, this.vapidPublicKey)) {
+				await subscription.unsubscribe().catch(() => {});
+				subscription = null;
+			}
+			if (!subscription) {
+				subscription = await reg.pushManager.subscribe({
+					userVisibleOnly: true,
+					applicationServerKey: urlBase64ToUint8Array(this.vapidPublicKey)
+				});
+			}
+			const keys = extractSubscriptionKeys(subscription);
+			if (!keys) {
+				this.pushSubscribed = false;
+				return false;
+			}
+			const ok = await this.webPushApi.subscribe({
+				endpoint: subscription.endpoint,
+				keys
+			});
+			this.pushSubscribed = ok;
+			return ok;
+		} catch {
+			this.pushSubscribed = false;
+			return false;
+		}
+	}
+
+	private async unsubscribeWebPush(): Promise<void> {
+		this.pushSubscribed = false;
+		if (!this.pushSupported) return;
+		const reg = await this.getActiveServiceWorkerRegistration();
+		if (!reg?.pushManager) return;
+		try {
+			const existing = await reg.pushManager.getSubscription();
+			if (!existing) return;
+			await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+			await existing.unsubscribe().catch(() => false);
+		} catch {
+			// Best-effort cleanup
+		}
+	}
+
+	private async getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+		try {
+			const immediate = await navigator.serviceWorker.getRegistration();
+			if (immediate?.active) return immediate;
+			if (!navigator.serviceWorker.ready) return immediate ?? null;
+			const ready = await Promise.race([
+				navigator.serviceWorker.ready,
+				new Promise<null>((resolve) => setTimeout(() => resolve(null), this.swReadyTimeoutMs))
+			]);
+			return ready?.active ? ready : null;
+		} catch {
+			return null;
+		}
 	}
 
 	private attachLifecycle(): void {
@@ -295,6 +546,9 @@ export class BrowserNotificationsController {
 			if (event.key !== null && event.key !== expectedKey) return;
 			this.refreshPermission();
 			this.enabled = readOptInForAccount(this.accountId) && this.permission === 'granted';
+			if (!this.enabled) {
+				this.pushSubscribed = false;
+			}
 		};
 
 		document.addEventListener('visibilitychange', onVisibility);
@@ -418,7 +672,6 @@ export class BrowserNotificationsController {
 			data: safeHref ? { href: safeHref } : undefined
 		};
 
-		// Prefer active service worker registration (required on Android Chrome PWAs and clean on desktop).
 		if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
 			try {
 				const reg = await navigator.serviceWorker.getRegistration();

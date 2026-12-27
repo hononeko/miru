@@ -123,6 +123,14 @@ data:
   DO_NOT_TRACK: "1"
   {{- end }}
   {{- end }}
+  {{- with .Values.webPush }}
+  {{- if not (kindIs "invalid" .enabled) }}
+  WEB_PUSH_ENABLED: {{ .enabled | quote }}
+  {{- end }}
+  {{- if .subject }}
+  WEB_PUSH_SUBJECT: {{ .subject | quote }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.tautulliImport }}
   {{- if not (kindIs "invalid" .maxUploadBytes) }}
   TAUTULLI_MAX_IMPORT_BYTES: {{ .maxUploadBytes | int64 | quote }}

@@ -552,6 +552,144 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/auth/me/push-subscriptions:
+    get:
+      tags: [Auth]
+      operationId: getWebPushConfig
+      summary: Get Web Push (VAPID) availability, public key, and current account subscriptions
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Web Push configuration and active device subscriptions for the current account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebPushConfigResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    post:
+      tags: [Auth]
+      operationId: subscribeWebPush
+      summary: Register or update a browser Web Push subscription for the current interactive account
+      security:
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscribeWebPushRequest'
+      responses:
+        '200':
+          description: Registered or updated Web Push subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebPushSubscriptionDto'
+        '400':
+          description: Invalid push endpoint or subscriber keys
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Web Push notifications are disabled on this instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/auth/me/push-subscriptions/unsubscribe:
+    post:
+      tags: [Auth]
+      operationId: unsubscribeWebPush
+      summary: Unregister a browser Web Push subscription by endpoint URL
+      security:
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnsubscribeWebPushRequest'
+      responses:
+        '204':
+          description: Subscription removed (or already absent)
+        '400':
+          description: Invalid endpoint payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/auth/me/push-subscriptions/{id}:
+    delete:
+      tags: [Auth]
+      operationId: deleteWebPushSubscription
+      summary: Delete a specific Web Push subscription belonging to the current interactive account
+      security:
+        - CookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Subscription deleted
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Subscription not found for current account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/auth/me/password:
     post:
       tags: [Auth]
@@ -10069,6 +10207,68 @@ components:
         createdAtMs:
           type: integer
           format: int64
+    WebPushSubscriptionKeysDto:
+      type: object
+      required: [p256dh, auth]
+      properties:
+        p256dh:
+          type: string
+          description: Base64url-encoded 65-byte uncompressed P-256 ECDH public key from PushSubscription.getKey('p256dh')
+        auth:
+          type: string
+          description: Base64url-encoded 16-byte authentication secret from PushSubscription.getKey('auth')
+    SubscribeWebPushRequest:
+      type: object
+      required: [endpoint, keys]
+      properties:
+        endpoint:
+          type: string
+          description: HTTPS push service endpoint URL from PushSubscription.endpoint
+        keys:
+          $ref: '#/components/schemas/WebPushSubscriptionKeysDto'
+        userAgent:
+          type: string
+          nullable: true
+    UnsubscribeWebPushRequest:
+      type: object
+      required: [endpoint]
+      properties:
+        endpoint:
+          type: string
+    WebPushSubscriptionDto:
+      type: object
+      required: [id, endpointHash, createdAtMs, updatedAtMs]
+      properties:
+        id:
+          type: string
+        endpointHash:
+          type: string
+        userAgent:
+          type: string
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
+        updatedAtMs:
+          type: integer
+          format: int64
+        lastSuccessAtMs:
+          type: integer
+          format: int64
+          nullable: true
+    WebPushConfigResponse:
+      type: object
+      required: [enabled, subscriptions]
+      properties:
+        enabled:
+          type: boolean
+        vapidPublicKey:
+          type: string
+          nullable: true
+        subscriptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebPushSubscriptionDto'
     SessionStoppedEventDto:
       type: object
       required: [timestampMs, serverId, sessionKey, ratingKey, userId, reason, mergedIntoHistory, stream]

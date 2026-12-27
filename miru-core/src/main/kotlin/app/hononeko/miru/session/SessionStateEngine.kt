@@ -911,6 +911,7 @@ class SessionStateEngine(
                 key = key,
                 userId = userId,
                 snapshot = snapshot,
+                initialViewOffsetMs = snapshot.viewOffsetMs,
                 startedAtMs = nowMs,
                 lastSeenAtMs = nowMs,
                 pausedDurationSec = 0,
@@ -981,8 +982,11 @@ class SessionStateEngine(
             pendingSessionUpserts.remove(prev.record.key)
             val effectiveViewOffsetMs =
                 if (snapshot.viewOffsetMs > 0L) snapshot.viewOffsetMs else prev.record.viewOffsetMs
+            val effectiveInitialViewOffsetMs =
+                resolveStoppedInitialViewOffsetMs(prev.record, effectiveViewOffsetMs, nowMs, totalPausedMs)
             val stoppedRecord =
                 prev.record.copy(
+                    initialViewOffsetMs = effectiveInitialViewOffsetMs,
                     viewOffsetMs = effectiveViewOffsetMs,
                     state = SESSION_STOPPED_STATE,
                     lastSeenAtMs = nowMs,
@@ -1125,6 +1129,7 @@ class SessionStateEngine(
                         stoppedAtMs = stoppedAtMs,
                         minPlayDurationSeconds = config.minPlayDurationSeconds,
                         resumeMergeWindowSeconds = config.resumeMergeWindowSeconds,
+                        continuationMergeWindowSeconds = config.continuationMergeWindowSeconds,
                         watchedThresholdPercent = config.watchedThresholdPercent,
                     ),
                     historyIdGenerator = idGenerator,

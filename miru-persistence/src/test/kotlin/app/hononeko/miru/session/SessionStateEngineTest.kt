@@ -883,6 +883,312 @@ class SessionStateEngineTest :
             }
         }
 
+        test("position- and completion-aware continuation merge unifies paused movie sittings and rejects rewatches") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val movieDurationMs = 8_195_000L
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    continuationMergeWindowSeconds = 1_800,
+                                    watchedThresholdPercent = 85,
+                                ),
+                        )
+
+                    // 1) Watch 41m (to 81.0%, unwatched), then pause/disconnect for 5m 37s, then finish 23m (to 98.2%)
+                    env.nowMs = 0L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-part1",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    viewOffsetMs = 4_171_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 2_474_000L
+                    val stop1 =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-part1",
+                                        ratingKey = "movie-185",
+                                        durationMs = movieDurationMs,
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 6_636_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    val firstId = stop1.historyRecord.shouldNotBeNull().id
+                    stop1.historyRecord.shouldNotBeNull().isWatched shouldBe false
+
+                    // Resume 337s later (outside 120s short window, inside 1800s continuation window);
+                    // simulate player briefly reporting 0ms while seeking to resume offset 2s later
+                    env.nowMs = 2_811_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-part2",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    state = PlaybackState.BUFFERING,
+                                    viewOffsetMs = 0L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 2_813_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-part2",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    state = PlaybackState.PLAYING,
+                                    viewOffsetMs = 6_636_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    env.nowMs = 4_222_000L
+                    val stop2 =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-part2",
+                                        ratingKey = "movie-185",
+                                        durationMs = movieDurationMs,
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 8_046_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    stop2.mergedIntoHistory shouldBe true
+                    stop2.newlyWatched shouldBe true
+                    val merged = stop2.historyRecord.shouldNotBeNull()
+                    merged.id shouldBe firstId
+                    merged.watchedDurationSec shouldBe 2_474 + 1_411
+                    merged.pausedDurationSec shouldBe 337
+                    merged.viewOffsetMs shouldBe 8_046_000L
+                    merged.isWatched shouldBe true
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 1L
+                }
+            }
+        }
+
+        test("restarting a completed movie from 0:00 within the short merge window creates a new play") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val movieDurationMs = 8_195_000L
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    continuationMergeWindowSeconds = 1_800,
+                                    watchedThresholdPercent = 85,
+                                ),
+                        )
+
+                    env.nowMs = 0L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-done",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    viewOffsetMs = 0L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 4_222_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-done",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    state = PlaybackState.STOPPED,
+                                    viewOffsetMs = 8_046_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+
+                    // Restart the finished movie from 0:00 30s later -> must NOT merge
+                    env.nowMs = 4_252_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-rewatch",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    viewOffsetMs = 0L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 4_272_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-rewatch",
+                                    ratingKey = "movie-185",
+                                    durationMs = movieDurationMs,
+                                    viewOffsetMs = 20_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    env.nowMs = 4_452_000L
+                    val rewatchStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-rewatch",
+                                        ratingKey = "movie-185",
+                                        durationMs = movieDurationMs,
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 200_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    rewatchStop.mergedIntoHistory shouldBe false
+
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 2L
+                }
+            }
+        }
+
+        test("paused startup seek settles initialViewOffsetMs accurately even past 30s wall clock") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val movieDurationMs = 8_195_000L
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    continuationMergeWindowSeconds = 1_800,
+                                    watchedThresholdPercent = 85,
+                                ),
+                        )
+
+                    env.nowMs = 0L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-p1",
+                                    ratingKey = "movie-slow",
+                                    durationMs = movieDurationMs,
+                                    viewOffsetMs = 2_000_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 1_000_000L
+                    val firstStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-p1",
+                                        ratingKey = "movie-slow",
+                                        durationMs = movieDurationMs,
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 3_000_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    val firstId = firstStop.historyRecord.shouldNotBeNull().id
+
+                    // Resume 10m later, starting paused at 0ms for 45s while seeking/loading, then playing at 3_000_000ms
+                    env.nowMs = 1_600_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-p2",
+                                    ratingKey = "movie-slow",
+                                    durationMs = movieDurationMs,
+                                    state = PlaybackState.PAUSED,
+                                    viewOffsetMs = 0L,
+                                ),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 1_645_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-p2",
+                                    ratingKey = "movie-slow",
+                                    durationMs = movieDurationMs,
+                                    state = PlaybackState.PLAYING,
+                                    viewOffsetMs = 3_000_000L,
+                                ),
+                            ),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    env.nowMs = 2_245_000L
+                    val secondStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-p2",
+                                        ratingKey = "movie-slow",
+                                        durationMs = movieDurationMs,
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 3_600_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    secondStop.mergedIntoHistory shouldBe true
+                    secondStop.historyRecord.shouldNotBeNull().id shouldBe firstId
+                    secondStop.historyRecord.shouldNotBeNull().watchedDurationSec shouldBe 1_600
+                }
+            }
+        }
+
         test("crash recovery continues surviving session and immediately finalizes vanished session with CRASH_RECOVERY") {
             runTest {
                 newEnv().use { env ->

@@ -106,6 +106,7 @@ class AppConfigLoaderTest :
                     ),
                     Bound("MIN_PLAY_DURATION_SECONDS", listOf("0"), listOf("-1")),
                     Bound("RESUME_MERGE_WINDOW_SECONDS", listOf("0"), listOf("-1")),
+                    Bound("CONTINUATION_MERGE_WINDOW_SECONDS", listOf("0"), listOf("-1")),
                     Bound("WATCHED_THRESHOLD_PERCENT", listOf("1", "100"), listOf("0", "101")),
                     Bound("AUTH_SESSION_SECRET", listOf("s".repeat(32)), listOf("s".repeat(31), "")),
                     Bound("MIRU_ENCRYPTION_KEY", listOf("k".repeat(32)), listOf("k".repeat(31))),
@@ -192,6 +193,7 @@ class AppConfigLoaderTest :
             config.mediaServers.servers shouldBe emptyList()
             config.session.minPlayDurationSeconds shouldBe 120
             config.session.resumeMergeWindowSeconds shouldBe 120
+            config.session.continuationMergeWindowSeconds shouldBe 1_800
             config.session.watchedThresholdPercent shouldBe 85
             config.auth.mode shouldBe AuthMode.LOCAL
         }
@@ -267,6 +269,7 @@ class AppConfigLoaderTest :
                     "MIRU_MAX_MEDIA_SERVERS" to "99",
                     "MIN_PLAY_DURATION_SECONDS" to "-1",
                     "RESUME_MERGE_WINDOW_SECONDS" to "-5",
+                    "CONTINUATION_MERGE_WINDOW_SECONDS" to "-10",
                     "WATCHED_THRESHOLD_PERCENT" to "101",
                     "AUTH_MODE" to "local",
                     "AUTH_SESSION_SECRET" to "too-short",
@@ -286,6 +289,7 @@ class AppConfigLoaderTest :
                     "MIRU_MAX_MEDIA_SERVERS",
                     "MIN_PLAY_DURATION_SECONDS",
                     "RESUME_MERGE_WINDOW_SECONDS",
+                    "CONTINUATION_MERGE_WINDOW_SECONDS",
                     "WATCHED_THRESHOLD_PERCENT",
                     "AUTH_SESSION_SECRET",
                     "MIRU_ADMIN_PASSWORD",

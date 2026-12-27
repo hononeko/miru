@@ -18,21 +18,128 @@ import java.util.UUID
 const val PLAYBACK_MILLIS_PER_SECOND = 1_000L
 private const val TRACK_MIN_PLAY_DURATION_SECONDS = 30
 private const val TRACK_COMPLETED_MIN_DURATION_SECONDS = 10
+private const val RESTART_GUARD_PREV_OFFSET_MS = 60_000L
+private const val RESTART_NEAR_ZERO_MS = 30_000L
+private const val RESTART_NEAR_ZERO_DIVISOR = 3L
+private const val MIN_RESUME_REWIND_MS = 180_000L
+private const val MAX_RESUME_REWIND_MS = 300_000L
+private const val REWIND_DURATION_FRACTION = 0.05
+private const val MAX_REWIND_DURATION_FRACTION = 0.25
+private const val MAX_RESUME_FORWARD_MS = 120_000L
+private const val NEAR_COMPLETE_THRESHOLD_PERCENT = 98.0
+
+fun effectiveMergeWindowSeconds(request: SessionFinalizationRequest): Int {
+    val shortWindow = request.resumeMergeWindowSeconds.coerceAtLeast(0)
+    if (shortWindow <= 0) return 0
+    val mediaType = request.session.media.mediaType
+    if (MediaPlaybackSemantics.isTrack(mediaType) || MediaPlaybackSemantics.isLiveTv(mediaType)) {
+        return shortWindow
+    }
+    return maxOf(shortWindow, request.continuationMergeWindowSeconds.coerceAtLeast(0))
+}
+
+internal fun resolveVodResumeOffsetMs(request: SessionFinalizationRequest): Long? {
+    val session = request.session
+    val initial = session.initialViewOffsetMs
+    if (initial != null) return initial.coerceAtLeast(0L)
+    val watchedMs = request.watchedDurationSec.coerceAtLeast(0).toLong() * PLAYBACK_MILLIS_PER_SECOND
+    return if (session.viewOffsetMs > 0L && watchedMs > 0L) {
+        (session.viewOffsetMs - watchedMs).coerceAtLeast(0L)
+    } else {
+        null
+    }
+}
+
+private fun maxResumeRewindMs(durationMs: Long): Long =
+    if (durationMs > 0L) {
+        val quarterDuration = (durationMs.toDouble() * MAX_REWIND_DURATION_FRACTION).toLong()
+        val standardRewind =
+            (durationMs.toDouble() * REWIND_DURATION_FRACTION)
+                .toLong()
+                .coerceIn(MIN_RESUME_REWIND_MS, MAX_RESUME_REWIND_MS)
+        minOf(quarterDuration, standardRewind)
+    } else {
+        MIN_RESUME_REWIND_MS
+    }
+
+private fun isRestartNearZero(
+    candidateViewOffsetMs: Long,
+    resumeOffsetMs: Long,
+): Boolean {
+    if (candidateViewOffsetMs < RESTART_GUARD_PREV_OFFSET_MS) return false
+    val nearZeroThreshold = minOf(RESTART_NEAR_ZERO_MS, candidateViewOffsetMs / RESTART_NEAR_ZERO_DIVISOR)
+    return resumeOffsetMs <= nearZeroThreshold
+}
+
+private fun isVodRestartFromBeginning(
+    candidate: PlaybackHistoryRecord,
+    request: SessionFinalizationRequest,
+): Boolean {
+    val durationMs = request.session.media.durationMs.takeIf { it > 0L } ?: candidate.media.durationMs
+    if (durationMs <= 0L || candidate.viewOffsetMs < RESTART_GUARD_PREV_OFFSET_MS) return false
+    val resumeOffsetMs = resolveVodResumeOffsetMs(request) ?: return false
+    val maxRewind = maxResumeRewindMs(durationMs)
+    return isRestartNearZero(candidate.viewOffsetMs, resumeOffsetMs) ||
+        resumeOffsetMs < candidate.viewOffsetMs - maxRewind
+}
+
+private fun isPositionContinuousVodContinuation(
+    candidate: PlaybackHistoryRecord,
+    request: SessionFinalizationRequest,
+): Boolean {
+    val session = request.session
+    val durationMs = session.media.durationMs.takeIf { it > 0L } ?: candidate.media.durationMs
+    val hasValidTimeline =
+        request.watchedDurationSec > 0 && durationMs > 0L && candidate.viewOffsetMs > 0L && session.viewOffsetMs > 0L
+    val alreadyNearComplete = candidate.isWatched && candidate.completionPercent >= NEAR_COMPLETE_THRESHOLD_PERCENT
+    val resumeOffsetMs = if (hasValidTimeline && !alreadyNearComplete) resolveVodResumeOffsetMs(request) else null
+    if (resumeOffsetMs == null) return false
+
+    val restartedNearZero = isRestartNearZero(candidate.viewOffsetMs, resumeOffsetMs)
+    val maxRewind = maxResumeRewindMs(durationMs)
+    val minExpectedResume = (candidate.viewOffsetMs - maxRewind).coerceAtLeast(0L)
+    val maxExpectedResume = candidate.viewOffsetMs + MAX_RESUME_FORWARD_MS
+    val withinResumeBand = !restartedNearZero && resumeOffsetMs in minExpectedResume..maxExpectedResume
+    if (!withinResumeBand) return false
+
+    return if (candidate.isWatched) {
+        session.viewOffsetMs > candidate.viewOffsetMs
+    } else {
+        session.viewOffsetMs > resumeOffsetMs
+    }
+}
 
 fun canMergeFinalizedCandidate(
     candidate: PlaybackHistoryRecord,
     request: SessionFinalizationRequest,
 ): Boolean {
+    val shortWindowSec = request.resumeMergeWindowSeconds
+    val gapMs = request.session.startedAtMs - candidate.stoppedAtMs
+    if (shortWindowSec <= 0 || gapMs < 0L) return false
+
+    val shortWindowMs = shortWindowSec.toLong() * PLAYBACK_MILLIS_PER_SECOND
+    val withinShortWindow = gapMs <= shortWindowMs
     val mediaType = request.session.media.mediaType
-    if (MediaPlaybackSemantics.isTrack(mediaType)) {
-        // Repeating a finished music track back-to-back is a new play, not a paused-session resume.
-        return !candidate.isWatched
+    return when {
+        MediaPlaybackSemantics.isTrack(mediaType) ->
+            // Repeating a finished music track back-to-back is a new play, not a paused-session resume.
+            withinShortWindow && !candidate.isWatched
+
+        MediaPlaybackSemantics.isLiveTv(mediaType) ->
+            // Do not merge distinct EPG programs on the same channel; merge brief reconnects on the same program.
+            withinShortWindow &&
+                candidate.media.title.trim().equals(request.session.media.title.trim(), ignoreCase = true)
+
+        withinShortWindow ->
+            !candidate.isWatched || !isVodRestartFromBeginning(candidate, request)
+
+        else -> {
+            val continuationWindowSec = request.continuationMergeWindowSeconds
+            continuationWindowSec > 0 &&
+                gapMs <= continuationWindowSec.toLong() * PLAYBACK_MILLIS_PER_SECOND &&
+                isPositionContinuousVodContinuation(candidate, request)
+        }
     }
-    if (MediaPlaybackSemantics.isLiveTv(mediaType)) {
-        // Do not merge distinct EPG programs on the same channel; merge brief reconnects on the same program.
-        return candidate.media.title.trim().equals(request.session.media.title.trim(), ignoreCase = true)
-    }
-    return true
 }
 
 fun meetsMinPlayDuration(
@@ -121,8 +228,9 @@ interface PlaybackWriteRepository {
     ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
         either {
             val record = request.session
-            if (request.resumeMergeWindowSeconds > 0) {
-                val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * PLAYBACK_MILLIS_PER_SECOND
+            val mergeWindowSec = effectiveMergeWindowSeconds(request)
+            if (mergeWindowSec > 0) {
+                val minStoppedAtMs = record.startedAtMs - mergeWindowSec.toLong() * PLAYBACK_MILLIS_PER_SECOND
                 val candidate =
                     findLatestMergeCandidate(
                         serverId = record.serverId,

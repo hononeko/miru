@@ -263,6 +263,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     ipv6PlaybackPersistenceTests(ctx)
     livePlayUniqueIndexAndConcurrencyTests(ctx)
     livePlayResumeMergeAndRecoveryTests(ctx)
+    continuationMergeContractTests(ctx)
     playbackHistorySummaryTests(ctx)
     playbackHistoryDecisionClassificationTests(ctx)
     mediaPlaySummaryTests(ctx)
@@ -1694,6 +1695,105 @@ private fun FunSpecRootScope.livePlayResumeMergeAndRecoveryTests(ctxProvider: ()
                     shortReq.copy(session = dupSession, watchedDurationSec = 100, stoppedAtMs = 500_000L, resumeMergeWindowSeconds = 0),
                 ).shouldBeRight() shouldBe SessionFinalizationOutcome.AlreadyFinalized
             ctx.sessions.findByKey(dupSession.key).shouldBeRight().shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.continuationMergeContractTests(ctxProvider: () -> ContractContext) {
+    context("Position- and completion-aware continuation merge") {
+        test("persists initialViewOffsetMs and merges position-continuous VOD continuations across extended window") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val firstHalf =
+                sampleHistory(
+                    id = "hist-cont-1",
+                    userId = "u-1",
+                    ratingKey = "mov-cont",
+                    playerMachineId = "appletv-1",
+                    startedAtMs = 1_000_000L,
+                    stoppedAtMs = 3_474_000L,
+                ).copy(
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "mov-cont",
+                            mediaType = "movie",
+                            title = "Continuation Movie",
+                            durationMs = 8_195_000L,
+                        ),
+                    viewOffsetMs = 6_636_000L,
+                    watchedDurationSec = 2_474,
+                    pausedDurationSec = 81,
+                    completionPercent = 80.98,
+                    isWatched = false,
+                    liveSessionKey = "sess-cont-1",
+                )
+            ctx.history.insert(firstHalf).shouldBeRight()
+
+            // Resumed 5m 37s later at the exact previous stop offset
+            val resumed =
+                sampleSession("srv-1", "sess-cont-2", "mov-cont", "u-1", startedAtMs = 3_811_000L).copy(
+                    media = firstHalf.media,
+                    initialViewOffsetMs = 6_636_000L,
+                    viewOffsetMs = 8_046_000L,
+                    lastSeenAtMs = 5_222_000L,
+                )
+            ctx.sessions.upsert(resumed).shouldBeRight()
+            ctx.sessions.findByKey(resumed.key).shouldBeRight().shouldNotBeNull().initialViewOffsetMs shouldBe 6_636_000L
+
+            val mergedOutcome =
+                ctx.history
+                    .finalizeActiveSession(
+                        SessionFinalizationRequest(
+                            session = resumed,
+                            watchedDurationSec = 1_411,
+                            pausedDurationSec = 0,
+                            completionPercent = 98.18,
+                            isWatched = true,
+                            peakStreamTech = resumed.streamTech,
+                            stoppedAtMs = 5_222_000L,
+                            minPlayDurationSeconds = 120,
+                            resumeMergeWindowSeconds = 120,
+                            continuationMergeWindowSeconds = 1_800,
+                            watchedThresholdPercent = 85,
+                        ),
+                    ).shouldBeRight()
+                    .shouldBeInstanceOf<SessionFinalizationOutcome.Merged>()
+            mergedOutcome.wasPreviouslyWatched shouldBe false
+            mergedOutcome.record.id shouldBe "hist-cont-1"
+            mergedOutcome.record.watchedDurationSec shouldBe 3_885
+            mergedOutcome.record.pausedDurationSec shouldBe 81 + 337
+            mergedOutcome.record.isWatched shouldBe true
+
+            // Restart from 0:00 30s later must NOT merge into the finished play
+            val restart =
+                sampleSession("srv-1", "sess-cont-3", "mov-cont", "u-1", startedAtMs = 5_252_000L).copy(
+                    media = firstHalf.media,
+                    initialViewOffsetMs = 0L,
+                    viewOffsetMs = 200_000L,
+                    lastSeenAtMs = 5_452_000L,
+                )
+            ctx.sessions.upsert(restart).shouldBeRight()
+            val restartOutcome =
+                ctx.history
+                    .finalizeActiveSession(
+                        SessionFinalizationRequest(
+                            session = restart,
+                            watchedDurationSec = 200,
+                            pausedDurationSec = 0,
+                            completionPercent = 2.44,
+                            isWatched = false,
+                            peakStreamTech = restart.streamTech,
+                            stoppedAtMs = 5_452_000L,
+                            minPlayDurationSeconds = 120,
+                            resumeMergeWindowSeconds = 120,
+                            continuationMergeWindowSeconds = 1_800,
+                            watchedThresholdPercent = 85,
+                        ),
+                    ).shouldBeRight()
+                    .shouldBeInstanceOf<SessionFinalizationOutcome.Inserted>()
+            restartOutcome.record.watchedDurationSec shouldBe 200
         }
     }
 }

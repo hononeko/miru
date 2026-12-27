@@ -89,6 +89,7 @@ class ExposedActiveSessionRepository(
         statement[ActiveSessionsTable.thumbPath] = session.media.thumbPath
         statement[ActiveSessionsTable.librarySectionKey] = session.media.librarySectionKey
         statement[ActiveSessionsTable.durationMs] = session.media.durationMs
+        statement[ActiveSessionsTable.initialViewOffsetMs] = session.initialViewOffsetMs
         statement[ActiveSessionsTable.viewOffsetMs] = session.viewOffsetMs
         statement[ActiveSessionsTable.state] = session.state
         statement[ActiveSessionsTable.streamDecision] = session.streamTech.streamDecision

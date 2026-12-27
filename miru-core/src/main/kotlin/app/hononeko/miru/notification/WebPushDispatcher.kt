@@ -116,7 +116,9 @@ class WebPushDispatcher(
             collectorJob =
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     notificationBus.events.collect { notification ->
-                        channel.trySend(notification)
+                        if (notification.deliversToBrowserPush) {
+                            channel.trySend(notification)
+                        }
                     }
                 }
             workerJob =
@@ -155,6 +157,7 @@ class WebPushDispatcher(
         notification: UserNotification,
         semaphore: Semaphore = Semaphore(maxConcurrency.coerceAtLeast(1)),
     ) {
+        if (!notification.deliversToBrowserPush) return
         val bundle =
             webPushService.resolveDeliveryBundle(notification.targetAccountId).fold(
                 ifLeft = { err ->

@@ -296,6 +296,36 @@ class WebPushCryptoAndDispatcherTest :
 
             try {
                 dispatcher.start()
+                // Toast-only (IN_APP_ONLY) notifications must never trigger outbound Web Push traffic.
+                bus.emit(
+                    UserNotification(
+                        targetAccountId = "acc-1",
+                        kind = UserNotificationKind.BACKUP_VERIFIED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Backup verified",
+                        createdAtMs = nowMs,
+                    ),
+                )
+                bus.emit(
+                    UserNotification(
+                        targetAccountId = "acc-1",
+                        kind = UserNotificationKind.SCHEDULED_JOB_COMPLETED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Auth Session Cleanup completed",
+                        createdAtMs = nowMs,
+                    ),
+                )
+                dispatcher.dispatchNotification(
+                    UserNotification(
+                        id = "direct-toast-only",
+                        targetAccountId = "acc-1",
+                        kind = UserNotificationKind.LIBRARY_SYNC_COMPLETED,
+                        severity = UserNotificationSeverity.SUCCESS,
+                        title = "Libraries synced",
+                        createdAtMs = nowMs,
+                        channels = NotificationChannel.IN_APP_ONLY,
+                    ),
+                )
                 // Unsubscribed account triggers zero outbound push calls
                 bus.emit(
                     UserNotification(

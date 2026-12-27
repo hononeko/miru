@@ -127,7 +127,8 @@ export const terminationsStore = new TerminationTracker({
 			detail: label,
 			dedupeKey: `termination:${key}`,
 			inlineScope: 'live:terminations',
-			action: { label: 'View Live', href: '/' }
+			action: { label: 'View Live', href: '/' },
+			notifyInBackground: false
 		});
 	},
 	onOverdue: (key, label) => {
@@ -137,7 +138,8 @@ export const terminationsStore = new TerminationTracker({
 			detail: `${label} did not stop within 60s.`,
 			dedupeKey: `termination:${key}`,
 			inlineScope: 'live:terminations',
-			action: { label: 'View Live', href: '/' }
+			action: { label: 'View Live', href: '/' },
+			notifyInBackground: true
 		});
 	}
 });

@@ -17,6 +17,7 @@ import app.hononeko.miru.analytics.service.UserRecentPlayItem
 import app.hononeko.miru.service.UserSummaryItem
 import app.hononeko.miru.analytics.service.UserUsageStatItem
 import app.hononeko.miru.analytics.service.UsersListResult
+import app.hononeko.miru.notification.NotificationChannel
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -166,6 +167,7 @@ data class UserNotificationEventDto(
     val actionHref: String? = null,
     val actionLabel: String? = null,
     val createdAtMs: Long,
+    val channels: List<String> = listOf(NotificationChannel.IN_APP.wireValue),
 )
 
 @Serializable

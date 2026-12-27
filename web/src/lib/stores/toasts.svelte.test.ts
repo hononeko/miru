@@ -166,7 +166,8 @@ describe('ToastsStore', () => {
 			inlineScope: 'admin:backups',
 			actionHref: '/admin#backups',
 			actionLabel: 'View backups',
-			createdAtMs: 12_000
+			createdAtMs: 12_000,
+			channels: ['in_app', 'browser_push']
 		};
 
 		const pushed = store.ingestServerNotification(dto);
@@ -195,7 +196,8 @@ describe('ToastsStore', () => {
 			title: 'Backup failed',
 			actionHref: 'https://evil.example',
 			actionLabel: 'Bad link',
-			createdAtMs: 13_000
+			createdAtMs: 13_000,
+			channels: ['in_app', 'browser_push']
 		};
 		const unsafeToast = reloaded.ingestServerNotification(unsafeDto);
 		expect(unsafeToast?.action).toBeNull();
@@ -229,5 +231,64 @@ describe('ToastsStore', () => {
 		expect(store.items).toHaveLength(1);
 		store.bindAccount('acc-2');
 		expect(store.items).toHaveLength(0);
+	});
+
+	it('honors server notification channels for toast-only, push-enabled, and non-in-app events', () => {
+		setDocumentVisibility('hidden');
+
+		const toastOnly = store.ingestServerNotification({
+			id: 'ch-1',
+			kind: 'backup_verified',
+			severity: 'success',
+			title: 'Backup verified',
+			createdAtMs: 20_000,
+			channels: ['in_app']
+		});
+		expect(toastOnly?.notifyInBackground).toBe(false);
+		expect(store.items.map((item) => item.id)).toEqual(['ch-1']);
+		expect(notifySpy).not.toHaveBeenCalled();
+
+		const toastAndPush = store.ingestServerNotification({
+			id: 'ch-2',
+			kind: 'backup_created',
+			severity: 'success',
+			title: 'Backup created',
+			actionHref: '/admin#backups',
+			actionLabel: 'View backups',
+			createdAtMs: 21_000,
+			channels: ['in_app', 'browser_push']
+		});
+		expect(toastAndPush?.notifyInBackground).toBe(true);
+		expect(notifySpy).toHaveBeenCalledWith({
+			id: 'ch-2',
+			title: 'Backup created',
+			detail: null,
+			actionHref: '/admin#backups',
+			fromServer: true
+		});
+
+		const pushOnly = store.ingestServerNotification({
+			id: 'ch-3',
+			kind: 'backup_created',
+			severity: 'success',
+			title: 'Background only',
+			createdAtMs: 22_000,
+			channels: ['browser_push']
+		});
+		expect(pushOnly).toBeNull();
+		expect(store.items.map((item) => item.id)).toEqual(['ch-1', 'ch-2']);
+		expect(invalidated.map((ev) => ev.id)).toEqual(['ch-1', 'ch-2', 'ch-3']);
+
+		// Missing channels (older backend during rolling update) preserves pre-channel defaults.
+		const legacyPayload = {
+			id: 'ch-4',
+			kind: 'backup_created',
+			severity: 'success',
+			title: 'Legacy frame',
+			createdAtMs: 23_000
+		} as unknown as UserNotificationEventDto;
+		const legacyToast = store.ingestServerNotification(legacyPayload);
+		expect(legacyToast?.notifyInBackground).toBe(true);
+		expect(notifySpy).toHaveBeenCalledTimes(2);
 	});
 });
